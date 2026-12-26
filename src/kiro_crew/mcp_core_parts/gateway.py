@@ -1,24 +1,33 @@
-"""Where a kirocrew-core tool's gateway call goes.
+"""Where a kirocrew-core tool's gateway call goes, and the verbs that send it.
 
 The gateway's port, base URL and unix socket and the caches that pin them, one
 request's target resolution, the refused-target replay and re-verification, the
-internal secret, the identity headers every verb sends, and the retry schedule,
-failure text and error body ``mcp_core._send`` uses.
+internal secret, the identity headers every verb sends, the retry schedule,
+failure text and error body, and the verbs themselves: ``_send`` and the
+``_get``, ``_post``, ``_patch``, ``_put`` and ``_delete`` helpers built on it.
 
-:mod:`kiro_crew.mcp_core` stays the import path and the patch surface; see
-:mod:`kiro_crew.mcp_core_parts`.
+The verbs live here, not in :mod:`kiro_crew.mcp_core`, so the other own servers
+(``mcp_guide``, ``mcp_mate``, ``mcp_cron``) can call the gateway without loading
+the whole core server: importing ``mcp_core`` pulls in agent discovery, the
+conversation store and knowledge search, about 950 ms and 650 modules a server
+never uses. :mod:`kiro_crew.mcp_core` stays the import path and the patch surface;
+see :mod:`kiro_crew.mcp_core_parts`.
 """
 
 from __future__ import annotations
 
 import json
 import re as _re
+import socket
+import time
+import urllib.error
 import urllib.request
 
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.origin import dashboard_socket_path
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_caller
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_shared import internal_caller
 from kiro_crew.port_resolution import port_is_gateway_owned, resolve_client_port_src
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -153,24 +162,25 @@ def _resolve_api_target() -> tuple[str, str]:
 
     ``_api_base`` and ``_api_unix_socket`` are correct for callers that want one
     of the two, but a request needs BOTH, and on a marker-discovered port
-    neither is cached — so asking each of them ran the discovery chain twice
-    for a single attempt. Two forks of ``lsof`` per gateway call is the cost;
-    the correctness half is that the two answers are independent, and the
+    neither is cached — so asking each of them would run the discovery chain
+    twice to find one attempt's target. One extra ownership proof per attempt is
+    the cost; the correctness half is that the two answers are independent, and the
     marker rule exists precisely because the answer can change between them. A
     gateway that exits and is replaced mid-attempt would leave the TCP base
     naming one gateway and the unix socket another — and ``loopback_urlopen``
     PREFERS the socket, so the component actually carrying the request is the
     one ``_send``'s replay guard never inspected.
 
-    Resolving once and deriving both halves from that single port restores the
+    Resolving once and deriving both halves from that single port keeps the
     "both transports derive from one resolution" invariant the cache comment
-    and :func:`_invalidate_api_base` already claim.
+    and :func:`_invalidate_api_base` state.
 
     This does NOT weaken the ownership proof. The proof is per ATTEMPT, not per
     process: a marker resolution is still never pinned, every attempt still
     re-runs the chain, and the replay in :func:`_send` resolves a FRESH pair
-    rather than reusing the refused one. What changes is that one attempt now
-    proves ownership once instead of twice.
+    rather than reusing the refused one. Finding an attempt's target proves
+    ownership once, not twice; the verb's ``_internal_secret`` read resolves the
+    port separately.
     """
     global _API, _API_UNIX_SOCKET
     if _API is not None and _API_UNIX_SOCKET is not None:
@@ -418,7 +428,6 @@ def _caller_header() -> dict[str, str]:
     authenticates on ``X-Internal-Secret`` and validates this name against a
     known set before trusting it into an audit line. Processes that never
     declared an identity (CLI, tests) send no header rather than a guess.
-
     """
     name = internal_caller()
     return {"X-Internal-Caller": name} if name else {}
@@ -449,6 +458,22 @@ def _session_token_header() -> dict[str, str]:
 
     ctx = current_caller()
     return session_token_header(ctx.session_token if ctx is not None and ctx.from_gateway else "")
+
+
+def session_identity_headers(session_key: str) -> dict[str, str]:
+    """``X-Session-Key`` plus this caller's ``X-Session-Token``, for a direct sender.
+
+    For an in-sandbox sender that builds its own request rather than going
+    through :func:`_send`: it names the session the request acts for the same
+    way the verbs here do, so the gateway attributes it to that session and not
+    to the person. *session_key* is one the caller already resolved strictly.
+
+    Empty when there is no key, or the key cannot travel in a header, so such a
+    caller sends exactly the request it always sent.
+    """
+    if not session_key or _session_key_header_error(session_key):
+        return {}
+    return {"X-Session-Key": session_key, **_session_token_header()}
 
 
 def _transport_failure(message: str, mark: bool) -> dict:
@@ -495,6 +520,8 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     on the backend's actual message), then the raw body text, then
     ``str(exc)`` — so a non-JSON or empty error response still yields a usable
     ``{"error": ...}`` payload instead of an opaque ``"HTTP Error 400"``.
+    A 5xx without that JSON body also carries ``server_fault``: aiohttp's page for
+    a route that raised, among others, so the route may have acted before it failed.
 
     An HTTP response body is content originating outside Kiro Crew, so the
     decoded message is redacted (``redact_exfiltration_urls`` +
@@ -509,79 +536,390 @@ def _http_error_body(exc: urllib.error.HTTPError) -> dict:
     message = raw or str(exc)
     counted = False
     code = ""
+    request_id = ""
+    replay = ""
+    replay_attempt: int | None = None
+    hints: dict[str, str] = {}
+    answered = False
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, dict) and "error" in parsed:
+                answered = True
                 message = str(parsed["error"])
                 # Keep api_spawn's "already counted" marker, or spawn_run
                 # double-reconciles in-process rejections and closes waves early.
                 counted = bool(parsed.get("counted"))
-                # Preserve the backend's machine-readable error code (e.g.
-                # ``unknown_session`` from DELETE /api/lessons) so callers can
-                # dispatch on the stable code instead of matching the
-                # human-readable wording. The body is untrusted external
-                # content, so only a short identifier-shaped value survives —
-                # anything else is dropped rather than echoed onward.
+                # Keep the backend's error code (e.g. ``unknown_session``
+                # from DELETE /api/lessons) so callers branch on it, not on
+                # wording. The body is untrusted: only a short identifier
+                # survives; anything else is dropped.
                 raw_code = parsed.get("code")
                 if isinstance(raw_code, str) and _re.fullmatch(r"[a-z0-9_.-]{1,64}", raw_code):
                     code = raw_code
+                # The request id a replayed session-control refusal echoes, which is
+                # how ``mcp_session_once`` tells the first post's own refusal from a
+                # resend's. Kept only in the shape the tool mints.
+                raw_request_id = parsed.get("request_id")
+                if isinstance(raw_request_id, str) and _re.fullmatch(
+                    r"[0-9a-f]{32}", raw_request_id
+                ):
+                    request_id = raw_request_id
+                raw_replay = parsed.get("replay")
+                if raw_replay in ("first", "unsaved", "replayed"):
+                    replay = raw_replay
+                raw_attempt = parsed.get("replay_attempt")
+                if type(raw_attempt) is int and 0 <= raw_attempt < 100:
+                    replay_attempt = raw_attempt
+                # The how-to-retry text a refusal carries next to its sentence
+                # (deploy's "use ttl_hours=0" and the command to run). Redacted
+                # below with the message, since it is the same untrusted body.
+                for key in ("details", "remediation"):
+                    value = parsed.get(key)
+                    if isinstance(value, str) and value:
+                        hints[key] = value
         except Exception:
             pass
     message, _ = redact_exfiltration_urls(message)
     message, _ = redact_credentials(message)
-    if code == "internal_auth_mismatch":
+    # In-function: a module-scope import would be served on the mcp_core facade.
+    from kiro_crew.auth_refusal_text import auth_refusal_text
+
+    explained = auth_refusal_text(code)
+    if explained:
         # Every internal tool receives the auth layer's bare "Forbidden", which
         # reads as a permission decision about the tool's own subject and sends
-        # the reader after the wrong bug. It is an instance mix-up: the credential
-        # this client read does not belong to the gateway generation that owns the
-        # port it dialled. Rewritten HERE because all tool call sites already flow
-        # through this decoder, so one mapping covers them instead of one branch
-        # per tool -- and it is keyed on the CODE, since a genuine permission
-        # denial produces the same body and must not be given this explanation.
-        message = (
-            "this client authenticated against the wrong Kiro Crew instance. "
-            "The credential it read does not match the gateway now serving that "
-            "port, usually because a second gateway started on this machine and "
-            "replaced the shared credential file. Restart the gateway (or target "
-            "the instance you meant) and retry; the gateway's security event log "
-            "records both credential fingerprints for the mismatch."
-        )
-    elif code == "internal_secret_missing":
-        message = (
-            "the gateway received no internal credential from this client. A "
-            "sandbox or harness mask that withholds it, or a desynchronized "
-            "credential listener, are possible causes. This is not a "
-            "second-gateway mix-up. The gateway's security event log marks "
-            "these denials as received=absent."
-        )
-    elif code in ("ipc_capability_invalid", "ipc_session_unbound", "ipc_session_mismatch"):
-        # The agent-socket capability this server holds does not admit it: the
-        # gateway that issued it is gone, or so is the session it names.
-        message = (
-            "this tool server's connection to the gateway does not admit it for this "
-            "session. Start a new session and retry."
-        )
-    elif code == "caller_record_missing":
-        message = (
-            "this session's cron or subagent record no longer exists; start a new "
-            "session before retrying the tool."
-        )
-    elif code == "unix_peer_unverified":
-        message = (
-            "the gateway could not verify this Unix-socket caller as the same local "
-            "user. Restart the gateway and start a new session; if the error persists, "
-            "make sure the client and gateway run as the same OS user."
-        )
-    elif code == "peer_session_mismatch":
-        message = (
-            "this Unix-socket caller is bound to a different session than the "
-            "X-Session-Key it declared. Restart the affected session, or start a new "
-            "one, before retrying the tool."
-        )
+        # the reader after the wrong bug. Rewritten HERE because all tool call
+        # sites already flow through this decoder, so one lookup covers them
+        # instead of one branch per tool -- and it is keyed on the CODE, since a
+        # genuine permission denial produces the same body and must not be given
+        # this explanation. The CLI reads the same table.
+        message = explained
     out: dict = {"error": message}
+    if not answered and exc.code >= 500:
+        # The replay table keeps a route that raised as an unknown outcome, and
+        # ``mcp_session_once`` reads this mark the same way.
+        out["server_fault"] = True
     if counted:
         out["counted"] = True
     if code:
         out["code"] = code
+    if request_id:
+        out["request_id"] = request_id
+    if replay:
+        out["replay"] = replay
+    if replay_attempt is not None:
+        out["replay_attempt"] = replay_attempt
+    for key, value in hints.items():
+        value, _ = redact_exfiltration_urls(value)
+        value, _ = redact_credentials(value)
+        out[key] = value
     return out
+
+
+def _send(
+    path: str,
+    *,
+    data: bytes | None = None,
+    headers: dict[str, str],
+    method: str = "GET",
+    timeout: float = 30,
+    mark_transport_error: bool = False,
+) -> dict:
+    """Send one gateway request, recovering from a refused connection.
+
+    Two layers, in order. A refused connection may mean the resolved base is
+    stale: the gateway came up, or moved to another port, after this tool server
+    booted, and that port is recorded only in the run marker — so the base is
+    re-resolved and the request replayed once, but only when re-resolution
+    actually produced a different base (the rule lives in
+    :func:`_replay_target`). When there is no moved gateway to chase, the base
+    that refused is the only candidate, and a gateway RESTARTING on its own port
+    lands there: it gets a short bounded retry of the same target
+    (``_retry_refused``) before the caller is told, actionably, that the gateway
+    is unreachable.
+
+    Every verb goes through here. Keeping both layers in one place is what stops
+    PATCH-shaped calls from staying pinned to a base that POST already learned
+    was wrong.
+    """
+
+    def _once(target: tuple[str, str], hdrs: dict[str, str] | None = None) -> dict:
+        base, socket_path = target
+        req = urllib.request.Request(
+            f"{base}{path}", data=data, headers=hdrs if hdrs is not None else headers, method=method
+        )
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_resolve_api_target(): 127.0.0.1 plus a port from config/env or a run-marker whose ownership is re-verified per request) + a fixed internal path; never user-controlled  # noqa: E501
+        with _api_urlopen(req, timeout=timeout, unix_socket_path=socket_path) as resp:
+            return json.loads(resp.read())
+
+    def _refreshed_headers(base: str) -> dict[str, str]:
+        """*headers* with the credential re-read for *base*, caller's dict intact.
+
+        A copy, never an in-place edit: ``headers`` belongs to the caller and is
+        reused for its own error reporting. An unreadable secret leaves the
+        original value rather than sending an empty one, so a transient read
+        failure cannot turn a retry into a guaranteed 403.
+        """
+        fresh = dict(headers)
+        secret = _secret_for_base(base)
+        if secret:
+            fresh["X-Internal-Secret"] = secret
+        return fresh
+
+    def _retry_refused(refused: tuple[str, str], refusal: urllib.error.URLError) -> dict:
+        """Re-dial the SAME refused target a few times, then report it actionably.
+
+        A refusal is the one failure that is safe to replay: the connect itself
+        never completed, so nothing was handed to the gateway and the request
+        cannot have been executed — an identical retry therefore cannot
+        double-execute a verb. That invariant is why this loop retries ONLY
+        ``ConnectionRefusedError`` / ``socket.gaierror``; every other failure
+        keeps its existing route, because an ``HTTPError`` carries a real
+        response and any post-connect failure leaves acceptance undetermined,
+        and spawn_run's reconcile depends on that ambiguity being reported
+        rather than retried.
+
+        The window this covers is a gateway restarting on its own port, which
+        :func:`_replay_target` deliberately declines to chase — there is no
+        moved base to find. On exhaustion the caller gets the dialled address and
+        the restart hypothesis rather than a bare errno, with the raw error
+        appended.
+
+        Sleeping does NOT let the target go unproven. The ownership proof is per
+        ATTEMPT, so every re-dial re-resolves through
+        :func:`_reverify_refused_target` and proceeds only while positive
+        evidence still names this same base — otherwise the port could have been
+        taken by another local process during the backoff, and the retry would
+        hand it the internal secret.
+
+        A check that cannot prove the target consumes one step of the budget
+        rather than ending it. "Not proven" is the EXPECTED reading mid-restart:
+        between the old process releasing the port and the new one binding it
+        nothing is listening, so no ownership can be shown — and that is the very
+        window this retry exists to cover. Abandoning the schedule on the first
+        such reading would have limited recovery to a gateway that rebinds inside
+        the FIRST backoff, discarding the longer half of the budget for the case
+        it was sized for. The schedule stays the bound: when the last step is
+        still unproven, the caller gets the same actionable message as a
+        dialled-and-refused exhaustion.
+        """
+        for backoff in _REFUSED_RETRY_BACKOFFS:
+            time.sleep(backoff)
+            # Re-prove ownership AFTER the sleep, never before it: the whole
+            # point is that the gateway may have gone during the pause.
+            proven = _reverify_refused_target(refused[0])
+            if proven is None:
+                # Spend the next step rather than the whole schedule: a gateway
+                # part-way through rebinding is unprovable but about to be back.
+                continue
+            # Re-read the CREDENTIAL too: a gateway restarted on this port has a
+            # new per-listener secret, so the old header would get a 403.
+            try:
+                return _once(proven, _refreshed_headers(proven[0]))
+            except urllib.error.HTTPError as exc:
+                return _http_error_body(exc)
+            except urllib.error.URLError as exc:
+                if not isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
+                    return _transport_failure(str(exc), mark_transport_error)
+                refusal = exc
+            except Exception as exc:
+                return _transport_failure(str(exc), mark_transport_error)
+        # ``refused`` is the one failure that proves nothing reached a gateway,
+        # so a caller may fall back to a local path without risking a replay.
+        return {"error": _refused_message(refused[0], refusal), "refused": True}
+
+    # ONE resolution for this attempt; both transports derive from it.
+    target = _resolve_api_target()
+    base = target[0]
+    try:
+        return _once(target)
+    except urllib.error.HTTPError as e:
+        # On 4xx/5xx str(e) is only "HTTP Error 400: Bad Request"; the
+        # {"error": ...} body is in e.read(). Return it so callers can act on
+        # the real error (e.g. learn_add's "unknown session" mapping).
+        return _http_error_body(e)
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, (ConnectionRefusedError, socket.gaierror)):
+            return _transport_failure(str(e), mark_transport_error)
+        # The replay rule is _replay_target, shared with mcp_computer._invoke.
+        # None means "do not replay" (no evidence, or the same dead base came
+        # back). Nothing reached a live gateway, so a refusal below is a
+        # definite rejection once the retry window is spent.
+        retry_target = _replay_target(base)
+        if retry_target is None:
+            # No moved gateway to chase: retry the refused base (a same-port
+            # restart) briefly instead of returning a bare errno.
+            return _retry_refused(target, e)
+        try:
+            return _once(retry_target)
+        except urllib.error.HTTPError as retry_exc:
+            return _http_error_body(retry_exc)
+        except urllib.error.URLError as retry_exc:
+            if isinstance(retry_exc.reason, (ConnectionRefusedError, socket.gaierror)):
+                # Both refused; retry the re-resolved base, the fresher
+                # evidence of where the gateway lives.
+                return _retry_refused(retry_target, retry_exc)
+            return _transport_failure(str(retry_exc), mark_transport_error)
+        except Exception as retry_exc:
+            # The replay reached the gateway, then failed (e.g. a read timeout
+            # after spawn acceptance). Acceptance is unknown, so flag it like a
+            # first-attempt failure, or spawn_run orphans a running member.
+            return _transport_failure(str(retry_exc), mark_transport_error)
+    except Exception as e:
+        # The request may have reached the gateway before the response failed
+        # (for example, a read timeout after spawn acceptance). Callers must
+        # not present this as a definite rejection or retry automatically.
+        return _transport_failure(str(e), mark_transport_error)
+
+
+def _verb_headers(
+    session_key: str | None, *, json_body: bool = False
+) -> tuple[dict[str, str], str | None]:
+    """The headers a verb sends, or the error that stops it before it dials.
+
+    The internal secret, this component's name and the session token, then
+    ``X-Session-Key`` for the session the request acts for: *session_key* when the
+    caller passes the key it verified, else :func:`_resolve_session_key`'s answer.
+    *json_body* puts ``Content-Type: application/json`` first.
+
+    The error is :func:`_session_key_header_error`'s text for a key that cannot
+    travel in a header; the verb returns it and sends nothing.
+    """
+    content_type: dict[str, str] = {"Content-Type": "application/json"} if json_body else {}
+    headers = {
+        **content_type,
+        "X-Internal-Secret": _internal_secret(),
+        **_caller_header(),
+        **_session_token_header(),
+    }
+    sk = _resolve_session_key() if session_key is None else session_key
+    sk_err = _session_key_header_error(sk)
+    if sk_err:
+        return {}, sk_err
+    if sk:
+        headers["X-Session-Key"] = sk
+    return headers, None
+
+
+def _post(
+    path: str,
+    body: dict | None = None,
+    *,
+    timeout: float = 30,
+    session_key: str | None = None,
+) -> dict:
+    """POST a gateway endpoint.
+
+    ``session_key``: as in :func:`_patch`, and it matters for the same reason.
+    The default resolution is :func:`_resolve_session_key`, which includes the
+    ``/proc`` ancestor walk, so a caller that already gated itself on
+    :func:`_resolve_session_key_strict` and then let this helper re-resolve
+    would CHECK one identity and WRITE under another — the walk can land on an
+    ancestor slot, which for an app-owned session means the write arrives
+    looking like the unconfined person. Such a caller must pass the key it
+    verified. It is still validated by ``_session_key_header_error``.
+    """
+    data = json.dumps(body or {}).encode()
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
+    # ``transport_error`` means acceptance is unknown. Callers that read it
+    # (spawn_run's batch reconcile, the cron tool proxy, learn_add) must not
+    # report a definite failure; other callers see a normal error.
+    return _send(
+        path,
+        data=data,
+        headers=headers,
+        method="POST",
+        timeout=timeout,
+        mark_transport_error=True,
+    )
+
+
+def _get(path: str, session_key: str | None = None, *, timeout: float = 10) -> dict:
+    """GET a loopback gateway path with the internal-secret handshake.
+
+    ``session_key`` exists so a caller that has ALREADY verified its identity can
+    send the key it verified, instead of having this helper resolve one again. The
+    default resolution is :func:`_resolve_session_key`, which includes the ``/proc``
+    ancestor walk — fine for read-only telemetry, but for a caller gated on
+    :func:`_resolve_session_key_strict` re-resolving here is a check-then-use
+    split: the gate proves a strict identity exists, and this then attaches
+    whatever the lenient walk answers at request time, which need not be the same
+    session. Passing the verified key makes the value that was checked the value
+    that is used. It is still validated by ``_session_key_header_error``.
+
+    ``timeout`` defaults to the 10s a telemetry read needs. A route that does real
+    work behind the GET raises it — the Dev Fleet pod reads spawn a
+    ``python -m kiro_crew pod`` subprocess in the gateway, so they pay a cold
+    interpreter start that 10s cannot cover on a loaded host.
+    """
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
+    return _send(path, headers=headers, timeout=timeout)
+
+
+def _patch(path: str, body: dict | None = None, *, session_key: str | None = None) -> dict:
+    """PATCH a loopback gateway path with the internal-secret handshake.
+
+    ``session_key``: as in :func:`_put`. A caller gated on
+    :func:`_resolve_session_key_strict` must send the key it verified —
+    re-resolving through the lenient walk here would let the request carry a
+    different session's authority than the one the gate approved.
+    """
+    data = json.dumps(body or {}).encode()
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
+    return _send(path, data=data, headers=headers, method="PATCH")
+
+
+def _put(path: str, body: dict | None = None, session_key: str | None = None) -> dict:
+    """PUT to a loopback gateway path with the internal-secret handshake.
+
+    Same trust model as :func:`_post` / :func:`_patch` — the target path must be
+    listed in ``dashboard.server._MIXED_INTERNAL_API_PATHS`` (or the strict set)
+    or the gateway answers 403 ``Token required``.
+
+    ``session_key``: as in :func:`_get`, and it matters more here because this is
+    the WRITE. A caller gated on :func:`_resolve_session_key_strict` must send the
+    key it verified; re-resolving through the lenient walk would let the request
+    carry a different session's authority than the one the gate approved, which on
+    this path means writing another crew's work item and public ledger.
+    """
+    data = json.dumps(body or {}).encode()
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
+    return _send(path, data=data, headers=headers, method="PUT")
+
+
+def _delete(
+    path: str,
+    body: dict | None = None,
+    *,
+    session_key: str | None = None,
+    mark_transport_error: bool = False,
+) -> dict:
+    """DELETE a loopback gateway path with the internal-secret handshake.
+
+    ``session_key``: as in :func:`_patch`. A caller gated on
+    :func:`_resolve_session_key_strict` must send the key it verified.
+    ``mark_transport_error``: as in :func:`_post`, opt-in per verb.
+    """
+    data = json.dumps(body or {}).encode() if body else None
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
+    if data:
+        headers["Content-Type"] = "application/json"
+    return _send(
+        path,
+        data=data,
+        headers=headers,
+        method="DELETE",
+        timeout=10,
+        mark_transport_error=mark_transport_error,
+    )

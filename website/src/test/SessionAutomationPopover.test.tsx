@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionAutomationPopover from '../components/SessionAutomationPopover'
 import {
   normalizeAutomationRecord,
@@ -206,6 +206,32 @@ describe('SessionAutomationPopover', () => {
     expect(screen.getByText(/Next cycle in/)).toBeInTheDocument()
   })
 
+  it('puts the countdown on the composer goal button title, not its name, and refreshes it on hover (#30329)', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1_899_999_875_000)
+    const { rerenderAutomation } = renderPopover(activeLegacyLoop)
+    rerenderAutomation(activeLegacyLoop, 'chat-1', false)
+
+    const trigger = screen.getByRole('button', { name: 'Goal active (cycle 2/24)' })
+    expect(trigger.getAttribute('title')).toMatch(/^Goal active \(cycle 2\/24\) · Next cycle in .*2.*m.*5.*s/)
+
+    vi.setSystemTime(1_899_999_935_000)
+    fireEvent.mouseEnter(trigger)
+    expect(trigger.getAttribute('title')).toMatch(/Next cycle in .*1.*m.*5.*s/)
+  })
+
+  it.each([
+    ['an approval hold', { approvalStalled: true }],
+    ['a person wait', { waitingOnPerson: true }],
+  ])('leaves the countdown off the composer goal button title during %s', (_hold, held) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1_899_999_880_000)
+    renderPopover({ ...activeLegacyLoop, nextDueAt: 1_899_999_000, ...held })
+    expect(screen.getByRole('button', { name: 'Goal active (cycle 2/24)' })).toHaveAttribute('title', 'Goal active (cycle 2/24)')
+  })
+
   it.each([
     ['manual', 'Paused · you paused it'],
     ['cycle_cap', /^Paused · cycle limit reached \(2 of 24\)\./],
@@ -386,6 +412,13 @@ describe('SessionAutomationPopover', () => {
   })
 
   it('distinguishes an invalid target from a provider-changing edit', async () => {
+    // An https URL no built-in parser accepts goes to the backend, which may
+    // know a contributed kind; its refusal is the same message.
+    ;(api.monitorCreate as ReturnType<typeof vi.fn>).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
     const { rerenderAutomation } = renderPopover(null)
     fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
       target: { value: 'https://example.com/not-a-pull-request' },
@@ -433,7 +466,7 @@ describe('SessionAutomationPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start monitor' }))
 
     expect(await screen.findByText(
-      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in ~/.kiro/crew/config.json.",
+      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in config.json (in ~/.kiro/crew by default).",
     )).toBeInTheDocument()
   })
 
@@ -452,7 +485,7 @@ describe('SessionAutomationPopover', () => {
 
     expect(await screen.findByText('The monitor request failed. Try again.')).toBeInTheDocument()
     expect(screen.queryByText(
-      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in ~/.kiro/crew/config.json.",
+      "This GitLab host isn't allowed yet. Add it to dashboard.gitlab_hosts in config.json (in ~/.kiro/crew by default).",
     )).not.toBeInTheDocument()
   })
 
@@ -660,6 +693,40 @@ describe('SessionAutomationPopover', () => {
     expect(screen.queryByTestId('monitor-read-error')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry loading' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Start monitor' })).toBeEnabled()
+  })
+
+  it('shows the read failure once the monitor stops and its refused link field is gone', async () => {
+    ;(api.monitorForSlot as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('offline'))
+    ;(api.monitorUpdate as ReturnType<typeof vi.fn>).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
+    const view = renderPopover(activeMonitor)
+    expect(await screen.findByTestId('monitor-read-error')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
+      target: { value: 'https://github.com/kirodotdev/KiroCrew/pull/43' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByTestId('monitor-target-request-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-read-error')).toBeNull()
+
+    // Same id, so the editor keeps the refused link; the terminal view has no
+    // link field to show or clear it, so it must not hide the read failure.
+    view.rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      actionable: false,
+      terminal: { outcome: 'success', reason: 'review_ready', stoppedAt: 1_800_000_400 },
+    })
+
+    expect(screen.queryByRole('textbox', { name: 'Pull request URL' })).toBeNull()
+    expect(screen.queryByTestId('monitor-target-request-error')).toBeNull()
+    expect(screen.getByTestId('monitor-read-error')).toHaveTextContent(
+      "Couldn't load this session's monitor state. Retry loading before starting a monitor.",
+    )
+    expect(screen.getByRole('button', { name: 'Retry loading' })).toBeEnabled()
   })
 
   it('renders one notice when the snapshot and the ceiling read fail together and retries both', async () => {
@@ -1137,6 +1204,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -1174,6 +1242,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -1530,6 +1599,57 @@ describe('SessionAutomationPopover', () => {
       .toBe('Remove this monitor for good?')
     fireEvent.click(screen.getByRole('button', { name: 'Clear monitor for good' }))
     await waitFor(() => expect(api.monitorClear).toHaveBeenCalledWith('monitor-1'))
+  })
+
+  it('names the missing provider tool and its fix on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    expect(screen.getByTestId('monitor-provider-setup-hint').textContent).toContain(
+      'Kiro Crew could not find or run the gh command-line tool on this computer, '
+      + 'or does not trust the copy it found. Install it or check where it is installed, '
+      + 'sign in with gh auth login, then restart the monitor.',
+    )
+  })
+
+  it('shows no setup hint for a kind with no known tool or another stop', () => {
+    const { rerenderAutomation } = renderPopover({
+      ...activeMonitor,
+      monitorKind: 'bitbucket_pull_request',
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+
+    rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_authentication', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+  })
+
+  it('keeps Restart and Clear outside the body that scrolls on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    // jsdom lays nothing out, so this pins the structure: the hint scrolls, and
+    // the row the hint sends the reader to sits beside that body, not in it.
+    const body = screen.getByTestId('monitor-provider-setup-hint').closest('.overflow-y-auto')
+    const restart = screen.getByRole('button', { name: 'Restart monitor' })
+    const clear = screen.getByRole('button', { name: 'Clear stopped monitor' })
+    expect(body).toHaveClass('min-h-0')
+    expect(body).not.toContainElement(restart)
+    expect(body).not.toContainElement(clear)
+    expect(restart.closest('.overflow-y-auto')).toBeNull()
+    expect(body?.parentElement).toHaveClass('flex', 'flex-col', 'max-h-[min(80vh,42rem)]')
+    expect(body?.parentElement).toContainElement(restart)
   })
 
   it('lets a confirm on the clear be cancelled without erasing anything', () => {

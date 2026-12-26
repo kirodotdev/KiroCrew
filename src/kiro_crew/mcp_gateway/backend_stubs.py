@@ -13,9 +13,10 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_init_pending``, ``_lease_pending_riders``, ``_lease_release_waiters``,
 ``_lease_replacement_subscribes``, ``_orphaned_leases``, ``_pending_requests``,
 ``_rekey_generation``, ``_resource_subscriptions``, ``_served_tool_surfaces``,
-``_stub_agents``, ``_stub_inboxes``, ``refcount``.
+``_stale_tools``, ``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
 
-Instance fields read: ``_inbox_lock``, ``_lease_awaiting_release``, ``pool_key``,
+Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
+``exclusive_token``, ``last_used_at``, ``launch_env_hash``, ``launch_hash``, ``pool_key``,
 ``stdin``, ``supports_caller_identity``.
 """
 
@@ -24,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import time
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
@@ -37,10 +37,14 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_SUBSCRIBE_METHOD,
     _RESOURCES_UNSUBSCRIBE_METHOD,
 )
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
     BackendGone,
+    ForwardWithdrawn,
+    _apply_edition_call_meta,
     _carry_tool_call_id,
+    _edition_call_meta,
     _inject_caller_meta,
     _inject_tenant_meta,
     _PendingRequest,
@@ -50,10 +54,9 @@ from kiro_crew.mcp_gateway.backend_wire import (
 from kiro_crew.mcp_gateway.tool_surface import ToolSurface, project_tool_surface
 
 if TYPE_CHECKING:
-    from kiro_crew.mcp_gateway.backend import Backend
+    from collections.abc import Callable
 
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
+    from kiro_crew.mcp_gateway.backend import Backend
 
 
 # Budget for the tool-surface probe (see ``Backend.probe_tool_surface``). Same
@@ -94,6 +97,7 @@ async def attach_stub(self: Backend, stub_uuid: str, *, agent: str = "") -> "asy
             self._stub_agents[stub_uuid] = agent
         self.refcount = len(self._stub_inboxes)
     self.touch()
+    self.last_attached_at = self.last_used_at
     logger.debug(
         "attach_stub pool=%s stub=%s refcount=%d",
         self.pool_key.human_readable(),
@@ -103,11 +107,28 @@ async def attach_stub(self: Backend, stub_uuid: str, *, agent: str = "") -> "asy
     return inbox
 
 
+async def _relabel_stub(backend: Backend, stub_uuid: str, agent: str) -> None:
+    """Record *agent* for a stub ALREADY attached to *backend* (``Backend.agent_for_stub``).
+
+    For a stub whose declaring agent became known after it attached. Under the
+    inbox lock, like :meth:`detach_stub`, so a stub detached meanwhile is not
+    given a label again. A plain function rather than a ``Backend`` method: its
+    one caller is the connection handler.
+    """
+    async with backend._inbox_lock:
+        if agent and stub_uuid in backend._stub_inboxes:
+            backend._stub_agents[stub_uuid] = agent
+
+
 async def detach_stub(self: Backend, stub_uuid: str) -> int:
     """Drop ``stub_uuid``'s inbox and clean up any pending requests
     owned by it. Returns the remaining refcount so the caller can
     decide whether to trigger a drain.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     async with self._inbox_lock:
         self._stub_inboxes.pop(stub_uuid, None)
         # Under the same lock as the inbox it shadows, so a render spooled
@@ -123,6 +144,7 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
     # keeping it here instead would grow one entry per session this backend
     # ever served.
     self._served_tool_surfaces.pop(stub_uuid, None)
+    self._stale_tools.pop(stub_uuid, None)
     # A departing stub parked as a rider expects no further reply. This
     # prune runs BEFORE the pending scan below: the scan promotes the
     # first parked rider into the departing stub's in-flight subscribe,
@@ -161,6 +183,9 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
         p = self._pending_requests.get(fid)
         if p is None:
             continue
+        # A gated call of a departed stub that is not written yet is never
+        # sent; one already running frees the slot on its reply or the grace.
+        _scope_hooks.cancel_gated(self, fid)
         if p.resource_uri and p.method == _RESOURCES_SUBSCRIBE_METHOD:
             # BOTH regimes: dropping the pending would drop the server's
             # verdict — a late identity grant would strand the upstream
@@ -198,7 +223,8 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
     # released AS the caller recorded at grant time — unless another
     # still-routed stub shares that same caller for the URI (two stubs
     # claimed to one session hold ONE per-caller grant upstream;
-    # releasing on the first detach would kill the survivor's updates).
+    # releasing on the first detach would kill the survivor's updates),
+    # or ``_hold_identity_release`` otherwise holds it.
     # Without a release the server keeps firing updates nobody will
     # receive, each landing in the deny-by-default drop and unfairly
     # recording a hazard against the server for a gap that is ours.
@@ -214,21 +240,19 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
         departed_keys = [key for key in self._grant_callers if key[1] == stub_uuid]
         for uri, _stub in departed_keys:
             grant_caller = self._grant_callers.pop((uri, stub_uuid))
-            shared = any(
-                other != stub_uuid and self._grant_callers.get((uri, other)) == grant_caller
-                for other in self._resource_subscriptions.get(uri, set())
-            )
-            if not shared:
+            if not self._hold_identity_release(uri, grant_caller):
                 identity_releases.append((uri, grant_caller))
         for uri in emptied:
             del self._resource_subscriptions[uri]
             if not any(u == uri for u, _c in identity_releases):
-                # Routed grant with no recorded caller (identity server,
-                # grant predates tracking or replay went unrecorded): a
-                # bare release would be adjudicated as the wrong
-                # principal, so the lease is knowingly RETAINED — mark
-                # it orphaned so its updates are dropped without
-                # charging a hazard to a blameless server.
+                # A release held for a same-caller subscribe in flight,
+                # or a routed grant with no recorded caller (identity
+                # server, grant predates tracking or replay went
+                # unrecorded; a bare release would be adjudicated as the
+                # wrong principal, so the lease is knowingly RETAINED):
+                # the lease stays live upstream, so mark it orphaned so
+                # its updates are dropped without charging a hazard to a
+                # blameless server.
                 while len(self._orphaned_leases) >= _ORPHANED_LEASES_MAX:
                     self._orphaned_leases.pop()
                 self._orphaned_leases.add(uri)
@@ -250,6 +274,7 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
     # Initialize-cache cleanup: if the departing stub was mid-wait for
     # a cached initialize reply, drop it from the pending list.
     self._init_pending = [entry for entry in self._init_pending if entry[0] != stub_uuid]
+    await _scope_hooks.forget_stub(self, stub_uuid)
     if self.refcount == 0:
         self.touch()  # start the idle clock fresh
     logger.debug(
@@ -259,6 +284,28 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
         self.refcount,
     )
     return self.refcount
+
+
+def _upstream_progress_token(fid: str, token: Any, *, private: bool) -> Optional[str]:
+    """The token a request forwarded as ``fid`` carries upstream, or None to keep its own.
+
+    A client picks its own ``progressToken``, so two stubs on one pooled backend
+    can hold the same one; a notification naming it then has no single owner.
+    On a pooled backend each request therefore goes upstream with a token of its
+    own, and ``backend_routing`` restores the stub's token on the way back.
+    A connection-private backend (*private*) keeps the token as sent. The caller
+    block, built from the request before this rewrite, still names the stub's own token.
+    """
+    if private or isinstance(token, bool) or not isinstance(token, (str, int)):
+        return None
+    return f"{fid}.{uuid.uuid4().hex}"
+
+
+def _with_progress_token(msg: dict[str, Any], token: str) -> dict[str, Any]:
+    """A copy of request ``msg`` whose ``params._meta.progressToken`` is ``token``."""
+    params = dict(msg["params"])
+    params["_meta"] = {**params["_meta"], "progressToken": token}
+    return {**msg, "params": params}
 
 
 def _next_forward_id(self: Backend) -> str:
@@ -274,6 +321,7 @@ async def forward_from_stub(
     *,
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
+    admitted: Optional[Callable[[], bool]] = None,
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -297,11 +345,43 @@ async def forward_from_stub(
     unnamed co-tenants of one pooled backend out of each other's per-tenant
     state. Empty means "no separator available" and leaves the
     backend on its own per-process fallback.
-    """
-    if not self.is_alive:
-        raise BackendGone(self._dead_reason or "backend is not alive")
 
+    ``admitted`` gates a ``tools/call`` request only: it is asked under the
+    backend's write lock right before the write, and False raises
+    :class:`~kiro_crew.mcp_gateway.backend_wire.ForwardWithdrawn` with nothing
+    written and the request's pending entry dropped. Every other method, the
+    subscription lease paths above included, ignores it.
+    """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
+    if not self.is_alive or self._gone_broadcast:
+        # Nothing of this frame was written: the connection may resend it. A
+        # backend that told its stubs it is gone is terminal even while its
+        # process is still being shut down. The broadcast (idempotent) runs
+        # first, while every stub is still attached: it fails the calls the
+        # server had and holds the unsent ones before the respawn detaches.
+        reason = self._dead_reason or "backend is not alive"
+        await self._broadcast_backend_gone(reason)
+        raise _scope_hooks.gone_before_send(reason)
+
+    stub_frame = msg
     method = msg.get("method") if isinstance(msg, dict) else None
+    if isinstance(msg, dict):
+        # The single per-caller hook (``backend_caller_scope``): which session
+        # this stub speaks for, then the caller's own adjustments to the frame.
+        await _scope_hooks.note_caller(self, stub_uuid, caller)
+        if self._gone_broadcast:
+            raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")
+        refused = _scope_hooks.refusal(self, stub_uuid, msg)
+        if refused:
+            # Retired for a chat that is not local: nothing was written, and
+            # the connection moves this chat to the replacement.
+            raise _scope_hooks.gone_before_send(refused)
+        msg = _scope_hooks.scope_forward(self, stub_uuid, msg, caller)
+        if await _scope_hooks.answer_discover(self, stub_uuid, msg):
+            return
 
     if method == "initialize":
         await self._handle_initialize(stub_uuid, msg)
@@ -336,6 +416,8 @@ async def forward_from_stub(
     # answering a server-to-client request — the backend owns that id
     # table, not us.
     retry_fid: Optional[str] = None
+    gated_fid: Optional[str] = None
+    upstream_token: Optional[str] = None
     if isinstance(msg, dict):
         orig_id = msg.get("id")
         has_method = "method" in msg
@@ -349,6 +431,7 @@ async def forward_from_stub(
             tool_name = ""
             tool_arguments = None
             resource_uri = ""
+            listen_uris: frozenset[str] = frozenset()
             list_paginated = False
             _params = msg.get("params")
             if isinstance(_params, dict):
@@ -373,19 +456,32 @@ async def forward_from_stub(
                     _uri = _params.get("uri")
                     if isinstance(_uri, str):
                         resource_uri = _uri
+                # Only a ``subscriptions/listen`` carries this filter, and routing
+                # reads it for that method alone.
+                _filter = _params.get("notifications")
+                _uris = _filter.get("resourceSubscriptions") if isinstance(_filter, dict) else None
+                if isinstance(_uris, list):
+                    listen_uris = frozenset(u for u in _uris if isinstance(u, str))
+            upstream_token = _upstream_progress_token(
+                fid, progress_token, private=bool(self.exclusive_token)
+            )
             self._pending_requests[fid] = _PendingRequest(
                 stub_uuid=stub_uuid,
                 original_id=orig_id,
                 method=str(method or ""),
                 t_start_ms=time.monotonic() * 1000.0,
                 progress_token=progress_token,
+                upstream_progress_token=upstream_token,
                 session_key=(caller.session_key if caller is not None else ""),
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
                 resource_uri=resource_uri,
+                listen_uris=listen_uris,
                 list_paginated=list_paginated,
                 caller=(caller if resource_uri else None),
             )
+            if method == "tools/call" and _scope_hooks.gates_call(self, tool_name):
+                gated_fid = fid
         elif method == "notifications/cancelled":
             # A cancellation is a notification (method, no top-level id);
             # its target lives in params.requestId and still holds the
@@ -420,6 +516,10 @@ async def forward_from_stub(
                         # under this stub, exactly as when a server answers
                         # a request it was asked to cancel.
                         return
+                    if _scope_hooks.cancel_gated(self, cancel_fid):
+                        # Not written yet: it never reaches the server, so the
+                        # cancel goes nowhere and no reply is owed.
+                        return
                     msg = dict(msg)
                     new_params = dict(_cparams)
                     new_params["requestId"] = cancel_fid
@@ -434,6 +534,21 @@ async def forward_from_stub(
         # identity on EVERY forwarded request regardless of method, then
         # inject the authoritative caller block when known.
         msg = _strip_caller_meta(msg)
+        # After the strip: the keys the edition names are the gateway's alone, set
+        # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub
+        # sent. Looked up here, synchronously, with the same ``caller`` as the block
+        # below and the launch this process was spawned from (``launch_hash``,
+        # ``launch_env_hash``), so no await separates the two.
+        if method == "tools/call":
+            msg = _apply_edition_call_meta(
+                msg,
+                _edition_call_meta(
+                    self.pool_key.server_name,
+                    caller.session_key if caller is not None else "",
+                    self.launch_hash,
+                    self.launch_env_hash,
+                ),
+            )
         if self.supports_caller_identity and caller is not None:
             # Carry the harness ACP toolCallId (kiro-cli sends it as the
             # ``tools/call`` progressToken) through the gateway-authored caller
@@ -443,6 +558,9 @@ async def forward_from_stub(
             msg = _inject_caller_meta(msg, _carry_tool_call_id(caller, msg))
         if self.supports_caller_identity and tenant_nonce:
             msg = _inject_tenant_meta(msg, tenant_nonce)
+        if upstream_token is not None:
+            # After the caller block: that block carries the request's own token.
+            msg = _with_progress_token(msg, upstream_token)
         if retry_fid is not None:
             # The frame exactly as it goes upstream -- identity blocks
             # included -- so a retry after a rehandshake is the same request.
@@ -451,8 +569,19 @@ async def forward_from_stub(
                 retry_pending.retry_frame = msg
 
     self.touch()
+    gate = _scope_hooks.state(self).call_gate
+    if gated_fid is not None and gate is not None:
+        # One call in flight at a time (``call_gate``); queued, never awaited
+        # here, so this stub's next frame (a cancel) is read at once.
+        gate.submit(gated_fid, msg, origin=stub_frame)
+        return
     try:
-        await _write_json_line(self.stdin, msg)
+        await _write_json_line(self.stdin, msg, admitted if method == "tools/call" else None)
+    except ForwardWithdrawn:
+        withdrawn_id = msg.get("id") if isinstance(msg, dict) else None
+        if withdrawn_id is not None:
+            self._pending_requests.pop(withdrawn_id, None)
+        raise
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._dead_reason = f"stdin closed: {exc}"
         raise BackendGone(self._dead_reason) from exc
@@ -491,6 +620,46 @@ def carry_served_tool_surface(self: Backend, stub_uuid: str, surface: ToolSurfac
     respawn refuse over a tool no call could name.
     """
     self._served_tool_surfaces[stub_uuid] = surface
+
+
+def mark_stale_tools(
+    self: Backend, stub_uuid: str, served: ToolSurface, published: ToolSurface
+) -> frozenset[str]:
+    """Record which of the tools ``stub_uuid`` was told about *published* moved.
+
+    Called by the respawn path when it adopts a replacement whose tool set
+    differs from the one the session holds. Returns the stale names; an empty
+    set records nothing. Until the stub is served a fresh listing, a call naming
+    one of them is answered by :meth:`stale_tool_refusal` instead of forwarded:
+    its arguments were built against a schema this process does not publish.
+    """
+    from kiro_crew.mcp_gateway.tool_surface import stale_tool_names
+
+    stale = stale_tool_names(served, published)
+    if stale:
+        self._stale_tools[stub_uuid] = stale
+    else:
+        self._stale_tools.pop(stub_uuid, None)
+    return stale
+
+
+def stale_tool_refusal(self: Backend, stub_uuid: str, msg: Any) -> str:
+    """The error for *msg* when it calls a tool that moved under ``stub_uuid``,
+    else ``""``.
+
+    Only a ``tools/call`` naming a stale tool is refused; every other frame, and
+    a call to a tool that did not move, goes to the server as before.
+    """
+    from kiro_crew.mcp_gateway.tool_surface import describe_stale_call
+
+    stale = self._stale_tools.get(stub_uuid)
+    if stale is None or not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return ""
+    params = msg.get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    if not isinstance(name, str) or name not in stale:
+        return ""
+    return describe_stale_call(name)
 
 
 async def probe_tool_surface(
@@ -666,12 +835,18 @@ async def cancel_in_flight_for_stub(self: Backend, stub_uuid: str) -> list[str]:
     the backend receives explicit cancellation so it can abort long-running
     tool work instead of running to completion with no consumer.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     # Collect in-flight requests for this stub (before detach clears them)
     in_flight = [(fid, p) for fid, p in self._pending_requests.items() if p.stub_uuid == stub_uuid]
     cancelled_ids: list[str] = []
     for fid, pending in in_flight:
         if not self.is_alive:
             break
+        if _scope_hooks.cancel_gated(self, fid):
+            continue  # not written yet: the server never saw it
         cancel_notification = {
             "jsonrpc": "2.0",
             "method": "notifications/cancelled",

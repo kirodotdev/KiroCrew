@@ -55,8 +55,8 @@ vi.mock('../api/client', () => ({
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark' }) }))
 
 // The Library tiles' overflow menu is a Radix DropdownMenu, which happy-dom
-// cannot drive — swap in the repo's stateful mock (FileExplorerPageCoverage
-// pattern): Trigger click toggles, items render inline as role="menuitem".
+// cannot drive — swap in the repo's stateful mock: Trigger click toggles,
+// items render inline as role="menuitem".
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 vi.mock('../components/AppIcon', () => ({
@@ -284,11 +284,45 @@ describe('AppsPage — Discover navigation', () => {
     expect(await screen.findByText('Install from Path')).toBeInTheDocument()
   })
 
+  it('orders All apps by usage by default, and a search by name', async () => {
+    // agent-worlds and papyrus carry usage scores (agent-worlds higher); the
+    // other rows have none. Five rows fit on the first screen, so there are no
+    // explore picks and the order below holds for any seed.
+    const scoredRow = (name: string, displayName: string) => ({
+      name, displayName, author: 'kirocrew', description: 'A scored app.', version: '1.0.0',
+      tags: ['demo'], installed: false, updateAvailable: false, provenance: 'official',
+    })
+    listRegistry.mockResolvedValue({
+      apps: [...REGISTRY_APPS, builtinServerRow('pets', 'Pets'),
+        scoredRow('papyrus', 'Papyrus'), scoredRow('agent-worlds', 'Agent Worlds')],
+      // The published usage scores ride on the listing. `secretary` is scored
+      // too, but its row comes from an added registry, so the score is ignored.
+      usageScores: { 'agent-worlds': 0.08, papyrus: 0.03, secretary: 0.9 },
+    })
+    renderPage()
+    await catalogReady()
+    await browseRow('Agent Worlds')
+    const listed = () => screen.getAllByRole('button', { name: /^View details for / })
+      .slice(-5).map(b => b.getAttribute('aria-label')?.replace('View details for ', ''))
+    expect(listed()).toEqual(['Agent Worlds', 'Papyrus', 'Oncall Radar', 'Pets', 'Secretary'])
+    fireEvent.change(screen.getByLabelText('Search apps'), { target: { value: 'a' } })
+    await waitFor(() => expect(listed()).toEqual(['Agent Worlds', 'Oncall Radar', 'Papyrus', 'Pets', 'Secretary']))
+  })
+
+  it('keeps name order under Recommended when the listing carries no usage scores', async () => {
+    renderPage()
+    await catalogReady()
+    await browseRow('Oncall Radar')
+    const listed = screen.getAllByRole('button', { name: /^View details for / })
+      .slice(-3).map(b => b.getAttribute('aria-label')?.replace('View details for ', ''))
+    expect(listed).toEqual(['Oncall Radar', 'Pets', 'Secretary'])
+  })
+
   it('sorting by category regroups the list without dropping rows', async () => {
     renderPage()
     await catalogReady()
     const sort = screen.getByRole('group', { name: 'Sort apps' })
-    expect(within(sort).getByRole('option', { name: 'Name' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(sort).getByRole('option', { name: 'Recommended' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(within(sort).getByRole('option', { name: 'Category' }))
     await waitFor(() =>
       expect(within(sort).getByRole('option', { name: 'Category' })).toHaveAttribute('aria-selected', 'true'))
@@ -483,7 +517,7 @@ describe('AppsPage — Library actions', () => {
     // Discover's Updates sub-tab, whose page owns the error notice surface.
     renderUpdates()
     fireEvent.click(await screen.findByRole('button', { name: 'Update All' }))
-    expect(await screen.findByText('Failed to update: Secretary')).toBeInTheDocument()
+    expect(await screen.findByText(/Failed to update: Secretary\s+clone failed/)).toBeInTheDocument()
   })
 
   it('reports success after Update All and shows no error', async () => {
@@ -670,7 +704,7 @@ describe('AppsPage — uninstall dialog', () => {
     try {
       uninstallPreview.mockImplementation((...a: unknown[]) => actual.api.uninstallPreview(a[0] as string))
       const dialog = await openDialog()
-      expect(fetchSpy).toHaveBeenCalledWith('/api/apps/secretary/uninstall/preview')
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toContain('/api/apps/secretary/uninstall/preview')
       expect(await within(dialog).findByText('Dependencies:')).toBeInTheDocument()
       expect(within(dialog).getByText('installed with this app')).toBeInTheDocument()
     } finally {
@@ -755,12 +789,11 @@ describe('AppsPage — Library enable and update', () => {
     expect(updateApp).not.toHaveBeenCalled()
   })
 
-  it('syncs a PATH-installed app in place instead of routing at the registry', async () => {
-    // The grid only offers Update while one is pending (a registry row later
-    // published for this name), but ROUTING stays keyed on the RECORDED
-    // source: a directory install refreshes via POST /api/apps/{name}/update
-    // (re-copying the recorded directory), never the streaming registry
-    // install the detail page runs.
+  it('sends a PATH install that a registry row offers an update for to the detail page', async () => {
+    // The grid offers Update only while one is pending (a registry row later
+    // published for this name), and Update installs that version, the way the
+    // detail page's own Update button does. Re-copying the recorded directory
+    // here reported success while the listed version never landed.
     listApps.mockResolvedValue([{
       ...SECRETARY, name: 'orchestrator-switch', displayName: 'Orchestrator Switch',
       source: '/home/u/apps/orchestrator-switch', origin: 'local',
@@ -771,8 +804,10 @@ describe('AppsPage — Library enable and update', () => {
     renderLibrary()
     await openTileMenu('Orchestrator Switch')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Update' }))
-    await waitFor(() => expect(updateApp).toHaveBeenCalledWith('orchestrator-switch'))
-    expect(screen.queryByTestId('detail-route')).toBeNull()
+    const probe = await screen.findByTestId('detail-route')
+    expect(probe).toHaveAttribute('data-path', '/apps/detail/orchestrator-switch')
+    expect(probe).toHaveAttribute('data-auto', 'update')
+    expect(updateApp).not.toHaveBeenCalled()
   })
 
   it('reflects a completed in-place sync, which is otherwise invisible', async () => {
@@ -784,12 +819,11 @@ describe('AppsPage — Library enable and update', () => {
       ...SECRETARY, name: 'orchestrator-switch', displayName: 'Orchestrator Switch',
       source: '/home/u/apps/orchestrator-switch', origin: 'local',
     }])
-    listRegistry.mockResolvedValue({
-      apps: [{ ...REGISTRY_APPS[1], name: 'orchestrator-switch', displayName: 'Orchestrator Switch' }],
-    })
+    // No registry row offers an update, so the tile's verb is Sync.
+    listRegistry.mockResolvedValue({ apps: [] })
     renderLibrary()
     await openTileMenu('Orchestrator Switch')
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Update' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sync' }))
     // The message is read from the always-mounted live region (the visible
     // card carries the same text, hidden from assistive tech).
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Synced Orchestrator Switch from its source directory/))
@@ -800,13 +834,12 @@ describe('AppsPage — Library enable and update', () => {
       ...SECRETARY, name: 'orchestrator-switch', displayName: 'Orchestrator Switch',
       source: '/home/u/apps/orchestrator-switch', origin: 'local',
     }])
-    listRegistry.mockResolvedValue({
-      apps: [{ ...REGISTRY_APPS[1], name: 'orchestrator-switch', displayName: 'Orchestrator Switch' }],
-    })
+    // No registry row offers an update, so the tile's verb is Sync.
+    listRegistry.mockResolvedValue({ apps: [] })
     updateApp.mockRejectedValue(new Error('source path no longer exists'))
     renderLibrary()
     await openTileMenu('Orchestrator Switch')
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Update' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sync' }))
     expect(await screen.findByText('source path no longer exists')).toBeInTheDocument()
   })
 

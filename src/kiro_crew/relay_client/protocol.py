@@ -72,14 +72,11 @@ DRAIN_BACKSTOP_SECONDS = 90.0
 #: After a move, the old connection stays open until no request has arrived on it
 #: for this long with none in flight: a request the relay wrote there just before
 #: it stopped routing to it can still be on its way. Never past the drain backstop.
-#: Provisional, so it is the setting ``tunnel.relay_move_grace_seconds``.
 MOVE_QUIET_GRACE_SECONDS = 1.0
 #: Once ``move-done`` is agreed, how long after the new connection's ``ready``
 #: the old one waits for the relay's ``move-done`` before it falls back to the
 #: quiet grace above. Never past the drain backstop.
 MOVE_DONE_WAIT_SECONDS = 5.0
-#: The largest ``tunnel.relay_move_grace_seconds`` accepts.
-MOVE_QUIET_GRACE_MAX_SECONDS = 30.0
 
 # ── sizes (contract section 3, fixture limits/sizes.json) ──
 MAX_TEXT_FRAME_BYTES = 65536
@@ -299,6 +296,32 @@ def is_display_name(value: object) -> TypeGuard[str]:
     return len(value.encode("utf-8")) <= DISPLAY_NAME_MAX_BYTES
 
 
+def _check_access_token(frame: Dict[str, Any], sid: int) -> None:
+    """Refuse an ``accessToken`` that is present but not a string.
+
+    Optional while the relay does not send it on every frame. Its contents are
+    checked before the caller is stamped (``relay_client.access_token``).
+    """
+    if "accessToken" in frame and not isinstance(frame["accessToken"], str):
+        raise FrameError(ERR_INVALID_MESSAGE, "accessToken must be a string", stream_id=sid)
+
+
+#: A service request's source name, the relay's ``ServiceSourceSchema``.
+SERVICE_SOURCE_RE = re.compile(r"\A[a-z][a-z0-9-]{0,27}\Z", re.ASCII)
+
+
+def _check_service(frame: Dict[str, Any], sid: int) -> None:
+    """Refuse a ``service`` field that is present but not a source name.
+
+    Only the relay sets it, on a request it sends for one of its own doors
+    (``relay_client.services``); a frame without it is a person's or a viewer's.
+    """
+    if "service" in frame and not (
+        isinstance(frame["service"], str) and SERVICE_SOURCE_RE.match(frame["service"])
+    ):
+        raise FrameError(ERR_INVALID_MESSAGE, "service is not a source name", stream_id=sid)
+
+
 def _display_fields(frame: Dict[str, Any]) -> None:
     """Drop a ``userEmail`` or ``userName`` outside the grammar; never refuse the frame.
 
@@ -393,6 +416,8 @@ def _check_request(frame: Dict[str, Any]) -> None:
     if frame.get("streaming") is not True:
         raise FrameError(ERR_INVALID_MESSAGE, "requests always stream in version 1", stream_id=sid)
     _check_user(frame, sid)
+    _check_access_token(frame, sid)
+    _check_service(frame, sid)
     _display_fields(frame)
     if "traceparent" in frame and not isinstance(frame["traceparent"], str):
         raise FrameError(ERR_INVALID_MESSAGE, "traceparent must be a string", stream_id=sid)
@@ -421,6 +446,7 @@ def _check_ws_upgrade(frame: Dict[str, Any]) -> None:
             )
         _check_header(pair[0], pair[1], sid)
     _check_user(frame, sid)
+    _check_access_token(frame, sid)
     _display_fields(frame)
 
 
@@ -579,12 +605,13 @@ def encode(frame: Dict[str, Any]) -> str:
     return json.dumps(frame, separators=(",", ":"), ensure_ascii=False)
 
 
-def build_hello(*, client_version: str) -> Dict[str, Any]:
+def build_hello(*, client_version: str, extra_features: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """The ``hello`` frame; *extra_features* are the service words this Crew offers."""
     return {
         "type": "hello",
         "protocolVersion": PROTOCOL_VERSION,
         "mode": MODE_HTTP,
-        "features": list(OFFERED_FEATURES),
+        "features": [*OFFERED_FEATURES, *extra_features],
         "client": {"name": "kiro-crew", "version": client_version[:32]},
     }
 

@@ -28,7 +28,20 @@ vi.mock('../pages/LogsPage', () => ({ default: () => null }))
 vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 vi.mock('../pages/NotificationsPage', () => ({ default: () => null }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => null }))
-vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
+// The real hook marks the gateway connected when its socket opens; this stub's
+// socket opens on mount, since a status reply alone never reads as online.
+vi.mock('../hooks/useWebSocket', async () => {
+  const { useEffect } = await import('react')
+  const { useDispatch } = await import('react-redux')
+  const { sseConnected } = await import('../store/dashboardSlice')
+  return {
+    useWebSocket: () => {
+      const dispatch = useDispatch()
+      useEffect(() => { dispatch(sseConnected()) }, [dispatch])
+      return { subscribeLogs: () => {} }
+    },
+  }
+})
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
 vi.mock('../providers/context', () => ({ useProvider: () => ({ id: 'acp' }) }))
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span>, Lightbox: () => null }))
@@ -62,7 +75,14 @@ Object.defineProperty(window, 'matchMedia', {
     removeEventListener: vi.fn(),
   })),
 })
-globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+// Delivers once when it starts watching a target, as a browser's observer does:
+// the metrics control reads the rung's verdict from that first delivery.
+globalThis.ResizeObserver = class {
+  constructor(private cb: ResizeObserverCallback) {}
+  observe(target: Element) { this.cb([{ target, contentRect: target.getBoundingClientRect() } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver) }
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
 
 import App from '../App'
 import { api } from '../api/client'
@@ -323,6 +343,30 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(card.textContent).not.toContain('1 cores')
     // No hostname in the frame: no host line, so no tooltip to carry one.
     expect(card.querySelector('[title]')).toBeNull()
+  })
+
+  it('shows the host battery on its own row, tinted only while the host is on battery', async () => {
+    localStorage.setItem('mc-topbar-metrics', '1')
+    vi.mocked(api.system).mockReset().mockResolvedValue({
+      mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0,
+      battery_pct: 18, on_battery: true,
+    })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    const readout = (await screen.findByText(/CPU 25%/)).closest('button')!
+    fireEvent.mouseEnter(readout)
+
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    await waitFor(() => expect(card.textContent).toMatch(/40\/100\s*GB\s*\d+%\s*BAT\s*On battery\s*18%/))
+    expect(within(card).getByText('18%').className).toContain('text-warn')
+
+    // Wall power: the same row, untinted however low the charge.
+    vi.mocked(api.system).mockResolvedValue({
+      mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0,
+      battery_pct: 18, on_battery: false,
+    })
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
+    await waitFor(() => expect(card.textContent).toContain('Plugged in'))
+    expect(within(card).getByText('18%').className).toContain('text-muted')
   })
 
   it('shows no identity footer for a frame that names no machine', async () => {

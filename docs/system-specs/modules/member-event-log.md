@@ -111,7 +111,7 @@ outstanding still returns immediately.
 
 ## 3. Event vocabulary
 
-`kiro_crew.eventlog.types` is the closed vocabulary; `MemberLog.append()` rejects any other type.
+`kiro_crew.eventlog.types` is the built-in vocabulary; `MemberLog.append()` rejects any other type except a contributed `<app>/<action>` whose namespace is not one of the reserved `member`, `activity`, `slot` and `patrol`.
 
 | event | data | appended by |
 |---|---|---|
@@ -119,8 +119,8 @@ outstanding still returns immediately.
 | `member/binding` | `{slot_key}` | `handlers.members.api_member_thread` after the DM binding is written |
 | `member/rules` | `{text}` | `handlers.members.api_member_rules_put` after the rules file is written |
 | `member/reset` | `{reset_at}` — ISO-8601, the server's clear time; the chat pane folds every row written before it | `handlers.members.api_member_fresh_start`, on a `cleared` outcome only; a queued clear appends nothing |
-| `member/message` | `{ts, preview?}` — `preview` only for a SPEECH row (`user` / `assistant` with visible text); a machinery row (tool call, auto-nudge turn, envelope, say-nothing reply) carries `ts` alone, so the roster's `last_message` keeps the last thing said while `last_active_ts` still bumps. The payload is built by `eventlog_hooks.member_message_payload`, whose preview is `preview_text.speech_preview` (strip markdown → redact → cap at 120 with `…`) — the same function the cold roster read uses through `last_speech_info`, so the fold and the read agree byte for byte | `DashboardState._record_member_row`, wired as `Slot._on_row`, for every LIVE appended row on a member DM slot |
-| `activity/record` | the participation record, including `ts` and `via` | `members.record_activity` (replaces the former `activity.jsonl`): `via="chat"` from the chat runner when a session opens on the member, `via="select_crew"` from `mcp_core` on a crew bind, `via="auto-improvement"` from the auto-improvement crew runner when it opens a crew session, `via="spawn"` from the sub-agent run turn when a `spawn_run(crew=...)` run's session opens; a respawn of the run adds none, and a continuation records nothing |
+| `member/message` | `{ts, preview?}` — `preview` only for a SPEECH row (`user` / `assistant` with visible text); a machinery row (tool call, auto-nudge turn, envelope, say-nothing reply) carries `ts` alone, so the roster's `last_message` keeps the last thing said while `last_active_ts` still bumps. The payload is built by `eventlog_hooks.member_message_payload`, whose preview is `preview_text.speech_preview` (strip markdown → redact → cap at 120 with `…`) — the same function the cold roster read uses through `last_speech_info`, so the fold and the read agree byte for byte | `DashboardState._record_member_row`, wired as `Slot._on_row`, for every LIVE appended row on a member DM slot except a boot's row about the thread's Trust (`system_notices.is_restart_notice`), which nobody wrote and so moves no recency; the cold floor (`last_speech_info`'s tail walk) and the history list's preview walk (`last_message_info`) skip the same row, for recency, preview and the stop chip alike |
+| `activity/record` | the participation record, including `ts` and `via` | `members.record_activity` (replaces the former `activity.jsonl`): `via="chat"` from the chat runner when a session opens on the member, `via="select_crew"` from `mcp_core` on a crew bind, `via="auto-improvement"` from the Auto-Improvement app's crew runner when it opens a crew session, `via="spawn"` from the sub-agent run turn when a `spawn_run(crew=...)` run's session opens; a respawn of the run adds none, and a continuation records nothing |
 | `slot/opened` · `slot/closed` | `{slot_key}` · `{slot_key, reason}` | the `slots` broadcast, diffing member-driven slots against the previous set |
 | `patrol/started` · `patrol/stopped` | `{slot_key}` · `{slot_key, reason}` | the auto-nudge state callback in `slack.gateway` |
 
@@ -215,7 +215,16 @@ later appear in the roster under a name the slug does not equal, the comparison 
 not read the placeholder as a second member -- a slug is a lossy fold, so it differs
 from almost every real name, and blanking the member's own state over a value that
 was never a name is the wrong answer. `logged_name` reports what the header holds,
-and the roster read is where the placeholder is recognised.
+and the roster read is where the placeholder is recognised. The same holds for the
+activity view, which keeps only the owner's records: for a placeholder header the
+roster and drawer reads hand the service the slug's only member name
+(`adopt_roster_name`), and an `ensure` with an exact name the config holds as the
+slug's sole member does the same, so the member's own records are not scoped out. A
+nameless writer keeps the name already adopted unless the config's sole member is now
+the slug itself, and a header holding any name other than the slug is never replaced.
+Until an owner is known, a pushed `activity` frame that would drop records is
+withheld, because the client keeps one view per sequence and an empty one would
+outrank the full view a later read serves at that sequence.
 
 ## 6. Transport
 
@@ -256,7 +265,7 @@ leak operator-supplied text through a key. Two keys whose redaction collides mer
 which requires both to have carried a credential, so what is lost is already-redacted
 content.
 
-Two WebSocket frames, both `{type, data}` like every other broadcast and both classified owner-only in `ws_event_scope` (`MEMBER_LOG_EVENTS`). Owner-only here means the owner's dashboard socket alone, not every dashboard user: `WebSocketHub._ws_client_allowed` also refuses them to a non-owner dashboard session (a Telegram, Teams or Webex allowlist link), audited `owner_only`, and `ws.py` sends the `members_subscribed` baseline only on an owner connect. The REST reads that carry the same data, `GET /api/members`, `GET /api/members/{slug}/projections` and `GET /api/members/{slug}/activity`, apply the same boundary: after the app-caller guard and before any config or log read, `require_owner_dashboard_request` answers a non-owner 403 `owner_only`, and a granted read leaves an `allowed` SEL record (`members.list.read`, `members.projections.read`, `members.activity.read`), as the briefing and rules reads do:
+Two WebSocket frames, both `{type, data}` like every other broadcast and both classified owner-only in `ws_event_scope` (`MEMBER_LOG_EVENTS`). Owner-only here means the owner's dashboard socket alone, not every dashboard user: `WebSocketHub._ws_client_allowed` also refuses them to a non-owner dashboard session (a Telegram, Teams or Webex allowlist link), audited `owner_only`, and `ws.py` sends the `members_subscribed` baseline only on an owner connect. The REST reads that carry the same data, `GET /api/members`, `GET /api/members/{slug}/projections` and `GET /api/members/{slug}/activity`, apply the same boundary: after the app-caller guard and before any config or log read, `require_owner_dashboard_request` answers a non-owner 403 `owner_only`, and a granted read leaves an `allowed` SEL record (`members.list.read`, `members.projections.read`, `members.activity.read`), as the briefing and rules reads do. A Shared Crew teammate passes the owner gate (`shared_crew.teammate_access`), so they read the owner's roster and reach every Bot route, and their dashboard socket is an owner socket that gets these frames and the baseline; a relay teammate's granted read is filed under their relay label (`resources="relay_teammate"`, `members_access._audit_owner_read`). Thread opens seed the Bot's configured approval mode for either caller, and unset modes use `MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE` (trust). A teammate creates, edits, exports and deletes Bots, reads and writes their rules, goals and briefing, and stages, keeps or discards a Dashboard page, as the owner does. The Bots page hides Import from file for a teammate (and with it the Profile card's Make a copy, which lands through the import card), and words a thread open's `owner_only` refusal as who may chat rather than as a failure:
 
 | frame | data | client rule |
 |---|---|---|
@@ -282,7 +291,11 @@ frame costs one projection update that the next change to that projection re-sen
 `website/src/state/memberProjectionStore.ts` holds `Map<slug, Map<key, {value, seq}>>` under those two rules; `seed()` applies an ATTRIBUTABLE baseline through the same higher-seq-wins path and never truncates, so a live frame that raced ahead of the baseline keeps winning. A member with NO log yet is one of those attributable baselines: it answers `asOfSeq` 0, the log's own empty position (`last_seq` answers 0 for an empty log and a recorded event starts at 1), so the row clears cleanly and every real frame outranks it. An UNATTRIBUTABLE one is the exception, and the distinction is the sequence: `asOfSeq < 0` is not a position but the sentinel `api_members` emits when it will not attribute the slug — a shared slug, a header naming another member, or a failed read. Every real row's seq is above it, so comparing them would keep the whole cache, which for a collision is the OTHER member's projection. That block therefore clears the slug unconditionally and marks it refused, which also drops the live frames `apply()` would otherwise take: the roster is the only surface that checks attribution, while the publish and the on-connect replay both read a snapshot straight out of the service. The mark lifts on the next baseline carrying a real sequence. Since every member begins without a log, reporting that state as a refusal would mute every row on a fresh install and drop the first frame written about each member, which is why the two cases are named constants in the handler rather than one repeated literal. The empty baseline is served only for an absence the filesystem CONFIRMS, because `unit_ids` omits a unit whose header it cannot read, parse, or fold back to its own directory, and answers the empty list for a root it refuses — so an absence from that listing is not by itself evidence of absence, and the baseline is the wrong guess: it preserves every cached row above it, which for a log that exists is exactly the stale state the read failed to see. `api_members` therefore checks the unit directory (`crew_log_dir`, which treats an absent root as the ordinary fresh-install case and raises on a linked or off-tree one) and, for a directory the listing did not account for, RE-ASKS the listing before answering. That second question is the one that matters: such a directory is either a log created SINCE the listing was taken -- this member's first event, whose own frame is already travelling to the client -- or a log the store will not prove, and the two need opposite answers. A snapshot cannot separate them, because a damaged header line is skipped on load and the surviving events still fold to a real sequence; only the listing answers whether the store will stand behind the log. One it now proves reads like any other; one it still omits takes the refusal sentinel. `GET /api/members/{slug}/projections` follows the same two steps and answers 500 for the unprovable case rather than an empty block: the whole request is one member, and an empty answer there paints an affirmative "no patrol scheduled" over a state the read could not reach. `useMemberProjection(slug, key)` binds a component through `useSyncExternalStore`; `useMemberRosterViews(slugs)` gives the page one referentially stable map for derived values — the starred count and filter, search and sort — so a pushed frame moves the row, the chip and the filter together.
 
 `MembersPage` overlays projected roster fields on the `GET /api/members` query,
-whose 30-second stale floor still provides cold-start and focus refresh. The open
+whose 30-second stale floor still provides cold-start and focus refresh. An overlaid
+row keeps its object identity while its server row and its pushed `roster` view are
+the same objects, and `MemberRow` is memoized, so one member's `roster` frame
+re-renders that member's row only. A row also takes its place in the drawn list as a
+prop, so a row that moves still renders and its `layout` animation still runs. The open
 member's other three views arrive from its own `GET /api/members/{slug}/projections`
 read, into the same store, so the drawer's consumers read the store and which request
 filled it is not theirs to know. The two reads enter it differently, though, and the
@@ -517,7 +530,14 @@ append therefore WAITS OUT that refusal, briefly and boundedly, rather than losi
 the event. Waiting works because the holder is momentary: the lease is released
 within the append that took it, since the reload at the end of that call replaces
 the handle the claim was bound to, and a test asserts this process holds no lease
-after `ensure`, after two appends or after a read. Retrying is safe because the
+after `ensure`, after two appends or after a read. An append the store REFUSES after
+claiming the lease (an entry over the size ceiling, a payload that cannot be
+serialized) leaves by the exception with no reload, so it releases the handle's lease
+itself before re-raising; a test asserts no lease is held after either refusal. An
+append whose write fails (`IndeterminateAppend`, an `OSError`) releases it the same
+way. The file may then hold bytes no entry claims, and that is safe to hand on: every
+append scans the tail under the log's lock and truncates a torn one, and this
+process's own retry first undoes its leftover bytes. Retrying is safe because the
 store refuses before it writes, so no attempt can double-write, and exhausting the
 budget re-raises so the callers' reporting still runs.
 
@@ -544,11 +564,11 @@ bound does not silently shorten either read.
 
 **What that costs, measured.** The bounds above are per append and per value, so they
 say nothing about the cost of reading a log that has grown, and it is the read that
-grows. A changed file is reloaded WHOLE, and an append invalidates the cache and
-reloads, so an append's cost tracks the log's own length. Measured on `MemberLog`
-against a real log, median of fifty appends at each size:
+grows. A changed file is reloaded WHOLE, and that reload is a parse of every event.
+Measured on `MemberLog` against a real log, median of fifty appends that each
+reloaded:
 
-| events in the log | one append | of which the parse |
+| events in the log | one append with a reload | of which the parse |
 |---|---|---|
 | 0 | 3.0 ms | -- |
 | 1,000 | 9.1 ms | |
@@ -556,15 +576,48 @@ against a real log, median of fifty appends at each size:
 | 4,000 | 27.5 ms | |
 | 8,000 | 52.0 ms | 50.1 ms |
 
-So it is linear in the file, the parse is essentially all of it, and a doubling of the
-log doubles every later append. For scale, a patrol waking every thirty minutes writes
-about 17,500 events a year.
+So a reload is linear in the file and the parse is essentially all of it. For scale, a
+patrol waking every thirty minutes writes about 17,500 events a year.
 
-The reload is not where this can be fixed. The append needs the header before it can
-write, so dropping the reload and invalidating only moves the same parse to the next
-append: measured identical either way. Making an append cheap means reading the header
-without parsing the events, which changes what this class promises and is tracked
-separately rather than folded in here.
+An append therefore reloads only when it has to. `MemberLog.append` adds the event it
+wrote to the events it holds (`_adopt_own_append`) when the file proves it is those
+events followed by that one event, on four facts read from the file itself:
+
+- the stat sampled just before the write equals the stamp the events were loaded at
+  (size, modification time, change time, inode);
+- the newest record on disk is the event;
+- that record begins at the byte where the loaded file ended;
+- the record before it is the newest event held.
+
+`CrewLog.tail_records` answers the last three from one bounded read of the file's end,
+under the append lock. The new stamp is sampled before that read, so a record that
+lands after it leaves the file unequal to the stamp and the next read reloads. Any
+other case reloads the whole log: another process wrote ahead of the append, the file
+was rewritten or swapped, or the tail is not settled. The proof does not use the
+unit's cut counter, because a member log has no counter file. The fold that follows an
+append reads its gap from the events held (`MemberLog.iter_held_events_after`), and
+streams from the store only when the floor is below the retained window.
+
+Measured through `MemberEventLogService` (the append and its fold) on copies of real
+member logs, median of thirty appends, six rounds:
+
+| events in the log | one append, reloading every time | one append, adopted |
+|---|---|---|
+| 37 | 8.4 ms | 5.9 ms |
+| 140 | 9.3 ms | 6.2 ms |
+| 1,058 | 25.5 ms | 5.8 ms |
+| 3,323 | 64.0 ms | 6.8 ms |
+| 7,682 | 135.5 ms | 5.7 ms |
+| 19,930 | 334.7 ms | 6.2 ms |
+
+What still parses the whole log: the first load of a member in a process, a reload
+after the file changed under the instance, and the first fold of a member after boot.
+A closer (`append_if`) takes the same proof as `append`, and the gap fold before any
+write reads the events the instance holds, since every caller has just loaded,
+refreshed or appended. Not seen by the proof, or by a
+read: an older record rewritten in place to the same length within the clock tick of
+the load stamp. On Windows the stat's change time is the file's creation time, so a
+same-length rewrite whose modification time is put back is not seen there either.
 
 The migration is resumable, per item. `ensure` returning early on `log.exists()`
 meant a process that died between `create` and the end of the migration left that

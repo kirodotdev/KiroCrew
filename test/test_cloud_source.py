@@ -12,8 +12,13 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers by import
+    host_directories_out_of_the_staging_walk,
+)
 
 from kiro_crew.cloud import aws, source
+
+pytestmark = pytest.mark.usefixtures("host_directories_out_of_the_staging_walk")
 
 
 @pytest.fixture(autouse=True)
@@ -740,8 +745,12 @@ class TestEnsureInstanceBoundary:
         monkeypatch.setattr(
             aws, "checked_json", lambda args, *a, **k: _boundary_verify_json(args, permissive)
         )
-        with pytest.raises(aws.AWSError, match="does NOT match"):
+        with pytest.raises(aws.AWSError, match="its contents differ from what this version") as exc:
             source.ensure_instance_boundary("dev", "us-east-1")
+        # Re-running the admin step alone meets this same refusal, so the message must
+        # not offer it as a fix of its own; it names the delete and who can do it.
+        assert "kirocrew cloud iam-boundary" not in str(exc.value)
+        assert "Delete that policy (or ask your AWS admin to)" in str(exc.value)
 
     def test_existing_boundary_match_is_dict_key_order_insensitive(self, monkeypatch):
         # The compare is canonical JSON (sort_keys), so the same document with its
@@ -854,6 +863,10 @@ class TestEnsureInstanceBoundary:
         with pytest.raises(aws.AWSError, match="iam:GetPolicy") as excinfo:
             source.ensure_instance_boundary("dev", "us-east-1")
         assert excinfo.value.missing_action == "iam:GetPolicy"
+        assert str(excinfo.value).startswith(
+            "could not read the permissions boundary 'kirocrew-ec2-boundary': grant "
+            "`iam:GetPolicy` (see `kirocrew cloud iam-policy`) and retry — "
+        )
         assert "iam:CreatePolicy" not in str(excinfo.value)
         assert ["iam", "create-policy"] not in calls
 
@@ -952,7 +965,7 @@ class TestEnsureCrewBoundary:
         monkeypatch.setattr(
             aws, "checked_json", lambda args, *a, **k: _boundary_verify_json(args, permissive)
         )
-        with pytest.raises(aws.AWSError, match="does NOT match"):
+        with pytest.raises(aws.AWSError, match="its contents differ from what this version"):
             source.ensure_crew_boundary("dev", "us-east-1")
 
     def test_the_ec2_ceiling_is_not_accepted_as_this_ones_content(self, monkeypatch):
@@ -974,7 +987,7 @@ class TestEnsureCrewBoundary:
                 args, iam.boundary_policy_document(_ACCT12)
             ),
         )
-        with pytest.raises(aws.AWSError, match="does NOT match"):
+        with pytest.raises(aws.AWSError, match="its contents differ from what this version"):
             source.ensure_crew_boundary("dev", "us-east-1")
 
     def test_a_lost_create_race_is_verified_before_it_counts_as_success(self, monkeypatch):
@@ -1011,7 +1024,7 @@ class TestEnsureCrewBoundary:
             aws, "checked_json", lambda args, *a, **k: _boundary_verify_json(args, permissive)
         )
         monkeypatch.setattr(aws, "run_aws", fake_run)
-        with pytest.raises(aws.AWSError, match="does NOT match"):
+        with pytest.raises(aws.AWSError, match="its contents differ from what this version"):
             source.ensure_crew_boundary("dev", "us-east-1")
 
     def test_it_refuses_before_touching_iam_without_an_account_id(self, monkeypatch):
@@ -1116,6 +1129,95 @@ class TestUploadDelete:
         assert "--expected-bucket-owner" in cp["args"]
         assert _ACCT in cp["args"]
         assert not fake_tar.exists()  # cleaned up
+
+    @pytest.mark.parametrize("new_only", [False, True])
+    def test_an_old_cli_uploads_nothing_for_a_fresh_launch_and_says_to_update(
+        self, monkeypatch, tmp_path, new_only
+    ):
+        monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
+        fake_tar = tmp_path / "src.tar.gz"
+        fake_tar.write_bytes(b"x")
+        monkeypatch.setattr(
+            source, "build_source_tarball", lambda *a, **k: source.StagedSource(fake_tar, "D1G3ST=")
+        )
+        sent: list[bool] = []
+
+        def _run(argv, *a, **k):
+            sent.append(argv[-2:] == ["--if-none-match", "*"])
+            if sent[-1]:
+                return 252, "", "\nUnknown options: --if-none-match, *\n"
+            return 0, "{}", ""
+
+        monkeypatch.setattr(aws, "run_aws", _run)
+        if new_only:
+            with pytest.raises(aws.AWSError, match="update the AWS CLI") as raised:
+                source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
+            assert not isinstance(raised.value, source.SourceKeyTaken)
+        else:
+            # `kirocrew cloud launch` updates by name: no condition, any CLI.
+            source.upload_source("kc-1", "dev", "us-east-1")
+        assert sent == [new_only], "never a second upload without the condition"
+        assert not fake_tar.exists()
+
+    @pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])
+    @pytest.mark.parametrize(
+        ("head", "raises"),
+        [
+            # The CLI sent our own upload twice: the archive there is ours.
+            ((0, '{"ChecksumSHA256": "D1G3ST="}', ""), None),
+            ((0, '{"ChecksumSHA256": "OTHER="}', ""), "taken"),
+            ((0, "{}", ""), "plain"),
+            ((254, "", "An error occurred (404) when calling the HeadObject operation"), "plain"),
+        ],
+        ids=["ours", "another", "no-checksum", "unreadable"],
+    )
+    def test_an_archive_already_there_is_kept_and_told_apart_by_its_bytes(
+        self, monkeypatch, tmp_path, code, head, raises
+    ):
+        monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
+        fake_tar = tmp_path / "src.tar.gz"
+        fake_tar.write_bytes(b"x")
+        monkeypatch.setattr(
+            source, "build_source_tarball", lambda *a, **k: source.StagedSource(fake_tar, "D1G3ST=")
+        )
+        calls: list[list[str]] = []
+
+        def _run(argv, *a, **k):
+            calls.append(argv)
+            if argv[1] == "head-object":
+                return head
+            return 254, "", f"An error occurred ({code}) when calling the PutObject operation: no"
+
+        monkeypatch.setattr(aws, "run_aws", _run)
+        if raises is None:
+            assert source.upload_source("kc-1", "dev", "us-east-1", new_only=True)[0] == _BUCKET
+        else:
+            with pytest.raises(aws.AWSError) as raised:
+                source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
+            assert isinstance(raised.value, source.SourceKeyTaken) is (raises == "taken")
+        assert [c[1] for c in calls] == ["put-object", "head-object"], "nothing else is asked"
+        assert calls[1][calls[1].index("--expected-bucket-owner") + 1] == _ACCT
+        assert not fake_tar.exists()
+
+    def test_a_lane_may_name_its_own_key(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
+        fake_tar = tmp_path / "src.tar.gz"
+        fake_tar.write_bytes(b"x")
+        monkeypatch.setattr(
+            source, "build_source_tarball", lambda *a, **k: source.StagedSource(fake_tar, "D=")
+        )
+        sent: dict = {}
+        monkeypatch.setattr(aws, "checked", lambda args, *a, **k: sent.update(args=args) or "")
+        key = "lightsail/AROAEXAMPLE:mi-0123/kc-1/kirocrew-src.tar.gz"
+        assert source.upload_source("kc-1", "dev", "us-east-1", key=key) == (_BUCKET, key)
+        assert sent["args"][sent["args"].index("--key") + 1] == key
+        gone: dict = {}
+        monkeypatch.setattr(source, "bucket_name", lambda *a: _BUCKET)
+        monkeypatch.setattr(
+            aws, "run_aws", lambda args, *a, **k: gone.update(args=args) or (0, "", "")
+        )
+        assert source.delete_source("kc-1", "dev", "us-east-1", key=key)["removed"] is True
+        assert gone["args"][gone["args"].index("--key") + 1] == key
 
     def test_upload_source_fails_closed_when_owner_underivable(self, monkeypatch, tmp_path):
         # If the bucket name isn't the expected shape (account unresolved →

@@ -195,6 +195,10 @@ class TestParserRefuses:
             ("not json at all", "the loop looks quiet to me"),
             ("empty", "   "),
             ("a list, not an object", "[0.8, 0.2]"),
+            (
+                "bare option names",
+                '{"needs_owner": "quiet", "outcome": "nothing_new", "urgency": "none"}',
+            ),
         ],
     )
     def test_shape(self, label: str, text: str) -> None:
@@ -446,6 +450,12 @@ class TestPromptRendering:
         state = "if a < b and <div>ok</div> -> <evidence_of_progress"
         body = _evidence_body(impl_llm.render_prompt(state, QUESTIONS))
         assert "if a < b and <div>ok</div> -> &lt;evidence_of_progress" in body
+
+    def test_the_prompt_forbids_bare_option_names(self) -> None:
+        """The live provider-error cause: a confident model answered with bare option
+        names, which the parser refuses. The prompt now names that shape as invalid."""
+        prompt = impl_llm.render_prompt("evidence", QUESTIONS)
+        assert "Never answer with a bare option name" in prompt
 
     def test_every_question_is_rendered_with_its_ids_and_options(self) -> None:
         prompt = impl_llm.render_prompt("evidence", QUESTIONS)
@@ -784,6 +794,47 @@ class TestRunnerSeam:
         assert asked == [{"prompt": "p", "policy": ToolApprovalPolicy.REJECT_ALL}]
         assert own.released == own.destroyed and len(own.destroyed) == 1
 
+    @pytest.mark.parametrize("caller", ["judge", "memory_bench"])
+    def test_a_call_on_a_session_of_its_own_is_sent_text_only(self, tmp_path, caller) -> None:
+        """The prompt quotes third-party evidence, so a picture path in it is text.
+
+        Driven through the real ``stream_and_collect``: the provider sees what the
+        turn actually sends, not what the runner hands to a fake. Both callers of
+        ``_call_on_own_session`` are covered: the judge runner and the memory
+        provider bench's reader and judge call.
+        """
+        picture = tmp_path / "evidence.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n")
+        sent: list[tuple[str, bool]] = []
+
+        class _Provider:
+            async def stream(self, message: str, *, allow_image: bool = True):
+                sent.append((message, allow_image))
+                yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text=_body())
+                yield SimpleNamespace(kind=EVENT_COMPLETE, text="")
+
+            async def reject_tool(self, request_id: object) -> None:
+                return None
+
+        own = _OwnSessionBackend()
+
+        async def _get_or_create(key: str, agent: str = "", model: object = None):
+            own.asked.append((agent, model))
+            return _Provider(), True, False
+
+        own.get_or_create = _get_or_create
+        prompt = f"state: see {picture}"
+        if caller == "judge":
+            call = impl_llm.build_session_runner(own, model="")
+        else:
+            from kiro_crew.dashboard.handlers import memory_provider_bench
+
+            request = SimpleNamespace(app={"state": SimpleNamespace(sessions=own)})
+            call = memory_provider_bench._llm(request, "")
+        text = asyncio.run(call(prompt))
+        assert text == _body()
+        assert sent == [(prompt, False)]
+
     @pytest.mark.parametrize("backend,shared", [("kas", True), ("codex", True), ("claude", False)])
     def test_the_real_session_manager_answers_the_probe(self, backend: str, shared: bool) -> None:
         """The runner reads ``SessionManager._bg_backend_supports_runtime`` by name.
@@ -891,14 +942,14 @@ class TestTheCardsRowForTheJudge:
     ) -> dict:
         from kiro_crew.dashboard.handlers import decisions as handlers
 
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         # Patch the READER, not the rule: it delegates to the real ``gate.judge_lane``
         # against a config carrying this provider, so the row under test still resolves
         # ``auto`` the way the gate does instead of against a lane this helper picked.
         monkeypatch.setattr(
             handlers,
             "_judge_lane",
-            lambda armed, p=provider: gate.judge_lane(
+            lambda armed, _cfg=None, p=provider: gate.judge_lane(
                 _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
             ),
         )
@@ -943,12 +994,12 @@ class TestTheCardsRowForTheJudge:
         it is the one row that has two.
         """
         handlers = handlers_mod()
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         monkeypatch.setattr(
             handlers,
             "_judge_lane",
-            lambda armed: gate.judge_lane(
+            lambda armed, _cfg=None: gate.judge_lane(
                 _config(NudgeWakeConfig(provider="auto")), endpoint_consented=armed
             ),
         )
@@ -996,13 +1047,13 @@ class TestTheCardsRowForTheJudge:
     ) -> None:
         """At a share of zero no session is asked, whatever the provider says."""
         handlers = handlers_mod()
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: False)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: False)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
                 "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
+                lambda armed, _cfg=None, p=provider: gate.judge_lane(
                     _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )
@@ -1021,13 +1072,13 @@ class TestTheCardsRowForTheJudge:
         """
         from kiro_crew.dashboard.handlers import decisions as handlers
 
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
                 "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
+                lambda armed, _cfg=None, p=provider: gate.judge_lane(
                     _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )
@@ -1348,6 +1399,46 @@ class TestDecideThroughTheLlmLane:
 
     def test_no_runner_returns_none(self) -> None:
         assert self._decide(_config(NudgeWakeConfig(provider="llm")), None) is None
+
+    @staticmethod
+    def _flaky(failures: int, body: str) -> tuple[object, list[int]]:
+        """A runner whose first *failures* calls raise, then answers *body*."""
+        calls: list[int] = []
+
+        async def _runner(prompt: str) -> str:
+            calls.append(1)
+            if len(calls) <= failures:
+                raise impl_llm.LlmProtocolError("response is not one JSON object")
+            return body
+
+        return _runner, calls
+
+    def test_one_provider_error_then_a_quiet_answer_is_quiet(self) -> None:
+        """The retry: a single failed call does not cost a full wake turn."""
+        from kiro_crew import irq
+        from kiro_crew.decisions.points import nudge_wake
+
+        quiet = _body(
+            needs_owner={"choice": "quiet", "probabilities": {"quiet": 0.9, "wake": 0.1}},
+            outcome={"choice": "nothing_new", "probabilities": {"nothing_new": 0.9}},
+            urgency={"choice": "none", "probabilities": {"none": 0.9}},
+        )
+        runner, calls = self._flaky(1, quiet)
+        answers = self._decide(_config(NudgeWakeConfig(provider="llm")), runner)
+        assert len(calls) == 2
+        assert nudge_wake.map_answers(answers).outcome is irq.Outcome.QUIET
+
+    def test_two_provider_errors_still_fall_back(self) -> None:
+        """No second retry, and no dropped wake: FALLBACK fires the turn
+        (``test_autonudge_wake_judge_tick.test_a_fallback_marks_it_too``)."""
+        from kiro_crew import irq
+        from kiro_crew.decisions.points import nudge_wake
+
+        runner, calls = self._flaky(2, _body())
+        answers = self._decide(_config(NudgeWakeConfig(provider="llm")), runner)
+        assert answers is None
+        assert len(calls) == 2
+        assert nudge_wake.map_answers(answers).outcome is irq.Outcome.FALLBACK
 
     def test_no_consent_and_no_scope_still_answers(self) -> None:
         """Named explicitly, because this is the case the lane exists for."""

@@ -70,11 +70,17 @@ def _section(text: str, heading: str) -> str:
     return rest[: nxt.start()] if nxt else rest
 
 
+def _unwrapped(text: str) -> str:
+    """*text* with every run of whitespace, line breaks included, made one space,
+    so a phrase matches however the paragraph happens to wrap."""
+    return " ".join(text.split())
+
+
 class TestHookEvents:
     """The five lifecycle events, as the page's own table lists them."""
 
     def test_event_table_lists_exactly_the_shipped_events_in_order(self, doc_text: str) -> None:
-        table = _section(doc_text, "### The five events")
+        table = _section(doc_text, "### The six events")
         rows = [ln for ln in table.splitlines() if ln.startswith("|")]
         # Row 0 is the header, row 1 the alignment rule; the rest are events.
         listed = [_backticked(r)[0] for r in rows[2:] if _backticked(r)]
@@ -95,11 +101,11 @@ class TestHookEvents:
         and makes every other non-zero exit there a block. If another event ever
         gains that power the doc's "the only event" sentence is wrong.
         """
-        body = _section(doc_text, "### The five events")
+        body = _section(doc_text, "### The six events")
         assert "`PreToolUse` is the only event whose exit code can decide" in body
         # The carve-out belongs beside the contract: PreToolUse also fires as a
         # notification once kiro-cli has already approved the call, where no exit
-        # code stops it (``hooks.fire_tool_call_hooks``). A doc stating only the
+        # code stops it (``hook_dispatch.fire_tool_hooks``). A doc stating only the
         # gate half reads as a guarantee the tool can never run.
         assert "does not always get a vote" in body
 
@@ -138,7 +144,7 @@ class TestHookFields:
         """``matcher_mode`` is read for the message events only.
 
         ``ScriptHookStore.fire`` routes a tool event's matcher through
-        ``_tool_matches`` (a fixed glob vocabulary, no mode) and every other
+        ``_hook_tool_matches`` (a fixed glob vocabulary, no mode) and every other
         event's through ``_context_matches`` (mode-driven). The doc states that
         split, so the two tool events it names must be the two the dispatch
         branches on -- a third tool event would silently make the claim wrong.
@@ -202,3 +208,13 @@ class TestRegisterHook:
             f"the doc requires {set(_backticked(sentence))}; "
             f"{REGISTER_HOOK_SCHEMA.tool_name} requires {required}"
         )
+
+
+class TestNoV2PromptHook:
+    """The page says no session runs on kiro-cli's v2 engine, and what a KAS hook reads."""
+
+    def test_the_kiro_cli_section_says_v2_no_longer_runs(self, doc_text: str) -> None:
+        body = _unwrapped(_section(doc_text, "### kiro-cli hooks that survive an update"))
+        assert "No session runs on kiro-cli's v2 engine any more." in body
+        assert "A Kiro CLI choice runs on KAS" in body
+        assert "(#what-a-hook-runs)" in body

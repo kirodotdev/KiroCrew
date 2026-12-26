@@ -10,6 +10,7 @@ defined here, so each one reads, imports and patches as ``kiro_crew.work_ledger.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,12 +18,18 @@ from kiro_crew.work_ledger_records import (
     ACCEPTANCE_CHECK_NAME,
     ACCEPTANCE_CHECK_REF,
     ACCEPTANCE_GH_REPO,
+    ACCEPTANCE_GIT_BASE,
+    ACCEPTANCE_GIT_BRANCH,
     ACCEPTANCE_KINDS,
     ACCEPTANCE_PLACEHOLDERS,
     ACCEPTANCE_READ_FIELDS,
     CODE_DEPTH_EXCEEDED,
     CODE_FIELD_TOO_LONG,
     CODE_INVALID_VALUE,
+    CODE_WAKE_AT_IN_PAST,
+    CODE_WAKE_AT_INVALID,
+    CODE_WAKE_AT_REQUIRES_PROGRESS,
+    CODE_WAKE_AT_TOO_FAR,
     DEFAULT_STALE_WINDOW_SECS,
     MAX_ARTIFACT_KEY_CHARS,
     MAX_ARTIFACT_KEYS,
@@ -30,6 +37,7 @@ from kiro_crew.work_ledger_records import (
     MAX_DEPTH,
     MAX_PR,
     MAX_RECORD_BYTES,
+    MAX_WAKE_AT_SECS,
     MIN_PR,
     PENDING_BUDGET_SECS,
     STALE_ELIGIBLE_STATUSES,
@@ -37,12 +45,18 @@ from kiro_crew.work_ledger_records import (
     WorkItem,
     WorkLedgerError,
     _finite_int,
+    _parse_iso,
     logger,
+    parse_stamp,
 )
 from kiro_crew.work_vocab import (
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_MAX_DEPTH_MAX,
     WORK_MAX_DEPTH_MIN,
     WORK_MAX_DEPTH_SETTING,
+    coerce_discussion,
+    discussion_problem,
 )
 
 # Validation. Every bound is checked BEFORE the first write, so a refusal leaves
@@ -89,7 +103,11 @@ def _require_acceptance(value: Any) -> dict[str, Any]:
             "acceptance must be an object", code=CODE_INVALID_VALUE, field="acceptance"
         )
     try:
-        serialized = json.dumps(value, ensure_ascii=False)
+        # allow_nan=False: NaN/Infinity would serialise to bare `NaN`/`Infinity`
+        # tokens that no strict JSON reader (the browser's JSON.parse on the Crew
+        # board) accepts, so they are not storable, not an interpretation of the
+        # contents.
+        serialized = json.dumps(value, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise WorkLedgerError(
             f"acceptance must be JSON-serialisable: {exc}",
@@ -159,6 +177,124 @@ def _require_pr(value: Any) -> int | None:
             field="pr",
         )
     return number
+
+
+def _require_wake_at(value: Any, status: str) -> str | None:
+    """A report's ``wake_at``: a wake time (:func:`_require_wake_time`), on ``progress``.
+
+    ``None`` when the report names no wait.
+    """
+    if value is None:
+        return None
+    if status != "progress":
+        raise WorkLedgerError(
+            "wake_at is allowed only with status progress; a longer wait is 'blocked'",
+            code=CODE_WAKE_AT_REQUIRES_PROGRESS,
+            field="wake_at",
+        )
+    return _require_wake_time(value, "wake_at", too_far="a longer wait is a 'blocked' report")
+
+
+def _require_wake_time(value: Any, name: str, *, too_far: str = "") -> str:
+    """*value* as an instant with a zone, in the future and at most a day ahead.
+
+    The time rules a worker's ``wake_at`` and a conductor's ``pending_wake_at`` share,
+    each refusing with its own code and *name* as the field. Returned as a UTC stamp at
+    seconds precision, so every reader parses one shape and its width is that of the
+    store's other stamps. *too_far* is the hint a too-far refusal adds.
+    """
+    parsed = _parse_iso(value) if isinstance(value, str) else None
+    if parsed is None or parsed.tzinfo is None:
+        raise WorkLedgerError(
+            f"{name} must be an ISO-8601 time with a zone; got {value!r}",
+            code=CODE_WAKE_AT_INVALID,
+            field=name,
+        )
+    ahead = (parsed - datetime.now(timezone.utc)).total_seconds()
+    if ahead <= 0:
+        raise WorkLedgerError(
+            f"{name} {value!r} is not in the future", code=CODE_WAKE_AT_IN_PAST, field=name
+        )
+    if ahead > MAX_WAKE_AT_SECS:
+        raise WorkLedgerError(
+            f"{name} {value!r} is more than a day ahead" + (f"; {too_far}" if too_far else ""),
+            code=CODE_WAKE_AT_TOO_FAR,
+            field=name,
+        )
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _require_discussion(value: Any) -> dict[str, Any] | None:
+    """A report's ``discussion``, complete, or ``None`` when the report names none.
+
+    Refused whole when any part is over its cap or malformed, with ``field`` naming
+    that part (``discussion.agreed[3]``): a cut discussion would show the Board a
+    consensus nobody wrote.
+    """
+    if value is None:
+        return None
+    problem = discussion_problem(value)
+    if problem is not None:
+        kind, where, message = problem
+        code = CODE_FIELD_TOO_LONG if kind == "too_long" else CODE_INVALID_VALUE
+        raise WorkLedgerError(message, code=code, field=where)
+    return coerce_discussion(value)
+
+
+#: A deliverable is a link a person can open, or a path on this computer.
+#: Only the scheme and host are checked: the route redacts a secret in the rest of the
+#: URL (a signed link's signature) into a marker with spaces before this check runs.
+_DELIVERABLE_URL = re.compile(r"https?://[^\s/?#]+(?:[/?#].*)?", re.IGNORECASE)
+#: A Windows drive path or a UNC share path (two backslashes, a server, a separator).
+_WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])")
+
+
+def _require_deliverables(value: Any) -> list[str]:
+    """A report's ``deliverables``: absolute paths or http(s) URLs, deduplicated.
+
+    ``[]`` when the report names none. Refused whole past
+    :data:`~kiro_crew.work_vocab.WORK_MAX_DELIVERABLES` entries, or when one entry is
+    empty, too long, or neither an absolute path nor a URL, with ``field`` naming it.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise WorkLedgerError(
+            "deliverables must be a list of paths or URLs",
+            code=CODE_INVALID_VALUE,
+            field="deliverables",
+        )
+    if len(value) > WORK_MAX_DELIVERABLES:
+        raise WorkLedgerError(
+            f"deliverables holds {len(value)} entries; the cap is {WORK_MAX_DELIVERABLES}",
+            code=CODE_FIELD_TOO_LONG,
+            field="deliverables",
+        )
+    out: list[str] = []
+    for index, raw in enumerate(value):
+        where = f"deliverables[{index}]"
+        ref = raw.strip() if isinstance(raw, str) else ""
+        if not ref:
+            raise WorkLedgerError(
+                f"{where} must be a non-empty path or URL", code=CODE_INVALID_VALUE, field=where
+            )
+        if len(ref) > WORK_MAX_DELIVERABLE_CHARS:
+            raise WorkLedgerError(
+                f"{where} is over {WORK_MAX_DELIVERABLE_CHARS} chars",
+                code=CODE_FIELD_TOO_LONG,
+                field=where,
+            )
+        if not (
+            ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.fullmatch(ref)
+        ):
+            raise WorkLedgerError(
+                f"{where} must be an absolute path or an http(s) URL; got {ref[:80]!r}",
+                code=CODE_INVALID_VALUE,
+                field=where,
+            )
+        if ref not in out:
+            out.append(ref)
+    return out
 
 
 def _require_count(value: Any, name: str) -> int:
@@ -290,6 +426,7 @@ def is_stale(
     worker_running: bool,
     worker_closed: bool = False,
     worker_looping: bool = False,
+    worker_loop_held: bool = False,
     now: datetime | None = None,
     window_secs: float = DEFAULT_STALE_WINDOW_SECS,
 ) -> bool:
@@ -321,7 +458,12 @@ def is_stale(
     worker CLOSED after reporting is flagged at once: nobody is left to act on the answer.
     :data:`STALE_ELIGIBLE_STATUSES` names the statuses that count, and so does no report.
 
-    An item with no report is measured from ``created_at``. An unparseable timestamp
+    An item with no report is measured from ``created_at``, and one whose ``progress``
+    report named a ``wake_at`` from that time (:func:`quiet_since`), so a declared wait
+    is not flagged before it ends. ``worker_loop_held`` says the worker's session holds
+    an active loop that cannot fire (held on an approval, or past its bound): the wait
+    that report declared leans on a loop that wakes nobody, so ``wake_at`` is ignored
+    and the normal window runs. ``False`` means "unknown". An unparseable timestamp
     reads as stale, or the item could never be flagged.
     """
     if item.is_terminal or worker_running:
@@ -342,7 +484,7 @@ def is_stale(
         # still rehydrating). A report proves the worker existed; without one the
         # window decides.
         return True
-    reference = quiet_since(item)
+    reference = quiet_since(item, wake=not worker_loop_held)
     if not reference:
         return True
     # Through ``parse_stamp``, whose UTC fallback covers a stamp at either end of
@@ -357,14 +499,22 @@ def is_stale(
     return moment - stamped > timedelta(seconds=max(window_secs, 0.0))
 
 
-def quiet_since(item: WorkItem) -> str:
+def quiet_since(item: WorkItem, *, wake: bool = True) -> str:
     """The stamp :func:`is_stale` measures *item*'s quiet window from, ``""`` for none.
 
     The conductor's ``decide`` when it answered a ``blocked`` / ``question`` report,
-    else the last report, else the item's creation.
+    else the last report, else the item's creation. A ``wake_at`` later than that
+    stamp wins: the worker said it is idle until then, so its silence starts there.
+    *wake* False skips ``wake_at`` (the worker's loop is held; see :func:`is_stale`).
     """
     handed_back = _decided_after_report(item) if item.status in WAITING_STATUSES else None
-    return handed_back or item.last_report_at or item.created_at or ""
+    since = handed_back or _report_clock(item) or item.created_at or ""
+    if wake and item.wake_at:
+        due = parse_stamp(item.wake_at)
+        start = parse_stamp(since) if since else None
+        if due is not None and start is not None and due > start:
+            return item.wake_at
+    return since
 
 
 def _worker_owns_next_move(item: WorkItem) -> bool:
@@ -383,6 +533,14 @@ def _worker_owns_next_move(item: WorkItem) -> bool:
     return item.status == "done" and item.verdict == "fail"
 
 
+def _report_clock(item: WorkItem) -> str | None:
+    """*item*'s last report on the HUB's clock: ``received_at`` for a report filed
+    from a remote peer, whose ``last_report_at`` is the peer's own stamp, else
+    ``last_report_at``. Only durations read this; ordering and dedup keep the stamp.
+    """
+    return item.received_at or item.last_report_at
+
+
 def _decided_after_report(item: WorkItem) -> str | None:
     """*item*'s ``decided_at`` when it is at or after its last report, else ``None``.
 
@@ -396,9 +554,10 @@ def _decided_after_report(item: WorkItem) -> str | None:
     decided = parse_stamp(item.decided_at)
     if decided is None:
         return None
-    if not item.last_report_at:
+    last = _report_clock(item)
+    if not last:
         return item.decided_at
-    reported = parse_stamp(item.last_report_at)
+    reported = parse_stamp(last)
     if reported is None:
         return None
     try:
@@ -434,6 +593,21 @@ def is_pending_overdue(item: WorkItem, *, now: datetime | None = None) -> bool:
     return moment - started > timedelta(seconds=PENDING_BUDGET_SECS)
 
 
+def is_recheck_due(item: WorkItem, *, now: datetime | None = None) -> bool:
+    """Whether *item*'s ``pending`` acceptance asked for a recheck that is now due.
+
+    True for an open item whose worker reported ``done``, whose verdict reads
+    ``pending`` and whose ``pending_wake_at`` is at or before *now*. An unreadable
+    stamp is never due: the patrol's floor turn still rechecks the item.
+    """
+    if item.is_terminal or item.status != "done" or item.verdict != "pending":
+        return False
+    due = parse_stamp(item.pending_wake_at) if item.pending_wake_at else None
+    if due is None:
+        return False
+    return (now or datetime.now().astimezone()) >= due
+
+
 def is_acceptance_concrete(acceptance: Any) -> bool:
     """Whether *acceptance* names a bar ``accept_eval.py`` can actually evaluate.
 
@@ -453,10 +627,15 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
     Non-concrete means: an empty acceptance; a ``kind`` outside :data:`ACCEPTANCE_KINDS`;
     a placeholder STRING (blank, or ``"TBD"`` in any case) in a read field; or a read
     field mistyped: a ``pr_checks`` / ``pr_merged`` ``pr`` that is not a positive
-    integer, a ``pr_merged`` ``repo`` or ``edition_check`` ``check`` / ``ref`` that does
-    not match the evaluator's pattern, a ``file`` ``path`` that is not a string, a
+    integer, a ``pr_merged`` ``repo``, ``edition_check`` ``check`` / ``ref`` or
+    ``git_commit`` ``branch`` / ``base`` that does not match the evaluator's pattern, a
+    ``git_commit`` ``repo`` or ``file`` ``path`` that is not a string, a
     ``file`` ``exists`` that is not a bool. An explicit ``null`` in an OPTIONAL read
-    field is absence, so concrete; in a required one the type rule refuses it.
+    field is absence, so concrete; in a required one the type rule refuses it. The
+    optional pins are held to the evaluator's rules too: a ``pr_merged`` ``head``
+    that is not a hex commit id, and a ``file`` ``min_bytes`` that is not a
+    non-negative integer or ``newer_than`` that is not a zoned ISO-8601 time, or
+    either beside ``"exists": false``.
 
     The type rules mirror ``accept_eval.py``'s error-only guards across a process
     boundary; a test pins them against the script. A ``cmd`` bar stays in the batch,
@@ -486,12 +665,31 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         repo = acceptance.get("repo")
         if not isinstance(repo, str) or not ACCEPTANCE_GH_REPO.fullmatch(repo):
             return False
+        head = acceptance.get("head")
+        if head is not None and (
+            not isinstance(head, str) or not ACCEPTANCE_GIT_BASE.fullmatch(head)
+        ):
+            return False
     if kind == "edition_check":
         check = acceptance.get("check")
         ref = acceptance.get("ref")
         if not isinstance(check, str) or not ACCEPTANCE_CHECK_NAME.fullmatch(check):
             return False
         if not isinstance(ref, str) or not ACCEPTANCE_CHECK_REF.fullmatch(ref):
+            return False
+    if kind == "git_commit":
+        # A relative ``repo`` stays concrete: the evaluator REFUSES it, and that
+        # refusal must reach the conductor, as for ``cmd``.
+        repo = acceptance.get("repo")
+        if not isinstance(repo, str) or "\x00" in repo:
+            return False
+        branch = acceptance.get("branch")
+        if not isinstance(branch, str) or not ACCEPTANCE_GIT_BRANCH.fullmatch(branch):
+            return False
+        if ".." in branch:
+            return False
+        base = acceptance.get("base")
+        if not isinstance(base, str) or not ACCEPTANCE_GIT_BASE.fullmatch(base):
             return False
     if kind == "file":
         if not isinstance(acceptance.get("path"), str):
@@ -502,7 +700,36 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         # one — the reason that guard is a type check rather than ``bool()``.
         if not isinstance(acceptance.get("exists", True), bool):
             return False
+        return _file_pins_concrete(acceptance)
     return True
+
+
+def _file_pins_concrete(acceptance: dict[str, Any]) -> bool:
+    """Whether a ``file`` bar's optional pins are ones ``accept_eval.py`` can read."""
+    min_bytes = acceptance.get("min_bytes")
+    newer_than = acceptance.get("newer_than")
+    if min_bytes is None and newer_than is None:
+        return True
+    if acceptance.get("exists", True) is False:
+        return False
+    if min_bytes is not None and (
+        isinstance(min_bytes, bool) or not isinstance(min_bytes, int) or min_bytes < 0
+    ):
+        return False
+    return newer_than is None or _is_zoned_instant(newer_than)
+
+
+def _is_zoned_instant(value: Any) -> bool:
+    """``accept_eval.py``'s ``_parse_instant``: ISO-8601 with a zone, ``Z`` read as UTC."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).utcoffset() is not None
+    except ValueError:
+        return False
 
 
 def _is_placeholder(value: Any) -> bool:
@@ -514,33 +741,3 @@ def _is_placeholder(value: Any) -> bool:
     field is a wrong type, which the type rules refuse.
     """
     return isinstance(value, str) and value.strip().lower() in ACCEPTANCE_PLACEHOLDERS
-
-
-def _parse_iso(value: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def parse_stamp(value: str) -> datetime | None:
-    """An ISO-8601 stamp as an AWARE datetime, or ``None`` when it is not one.
-
-    :func:`_now_iso` writes local time with an offset; a stamp without one (a caller's
-    ``since``, an older record) is taken as local time, because comparing naive with
-    aware raises and a read filter must never raise.
-
-    A naive stamp at either end of the calendar (``0001-01-01T00:00:00``,
-    ``9999-12-31T23:59:59``) may not shift into the local zone, and the platform raises
-    ``OverflowError`` or ``ValueError`` depending on the host. Such a sentinel is read as
-    UTC, so ``since=0001-01-01T00:00:00`` means "everything", never a failed read.
-    """
-    parsed = _parse_iso(value)
-    if parsed is None:
-        return None
-    if parsed.tzinfo is not None:
-        return parsed
-    try:
-        return parsed.astimezone()
-    except (OverflowError, ValueError, OSError):
-        return parsed.replace(tzinfo=timezone.utc)

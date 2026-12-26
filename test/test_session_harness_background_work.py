@@ -55,9 +55,7 @@ from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, JsonRpcMessage
 from kiro_crew.session_background_hold import HARNESS_BACKGROUND_WORK_HOLD_SECS
 from kiro_crew.session_cleanup import HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
 
-# --------------------------------------------------------------------------- #
 # Captured frames (claude-agent-acp 0.84.0; ids and paths shortened)
-# --------------------------------------------------------------------------- #
 
 CAPTURED_BASH_LAUNCH: dict[str, Any] = {
     "_meta": {
@@ -138,9 +136,7 @@ def _update_msg(update: dict[str, Any]) -> JsonRpcMessage:
     return JsonRpcMessage(method="session/update", params={"sessionId": "s-1", "update": update})
 
 
-# --------------------------------------------------------------------------- #
 # The parse
-# --------------------------------------------------------------------------- #
 
 
 class TestParseBackgroundLaunch:
@@ -269,9 +265,7 @@ class TestTheRecord:
         assert record.describe() == ('workflow "wf2", workflow "wf4", workflow "wf3" (and 2 more)')
 
 
-# --------------------------------------------------------------------------- #
 # The drift tripwire: a launch-shaped response the parse does not recognise
-# --------------------------------------------------------------------------- #
 
 
 def _claude_update(response: dict[str, Any], tool: str = "Bash") -> dict[str, Any]:
@@ -357,9 +351,7 @@ class TestDriftTripwire:
         assert record.age(10.0) is None
 
 
-# --------------------------------------------------------------------------- #
 # The transport that serves the stamping harness records it
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client() -> AcpClient:
@@ -457,9 +449,7 @@ class TestProviderExposesIt:
         assert session._provider_background_launch(real) == (3.0, "background command")
 
 
-# --------------------------------------------------------------------------- #
 # The two recycle paths
-# --------------------------------------------------------------------------- #
 
 
 def _make_manager(rss_max_mb: int):
@@ -478,6 +468,8 @@ def _session_with_launch(launch: tuple[float, str] | None):
     sess.semaphore = MagicMock()
     sess.semaphore.locked.return_value = False
     sess.provider.background_launch = lambda: launch
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    sess.last_used = float("-inf")
     return sess
 
 
@@ -508,6 +500,7 @@ async def _rss_tick(manager: Any, rss: int = 2514) -> None:
 
 
 @pytest.mark.usefixtures("_proc_route")
+@pytest.mark.usefixtures("rss_runtimes_read_under_ceiling")
 class TestRssRecycleHonoursHarnessWork:
     @pytest.mark.asyncio
     async def test_a_launch_inside_the_hold_keeps_the_session(self, caplog) -> None:
@@ -548,6 +541,29 @@ class TestRssRecycleHonoursHarnessWork:
         reason = cb.await_args.kwargs["reason"]
         assert reason.startswith(f"memory limit ({rss}MB)")
         assert 'workflow "sleep-echo"' in reason
+
+    @pytest.mark.asyncio
+    async def test_the_hard_ceiling_scales_with_the_runtimes_tenant_count(self) -> None:
+        # The hold is read against the ceiling this runtime actually gets, which
+        # a shared runtime scales by its tenant count. Against the one-session
+        # figure instead, the multiple can land BELOW that scaled ceiling, and
+        # then no tree can be both over the ceiling and inside the multiple --
+        # the hold would never apply to a shared runtime at all.
+        manager = _make_manager(rss_max_mb=1000)
+        for name in ("a", "b", "c", "d"):
+            manager._sessions[f"dashboard:{name}"] = _session_with_launch(_INSIDE)
+        manager.reset = AsyncMock(return_value=True)
+        manager.get_pid = MagicMock(return_value=4242)  # one runtime, four tenants
+        # Over the scaled ceiling (4 x 1000), so every tenant is a victim, and
+        # inside twice it (8000) so the hold still covers them. Against the
+        # unscaled multiple (2 x 1000) this tree would be recycled instead.
+        # The tenant count is the chat LEASES on the pid (a shared chat runtime).
+        from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+
+        with patch.object(RUNTIME_OWNERSHIP, "leases_on_pid", return_value=4):
+            await _rss_tick(manager, rss=5000)
+
+        manager.reset.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_launch_recycles_as_before(self) -> None:
@@ -672,9 +688,7 @@ class TestIdleSweepHonoursHarnessWork:
         assert "Expiring idle session: dashboard:x" in own
 
 
-# --------------------------------------------------------------------------- #
 # session.harness_background_hold_secs
-# --------------------------------------------------------------------------- #
 
 #: The reported case: a workflow still running 67 minutes after its launch.
 _SIXTY_SEVEN_MIN = (67 * 60.0, 'workflow "long-run"')

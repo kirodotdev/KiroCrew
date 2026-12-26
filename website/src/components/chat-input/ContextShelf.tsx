@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useRef, useState } from 'react'
 import { Trans } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { Bot } from 'lucide-react'
@@ -7,9 +7,16 @@ import { crewLogProjectionsKey } from '../../hooks/useWebSocket'
 import { isOwnerOnlyRefusal } from '../sessionEnvironmentHooks'
 import AppIcon from '../AppIcon'
 import ContextBar, { contextTip, contextColor, composeContextReadout, contextPctClamped, fmtTokens } from '../ContextBar'
+import ErrorBoundary from '../ErrorBoundary'
 import ErrorNotice from '../ErrorNotice'
 import { Btn, Slider } from '../ui'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { effortLabel } from '../../lib/effort'
+import { acpBackendName } from '../../api/acpBackend'
+// Only a session on another harness than the install's draws it, so its brand
+// assets stay out of the chat bundle.
+const HarnessLogo = lazy(() => import('../HarnessLogo').then(m => ({ default: m.HarnessLogo })))
+const harnessMarkPlaceholder = <span className="inline-block w-[13px] h-[13px]" aria-hidden="true" />
 import { fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import type { ComposerControl } from '../composerControl'
@@ -22,6 +29,7 @@ import { withMemorySource } from '../../utils/agentLabel'
 import { harnessManagedNoteBackend, type useAutoCompactThreshold } from './autoCompact'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuidePredicate } from '../../guide/guidePredicates'
+import { appRegistryPrefetchHandlers } from '../appRegistryPrefetch'
 
 /* The context shelf under the composer: its measured width (which collapses
    the chips to icons) and the controls that stand on it -- app session
@@ -77,16 +85,7 @@ export function useShelfMeasure() {
 /** The context popover: open state and its outside-click dismissal. */
 export function useContextPopover() {
   const [ctxPopoverOpen, setCtxPopoverOpen] = useState(false)
-  const ctxWrapRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!ctxPopoverOpen) return
-    const handler = (e: MouseEvent) => {
-      if (ctxWrapRef.current && !ctxWrapRef.current.contains(e.target as Node)) setCtxPopoverOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [ctxPopoverOpen])
-  return { ctxPopoverOpen, setCtxPopoverOpen, ctxWrapRef }
+  return { ctxPopoverOpen, setCtxPopoverOpen }
 }
 
 /** App-contributed session controls (`contributes.sessionControls`). */
@@ -148,6 +147,8 @@ export function SessionControlChips({ sessionControls, shelfCompact, onSessionCo
       // host's outside-click closes the popover and the chip's toggle
       // then re-opens it — a flicker instead of a dismissal.
       data-session-control-chip=""
+      // Opening a control loads its app bundle, which needs the app registry.
+      {...appRegistryPrefetchHandlers}
       title={chipName}
       aria-label={chipName}
     >
@@ -267,8 +268,10 @@ function CacheHitRate({ slot }: { slot: string }) {
 
 /** The context-window readout and its popover (usage, model, the per-session
  *  auto-compact threshold). */
-export function ContextUsageControl({ contextPct, contextUsedTokens, contextWindowTokens, derivePctFromUsed, showContextPct, showContextTokens, shelfCompact, modelName, cacheSlot, ctxPopoverOpen, setCtxPopoverOpen, ctxWrapRef, autoCompactThreshold }: {
+export function ContextUsageControl({ contextPct, contextUnknown = false, contextUsedTokens, contextWindowTokens, derivePctFromUsed, showContextPct, showContextTokens, shelfCompact, modelName, cacheSlot, ctxPopoverOpen, setCtxPopoverOpen, autoCompactThreshold }: {
   contextPct: number
+  /** No reading for this slot yet: rendered as unknown, never as a measured 0%. */
+  contextUnknown?: boolean
   contextUsedTokens?: number
   contextWindowTokens?: number
   derivePctFromUsed?: boolean
@@ -280,7 +283,6 @@ export function ContextUsageControl({ contextPct, contextUsedTokens, contextWind
   cacheSlot?: string | null
   ctxPopoverOpen: boolean
   setCtxPopoverOpen: (update: (open: boolean) => boolean) => void
-  ctxWrapRef: React.RefObject<HTMLDivElement>
   autoCompactThreshold: ReturnType<typeof useAutoCompactThreshold>
 }) {
   const { autoCompactQuery, autoCompact, autoCompactError, setAutoCompactError, pushAutoCompact } = autoCompactThreshold
@@ -306,40 +308,66 @@ export function ContextUsageControl({ contextPct, contextUsedTokens, contextWind
     : contextPct
   const remaining = win ? Math.max(win - used, 0) : 0
   const approx = contextUsedTokens == null
-  const pctColor = contextColor(effectivePct)
+  // A window of 0 is one no source knows (the model has not reported yet): a
+  // figure that would be derived from it is no reading, never a guess.
+  const pctUnknown = contextUnknown || (!!derivePctFromUsed && contextUsedTokens != null && !win)
+  const usedUnknown = contextUnknown || (approx && !win)
+  const pctColor = pctUnknown ? 'var(--muted)' : contextColor(effectivePct)
+  // Shown in place of every measured figure while there is no reading.
+  const unknownMark = '—'
   const showAnyReadout = !!(showContextPct || showContextTokens)
   // Graceful degrade: on a narrow shelf, collapse to the percentage
   // alone (or tokens, if that's the only segment enabled) so the
   // readout never crowds out the agent/model controls.
-  const readout = shelfCompact
-    ? composeContextReadout(effectivePct, used, win, { approx, showPct: showContextPct, showTokens: !!showContextTokens && !showContextPct })
-    : composeContextReadout(effectivePct, used, win, { approx, showPct: showContextPct, showTokens: showContextTokens })
+  const readout = pctUnknown
+    ? unknownMark
+    : (shelfCompact
+      ? composeContextReadout(effectivePct, used, win, { approx, showPct: showContextPct, showTokens: !!showContextTokens && !showContextPct })
+      : composeContextReadout(effectivePct, used, win, { approx, showPct: showContextPct, showTokens: showContextTokens })) || unknownMark
   // Opens on the mouse press (usePressActivation); keyboard and touch on click.
-  // `useContextPopover`'s outside-press dismiss skips `ctxWrapRef`, which holds
-  // this button, so a press while open toggles it closed.
+  // The button is the Radix trigger, so Radix returns focus to it when the card
+  // closes (except after a press outside), and a press on it is never an
+  // outside dismiss. `keepFocusOffTrigger` keeps the focus Radix moved into
+  // the card on a mouse press.
   const bindPress = usePressActivation()
+  const press = bindPress<HTMLButtonElement>(() => setCtxPopoverOpen(o => !o), { keepFocusOffTrigger: true })
+  // The shared Popover portals the card into the overlay root. Inline, the
+  // composer's `z-10` stacking context would cap it below the subagent bar
+  // stacked above the composer in the same dock (`z-[46]`).
   return (
-  <div ref={ctxWrapRef} className="relative flex items-center">
+  <Popover open={ctxPopoverOpen} onOpenChange={open => setCtxPopoverOpen(() => open)}>
+  <div className="relative flex items-center">
+    <PopoverTrigger asChild>
     <button
       className={`inline-flex items-center h-7 px-2.5 rounded-md transition-colors border-none cursor-pointer ${ctxPopoverOpen ? 'bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))]' : 'bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))]'}`}
-      {...bindPress(() => setCtxPopoverOpen(o => !o))}
-      title={contextTip(effectivePct)}
+      {...press}
+      // The press already toggled the card; cancelling the click keeps Radix's
+      // own click toggle from flipping it back.
+      onClick={e => { press.onClick(e); e.preventDefault() }}
+      title={contextTip(effectivePct, pctUnknown)}
       aria-label={i18nT('components.chatInput.context_usage')}
       {...uiLocation('composer.context-usage')}
     >
-      <ContextBar pct={effectivePct} width={40} height={3} />
+      <ContextBar pct={effectivePct} width={40} height={3} unknown={pctUnknown} />
       {showAnyReadout && <span className="text-[11px] ml-1.5 tabular-nums whitespace-nowrap" style={{ color: pctColor }}>{readout}</span>}
     </button>
-    {ctxPopoverOpen && (
-      <div className="absolute bottom-full right-0 mb-1 z-[60] w-52 rounded-xl border border-border bg-bg-elevated shadow-xl p-3 animate-slide-up">
+    </PopoverTrigger>
+  </div>
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={4}
+        className="w-52"
+        data-testid="context-usage-popover"
+      >
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-semibold text-text">{i18nT('components.chatInput.context_window')}</span>
-                  <span className="text-[12px] font-mono font-bold" style={{ color: pctColor }}>{fmtPercent(contextPctClamped(effectivePct) / 100)}</span>
+                  <span className="text-[12px] font-mono font-bold" style={{ color: pctColor }}>{pctUnknown ? unknownMark : fmtPercent(contextPctClamped(effectivePct) / 100)}</span>
                 </div>
                 <div className="flex flex-col gap-1 text-[11px] font-mono">
-                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.used')}</span><span className="text-text">{approx ? '~' : ''}{fmtTokens(used)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.remaining')}</span><span className="text-text">{approx ? '~' : ''}{fmtTokens(remaining)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.total')}</span><span className="text-text">{fmtTokens(win)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.used')}</span><span className="text-text">{usedUnknown ? unknownMark : `${approx ? '~' : ''}${fmtTokens(used)}`}</span></div>
+                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.remaining')}</span><span className="text-text">{contextUnknown || !win ? unknownMark : `${approx ? '~' : ''}${fmtTokens(remaining)}`}</span></div>
+                  <div className="flex justify-between"><span className="text-muted">{i18nT('components.chatInput.total')}</span><span className="text-text">{win ? fmtTokens(win) : unknownMark}</span></div>
                 </div>
                 {cacheSlot && <CacheHitRate slot={cacheSlot} />}
                 {modelName && (
@@ -381,7 +409,11 @@ export function ContextUsageControl({ contextPct, contextUsedTokens, contextWind
                   <div className="mt-2 pt-2 border-t border-border">
                     <div className="flex items-center justify-between mb-1">
                       <span className="text-[11px] text-muted">{i18nT('components.chatInput.auto_compact_at')}</span>
-                      <span className="text-[12px] font-mono font-bold text-accent">{fmtPercent(Math.round(autoCompact.pct ?? autoCompact.agent_pct ?? autoCompact.global_pct) / 100)}</span>
+                      {/* A harness that compacts on its own ignores the global, so
+                          the global number is not shown as the threshold in force. */}
+                      <span className="text-[12px] font-mono font-bold text-accent">{harnessManagedNote
+                        ? i18nT('components.chatInput.harness_managed_value', { backend: harnessManagedNote.toUpperCase() })
+                        : fmtPercent(Math.round(autoCompact.pct ?? autoCompact.agent_pct ?? autoCompact.global_pct) / 100)}</span>
                     </div>
                     <Slider
                       value={autoCompact.pct ?? autoCompact.agent_pct ?? autoCompact.global_pct}
@@ -402,6 +434,10 @@ export function ContextUsageControl({ contextPct, contextUsedTokens, contextWind
                           ? <span><Trans i18nKey="components.chatInput.reset_to_agent_default" values={{ pct: Math.round(autoCompact.agent_pct) }} components={{ agent: agentName }} /></span>
                           : i18nT('components.chatInput.reset_to_global', { pct: Math.round(autoCompact.global_pct) })}
                       </Btn>
+                    ) : harnessManagedNote ? (
+                      <div className="mt-1 text-[10px] text-muted" data-testid="autocompact-harness-managed-note">
+                        {i18nT('components.chatInput.harness_managed_note', { backend: harnessManagedNote.toUpperCase() })}
+                      </div>
                     ) : (
                       <div className="mt-1 text-[10px] text-muted" title={agentDefaultSource}>
                         {autoCompact.agent_pct != null
@@ -409,29 +445,27 @@ export function ContextUsageControl({ contextPct, contextUsedTokens, contextWind
                           : i18nT('components.chatInput.following_global', { pct: Math.round(autoCompact.global_pct) })}
                       </div>
                     )}
-                    {harnessManagedNote && (
-                      <div className="mt-1 text-[10px] text-muted" data-testid="autocompact-harness-managed-note">
-                        {i18nT('components.chatInput.harness_managed_note', { backend: harnessManagedNote.toUpperCase() })}
-                      </div>
-                    )}
                   </div>
                 )}
-        </div>
-    )}
-  </div>
+      </PopoverContent>
+  </Popover>
   )
 }
 
 /** The model chip. It names the level in force beside the model; the level is
  *  CHANGED inside the model picker the chip opens (model and effort are one
  *  control, docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md). */
-export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, reasoningEffort, effortIsDefault, hasEffort, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
+export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
   modelName: string
+  harnessBackend?: string
   modelIsJevRouted?: boolean
   modelIsInheritedDefault?: boolean
   modelIsAutoChosen?: boolean
+  modelIsAgentSet?: boolean
   reasoningEffort?: string
   effortIsDefault: boolean
+  /** The slot's level when the model does not offer it; `reasoningEffort` is then what runs. */
+  effortNotOffered?: string
   hasEffort?: boolean
   isRunning: boolean
   shelfTiny: boolean
@@ -445,9 +479,15 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
   // state too -- one suffix, appended to each branch.
   // A default and an override show the same level on the chip; the
   // name says which one it is (the picker's own "Default · High").
-  const effortShown = effortIsDefault
-    ? i18nT('components.reasoningEffortDropdown.default_with_level', { level: effortLabel(reasoningEffort || '') })
-    : effortLabel(reasoningEffort || '')
+  // A level the model does not offer stays picked for a model that does, so the
+  // chip names what runs and the name says the pick is not offered here.
+  const effortShown = effortNotOffered
+    ? reasoningEffort
+      ? i18nT('components.reasoningEffortDropdown.not_offered_runs', { running: effortLabel(reasoningEffort), level: effortLabel(effortNotOffered) })
+      : i18nT('components.reasoningEffortDropdown.not_offered_model_own', { level: effortLabel(effortNotOffered) })
+    : effortIsDefault
+      ? i18nT('components.reasoningEffortDropdown.default_with_level', { level: effortLabel(reasoningEffort || '') })
+      : effortLabel(reasoningEffort || '')
   // The chip stays enabled while a response runs -- a pick then is committed
   // and applied from the next message (the gateway answers `deferred: true`;
   // the running reply finishes on the model it started with), the project
@@ -459,14 +499,21 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
     : ''
   const modelChipName = modelIsJevRouted
     ? i18nT('pages.chatPage.model_auto_jev_description')
-    : modelIsInheritedDefault
-      ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
-      : modelIsAutoChosen
-        ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
-        : i18nT('components.chatInput.model_2', { name: modelName })
+    : modelIsAgentSet
+      ? i18nT('components.chatInput.model_set_by_agent', { name: modelName })
+      : modelIsInheritedDefault
+        ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
+        : modelIsAutoChosen
+          ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
+          : i18nT('components.chatInput.model_2', { name: modelName })
   // While a response runs the name is followed by the one line that matters
   // then: a pick applies from the next message, as the project chip says.
-  const modelChipLabel = `${modelChipName}${effortSuffix}${isRunning
+  // A session on another harness than this install's carries that harness's
+  // mark before the model; a session on the install's own harness looks as it
+  // always did. `harnessBackend` is the server's `models_backend`, set only then.
+  const markHarness = harnessBackend || undefined
+  const harnessLabel = markHarness === undefined ? '' : i18nT('components.chatInput.harness_mark', { harness: acpBackendName({ id: markHarness }) })
+  const modelChipLabel = `${harnessLabel ? `${harnessLabel} · ` : ''}${modelChipName}${effortSuffix}${isRunning
     ? `\n${i18nT('components.chatInput.model_switch_applies_next_turn')}`
     : ''}`
   // Opens on the mouse press (usePressActivation); keyboard and touch on click.
@@ -500,22 +547,52 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
     title={modelChipLabel}
     aria-label={modelChipLabel}
   >
-    <span className="truncate max-w-[180px]">
-      {modelIsJevRouted ? i18nT('components.modelDropdownList.auto_jev') : modelName}
+    {/* The chip's own title / aria-label above carry the harness name; the
+        span's title lets a hover on the mark alone say it too. */}
+    {markHarness !== undefined && (
+      <span className="inline-flex shrink-0" title={harnessLabel} data-testid="composer-model-chip-harness">
+        {/* A failed chunk keeps the blank mark instead of blanking the chat page:
+            no notice, as the mark is decorative, sits inside this button, and
+            the chip's label already names the harness. */}
+        <ErrorBoundary scope="composer-harness-mark" fallback={harnessMarkPlaceholder}>
+          <Suspense fallback={harnessMarkPlaceholder}>
+            <HarnessLogo id={markHarness} size={13} />
+          </Suspense>
+        </ErrorBoundary>
+      </span>
+    )}
+    {/* Ellipsis at the front: a provider-prefixed id such as
+        `<provider>/<model>` names the model only at its end. */}
+    <span className="truncate max-w-[180px] [direction:rtl] text-left">
+      {modelIsJevRouted ? (
+        <bdi dir="ltr">{i18nT('components.modelDropdownList.auto_jev')}</bdi>
+      ) : (
+        // The model id is opaque data (a provider/model string), not prose:
+        // the render-scan i18n gate skips [data-i18n-opaque] so it is not read
+        // as untranslated text. The routed label above stays translatable.
+        <bdi dir="ltr" data-i18n-opaque>{modelName}</bdi>
+      )}
     </span>
     {/* Outside the truncating span: a long provider-prefixed id must
-        ellipsize its own tail, never the marker beside it. A routed chip
+        ellipsize its own text, never the marker beside it. A routed chip
         takes NO marker -- its label is already the policy, and a second
         word next to it would be a marker on a name that is not a model.
         A model the user picked for themselves -- a pin, or the default
         they set -- takes no marker either: the id already names the
         model they chose, and the hover / accessible name above still
-        says it is the inherited default. Only `auto` is marked, because
-        there the id is one the user never chose. */}
+        says it is the inherited default. Only `auto` and `agent` are
+        marked, because there the id is one the user never chose: a router
+        picked it, or the agent set it over the Default Model. */}
     {!modelIsJevRouted && !modelIsInheritedDefault && modelIsAutoChosen && (
       <>
         <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
         <span className="opacity-60 shrink-0">{i18nT('components.jobForm.auto')}</span>
+      </>
+    )}
+    {!modelIsJevRouted && modelIsAgentSet && (
+      <>
+        <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+        <span className="opacity-60 shrink-0" data-testid="composer-model-chip-agent">{i18nT('components.chatInput.model_set_by_agent_mark')}</span>
       </>
     )}
     {/* The chip shows the concrete level in force and never the word
@@ -523,11 +600,24 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
         something the user needs at a glance, and the hover / accessible
         name above still says which. With no level known (the model
         decides), there is nothing concrete to show, so the segment is
-        left out. */}
-    {hasEffort && !shelfTiny && !!reasoningEffort && (
+        left out -- unless the pick is not offered, where the chip must
+        still say what runs instead: that the model decides. */}
+    {hasEffort && !shelfTiny && (!!reasoningEffort || !!effortNotOffered) && (
       <>
         <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
-        <span className="opacity-60 shrink-0">{effortLabel(reasoningEffort)}</span>
+        <span className="opacity-60 shrink-0">
+          {reasoningEffort ? effortLabel(reasoningEffort) : i18nT('components.reasoningEffortDropdown.model_own_short')}
+        </span>
+      </>
+    )}
+    {/* A level the model does not offer stays picked, so the chip says so in
+        words on its face, not only in the hover / accessible name above. */}
+    {hasEffort && !shelfTiny && !!effortNotOffered && (
+      <>
+        <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+        <span className="opacity-60 shrink-0" data-testid="composer-model-chip-effort-not-offered">
+          {i18nT('components.reasoningEffortDropdown.not_offered_short', { level: effortLabel(effortNotOffered) })}
+        </span>
       </>
     )}
   </button>

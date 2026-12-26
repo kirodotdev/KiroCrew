@@ -68,8 +68,8 @@ const flat = (text: string) =>
 // judge meaning.
 const SKILL_SECURITY_ROUTE = (url: string) =>
   '1. A security vulnerability. Do not draft it, search for it or file it. Give the user ' +
-  'the security policy and tell them to report it privately by the email address that ' +
-  'file lists, with the `[SECURITY]` subject prefix — never in a public issue: ``` ' +
+  'the security policy and tell them to report it privately through one of the routes that ' +
+  'file lists (the AWS Vulnerability Disclosure Program on HackerOne, or email) — never in a public issue: ``` ' +
   url +
   ' ```'
 const FALLBACK_SECURITY_ROUTE = (url: string) =>
@@ -155,7 +155,7 @@ describe('feature-request routing', () => {
   // emphasis is stripped first so moving the bold does not read as a change.
   it('cites a security policy that reports privately by email', () => {
     expect(contactUrl(/security/i)).toMatch(/\/blob\/main\/SECURITY\.md$/)
-    expect(securityPolicy.replace(/\*/g, '')).toMatch(/do not create a public/i)
+    expect(securityPolicy.replace(/\*/g, '')).toMatch(/do not open a public/i)
     expect(securityPolicy).toContain('mailto:')
   })
 
@@ -205,5 +205,47 @@ describe('feature-request routing', () => {
 
   it('cites the same kirocrew commands in the fallback as in the skill', () => {
     expect(kirocrewCommands(FEATURE_REQUEST_PROMPT_FALLBACK)).toEqual(kirocrewCommands(skill))
+  })
+})
+
+// An issue filed through `gh issue create --body-file` skips the issue form, so
+// the draft's `###` headings are the only thing that makes it read like a form
+// issue, and triage reads its answers by those headings. Each draft is held to
+// its form's field labels, in the form's order.
+describe('feature-request draft matches the issue forms', () => {
+  const formLabels = (file: string): string[] =>
+    (parse(read(`.github/ISSUE_TEMPLATE/${file}`)).body as { type: string; attributes: { label?: string } }[])
+      .filter((field) => field.type !== 'markdown')
+      .map((field) => field.attributes.label ?? '')
+
+  const draftHeadings = (marker: string): string[] => {
+    const block = skillBlocks.find(
+      (node) => node.type === 'code' && node.value.includes('### Existing issues') && node.value.includes(marker),
+    )
+    expect(block, `no draft block in the skill carries "### ${marker}"`).toBeDefined()
+    const text = block && block.type === 'code' ? block.value : ''
+    return [...text.matchAll(/^### (.+)$/gm)].map((match) => match[1])
+  }
+
+  it.each([
+    ['feature_request.yml', 'Problem'],
+    ['bug_report.yml', 'What happened'],
+  ])('the skill drafts %s with its field labels as headings', (file, marker) => {
+    expect(draftHeadings(marker)).toEqual(formLabels(file))
+  })
+
+  // Both drafts share field names (Existing issues, Anything else), so each
+  // form's labels are read in order from the sentence that introduces that draft.
+  it.each([
+    ['feature_request.yml', 'A feature request:'],
+    ['bug_report.yml', 'A bug report:'],
+  ])('the prompt fallback names the %s fields in order', (file, intro) => {
+    let at = FEATURE_REQUEST_PROMPT_FALLBACK.indexOf(intro)
+    expect(at, `the fallback is missing "${intro}"`).toBeGreaterThan(-1)
+    for (const label of formLabels(file)) {
+      const next = FEATURE_REQUEST_PROMPT_FALLBACK.indexOf(label, at)
+      expect(next, `the fallback is missing ${label} after the ${file} fields before it`).toBeGreaterThan(-1)
+      at = next + label.length
+    }
   })
 })

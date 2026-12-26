@@ -51,6 +51,7 @@ from kiro_crew.crewmate_bundle import JSON_MAX_BYTES as MAX_JSON_BYTES
 from kiro_crew.crewmate_bundle import MANIFEST_ENTRY, SKILL_FILE
 from kiro_crew.crewmate_bundle import SKILL_FOLDER_MAX_BYTES as MAX_SKILL_BYTES
 from kiro_crew.guide_catalog import _has_control_chars, _redacts
+from kiro_crew.platform_compat_links import names_a_verbatim_only_file, strip_extended_length_prefix
 from kiro_crew.preview_text import drop_format_chars
 
 FORMAT_VERSION = max(CREWMATE_FORMAT_VERSIONS)
@@ -199,10 +200,9 @@ def _text_refusal(value: Any) -> str | None:
 def has_exfil_url(text: str) -> bool:
     """Whether the exfiltration-URL scan flags *text*: judged, never applied, so a
     flagged text is refused instead of being redacted into shape."""
-    from kiro_crew.security import redact_exfiltration_urls
+    from kiro_crew.security import scan_exfiltration_urls
 
-    cleaned, warnings = redact_exfiltration_urls(text)
-    return bool(warnings) or cleaned != text
+    return bool(scan_exfiltration_urls(text))
 
 
 def _strip_grants(value: Any) -> Any:
@@ -290,8 +290,12 @@ def read_cron_script(spec: str, crons_root: Path) -> tuple[str, str, str] | Left
         return LeftOut("cron", "", REASON_SCRIPT_MISSING)
     except Exception:
         return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
-    path = Path(file_path)
-    root = crons_root.resolve()
+    # Admission accepts the ``\\?\`` spelling of a cron script; fold it off both
+    # sides lexically, after refusing a name only that spelling reaches.
+    if names_a_verbatim_only_file(file_path):
+        return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
+    path = Path(strip_extended_length_prefix(str(file_path)))
+    root = Path(strip_extended_length_prefix(str(crons_root.resolve())))
     if path.parent != root or not _allowed_name(path.name) or path.suffix != ".py":
         return LeftOut("cron", "", REASON_SCRIPT_REFUSED)
     if text_refusal(path.name) or text_refusal(func):
@@ -1014,6 +1018,7 @@ def _preview_body(plan: ExportPlan) -> dict[str, Any]:
         "filename": bundle_filename(plan.name),
         "description": plan.manifest.get("description", ""),
         "model": plan.manifest.get("modelHint", ""),
+        "reasoning_effort": plan.manifest.get("reasoningEffortHint", ""),
         "dashboard": plan.manifest.get("dashboardTemplate", ""),
         "avatar": avatar_kind,
         "avatar_digest": hashlib.sha256(avatar_bytes).hexdigest() if avatar_bytes else "",

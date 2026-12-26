@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 "use strict";
 
 const { describe, it } = require("node:test");
@@ -5,17 +6,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const MODULE_PATH = path.join(__dirname, "..", "window-lifecycle.js");
-// Normalize to LF regardless of the checkout's line-ending translation: the
-// source-scanning regexes below anchor on a literal "\n", and a Windows
-// checkout with core.autocrlf on disk-translates the file to CRLF, which
-// shifts every "}\n" anchor to "}\r\n" and fails the match on a file that is
-// otherwise unchanged.
-const SOURCE = fs.readFileSync(MODULE_PATH, "utf8").replace(/\r\n/g, "\n");
+const { SOURCE, validOptions } = require("./window-lifecycle-test-helpers");
 const RUNTIME_DIR = path.join(__dirname, "..", "runtime", "window");
-const PANELS_SOURCE = fs.readFileSync(path.join(RUNTIME_DIR, "browser-panels.js"), "utf8")
+const PANELS_SOURCE = readSource(path.join(RUNTIME_DIR, "browser-panels.js"), "utf8")
   .replace(/\r\n/g, "\n");
-const PROMPTS_SOURCE = fs.readFileSync(path.join(RUNTIME_DIR, "prompts.js"), "utf8")
+const PROMPTS_SOURCE = readSource(path.join(RUNTIME_DIR, "prompts.js"), "utf8")
   .replace(/\r\n/g, "\n");
 const {
   BROWSER_PARTITION,
@@ -44,21 +39,11 @@ const SUPERVISOR_FILES = [
   "gateway-supervisor.js",
 ];
 
-function validOptions(overrides = {}) {
-  return {
-    electron: {},
-    store: { get: () => null },
-    backendUrl: "http://localhost:5476",
-    port: 5476,
-    mintLocalToken: async () => "",
-    fetchRemoteToken: async () => ({ token: "" }),
-    requestQuit: () => {},
-    connectWindow: async () => {},
-    // Keep construction independent of the host running the suite.
-    platform: "test",
-    ...overrides,
-  };
-}
+const {
+  recordingEmitter,
+  dashboardWindowHarness,
+  wireDashboardWindow,
+} = require("./_window-harness");
 
 describe("every token-bearing navigation stays on the configured origin", () => {
   // The invariant, stated once: a navigation that carries a credential is
@@ -71,7 +56,7 @@ describe("every token-bearing navigation stays on the configured origin", () => 
   // exact equality in several places. This scans the SOURCE rather than one call
   // path, so a site added later reddens too.
   const SUPERVISOR = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n")
     .replace(/\r\n/g, "\n");
 
@@ -151,7 +136,7 @@ describe("every token-bearing navigation stays on the configured origin", () => 
     // it addresses the URL it was configured with -- so the first document the
     // user sees is already on the origin every later navigation uses.
     const supervisor = SUPERVISOR_FILES
-      .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+      .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
       .join("\n");
     assert.equal(
       /loopbackOrigin|tokenOrigin/.test(supervisor),
@@ -161,64 +146,17 @@ describe("every token-bearing navigation stays on the configured origin", () => 
   });
 });
 
-describe("window lifecycle module boundary", () => {
-  it("loads in plain Node and never requires Electron at module scope", () => {
-    assert.doesNotMatch(
-      SOURCE,
-      /require\(\s*["']electron["']\s*\)/,
-      "Electron must come from the factory argument so node:test can load this module",
-    );
-    assert.equal(typeof createWindowLifecycle, "function");
-  });
-
-  it("composes its runtime owners, none of which loads Electron or anchors on its own directory", () => {
-    // Electron arrives only through the factory argument, and every asset path
-    // (preload, icons, tray template) stays anchored on the facade's directory.
-    const owners = fs.readdirSync(RUNTIME_DIR).filter((name) => name.endsWith(".js")).sort();
-    assert.deepEqual(owners, [
-      "browser-panels.js",
-      "chrome.js",
-      "linux-captions.js",
-      "prompts.js",
-      "session-security.js",
-    ]);
-    for (const owner of owners) {
-      const source = fs.readFileSync(path.join(RUNTIME_DIR, owner), "utf8");
-      assert.doesNotMatch(source, /require\(\s*["']electron["']\s*\)/, `${owner} loads Electron`);
-      assert.doesNotMatch(source, /__dirname/, `${owner} must not resolve assets from runtime/window`);
-      assert.doesNotMatch(source, /require\(\s*"\.\.\/\.\.\/window-lifecycle"\s*\)/, `${owner} requires the facade`);
-      const stem = owner.replace(/\.js$/, "");
-      assert.match(
-        SOURCE,
-        new RegExp(`require\\("\\./runtime/window/${stem}"\\)`),
-        `the facade composes ${owner} through an explicit, packaged require`,
-      );
-    }
-  });
-
-  it("fails loudly for every required composition dependency", () => {
-    const cases = [
-      ["electron", /electron is required/],
-      ["store", /store is required/],
-      ["backendUrl", /backendUrl is required/],
-      ["port", /port is required/],
-      ["mintLocalToken", /mintLocalToken is required/],
-      ["fetchRemoteToken", /fetchRemoteToken is required/],
-      ["requestQuit", /requestQuit is required/],
-      ["connectWindow", /connectWindow is required/],
-    ];
-
-    for (const [key, expected] of cases) {
-      const options = validOptions();
-      delete options[key];
-      assert.throws(
-        () => createWindowLifecycle(options),
-        expected,
-        `${key} must not silently degrade`,
-      );
-    }
-    assert.doesNotThrow(() => createWindowLifecycle(validOptions()));
-  });
+require("./window-lifecycle-module-boundary").register({
+  get RUNTIME_DIR() { return RUNTIME_DIR; },
+  get SOURCE() { return SOURCE; },
+  get assert() { return assert; },
+  get createWindowLifecycle() { return createWindowLifecycle; },
+  get describe() { return describe; },
+  get fs() { return fs; },
+  get it() { return it; },
+  get path() { return path; },
+  get readSource() { return readSource; },
+  get validOptions() { return validOptions; },
 });
 
 const DASH_ORIGIN = "http://localhost:5476";
@@ -552,411 +490,18 @@ describe("local gateway ownership policy", () => {
   });
 });
 
-describe("window lifecycle source contracts", () => {
-  it("keys the remote-host writes with the same port the local-gateway gate reads", () => {
-    // The gate and the forms that write `remoteHosts` must agree on the key, or
-    // a crew the user records here classifies as a gateway on this machine. They
-    // agree by both taking their port from the window's own backendUrl through
-    // the normalizer, so pin that each of the three sites does.
-    //
-    // The rename dialog's body moved into `renameFocusedWindow` in
-    // runtime/window/prompts.js when the modal prompts were extracted; the
-    // facade's `renameCurrentWindow` now just delegates to it. Pin the
-    // invariant where the code lives.
-    const start = SOURCE.indexOf("function promptRemoteHost(");
-    assert.notEqual(start, -1, "promptRemoteHost must exist");
-    const body = SOURCE.slice(start, SOURCE.indexOf("\n  }\n", start));
-    assert.match(
-      body,
-      /defaultedPort\(focused\._mcBackendUrl\)/,
-      "promptRemoteHost must key remoteHosts by the window's own normalized port",
-    );
-    const renameStart = PROMPTS_SOURCE.indexOf("function renameFocusedWindow(");
-    assert.notEqual(renameStart, -1, "renameFocusedWindow must exist in prompts.js");
-    const renameBody = PROMPTS_SOURCE.slice(
-      renameStart,
-      PROMPTS_SOURCE.indexOf("\n  }\n", renameStart),
-    );
-    assert.match(
-      renameBody,
-      /defaultedPort\(focused\._mcBackendUrl\)/,
-      "renameFocusedWindow must key remoteHosts by the window's own normalized port",
-    );
-    const gateStart = SOURCE.indexOf("function isGatewayLocalForWindow(");
-    assert.notEqual(gateStart, -1);
-    const gate = SOURCE.slice(gateStart, SOURCE.indexOf("\n  }\n", gateStart));
-    assert.match(
-      gate,
-      /getRemoteHostConfigForUrl\(store, url\)/,
-      "the gate must read remoteHosts through the URL-aware resolver",
-    );
-  });
-
-  it("only claims SSH failed when an SSH attempt reported one", () => {
-    // `fetchRemoteToken` keys its own lookup by port, so on a record the resolver
-    // reached under the empty key it returns without running ssh at all. Naming
-    // that "SSH to <host> failed" describes an attempt that never happened and
-    // sends the reader to check a connection nothing used.
-    const start = SOURCE.indexOf("async function refreshToken(");
-    assert.notEqual(start, -1);
-    const body = SOURCE.slice(start, SOURCE.indexOf("\n  }\n", start));
-    assert.match(body, /detail: sshError\s*\n\s*\? `SSH to \$\{config\?\.host/, "the SSH wording must be gated on sshError");
-    assert.match(body, /no SSH attempt was made/, "the no-attempt state must say so");
-    assert.doesNotMatch(
-      body,
-      /sshError \|\| "Check your connection\."/,
-      "a falsy sshError must not be papered over with generic advice under an SSH heading",
-    );
-    // The selectability predicate must coerce to a number: `defaultedPort`
-    // returns a STRING and `isSelectablePort` gates on `Number.isInteger`, so a
-    // raw-string test is always false and sends every port down the unselectable
-    // branch -- which then (below) prescribes an action that reopens the leak.
-    assert.match(
-      body,
-      /isSelectablePort\(Number\(targetPort\)\)/,
-      "the selectability test must coerce the string port with Number(...)",
-    );
-    // The unselectable-port remedy must NOT tell the user to Clear: on a live
-    // ssh -L tunnel the crew record is the only thing marking the window remote,
-    // and clearing it makes isGatewayLocalForWindow read the loopback window as a
-    // local gateway -- putting X-Internal-Secret through the tunnel, the exact
-    // exposure this PR closes. Direct them to reopen on another port instead.
-    const unselectableBranch = body.slice(body.indexOf("can't be used to save one"));
-    assert.doesNotMatch(
-      unselectableBranch,
-      /choose Clear|and clear the host/,
-      "the unselectable-port remedy must not prescribe Clear (it removes the record marking a live tunnel remote)",
-    );
-    assert.match(
-      unselectableBranch,
-      /Reconnect the crew on a different local/,
-      "the unselectable-port remedy must direct the user to reconnect on a different local port",
-    );
-  });
-
-  it("retires a superseded empty-key record only after the write is durable", () => {
-    // Order is the whole point. Retiring FIRST erases the record on a write that
-    // is refused -- and `saveRemoteCrewConfig` refuses an unselectable port, so
-    // on an http window resolving to :80 no write ever succeeds. The crew would
-    // then read as this machine's own gateway with no way back. Pinned on the
-    // source because the write runs inside a BrowserWindow's `closed` handler.
-    const start = SOURCE.indexOf("function promptRemoteHost(");
-    assert.notEqual(start, -1);
-    const body = SOURCE.slice(start, SOURCE.indexOf("\n  }\n", start));
-    assert.match(
-      body,
-      /const retireLegacy = \(\) => \{\s*\n\s*if \(portIsSchemeDefault\(focused\._mcBackendUrl\)\) \{\s*\n\s*retireLegacyEmptyPortHost\(store, focusedPort\);/,
-      "retire only for a URL whose port is its scheme default, keyed to the resolved port so the pinned name migrates",
-    );
-    const save = body.indexOf("saveRemoteCrewConfig(store, focusedPort, fields)");
-    const refusedReturn = body.indexOf("return;", body.indexOf("title: \"Invalid Input\""));
-    const calls = [...body.matchAll(/retireLegacy\(\);/g)].map((m) => m.index);
-    assert.ok(save !== -1 && refusedReturn !== -1, "the save write and the refusal must exist");
-    // Retirement runs on the SAVE path only. The clear path never retires: a
-    // scheme-default host-bearing record is intercepted by the Clear refusal
-    // above, and on any other port there is no empty-key record to retire.
-    assert.equal(calls.length, 1, "one retirement, on the save path only");
-    assert.ok(
-      calls[0] > refusedReturn,
-      "the save path retires only past the refusal guard, so a refused save keeps the record",
-    );
-  });
-
-  it("refuses a Clear on a scheme-default port that still resolves to a legacy remote record", () => {
-    // A Clear on a scheme-default port (:80/:443) can't write a per-port record,
-    // so the only record marking this crew remote is the empty-key legacy one.
-    // Deleting the resolved-key record AND retiring the legacy record here would
-    // leave a FRESH default-port window later reading no crew --
-    // isGatewayLocalForWindow then classifies the loopback window as a local
-    // gateway and the host-presence heartbeat puts X-Internal-Secret through the
-    // still-open ssh tunnel, the exact exposure this PR closes, re-opened across
-    // windows past the per-window latch. With no in-app probe that a scheme-default
-    // port is positively local (a :80 write is refused outright), the Clear must
-    // REFUSE and keep BOTH records (a future default-port window still resolves
-    // REMOTE from the store = fail-closed). Pinned on source: the write runs
-    // inside a BrowserWindow `closed` handler that node:test cannot drive.
-    const start = SOURCE.indexOf("function promptRemoteHost(");
-    assert.notEqual(start, -1, "promptRemoteHost must exist");
-    const body = SOURCE.slice(start, SOURCE.indexOf("\n  }\n", start));
-    const clearBranch = body.indexOf("if (!host) {");
-    assert.notEqual(clearBranch, -1, "the Clear branch must exist");
-    const guard = body.indexOf("portIsSchemeDefault(focused._mcBackendUrl)", clearBranch);
-    const clearWrite = body.indexOf("setRemoteHostConfig(store, focusedPort, {})", clearBranch);
-    const retire = body.indexOf("retireLegacy();", clearBranch);
-    assert.ok(
-      guard !== -1 && clearWrite !== -1 && retire !== -1,
-      "the scheme-default guard and the clear write/retire must all exist in the Clear branch",
-    );
-    // The refusal must be decided BEFORE the Clear deletes the resolved-key
-    // record or retires the legacy one -- otherwise the exposure has already
-    // been re-opened by the time the dialog shows.
-    assert.ok(
-      guard < clearWrite && guard < retire,
-      "the scheme-default refusal must be checked before the clear deletes or retires anything",
-    );
-    // The guard reads a HOST-BEARING legacy empty-key record (a hostless record
-    // names no crew, so clearing it is safe) and refuses with an error dialog
-    // that returns before the deletes.
-    const guardBlock = body.slice(guard, clearWrite);
-    assert.match(
-      guardBlock,
-      /getRemoteHostConfigForUrl\(store, focused\._mcBackendUrl\)\?\.host/,
-      "the refusal must be conditioned on the URL resolver so a host under the empty key OR the resolved 80/443 key is caught",
-    );
-    assert.match(guardBlock, /type: "error"/, "the refusal must be an error dialog");
-    // The remedy must NOT prescribe a route that cannot clear the record: the
-    // default-port record lives under the resolved/empty key, so reconnecting on
-    // a different selectable port and clearing THERE removes a different record
-    // and leaves this one intact -- a dead end. It must tell the truth (the
-    // setting is kept on purpose) and give a real way to stop reaching the crew.
-    assert.doesNotMatch(
-      guardBlock,
-      /clear it there|then open that tab and clear/,
-      "the refusal must not send the user to clear the record on another tab (that clears a different record)",
-    );
-    assert.match(
-      guardBlock,
-      /kept on purpose/,
-      "the refusal must explain the setting is retained deliberately, not present clearing as pending",
-    );
-    assert.match(
-      guardBlock,
-      /close this tab/,
-      "the refusal must give a real way to stop reaching the crew (close the tab / stop the tunnel)",
-    );
-    assert.match(
-      guardBlock,
-      /\breturn;/,
-      "the refusal must return before setRemoteHostConfig / retireLegacy run",
-    );
-    // A selectable-port Clear is unaffected: portIsSchemeDefault is false there,
-    // so control falls through the guard to the existing delete + retire + info
-    // dialog. Pin that the normal clear path still follows the refusal guard.
-    const clearedInfo = body.indexOf("cleared (using local token)", guard);
-    assert.ok(
-      clearedInfo > guard && clearedInfo > clearWrite,
-      "the selectable-port Clear must still delete the record and show the cleared info dialog",
-    );
-  });
-
-  it("tears embedded panels down before closing dashboard contents", () => {
-    const setupStart = SOURCE.indexOf("function setupWindowContents");
-    const setupEnd = SOURCE.indexOf("function applyDashboardChrome", setupStart);
-    assert.notEqual(setupStart, -1);
-    assert.notEqual(setupEnd, -1);
-    const setup = SOURCE.slice(setupStart, setupEnd);
-
-    const destroyPanels = setup.indexOf("win._mcDestroyBrowserPanel(id)");
-    const closeDashboard = setup.indexOf("view.webContents.close()");
-    assert.ok(destroyPanels !== -1, "browser panel cleanup missing");
-    assert.ok(closeDashboard !== -1, "dashboard WebContents cleanup missing");
-    assert.ok(
-      destroyPanels < closeDashboard,
-      "cleanup order must be panels -> dashboard contents",
-    );
-  });
-
-  it("registers the dashboard view as a capture surface on its own gateway origin", () => {
-    // Screen capture is authorized against this registry, so a dashboard that is
-    // never registered silently loses the chat composer's snip and the
-    // web-preview crop. Pinned on the source because the security harness
-    // registers a surface of its own, which would mask the call going missing.
-    const setupStart = SOURCE.indexOf("function setupWindowContents");
-    const setupEnd = SOURCE.indexOf("function applyDashboardChrome", setupStart);
-    assert.notEqual(setupStart, -1);
-    assert.notEqual(setupEnd, -1);
-    const setup = SOURCE.slice(setupStart, setupEnd);
-    assert.match(
-      setup,
-      /registerCaptureSurface\(view\.webContents, windowBackendUrl\)/,
-      "the dashboard view must be registered against THIS window's gateway origin",
-    );
-  });
-
-  it("hands keyboard focus from a hidden or released browser view back to the dashboard view", () => {
-    // A BaseWindow routes keystrokes to exactly one child view. The manager
-    // decides WHEN to hand focus back (browser-view.test.js); this pins that
-    // the window wires the hand-back to the dashboard view, and that a window
-    // re-activation asks every panel to heal a hidden-yet-focused view. Without
-    // the first, every dashboard text input goes deaf after a modal opens over
-    // the panel; without the second, the platform can put focus back onto the
-    // hidden view when the window is re-activated.
-    const setupStart = SOURCE.indexOf("function setupWindowContents");
-    const setupEnd = SOURCE.indexOf("function applyDashboardChrome", setupStart);
-    assert.notEqual(setupStart, -1);
-    assert.notEqual(setupEnd, -1);
-    const setup = SOURCE.slice(setupStart, setupEnd);
-
-    // The panel registry is its own owner; the window hands it the dashboard view.
-    assert.match(setup, /const browserPanels = attachBrowserPanels\(win, view, \{/);
-    const manager = PANELS_SOURCE.match(/createBrowserViewManager\(\{([\s\S]*?)\n    \}\);/);
-    assert.ok(manager, "browser view manager wiring missing");
-    assert.match(
-      manager[1],
-      /focusHost:\s*\(\)\s*=>\s*\{[\s\S]*?view\.webContents\.focus\(\)/,
-      "focusHost must give the DASHBOARD view (the window's `view`) keyboard focus",
-    );
-    assert.match(
-      manager[1],
-      /focusHost:[\s\S]*?!view\.webContents\.isDestroyed\(\)[\s\S]*?view\.webContents\.focus\(\)/,
-      "focusHost must not touch a dashboard WebContents that is already gone",
-    );
-    assert.match(
-      setup,
-      /win\.on\("focus",\s*\(\)\s*=>\s*\{\s*for \(const entry of browserPanels\.values\(\)\) entry\.manager\.reclaimFocus\(\);/,
-      "window re-activation must ask every panel to reclaim focus from a hidden view",
-    );
-  });
-
-  it("keeps immediate fullscreen bounds updates plus bounded settle passes", () => {
-    assert.match(
-      SOURCE,
-      /const FULLSCREEN_SETTLE_MS = \[250, 1500\]/,
-      "both the quick pass and slow-window-manager backstop are required",
-    );
-    for (const event of ["enter-full-screen", "leave-full-screen"]) {
-      const match = SOURCE.match(
-        new RegExp(`win\\.on\\("${event}", \\(\\) => \\{([\\s\\S]*?)\\}\\);`),
-      );
-      assert.ok(match, `${event} handler missing`);
-      const body = match[1];
-      const immediate = body.indexOf("updateViewBounds()");
-      const notify = body.indexOf("sendFullScreen()");
-      const settle = body.indexOf("scheduleFullscreenSettle()");
-      assert.ok(
-        immediate !== -1 && notify !== -1 && settle !== -1,
-        `${event} must update, notify and settle`,
-      );
-      assert.ok(
-        immediate < notify && notify < settle,
-        `${event} ordering changed`,
-      );
-    }
-    assert.match(
-      SOURCE,
-      /win\.on\("closed", \(\) => \{[\s\S]*?fullscreenSettleTimers[\s\S]*?clearTimeout/,
-      "pending settle timers must be cleared at teardown",
-    );
-  });
-
-  it("reflows the dashboard view on a display rearrange and unbinds the screen listeners at teardown", () => {
-    // A monitor hot-plug or a drag to a screen with a different backing scale
-    // factor changes the window's content bounds without a reliable
-    // "resize"/"move", so the child view keeps its old-scale geometry and the
-    // dashboard ghosts across both displays. The window must re-run the reflow
-    // on the display events, and — the pet-overlay leak (#4673) discipline — a
-    // screen listener that outlives its window keeps firing against a destroyed
-    // view, so bind and unbind must be paired.
-    const setupStart = SOURCE.indexOf("function setupWindowContents");
-    const setupEnd = SOURCE.indexOf("function applyDashboardChrome", setupStart);
-    assert.notEqual(setupStart, -1);
-    assert.notEqual(setupEnd, -1);
-    const setup = SOURCE.slice(setupStart, setupEnd);
-
-    assert.match(
-      SOURCE,
-      /const DISPLAY_SETTLE_MS = \[0, 250, 1500\]/,
-      "an immediate recompute plus bounded deferred passes are required for the delayed macOS scale-factor report",
-    );
-
-    const events = /const DISPLAY_EVENTS = \["display-metrics-changed", "display-added", "display-removed"\]/;
-    assert.match(setup, events, "all three display-rearrange events must drive the reflow");
-
-    assert.match(
-      setup,
-      /for \(const event of DISPLAY_EVENTS\) screen\.on\(event, onDisplayReflow\)/,
-      "the display listeners must be bound to the reflow handler",
-    );
-
-    // The unbind must live in the same "closed" handler that clears the timers,
-    // so a torn-down window leaves no screen listener behind.
-    const closedMatch = setup.match(
-      /win\.on\("closed", \(\) => \{([\s\S]*?)\n {4}\}\);/g,
-    );
-    assert.ok(closedMatch, "a closed handler is required");
-    const unbindHandler = closedMatch.find((block) => block.includes("displaySettleTimers"));
-    assert.ok(unbindHandler, "the display-timer cleanup must live in a closed handler");
-    assert.match(
-      unbindHandler,
-      /for \(const event of DISPLAY_EVENTS\) screen\.removeListener\(event, onDisplayReflow\)/,
-      "every bound display listener must be removed at teardown (bind/unbind pairing, #4673)",
-    );
-  });
-
-  it("gives the dashboard's context menu the app origin and the browser panel none", () => {
-    assert.match(
-      SOURCE,
-      /attachContextMenu\(view\.webContents, \{ getAppOrigin: \(\) => windowBackendUrl \}\)/,
-      "the dashboard needs the origin so a chat file link copies as a bare path",
-    );
-    assert.match(
-      PANELS_SOURCE,
-      /onCreate: \(child\) => attachContextMenu\(child\.webContents\),/,
-      "an arbitrary site's same-origin pathname is not a local file, so no origin here",
-    );
-  });
-
-  it("resolves every browser façade operation from the IPC sender's owner", () => {
-    const resolver = SOURCE.match(
-      /function panelForSender\(sender, panelId, opts\) \{([\s\S]*?)\n  \}/,
-    );
-    assert.ok(resolver, "panelForSender missing");
-    assert.match(
-      resolver[1],
-      /windowForWebContents\(sender\)/,
-      "panel lookup must start from the sending dashboard",
-    );
-
-    for (const name of [
-      "browserOpen",
-      "browserNavigate",
-      "browserSetBounds",
-      "browserSetOverlay",
-      "browserSetInactive",
-      "browserClose",
-      "browserGetState",
-    ]) {
-      const start = SOURCE.indexOf(`function ${name}(`);
-      const asyncStart = SOURCE.indexOf(`async function ${name}(`);
-      assert.ok(
-        start !== -1 || asyncStart !== -1,
-        `${name} façade missing`,
-      );
-      const at = Math.max(start, asyncStart);
-      const next = SOURCE.indexOf("\n  function ", at + 1);
-      const nextAsync = SOURCE.indexOf("\n  async function ", at + 1);
-      const ends = [next, nextAsync].filter((value) => value !== -1);
-      const end = ends.length ? Math.min(...ends) : SOURCE.length;
-      const body = SOURCE.slice(at, end);
-      assert.match(
-        body,
-        /panelForSender\(sender|windowForWebContents\(sender/,
-        `${name} must not use a focused/global panel`,
-      );
-    }
-  });
-
-  it("resolves the zoom target from the dashboard view, not the focused webContents", () => {
-    const zoom = SOURCE.match(
-      /function zoomMenuItem\(apply\) \{([\s\S]*?)\n  \}/,
-    );
-    assert.ok(zoom, "zoomMenuItem missing");
-    assert.match(
-      zoom[1],
-      /focusedDashboardWebContents\(\)/,
-      "zoom must resolve the dashboard view like the sibling reload/devtools handlers",
-    );
-    assert.doesNotMatch(
-      zoom[1],
-      /webContents\.getFocusedWebContents\(\)/,
-      "getFocusedWebContents() returns null under BaseWindow+contentView, so zoom would silently no-op",
-    );
-  });
+require("./window-lifecycle-source-contracts").register({
+  get PANELS_SOURCE() { return PANELS_SOURCE; },
+  get PROMPTS_SOURCE() { return PROMPTS_SOURCE; },
+  get SOURCE() { return SOURCE; },
+  get assert() { return assert; },
+  get describe() { return describe; },
+  get it() { return it; },
 });
 
 describe("main window frame-load diagnostics", () => {
   it("journals frame loads on the dashboard webContents", () => {
-    const createWindow = SOURCE.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+    const createWindow = SOURCE.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
     assert.ok(createWindow, "createWindow missing");
     assert.match(
       createWindow[1],
@@ -985,6 +530,31 @@ describe("main window frame-load diagnostics", () => {
   });
 });
 
+describe("browser panel focus hand-back diagnostics", () => {
+  it("gives the panels the window's launch log", () => {
+    const setupStart = SOURCE.indexOf("function setupWindowContents");
+    const setupEnd = SOURCE.indexOf("function applyDashboardChrome", setupStart);
+    assert.notEqual(setupStart, -1);
+    assert.notEqual(setupEnd, -1);
+    assert.match(
+      SOURCE.slice(setupStart, setupEnd),
+      /attachBrowserPanels\(win, view, \{[^}]*\blog: glog,/,
+      "a focus hand-back must leave evidence in gateway-launch.log",
+    );
+  });
+});
+
+describe("dashboard window focus diagnostics", () => {
+  it("logs the window's focus and blur to the launch log, after the browser panels' hand-back", () => {
+    const setupStart = SOURCE.indexOf("function setupWindowContents");
+    const setup = SOURCE.slice(setupStart, SOURCE.indexOf("function applyDashboardChrome", setupStart));
+    const handBack = setup.indexOf("entry.manager.reclaimFocus()");
+    const focusLog = setup.search(/attachWindowFocusLog\(win, view, \{[^}]*\blog: glog\b/);
+    assert.notEqual(handBack, -1);
+    assert.ok(focusLog > handBack, "a focus line must show where the browser panels' hand-back left focus");
+  });
+});
+
 // ── Characterization of the window runtime owners ─────────────────────────
 //
 // The facade composes session security, window chrome, Linux captions, modal
@@ -992,137 +562,50 @@ describe("main window frame-load diagnostics", () => {
 // window gets wired with, in what order, on each platform, so an ownership
 // move that reorders a listener or drops a registration fails here by name.
 
-function recordingEmitter(label, log) {
-  const handlers = new Map();
-  return {
-    handlers,
-    on(event, handler) {
-      log.push(`${label}.on:${event}`);
-      if (!handlers.has(event)) handlers.set(event, []);
-      handlers.get(event).push(handler);
-      return this;
-    },
-    emit(event, ...args) {
-      for (const handler of handlers.get(event) || []) handler(...args);
-    },
-  };
-}
-
-function dashboardWindowHarness({ platform, frameless = false, downloadExpectations = null, dialogResponse = 1, dialogChecked = false } = {}) {
-  const log = [];
-  const prompts = [];
-  const sessionListeners = new Map();
-  const firstLine = (text) => String(text).split("\n").map((line) => line.trim()).find(Boolean);
-  const viewEvents = recordingEmitter("view", log);
-  const viewContents = {
-    ...viewEvents,
-    mainFrame: { url: "http://localhost:5476/" },
-    session: {
-      webRequest: {
-        onBeforeSendHeaders() { log.push("view.session.onBeforeSendHeaders"); },
-      },
-      on(event, listener) {
-        log.push(`view.session.on:${event}`);
-        sessionListeners.set(event, listener);
-        return this;
-      },
-    },
-    setWindowOpenHandler(handler) {
-      log.push("view.setWindowOpenHandler");
-      this.windowOpenHandler = handler;
-    },
-    insertCSS(css) { log.push(`view.insertCSS:${firstLine(css)}`); return Promise.resolve(); },
-    executeJavaScript(script) {
-      log.push(`view.executeJavaScript:${firstLine(script)}`);
-      return Promise.resolve("");
-    },
-    send(channel) { log.push(`view.send:${channel}`); },
-    getZoomFactor: () => 1,
-    isDestroyed: () => false,
-    focus() {},
-    close() { log.push("view.close"); },
-  };
-  const winEvents = recordingEmitter("win", log);
-  const win = {
-    ...winEvents,
-    contentView: {
-      addChildView() { log.push("win.addChildView"); },
-      removeChildView() {},
-    },
-    isDestroyed: () => false,
-    isFullScreen: () => false,
-    isMaximized: () => false,
-    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 860 }),
-    setTitle(title) { log.push(`win.setTitle:${title}`); },
-    setBackgroundColor() {},
-    setWindowButtonPosition(position) { log.push(`win.setWindowButtonPosition:${JSON.stringify(position)}`); },
-    setTitleBarOverlay() { log.push("win.setTitleBarOverlay"); },
-  };
-  const panelViews = [];
-  const openedExternally = [];
-  class WebContentsView {
-    constructor(options) {
-      if (options.webPreferences.partition) {
-        // An embedded browser panel: its own page, never the dashboard's.
-        panelViews.push(options);
-        this.webContents = {
-          ...recordingEmitter("panel", []),
-          loads: [],
-          loadURL(url) { this.loads.push(url); return Promise.resolve(); },
-          setWindowOpenHandler() {},
-          isDestroyed: () => false,
-          getTitle: () => "",
-          getURL: () => "",
-          focus() {},
-          close() {},
-        };
-        return;
-      }
-      log.push(`new WebContentsView:${JSON.stringify(options.webPreferences.additionalArguments || [])}`);
-      this.webContents = viewContents;
-    }
-    setBackgroundColor() {}
-    setBounds() {}
-    setVisible() {}
-  }
-  const lifecycle = createWindowLifecycle(validOptions({
-    electron: {
-      WebContentsView,
-      BaseWindow: { getAllWindows: () => [win], getFocusedWindow: () => null },
-      Menu: { buildFromTemplate: () => ({ popup() {} }) },
-      shell: { openExternal(url) { openedExternally.push(url); return Promise.resolve(); } },
-      dialog: {
-        async showMessageBox(parent, options) {
-          prompts.push({ parent, options });
-          return { response: dialogResponse, checkboxChecked: dialogChecked };
-        },
-      },
-      nativeTheme: { shouldUseDarkColors: false, themeSource: "system" },
-      app: { getPath: () => "/virtual/logs", getVersion: () => "0.8.0", name: "Kiro Crew" },
-    },
-    store: { get: (key) => (key === "linuxFrameless" ? frameless : null) },
-    platform,
-    env: {},
-    downloadExpectations,
-  }));
-  return { lifecycle, win, viewContents, log, panelViews, openedExternally, prompts, sessionListeners };
-}
-
-async function wireDashboardWindow(t, options) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  t.mock.method(globalThis, "fetch", async () => ({ ok: true, status: 204, json: async () => null }));
-  const harness = dashboardWindowHarness(options);
-  harness.lifecycle.setupWindowContents(harness.win, "http://localhost:5476");
-  const wiring = harness.log.splice(0);
-  harness.viewContents.emit("did-finish-load");
-  const onLoad = harness.log.splice(0);
-  return { ...harness, wiring, onLoad };
-}
-
 const COMMON_WIRING_HEAD = [
   "new WebContentsView:[]",
   "win.addChildView",
 ];
+
+describe("content text size at window construction", () => {
+  // The durable half of the feature. The protocol command moves a window that
+  // is already open; this is what a relaunch reads, so a tier that survives a
+  // restart survives because of these two keys.
+  // One test per tier, not a loop inside one: wireDashboardWindow enables the
+  // mock timers on its test context, and a context accepts that once.
+  for (const px of [12, 16, 20]) {
+    it(`seeds the dashboard view with ${px}px, standard and monospace alike`, async (t) => {
+      const { dashboardPrefs } = await wireDashboardWindow(t, {
+        platform: "linux",
+        storedFontSize: px,
+      });
+      assert.equal(dashboardPrefs.length, 1, "one dashboard view constructed");
+      assert.equal(dashboardPrefs[0].defaultFontSize, px);
+      // Monospace is its own criterion: seeding only standard leaves code
+      // blocks at Chromium's 13px while the prose around them moves.
+      assert.equal(dashboardPrefs[0].defaultMonospaceFontSize, px);
+    });
+  }
+
+  it("falls back to 16px when nothing is stored", async (t) => {
+    const { dashboardPrefs } = await wireDashboardWindow(t, { platform: "linux" });
+    assert.equal(dashboardPrefs[0].defaultFontSize, 16);
+    assert.equal(dashboardPrefs[0].defaultMonospaceFontSize, 16);
+  });
+
+  // A corrupt stored value must not reach Chromium, which would reject it or
+  // render at a size no tier offers.
+  for (const corrupt of [13, "20", 0]) {
+    it(`falls back to 16px when the stored value is ${JSON.stringify(corrupt)}`, async (t) => {
+      const { dashboardPrefs } = await wireDashboardWindow(t, {
+        platform: "linux",
+        storedFontSize: corrupt,
+      });
+      assert.equal(dashboardPrefs[0].defaultFontSize, 16);
+      assert.equal(dashboardPrefs[0].defaultMonospaceFontSize, 16);
+    });
+  }
+});
 
 describe("dashboard window wiring order", () => {
   it("a macOS window positions traffic lights and tracks zoom before its load handlers", async (t) => {
@@ -1134,13 +617,21 @@ describe("dashboard window wiring order", () => {
       "view.on:did-finish-load",
       "win.on:swipe",
       "view.on:input-event",
+      "view.on:did-finish-load",
+      // trackFontSizeChrome: a replaced renderer reads the font size captured
+      // in webPreferences, so the stored size is re-pushed on every load.
+      "view.on:did-finish-load",
+      // relayPaneLoadFailures: a pane's failed load reaches the dashboard.
+      "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
+      // The resize settle's timers are cleared at teardown.
+      "win.on:closed",
       "win.on:closed",
       "win.on:enter-full-screen",
       "win.on:leave-full-screen",
       "view.on:enter-html-full-screen",
-      "view.on:leave-html-full-screen",
+      "win.on:enter-full-screen",
       "win.on:leave-full-screen",
       "win.on:show",
       "win.on:restore",
@@ -1156,10 +647,13 @@ describe("dashboard window wiring order", () => {
       "view.on:did-finish-load",
       "win.on:focus",
       "win.on:focus",
+      "win.on:focus",
+      "win.on:blur",
       "view.setWindowOpenHandler",
       "view.on:will-navigate",
       "view.on:will-redirect",
       "view.on:did-create-window",
+      "view.on:will-navigate",
       "view.session.onBeforeSendHeaders",
       "view.session.on:will-download",
     ]);
@@ -1188,9 +682,48 @@ describe("dashboard window wiring order", () => {
     assert.equal(onLoad[2], "view.insertCSS:#electron-drag-bar {");
   });
 
+  it("each load asks whether the window's gateway is remote, so a crew configured or cleared later applies", async (t) => {
+    const remoteHosts = {};
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin", remoteHosts });
+    const ask = () => {
+      const event = {};
+      ipcBeforeLoad.get("dashboard:is-remote-gateway")(event);
+      return event.returnValue;
+    };
+    assert.equal(ask(), false, "no crew on the port: local");
+    remoteHosts[5476] = { host: "crew.example.test" };
+    assert.equal(ask(), true, "a crew configured after the view was made");
+    delete remoteHosts[5476];
+    assert.equal(ask(), false, "that crew cleared again");
+    Object.defineProperty(remoteHosts, "5476", { get() { throw new Error("store unreadable"); }, configurable: true });
+    assert.equal(ask(), true, "an unreadable store still answers, as remote");
+  });
+
+  it("a frameless Linux window answers the preload's frameless ask with true", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, true);
+  });
+
+  it("a framed Linux window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: false });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+  it("a macOS window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin" });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+
   it("a frameless Linux window injects caption controls after the drag band", async (t) => {
     const { wiring, onLoad, win } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
-    assert.equal(wiring[0], "new WebContentsView:[\"--kc-linux-frameless\"]");
+    assert.equal(wiring[0], "new WebContentsView:[]");
     assert.ok(!wiring.includes("view.on:zoom-changed"), "zoom tracking is macOS/Windows only");
     assert.deepEqual(onLoad, [
       "view.send:fullscreen-changed",
@@ -1260,7 +793,7 @@ describe("dashboard window wiring order", () => {
     assert.deepEqual(openedExternally, ["vscode://file/Users/me/a.ts", "vscode://file/Users/me/b.ts"]);
   });
 
-  it("refuses a top-level navigation off the app origin, in the dashboard and its pop-outs", async (t) => {
+  it("refuses a top-level navigation off the app origin, in the dashboard and its pop-outs, but a window opened on its blob: loads it", async (t) => {
     const { viewContents, openedExternally } = await wireDashboardWindow(t, { platform: "darwin" });
     const popout = { webContents: { ...recordingEmitter("child", []), setWindowOpenHandler() {} } };
     viewContents.emit("did-create-window", popout);
@@ -1277,11 +810,57 @@ describe("dashboard window wiring order", () => {
       assert.equal(navigate(contents, "file:///etc/passwd"), true);
       assert.equal(navigate(contents, "blob:http://localhost:5476/x"), true);
       assert.equal(navigate(contents, "not a url"), true);
-      // The dashboard's own routes, and the token prompt's hand-off, still work.
+      // The dashboard's own routes, one carrying a token included, still work.
       assert.equal(navigate(contents, "http://localhost:5476/chat?x=1"), false);
       assert.equal(navigate(contents, "http://localhost:5476/?token=t"), false);
     }
+    // Only a window opened on that blob (a widget's "Open in new tab") loads
+    // it, from the dashboard or a pop-out; a route window it opens does not.
+    const blob = "blob:http://localhost:5476/x";
+    const opened = (opener, url) => {
+      const child = { webContents: { ...recordingEmitter("child", []), setWindowOpenHandler() {} } };
+      opener.emit("did-create-window", child, { url });
+      return child.webContents;
+    };
+    const fromView = opened(viewContents, blob);
+    for (const contents of [fromView, opened(popout.webContents, blob)]) {
+      assert.equal(navigate(contents, blob), false);
+      assert.equal(navigate(contents, "blob:http://localhost:5477/x"), true);
+    }
+    assert.equal(navigate(opened(fromView, "http://localhost:5476/chat"), blob), true);
     assert.deepEqual(openedExternally, [], "a refused navigation opens nothing");
+  });
+
+  it("signs the window in from the token prompt with no token in the page address", async (t) => {
+    const { viewContents } = await wireDashboardWindow(t, { platform: "darwin" });
+    const signIns = [];
+    const loads = [];
+    viewContents.session.fetch = async (url) => {
+      signIns.push(url);
+      return { arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    viewContents.loadURL = (url) => { loads.push(url); return Promise.resolve(); };
+    const navigate = (url) => {
+      let prevented = false;
+      viewContents.emit("will-navigate", { preventDefault: () => { prevented = true; } }, url);
+      return prevented;
+    };
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    viewContents.mainFrame.url = "file:///app/token-prompt.html?port=5476&kind=foreign";
+    // The prompt's submit: the same request goes out once, then the bare page loads.
+    assert.equal(navigate("http://localhost:5476?token=t"), true);
+    await settle();
+    assert.deepEqual(signIns, ["http://localhost:5476/?token=t"]);
+    assert.deepEqual(loads, ["http://localhost:5476/"]);
+    // Off this window's origin it stays the guard's refusal, and nothing is sent.
+    assert.equal(navigate("http://localhost:5477/?token=t"), true);
+    // From the dashboard itself, a navigation is the guard's alone.
+    viewContents.mainFrame.url = "http://localhost:5476/";
+    assert.equal(navigate("http://localhost:5476/?token=t"), false);
+    await settle();
+    assert.deepEqual(signIns, ["http://localhost:5476/?token=t"]);
+    assert.deepEqual(loads, ["http://localhost:5476/"]);
   });
 
   it("refuses a main-frame redirect off the app origin, in the dashboard and its pop-outs", async (t) => {
@@ -1432,7 +1011,10 @@ describe("window chrome controls", () => {
     const stored = {};
     const nativeTheme = { themeSource: "system", shouldUseDarkColors: false };
     const lifecycle = createWindowLifecycle(validOptions({
-      electron: { nativeTheme },
+      electron: {
+        nativeTheme,
+        BaseWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
+      },
       store: { get: () => null, set: (key, value) => { stored[key] = value; } },
     }));
     lifecycle.chrome.setThemeAccent("#abc");
@@ -1790,171 +1372,5 @@ describe("gateway port prompt", () => {
       await settle();
       assert.deepEqual(ports, expected, `answer ${JSON.stringify(answer)}`);
     }
-  });
-});
-
-// Enough of Electron for createTray, recording every Tray it makes.
-function trayElectron(trays = []) {
-  return {
-    app: { name: "Kiro Crew", getVersion: () => "0.8.0", getPath: () => "/virtual/logs" },
-    Tray: class {
-      constructor() { this.destroyed = false; trays.push(this); }
-      setToolTip() {}
-      setContextMenu() {}
-      on() {}
-      destroy() { this.destroyed = true; }
-    },
-    Menu: { buildFromTemplate: (template) => ({ template }) },
-    nativeImage: {
-      createFromPath: () => ({ resize: () => ({ fake: "icon" }), setTemplateImage() {} }),
-    },
-    shell: {},
-  };
-}
-
-// ── Close button: background vs quit (#12204) ───────────────────────────────
-
-describe("main window close action", () => {
-  function closeHandlerBody() {
-    const start = SOURCE.indexOf('mainWindow.on("close", createCloseHandler({');
-    assert.notEqual(start, -1, "main window close handler must be built by createCloseHandler");
-    return SOURCE.slice(start, SOURCE.indexOf("\n    }));\n", start));
-  }
-
-  it("wires the close listener to the store, the tray hide, requestQuit and persist", () => {
-    // The sequence itself is exercised behaviourally in close-action.test.js;
-    // this pins that the main window feeds it the real effects.
-    const body = closeHandlerBody();
-    assert.match(body, /getAction: \(\) => getCloseAction\(store\)/);
-    assert.match(body, /cancelPendingTrayHide\(mainWindow\)/);
-    assert.match(body, /^\s*requestQuit,$/m);
-    assert.match(body, /hideToTray\(mainWindow, \{/);
-    assert.match(body, /persist\(\);/);
-  });
-
-  function facadeHarness(stored = {}) {
-    const data = { ...stored };
-    const writes = [];
-    const store = {
-      get: (key) => data[key],
-      set: (key, value) => { writes.push([key, value]); data[key] = value; },
-    };
-    // Setting the close action re-syncs the tray icon, so Tray must exist.
-    const lifecycle = createWindowLifecycle(validOptions({ store, electron: trayElectron() }));
-    return { lifecycle, data, writes };
-  }
-
-  it("the facade reads and writes the stored choice, canonicalized", () => {
-    const h = facadeHarness();
-    assert.equal(h.lifecycle.closeAction.get(), "background", "an untouched install keeps running");
-    assert.equal(h.lifecycle.closeAction.set("quit"), "quit");
-    assert.equal(h.data.closeAction, "quit");
-    assert.equal(h.lifecycle.closeAction.get(), "quit");
-    assert.equal(h.lifecycle.closeAction.set("nonsense"), "background");
-    assert.equal(h.data.closeAction, "background");
-  });
-
-  it("the facade skips a write that changes nothing", () => {
-    const h = facadeHarness({ closeAction: "quit" });
-    h.lifecycle.closeAction.set("quit");
-    assert.deepEqual(h.writes, []);
-    h.lifecycle.closeAction.set("background");
-    assert.deepEqual(h.writes, [["closeAction", "background"]]);
-  });
-
-  it("the tray menu is unchanged: the setting lives only in Settings", () => {
-    const menus = [];
-    const lifecycle = createWindowLifecycle(validOptions({
-      electron: {
-        app: { name: "Kiro Crew", getVersion: () => "0.8.0", getPath: () => "/virtual/logs" },
-        Tray: class {
-          setToolTip() {}
-          setContextMenu() {}
-          on() {}
-        },
-        Menu: { buildFromTemplate: (template) => { menus.push(template); return { template }; } },
-        nativeImage: {
-          createFromPath: () => ({ resize: () => ({ fake: "icon" }), setTemplateImage() {} }),
-        },
-        shell: {},
-      },
-      store: { path: "/virtual/config.json", get: () => undefined, set() {} },
-      platform: "linux",
-      env: {},
-    }));
-    lifecycle.syncTray();
-    assert.deepEqual(
-      menus[0].map((item) => item.label || item.type),
-      ["Show Kiro Crew", "separator", "New Connection Window…", "separator", "Open Config File", "separator", "Quit"],
-    );
-  });
-});
-
-// ── Show tray icon (#21924) ─────────────────────────────────────────────────
-
-describe("tray icon setting", () => {
-  function trayHarness(stored = {}, platform = "linux") {
-    const data = { ...stored };
-    const trays = [];
-    const lifecycle = createWindowLifecycle(validOptions({
-      electron: trayElectron(trays),
-      store: { path: "/virtual/config.json", get: (key) => data[key], set: (key, value) => { data[key] = value; } },
-      platform,
-      env: {},
-    }));
-    const live = () => trays.filter((tray) => !tray.destroyed).length;
-    return { lifecycle, data, trays, live };
-  }
-
-  it("creates the icon at startup unless the user hid it while the close button quits", () => {
-    const shown = trayHarness();
-    shown.lifecycle.syncTray();
-    assert.equal(shown.live(), 1);
-
-    const hidden = trayHarness({ closeAction: "quit", showTrayIcon: false });
-    hidden.lifecycle.syncTray();
-    assert.equal(hidden.trays.length, 0, "no Tray is created");
-  });
-
-  it("hides and shows the icon live, and brings it back when the close button hides the window again", () => {
-    const h = trayHarness({ closeAction: "quit" });
-    h.lifecycle.syncTray();
-    assert.deepEqual(h.lifecycle.trayIcon.set(false), { show: false, canHide: true });
-    assert.equal(h.live(), 0);
-    assert.equal(h.lifecycle.getTray(), null);
-
-    h.lifecycle.closeAction.set("background");
-    assert.equal(h.live(), 1, "the way back to a hidden window returns with the setting");
-    assert.deepEqual(h.lifecycle.trayIcon.get(), { show: true, canHide: false });
-
-    h.lifecycle.closeAction.set("quit");
-    assert.equal(h.live(), 0, "the stored choice applies again once the close button quits");
-    assert.equal(h.lifecycle.trayIcon.set(true).show, true);
-    assert.equal(h.live(), 1);
-    assert.equal(h.trays.length, 3);
-  });
-
-  it("refuses to hide the icon while the close button hides the window off macOS", () => {
-    const h = trayHarness({ closeAction: "background" });
-    h.lifecycle.syncTray();
-    assert.deepEqual(h.lifecycle.trayIcon.set(false), { show: true, canHide: false });
-    assert.equal(h.live(), 1);
-    assert.equal(h.data.showTrayIcon, undefined, "nothing is written");
-  });
-
-  it("re-syncs the icon before the close button hides the window", () => {
-    // The close action is read from the store at close time, so a hand-edited
-    // switch to hide must bring the icon back before the window disappears.
-    const hide = SOURCE.slice(SOURCE.indexOf("close: hiding to tray"));
-    const sync = hide.indexOf("syncTray();");
-    assert.ok(sync !== -1 && sync < hide.indexOf("hideToTray(mainWindow"),
-      "the close handler's hide path calls syncTray() before hideToTray()");
-  });
-
-  it("hides the icon on macOS whatever the close button does", () => {
-    const h = trayHarness({ closeAction: "background" }, "darwin");
-    h.lifecycle.syncTray();
-    assert.deepEqual(h.lifecycle.trayIcon.set(false), { show: false, canHide: true });
-    assert.equal(h.live(), 0);
   });
 });

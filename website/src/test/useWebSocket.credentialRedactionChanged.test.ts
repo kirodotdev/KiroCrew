@@ -104,10 +104,12 @@ describe('useWebSocket credential_redaction_changed frame', () => {
     expect(tabs.result.current.tabs.some(t => t.kind === 'diff')).toBe(false)
   })
 
-  it('the shipped default (ON, never flipped, Settings never opened) purges nothing on a transient drop', async () => {
+  it('a document that never read the switch purges when it is now ON even if never flipped (the default is OFF)', async () => {
+    // The shipped default is OFF, so a raw file body can be on screen with no flip on record;
+    // an ON the reconnect finds can only have come from the owner or a policy.
     const tabs = await reconnectWith({ server: { enabled: true, changed_at: '' } })
-    expect(tabs.result.current.tabs.some(t => t.kind === 'diff')).toBe(true)
-    expect(qc.getQueryData(['file-read', '/tmp/raw.txt'])).toEqual({ content: 'AKIA-raw-while-off' })
+    expect(tabs.result.current.tabs.some(t => t.kind === 'diff')).toBe(false)
+    expect(qc.getQueryData(['file-read', '/tmp/raw.txt'])).toBeUndefined()
   })
 
   it('a refused read (non-owner) is asked once, then the reconnect heal stops asking', async () => {
@@ -134,6 +136,7 @@ describe('useWebSocket credential_redaction_changed frame', () => {
   it('re-reads the switch and drops every cached file body plus the open tab bodies', () => {
     qc.setQueryData(['file-read', '/tmp/raw.txt'], { content: 'AKIA-raw-while-off' })
     qc.setQueryData(['file-diff', '/tmp/raw.txt'], { diff: '', original: 'AKIA-raw-while-off', status: 'clean' })
+    qc.setQueryData(['notifications', 'inbox', 's1'], { items: [{ id: 'chat:s1', context: { request: { text: 'AKIA-raw-while-off', truncated: false } } }] })
     qc.setQueryData(['credential-redaction'], { enabled: false, changed_at: '2026-01-01T00:00:00Z' })
     const tabs = renderHook(() => usePanelTabs('slot-a', []))
     act(() => tabs.result.current.openFile('/tmp/raw.txt', 'AKIA-raw-while-off', 'slot-a'))
@@ -145,9 +148,11 @@ describe('useWebSocket credential_redaction_changed frame', () => {
     const keys = invalidateSpy.mock.calls.map(c => JSON.stringify(c[0]?.queryKey))
     expect(keys).toContain(JSON.stringify(['credential-redaction']))
     // The frame's payload seeds the switch entry, so the reconnect heal can compare later.
-    expect(qc.getQueryData(['credential-redaction'])).toEqual({ enabled: true, changed_at: '2026-01-01T00:01:00Z' })
+    expect(qc.getQueryData(['credential-redaction'])).toEqual({ enabled: true, changed_at: '2026-01-01T00:01:00Z', locked_by_policy: false })
     expect(qc.getQueryData(['file-read', '/tmp/raw.txt'])).toBeUndefined()
     expect(qc.getQueryData(['file-diff', '/tmp/raw.txt'])).toBeUndefined()
+    // The chat texts the bell's inbox read were redacted by the switch as it was then.
+    expect(qc.getQueryData(['notifications', 'inbox', 's1'])).toBeUndefined()
     // The open tab body is gone too: it rehydrates through /api/file-read.
     expect(tabs.result.current.tabs.find(t => t.id === 'file:/tmp/raw.txt')?.content).toBeUndefined()
   })
@@ -180,5 +185,16 @@ describe('useWebSocket credential_redaction_changed frame', () => {
     expect(queryFn).toHaveBeenCalledTimes(2)
     act(() => { release() })
     await waitFor(() => expect(preview.result.current.data?.text).toBe('[REDACTED: credential]'))
+  })
+
+  it('a frame that does not name the policy lock keeps the lock this document read', () => {
+    // A locked switch must not read as movable in an open Settings card while
+    // the re-read the frame triggers is in flight.
+    qc.setQueryData(['credential-redaction'], { enabled: true, changed_at: '', locked_by_policy: true })
+    renderHook(() => useWebSocket(), { wrapper })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    act(() => { ws.simulateMessage({ type: 'credential_redaction_changed', data: { enabled: true, changed_at: '2026-01-01T00:01:00Z' } }) })
+    expect(qc.getQueryData(['credential-redaction'])).toEqual({ enabled: true, changed_at: '2026-01-01T00:01:00Z', locked_by_policy: true })
   })
 })

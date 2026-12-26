@@ -21,6 +21,8 @@ fully authenticated with a subject that is not ``state.owner_id``.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 # Imported on its own line so the suppression lands on the statement flake8 reports.
@@ -124,6 +126,18 @@ async def test_workflow_definition_update_refuses_non_owner() -> None:
     assert service.updated is None, "a non-owner's revision landed"
 
 
+async def test_workflow_definition_remove_refuses_non_owner() -> None:
+    """DELETE /api/workflows/definitions/{ref} -- takes a saved workflow out of the library."""
+    app, service = _workflow_app()
+    async with _client(app, _non_owner_claims()) as client:
+        response = await client.delete("/api/workflows/definitions/wfd_1")
+        status, body = response.status, await _body(response)
+
+    assert status == 403, f"non-owner removed a workflow definition: {status} {body}"
+    assert body.get("code") == OWNER_ONLY, body
+    assert service.removed is None, "a non-owner's removal landed"
+
+
 async def test_workflow_run_promote_refuses_non_owner() -> None:
     """POST /api/workflows/runs/{id}/promote -- writes a run's source into the library."""
     app, service = _workflow_app()
@@ -134,6 +148,30 @@ async def test_workflow_run_promote_refuses_non_owner() -> None:
     assert status == 403, f"non-owner promoted a run: {status} {body}"
     assert body.get("code") == OWNER_ONLY, body
     assert service.promoted is None, "a non-owner's promote landed"
+
+
+async def test_workflow_run_update_definition_refuses_non_owner() -> None:
+    """POST /api/workflows/runs/{id}/update-definition -- revises saved source.
+
+    Its preview is refused too: it reads the saved script and the run's source,
+    and exists only for the owner's update dialog.
+    """
+    app, service = _workflow_app()
+    async with _client(app, _non_owner_claims()) as client:
+        previewed = await client.get("/api/workflows/runs/wf_1/update-definition")
+        preview_status, preview_body = previewed.status, await _body(previewed)
+        response = await client.post(
+            "/api/workflows/runs/wf_1/update-definition",
+            json={"workflow": "wfd_1", "expected_revision": 2, "expected_source_sha256": "s"},
+        )
+        status, body = response.status, await _body(response)
+
+    assert preview_status == 403, f"non-owner previewed an update: {preview_status}"
+    assert preview_body.get("code") == OWNER_ONLY, preview_body
+    assert status == 403, f"non-owner revised a workflow from a run: {status} {body}"
+    assert body.get("code") == OWNER_ONLY, body
+    assert service.previewed is None, "a non-owner's update preview ran"
+    assert service.run_updated is None, "a non-owner's revision from a run landed"
 
 
 async def test_workflow_definition_run_refuses_non_owner() -> None:
@@ -158,6 +196,51 @@ async def test_workflow_run_intent_refuses_non_owner() -> None:
     assert status == 403, f"non-owner launched an intent run: {status} {body}"
     assert body.get("code") == OWNER_ONLY, body
     assert service.from_intent is None, "a non-owner's intent run started"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"json": {"intent": "do anything"}}, id="intent"),
+        pytest.param({"json": {}}, id="no-intent"),
+        pytest.param({"data": b"{"}, id="invalid-json"),
+    ],
+)
+async def test_workflow_author_refuses_non_owner(monkeypatch, payload) -> None:
+    """POST /api/workflows/author -- a model turn that reads the owner's saved workflows.
+
+    The refusal comes before the body is read, so a body the handler would answer
+    400 to gets the same ``owner_only`` as a valid one, and the denial is audited
+    under the route's own operation name.
+    """
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    app, service = _workflow_app()
+    async with _client(app, _non_owner_claims()) as client:
+        response = await client.post("/api/workflows/author", **payload)
+        status, body = response.status, await _body(response)
+
+    assert status == 403, f"non-owner reached workflow authoring: {status} {body}"
+    assert body.get("code") == OWNER_ONLY, body
+    assert service.authored is None, "a non-owner's authoring turn started"
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["caller"], row["operation"], row["outcome"]) == (
+        NON_OWNER,
+        "workflow.author",
+        "denied",
+    )
+
+
+async def test_workflow_author_asks_a_stale_owner_session_to_sign_in_again() -> None:
+    """A session signed in before the owner was set gets 401, as on every owner gate."""
+    app, service = _workflow_app()
+    async with _client(app, {"user": "local-app", "app": ""}) as client:
+        response = await client.post("/api/workflows/author", json={"intent": "do anything"})
+        status, body = response.status, await _body(response)
+
+    assert status == 401, f"stale owner session: {status} {body}"
+    assert body.get("code") == "stale_session_reauth", body
+    assert service.authored is None, "a stale owner session's authoring turn started"
 
 
 async def test_workflow_run_rerun_refuses_non_owner() -> None:

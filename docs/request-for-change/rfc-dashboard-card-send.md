@@ -1,12 +1,12 @@
 ---
 title: A Dashboard card can send its reply in one click
-status: draft
+status: implemented
 author: chenmingwei23
 created: 2026-10-20
-last-audited: 2026-10-20
-audited-at: 999fcd1292
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr: 22493
-implementation-prs: [22379]
+implementation-prs: [33203]
 tracking-issues: [22367]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,14 @@ superseded-by: []
 
 # RFC: A Dashboard Card Can Send Its Reply in One Click
 
-> **Status:** `draft`. Acceptance is requested from a maintainer; the status
-> flips to `accepted` when one records it in section 7 with the date. Nothing is
-> on main. Verified at `999fcd1292`: in
+> **Status:** `implemented`. Maintainer bolichen97 signed the direction in the
+> approving review of [#33203](https://github.com/kirodotdev/KiroCrew/pull/33203)
+> ("an ordinary feature behind a per-crewmate preview, off by default"), which
+> merged on 2026-11-09 after the first attempt,
+> [#22379](https://github.com/kirodotdev/KiroCrew/pull/22379), closed unmerged.
+> On main at `cdb601611f`: `dashboard/card_send.py` and the
+> `kirocrew-dashboard:send` message in the built-in dashboard templates.
+> Section 7 below was not updated when it merged. The baseline, verified at `999fcd1292`: in
 > `website/src/pages/members/CrewDynamicDashboard.tsx`, a page's
 > `kirocrew-dashboard:act` message is validated by `actText` and handed to `onAct`,
 > which `MembersPageSidePanel.tsx` implements as `suggestPaneDraft` plus
@@ -124,6 +129,11 @@ dashboard_card`, the outcome and the refusal code. It is refused unless:
   hold. A card send never queues and never steers.
 - No card send went through on the thread in the last 3 seconds.
 
+The caller check runs first, before the handler names, loads or reads the thread
+(`card_send.card_caller_refusal`): no startup-restore check, no window load, no
+app-session lookup. A refused caller gets `403 card_origin_not_allowed` whatever
+state the thread is in, so the refusal says nothing about the thread.
+
 The busy check and the open-decision check run again after the handler's last await,
 before the row is appended: a typed turn can start and end in a question while the
 handler waits, and the card's row would retire that question. The second look is
@@ -217,8 +227,9 @@ on its own. The code records that in one place and reads it in one place:
   as `meta.cardOrigin` (a reserved key, section 3.4), and on a recovery requeue of the
   same turn (the entry's meta, kept across a restart; a stamp added by an edited file
   can only add prompts), so a retry stays a card turn. The same holds for Resume,
-  Continue and `session_retry` or `session_continue` on a thread whose newest user row
-  is a card's (the queued continuation carries the mark), and for Regenerate.
+  Continue and `session_retry` or `session_continue` on a thread whose newest request
+  is a card's (the queued continuation carries the mark), and for Regenerate. A steer
+  joins the turn above it, so it is not a request of its own.
 - **The crew log.** Its `actor` field has no value for this and records `user`, the
   value for any turn no dispatch claimed. This RFC does not add one. The vocabulary is
   a telemetry export contract, and `user` also decides model routing and the
@@ -267,14 +278,23 @@ layer) answers 403 `card_turn_delegation_refused`, written to the SEL, when the 
 `X-Session-Key` names a session that runs a card turn. The routes it names are a table
 in `card_send.py` pinned by a test:
 
-- session control: create, fork, send, broadcast, continue, retry, revive;
+- session control: create, fork, send, broadcast, continue, retry, revive, run-queued,
+  set-note (its text joins the session's next turn), adopt, handoff. Listing and moving a
+  session's queue share one route, `POST /api/session-control/queue`, so its handler
+  checks the action instead: `list` passes, every other action is refused. A test holds
+  every session-control write route to one of these, or to its list of routes that hand
+  no work on;
 - workflows: run, run_intent, run of a saved definition, promote, rerun;
 - the task runner: every mutating route (plan, from-chat, start, execute, retry, task
   edits) except the two that only stop a run and the pause route;
-- cron jobs: create, update, run, enable, secret grants;
+- cron jobs: create, update, run, enable, secret grants. The cron MCP tools share one
+  route, `POST /api/crons/tools`, so its handler checks the validated tool name instead:
+  `cron_list`, `cron_pause`, `cron_remove` and `cron_remove_all` pass, every other tool
+  is refused;
 - existing sub-agents: steer (a follow-up queues work that runs after the card turn),
   retry, continue;
-- nudge loops: create, update, fire; monitors: create, update, restart.
+- nudge loops: create, update, fire; monitors: create, update, restart;
+- resource subscriptions: subscribe (each later change starts a wake turn).
 
 Stop, cancel, status and read routes are not delegation and stay open. The check is on
 the route, so it holds whether or not the agent spec pre-allows the tool that calls it.

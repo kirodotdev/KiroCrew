@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 
@@ -99,7 +100,7 @@ class TestVoiceConfig:
         if cfg.exists():
             assert "{}" not in cfg.read_text()
 
-    @pytest.mark.parametrize("field", ["enabled", "autoSpeak"])
+    @pytest.mark.parametrize("field", ["enabled", "autoSpeak", "autoSpeakAfterDictation"])
     @pytest.mark.parametrize("bad", ["false", "true", 0, 1, {}, []])
     @pytest.mark.asyncio
     async def test_non_boolean_flag_is_rejected_not_coerced(
@@ -145,6 +146,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="polly",
             default_voice="Joanna",
             default_engine="neural",
@@ -177,6 +179,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",
@@ -262,6 +265,7 @@ class TestVoiceConfig:
         mock_vc = MagicMock(
             global_enabled=True,
             auto_speak=False,
+            auto_speak_after_dictation=False,
             provider="system",
             default_voice="Ruth",
             default_engine="generative",
@@ -653,7 +657,17 @@ class TestVoiceSynthesize:
             data = await resp.json()
             assert data["ok"] is True
             assert data["chunks"] == 1
-        state.broadcast_ws.assert_called()
+        # The stitch failed, yet every chunk was sent: the request still
+        # settles, with no replay clip.
+        complete = [
+            call.args[1]
+            for call in state.broadcast_ws.call_args_list
+            if call.args[0] == "voice_complete"
+        ]
+        assert len(complete) == 1
+        assert complete[0]["chunks"] == 1
+        assert complete[0]["request_id"] == data["request_id"]
+        assert "audio" not in complete[0]
 
     @pytest.mark.asyncio
     async def test_the_polly_chunks_are_written_and_read_off_the_event_loop(
@@ -902,6 +916,78 @@ class TestVoiceSynthesize:
             # The client's own engine is unaffected by the AWS region, so the
             # rejection carries the cleaned text a manual Read aloud speaks.
             assert carried["speakable"] == "First. Second."
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("aws_on_path", "code", "speakable"),
+        [(True, "voice_synthesis_failed", None), (False, "voice_unavailable", "First. Second.")],
+    )
+    async def test_polly_no_audio_is_a_failure_unless_the_cli_is_missing(
+        self, tmp_path, monkeypatch, aws_on_path, code, speakable
+    ):
+        """With the CLI present, AccessDenied on every sentence gets the notice.
+
+        Only a host without the AWS CLI answers the client-fallback code, so
+        an account fault is never masked by browser speech.
+        """
+        from kiro_crew import aws_consent
+        from kiro_crew.config.loader import config_dir
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        config_dir().mkdir(parents=True, exist_ok=True)
+        _consent_to_polly(profile="polly-reader", region="us-east-1")
+
+        async def _granted(_profile, _region, *, use_cache=True):
+            return aws_consent.Identity(ok=True, account="111122223333")
+
+        monkeypatch.setattr(aws_consent, "probe_identity", _granted)
+        monkeypatch.setattr("kiro_crew.voice_reply.resolve_aws_bin", lambda: "aws")
+        monkeypatch.setattr(
+            "kiro_crew.voice_reply.shutil.which",
+            lambda name, *a, **k: "/usr/bin/aws" if aws_on_path and name == "aws" else None,
+        )
+        monkeypatch.setattr("kiro_crew.voice_reply.wrap_argv", lambda argv, **k: (list(argv), None))
+        monkeypatch.setattr("kiro_crew.voice_reply.cgroup_scope_argv", lambda argv: list(argv))
+        denied_proc = AsyncMock()
+        denied_proc.communicate = AsyncMock(
+            return_value=(
+                b"",
+                b"An error occurred (AccessDeniedException) when calling the "
+                b"SynthesizeSpeech operation: not authorized to perform polly:SynthesizeSpeech",
+            )
+        )
+        denied_proc.returncode = 255
+
+        async def _spawn(*_argv, **_kw):
+            return denied_proc
+
+        monkeypatch.setattr("kiro_crew.voice_reply.create_subprocess_limited", _spawn)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_voice._vc",
+            MagicMock(
+                provider="polly",
+                default_voice="Ruth",
+                default_engine="generative",
+                default_rate="100%",
+                default_pitch="+0%",
+                aws_profile="polly-reader",
+                region="us-east-1",
+            ),
+        )
+
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        async with TestClient(TestServer(_make_voice_app(state))) as client:
+            resp = await client.post(
+                "/api/voice/synthesize", json={"text": "First. Second.", "slot": "s1"}
+            )
+            assert resp.status == 502
+            data = await resp.json()
+        event, payload = state.broadcast_ws.call_args[0]
+        assert event == "voice_error"
+        assert (data["code"], payload["code"]) == (code, code)
+        assert (data["speakable"], payload.get("speakable")) == (speakable, speakable)
 
 
 def _consent_to_polly(*, profile: str, region: str) -> None:
@@ -1272,17 +1358,22 @@ class TestVoiceVoices:
 
     @pytest.mark.asyncio
     async def test_voices_timeout(self, tmp_path, monkeypatch):
-        """Test timeout handling."""
+        """A timeout answers 504 and ends the child's whole tree: a Windows
+        ``aws.cmd`` launcher's CLI child holds the pipes."""
         import asyncio
+
+        from kiro_crew import platform_compat
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         mock_vc = MagicMock(provider="polly", aws_profile="", region="")
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._vc", mock_vc)
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._voices_cache", None)
         monkeypatch.setattr("kiro_crew.dashboard.chat_voice._voices_cache_ts", 0)
+        tree_kill = AsyncMock()
+        monkeypatch.setattr(platform_compat, "kill_process_tree_async", tree_kill)
 
         async def mock_exec(*args, **kwargs):
-            proc = MagicMock()
+            proc = MagicMock(pid=UNALLOCATABLE_PID, returncode=None)
             # First await (under wait_for) times out; the second (the reap
             # after kill) drains the pipes and returns.
             proc.communicate = AsyncMock(side_effect=[asyncio.TimeoutError(), (b"", b"")])
@@ -1304,6 +1395,7 @@ class TestVoiceVoices:
         async with TestClient(TestServer(app)) as client:
             resp = await client.get("/api/voice/voices")
             assert resp.status == 504
+        tree_kill.assert_awaited_once_with(UNALLOCATABLE_PID, platform_compat.SIGKILL)
 
     @pytest.mark.asyncio
     async def test_voices_timeout_reaps_child_via_communicate_not_wait(self, tmp_path, monkeypatch):

@@ -25,7 +25,6 @@ import asyncio
 import builtins
 import dis
 import functools
-import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -130,7 +129,7 @@ _BASE_NAMES = frozenset("""
         read_bounded_json read_config_text read_panel_records read_state read_tombstone
         record_panel_dismissal_outcome redact_credentials redact_exfiltration_urls
         redact_for_display rehydrate_slot_from_history_async remember_slack_options
-        run_to_completion slack_options_owner_key slot_owner_snapshot sole_direct_target
+        run_to_completion slack_options_owner_key slot_owner_snapshot owner_direct_target
         stored_folder_name subagent_event_slot validate_tool_args warm_project_agents_for_spawn
         web
     """.split())
@@ -145,6 +144,7 @@ _OWNER_MODULES = (
     "proactive_send",
     "channel_delivery",
     "slack_settings",
+    "slack_owner_claim",
     "discord_settings",
     "telegram_settings",
     "teams_settings",
@@ -158,98 +158,16 @@ _OWNER_MODULES = (
     "agent_push",
 )
 
-#: Each moved name and the owner its responsibility puts it in.
-_BASE_OWNERS: dict[str, tuple[str, ...]] = {
-    "spawn": tuple("""
-        _continue_on_loop _spawn_on_loop _spawn_request_memory_mode api_spawn api_spawn_continue
-
-        """.split()),
-    "run_control": tuple("""
-        _log_panel_dismissal _native_child_refusal _queue_unreadable _queued_lookup
-        _queued_not_started _queued_run _queued_run_payload _queued_runs _retry_failed_run
-        _spawn_scope_refusal api_spawn_delete api_spawn_lost api_spawn_mark_collected
-        api_spawn_release api_spawn_retry api_spawn_steer api_spawn_stop_all
-
-        """.split()),
-    "run_views": tuple("""
-        _apply_result_view _awaiting_spawn_approval _redact _spawn_result_view api_spawn_list
-        api_spawn_status
-
-        """.split()),
-    "notifications": tuple("""
-        api_notification_ack api_notification_channel_settings api_notification_channels
-        api_notification_delete api_notification_unack api_notifications
-        api_notifications_ack_all api_notifications_clear
-
-        """.split()),
-    "proactive_send": tuple("""
-        _redact_all _resolve_session_link_url _resolve_session_target _sanitize_blocks
-        _session_link_blocks api_delete_message api_update_message
-
-        """.split()),
-    "channel_delivery": tuple("""
-        _ChannelSendFailed _channel_delivery_key _deliver_channel_dm _deliver_to_channel
-        _owner_dm_target _send_to_channel_target _vet_channel_send
-
-        """.split()),
-    "slack_settings": tuple("""
-        _slack_config_save_locked _validate_slack_token api_slack_config_get
-        api_slack_config_save
-
-        """.split()),
-    "discord_settings": tuple("""
-        _discord_config_save_locked _validate_discord_token api_discord_config_get
-        api_discord_config_save
-
-        """.split()),
-    "telegram_settings": tuple("""
-        _telegram_config_save_locked _validate_telegram_token api_telegram_config_get
-        api_telegram_config_save
-
-        """.split()),
-    "teams_settings": tuple("""
-        _is_valid_teams_principal _teams_config_save _validate_teams_app_credentials
-        api_teams_config_get api_teams_config_save
-
-        """.split()),
-    "webex_settings": tuple("""
-        _coerce_like _is_valid_webex_email _validate_webex_token _webex_config_save
-        api_webex_config_get api_webex_config_save
-
-        """.split()),
-    "imessage_settings": tuple("""
-        _clean_imessage_path _imessage_config_save _is_valid_imessage_handle
-        api_imessage_config_get
-
-        """.split()),
-    "wecom_settings": tuple("""
-        _is_valid_wecom_userid _wecom_config_save_locked api_wecom_config_get
-        api_wecom_config_save
-
-        """.split()),
-    "feishu_settings": tuple("""
-        _channel_sdk_status _feishu_config_save_locked _is_valid_feishu_id api_feishu_config_get
-        api_feishu_config_save
-
-        """.split()),
-    "channel_config_writes": tuple("""
-        _LockedSectionWrite _clean_id_list _mask_secret _threshold_pct_rejection
-        _wide_env_refusal _write_env_or_roll_back _write_env_updates _write_env_updates_locked
-
-        """.split()),
-    "slack_workspace": tuple("""
-        _missing_scope_message api_slack_manifest api_slack_pins api_slack_profile
-        api_slack_reactions
-
-        """.split()),
-    "channel_folder_backfill": ("api_channel_folder_backfill",),
-    "agent_push": ("api_notification_agent_push",),
+#: Each owner and the functions and classes it defines, read from its source: the facade
+#: binds each as the owner's object, and no name is defined by two owners.
+_OWNER_DEFS: dict[str, tuple[str, ...]] = {
+    path.stem: tuple(
+        node.name
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    )
+    for path in sorted(_OWNER_DIR.glob("[!_]*.py"))
 }
-
-#: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every name in
-#: ``_BASE_OWNERS``, captured from the facade before the split that moved it: each
-#: moved name keeps the kind and signature it had there.
-_BASE_SHAPE_DIGEST = "fbaefe30b5ff1600dc921104d22ede49e677bb4b1cd2aa374f3a4dcae027cec6"
 
 
 #: Helpers the split of ``api_send_message`` added to the send owner: the body it
@@ -393,6 +311,74 @@ def _server_handler_names() -> set[str]:
     }
 
 
+#: The names ``dashboard/handlers/__init__.py`` re-exports from the facade, one per
+#: line, so two changes to the package edit two lines (see testing-conventions.md
+#: § Merge-safe ratchets and counts).
+_PACKAGE_REEXPORTS = (
+    "_redact",
+    "_resolve_session_target",
+    "_sanitize_blocks",
+    "api_channel_folder_backfill",
+    "api_delete_message",
+    "api_discord_config_get",
+    "api_discord_config_save",
+    "api_discord_intents_get",
+    "api_feishu_config_get",
+    "api_feishu_config_save",
+    "api_feishu_sdk_install",
+    "api_imessage_config_get",
+    "api_imessage_config_save",
+    "api_notification_ack",
+    "api_notification_agent_dismiss",
+    "api_notification_agent_push",
+    "api_notification_channel_settings",
+    "api_notification_channels",
+    "api_notification_delete",
+    "api_notification_dnd_get",
+    "api_notification_dnd_put",
+    "api_notification_unack",
+    "api_notifications",
+    "api_notifications_ack_all",
+    "api_notifications_clear",
+    "api_send_message",
+    "api_slack_code_channel_agents",
+    "api_slack_config_get",
+    "api_slack_config_save",
+    "api_slack_history",
+    "api_slack_manifest",
+    "api_slack_manifest_status",
+    "api_slack_owner_claim_cancel",
+    "api_slack_owner_claim_confirm",
+    "api_slack_owner_claim_get",
+    "api_slack_owner_claim_start",
+    "api_slack_pins",
+    "api_slack_profile",
+    "api_slack_reactions",
+    "api_slack_reconnect",
+    "api_spawn",
+    "api_spawn_continue",
+    "api_spawn_delete",
+    "api_spawn_list",
+    "api_spawn_lost",
+    "api_spawn_mark_collected",
+    "api_spawn_release",
+    "api_spawn_retry",
+    "api_spawn_status",
+    "api_spawn_steer",
+    "api_spawn_stop_all",
+    "api_teams_activity",
+    "api_teams_config_get",
+    "api_teams_config_save",
+    "api_telegram_config_get",
+    "api_telegram_config_save",
+    "api_update_message",
+    "api_webex_config_get",
+    "api_webex_config_save",
+    "api_wecom_config_get",
+    "api_wecom_config_save",
+)
+
+
 def test_the_routes_and_the_package_reach_the_facade_objects() -> None:
     """Every route the gateway registers for a messaging handler, every name the
     handlers package re-exports, and every handler ``server.py`` names is the
@@ -410,7 +396,7 @@ def test_the_routes_and_the_package_reach_the_facade_objects() -> None:
     assert len({id(h) for h in served}) >= 28
     assert [h.__name__ for h in served if getattr(msg, h.__name__) is not h] == []
     reexports = _package_reexports()
-    assert len(reexports) == 52
+    assert sorted(reexports) == list(_PACKAGE_REEXPORTS)
     assert [n for n in reexports if getattr(handlers_pkg, n) is not getattr(msg, n)] == []
     server_names = _server_handler_names()
     assert {"api_spawn", "api_send_message"} <= server_names
@@ -553,14 +539,7 @@ def test_the_send_split_lives_in_the_send_owner() -> None:
 
 def test_the_owner_set_is_the_package() -> None:
     assert {info.name for info in pkgutil.iter_modules([str(_OWNER_DIR)])} == set(_OWNER_MODULES)
-    assert set(_BASE_OWNERS) == set(_OWNER_MODULES)
-
-
-def _shape(obj: object) -> str:
-    if inspect.isclass(obj):
-        return "class"
-    prefix = "async def " if inspect.iscoroutinefunction(obj) else "def "
-    return prefix + str(inspect.signature(obj))  # type: ignore[arg-type]
+    assert set(_OWNER_DEFS) == set(_OWNER_MODULES)
 
 
 def test_every_moved_name_is_one_object_in_its_owner() -> None:
@@ -568,20 +547,34 @@ def test_every_moved_name_is_one_object_in_its_owner() -> None:
     guard, for a guarded route), in the owner its responsibility names."""
     strays = [
         f"{owner}:{name}"
-        for owner, names in _BASE_OWNERS.items()
+        for owner, names in _OWNER_DEFS.items()
         for name in names
         if inspect.unwrap(getattr(msg, name)) is not vars(_owner(owner)).get(name)
     ]
     assert strays == []
+    assert [owner for owner, names in _OWNER_DEFS.items() if not names] == []
+    names = [name for group in _OWNER_DEFS.values() for name in group]
+    assert len(names) == len(set(names)), "a name is defined by two owners"
 
 
-def test_the_moved_names_keep_their_base_shapes() -> None:
-    lines = sorted(
-        f"{name} {_shape(getattr(msg, name))}" for names in _BASE_OWNERS.values() for name in names
-    )
-    assert len(lines) == 101
-    digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
-    assert digest == _BASE_SHAPE_DIGEST, "\n".join(lines)
+def test_every_owner_route_handler_is_a_coroutine() -> None:
+    """aiohttp awaits a route handler with the request, so every ``api_*`` an owner
+    defines is an ``async def`` on the facade taking one required argument."""
+    routes = [name for names in _OWNER_DEFS.values() for name in names if name.startswith("api_")]
+    assert routes, "no owner defines a route handler"
+    assert [
+        n for n in routes if not inspect.iscoroutinefunction(inspect.unwrap(getattr(msg, n)))
+    ] == []
+    # aiohttp calls ``handler(request)``: a second required parameter would 500.
+    assert [
+        n
+        for n in routes
+        if [
+            p
+            for p in inspect.signature(inspect.unwrap(getattr(msg, n))).parameters.values()
+            if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ][1:]
+    ] == []
 
 
 def _facade_module_assignments() -> set[str]:
@@ -599,14 +592,16 @@ def _facade_module_assignments() -> set[str]:
 #: the redact-then-authorize block of ``api_send_message`` with its origin-session
 #: injection and its two census sites; the Teams activity route and the iMessage save
 #: entry that path-keyed registers name; the two predicates unowned specs cite by this
-#: path; the two finalizer exceptions; the helpers several owners call; and the
+#: path; the two finalizer exceptions; the helpers several owners call; the
 #: ``.env`` write's off-loop drain, whose open code-scanning finding stays at the path
-#: that tracks it. The Slack workspace routes and their ten census sites live in
+#: that tracks it; and the update-message route, which opens the channel egress seam
+#: around its owner's ``_update_message``. The Slack workspace routes and their ten census sites live in
 #: ``slack_workspace``, the rest of the channel-config write path every settings owner
 #: commits through in ``channel_config_writes``, and the backfill and agent-push routes
-#: in owners of their own (``_BASE_OWNERS``).
+#: in owners of their own (``_OWNER_DEFS``).
 _FACADE_DEFS = (
     "api_send_message",
+    "api_update_message",
     "api_teams_activity",
     "api_imessage_config_save",
     "_run_belongs_to_caller",
@@ -655,7 +650,7 @@ def test_every_owner_function_runs_on_the_facade_globals() -> None:
     """A patch of ``kiro_crew.dashboard.handlers.messaging.<name>`` reaches an owner
     function only because the function reads the facade's globals, not its own."""
     labels = {label for label, _ in _owner_functions()}
-    assert len(labels) >= sum(len(names) for names in _BASE_OWNERS.values())
+    assert len(labels) >= sum(len(names) for names in _OWNER_DEFS.values())
     strays = [
         label
         for label, fn in _owner_functions()
@@ -1354,8 +1349,8 @@ _CENSUS_HOMES = {
 
 
 def test_the_census_sites_stay_in_their_census_homes() -> None:
-    """``test_security_posture``'s census pins twelve gate-side baseline log sites to
-    two paths of this family; each stays in its home and no other owner grows one."""
+    """``test_security_posture``'s census pins gate-side baseline log sites to two
+    paths of this family, per path; each stays in its home and no other owner grows one."""
     from test_security_posture import _BASELINE_LOG_SITE_CENSUS, _gate_side_baseline_log_sites
 
     found = {
@@ -1368,19 +1363,6 @@ def test_the_census_sites_stay_in_their_census_homes() -> None:
     )
     assert found == _CENSUS_HOMES
     assert {path: _BASELINE_LOG_SITE_CENSUS.get(path) for path in _CENSUS_HOMES} == _CENSUS_HOMES
-    assert sum(_CENSUS_HOMES.values()) == 12
-
-
-def test_every_owner_coroutine_file_is_checked_for_config_dir() -> None:
-    import test_no_config_dir_in_async as guard
-
-    with_async = {
-        f"dashboard/messaging_api/{path.name}"
-        for path in _OWNER_DIR.glob("[!_]*.py")
-        if "async def " in path.read_text(encoding="utf-8")
-    }
-    assert len(with_async) == len(_OWNER_MODULES)
-    assert with_async <= set(guard._ASYNC_CHECKED_FILES)
 
 
 def _mirror(tmp_path: Path) -> Path:
@@ -1712,6 +1694,36 @@ def test_a_config_json_that_is_not_an_object_is_corrupt_to_the_savers(
         {"error": "config.json is corrupt"},
     )
     assert cfg.read_text(encoding="utf-8") == "[1]"
+
+
+@pytest.mark.parametrize(
+    ("channel", "body"),
+    [
+        ("slack", {"show_thinking": True}),
+        ("wecom", {"session_folder": "Team"}),
+        ("telegram", {"show_thinking": True}),
+        ("discord", {"show_thinking": True}),
+    ],
+)
+def test_a_config_json_write_failure_is_a_named_500_from_the_savers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, channel: str, body: dict
+) -> None:
+    """A read-only or full data folder answers ``config_write_failed``, not aiohttp's bare 500."""
+    import kiro_crew.config.loader as loader
+
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(loader, "update_config_locked", _refuse)
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    assert _saver_put(monkeypatch, tmp_path, channel, body) == (
+        500,
+        {"error": "failed to write config file", "code": "config_write_failed"},
+    )
+    assert cfg.read_text(encoding="utf-8") == "{}"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == ""
 
 
 @pytest.mark.parametrize(

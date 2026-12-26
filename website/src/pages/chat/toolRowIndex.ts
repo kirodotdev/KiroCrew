@@ -1,5 +1,8 @@
 import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage, ToolActivity } from '../../types'
+import { endsTrailingToolRun } from '../../store/chatSlice'
+import { isToolCallRow, isToolRefusedRow } from '../../lib/toolRowContract'
+import { isRejectedDecision } from '../../utils/approvalDecision'
 
 /**
  * Per-slot index over a transcript's messages + tool log, built ONCE per
@@ -8,7 +11,7 @@ import type { ChatMessage, ToolActivity } from '../../types'
  *
  * Why this exists: each ToolCallLine used to run O(messages + toolLog)
  * reverse scans INSIDE its useAppSelector bodies — a full permission walk, a
- * 🚫-sibling walk, and a toolLog reverse scan — and useAppSelector re-runs on
+ * Refused:-sibling walk, and a toolLog reverse scan — and useAppSelector re-runs on
  * every store dispatch, per mounted row. With N rows mounted that is N full
  * walks per dispatch. The index converts every one of those scans into an
  * O(1) map lookup; the single O(messages + toolLog) build runs only when one
@@ -33,10 +36,14 @@ export interface ToolRowIndex {
   /** tool_call_ids that have at least one UNRESOLVED permission message. */
   pendingPermIds: Set<string>
   /** All tool-role messages per tool_call_id, in transcript order — the
-   *  🚫-deny-sibling scan walks only this row's own id group. */
+   *  Refused:-deny-sibling scan walks only this row's own id group. */
   toolMsgsById: Map<string, ChatMessage[]>
   /** The transcript's newest tool-role message (owns the wait countdown). */
   lastToolMsg: ChatMessage | undefined
+  /** Tool rows with nothing after them but tool rows, cards and client-only
+   *  rows: the tail the server's `_tool_rows_settled` walks. A call above any
+   *  other row (text, a new turn) has returned or belongs to an earlier turn. */
+  trailingToolRows: Set<ChatMessage>
 }
 
 /** Build-count probe: lets tests assert the index is built once per
@@ -68,7 +75,13 @@ function buildToolRowIndex(messages: ChatMessage[], toolLog: ToolActivity[]): To
       else toolMsgsById.set(id, [m])
     }
   }
-  return { logById, idBearingLogDesc, lastPermById, pendingPermIds, toolMsgsById, lastToolMsg }
+  const trailingToolRows = new Set<ChatMessage>()
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'tool') trailingToolRows.add(m)
+    else if (endsTrailingToolRun(m)) break
+  }
+  return { logById, idBearingLogDesc, lastPermById, pendingPermIds, toolMsgsById, lastToolMsg, trailingToolRows }
 }
 
 /** Memoized on the two array identities (weakMapMemoize — see module doc). */
@@ -106,7 +119,7 @@ export function lookupLogEntry(index: ToolRowIndex, toolCallId: string | undefin
 }
 
 /**
- * Whether `ownMessage` is the newest 🔧 row for its tool_call_id. A reused id
+ * Whether `ownMessage` is the newest Tool: row for its tool_call_id. A reused id
  * (reset, reconnect replay) leaves older rows sharing the id-wide log entry, so
  * anything that must belong to one occurrence renders only on the newest row.
  */
@@ -115,27 +128,48 @@ export function isNewestOccurrence(index: ToolRowIndex, toolCallId: string | und
   const siblings = index.toolMsgsById.get(toolCallId)
   if (!siblings) return false
   for (let j = siblings.length - 1; j >= 0; j--) {
-    if (siblings[j].content.startsWith('🔧')) return siblings[j] === ownMessage
+    if (isToolCallRow(siblings[j].content)) return siblings[j] === ownMessage
   }
   return false
 }
 
 /**
- * The 🚫 deny-sibling for a pill: the newest tool message sharing the pill's
- * tool_call_id whose content starts with 🚫, looking only ABOVE the pill's own
- * message (the old scan walked from the end and stopped at the pill itself).
+ * Whether `message`, a row the tool log has no entry for (a transcript read
+ * mid-call: a reload, a URL opened), is a call that still runs: the turn
+ * runs, the server has not marked it done (`meta.done`, set by a terminal
+ * result), no permission refused it, no Refused: sibling blocked it, and
+ * nothing but its tool run follows it. The tool row reads its state from this,
+ * and the move-to-background chord finds the restored calls it can move with it.
+ */
+export function isRestoredRowRunning(index: ToolRowIndex, message: ChatMessage, slotRunning: boolean): boolean {
+  const toolCallId = message.meta?.tool_call_id as string | undefined
+  if (!slotRunning || !toolCallId || message.meta?.done === true) return false
+  const perm = index.lastPermById.get(toolCallId)
+  if (perm && isRejectedDecision(perm.meta?.resolved)) return false
+  return !denySiblingContent(index, toolCallId, message) && index.trailingToolRows.has(message)
+}
+
+/**
+ * The Refused: deny-sibling for one Tool: occurrence. A reused tool_call_id can
+ * name several calls, so pair the pill with the first refusal after its own
+ * row and before the next Tool: row with that id.
  * O(k) over the id's own sibling group — in practice 2 messages.
  */
-export function denySiblingContent(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): string {
-  if (!toolCallId) return ''
+export function denySibling(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): ChatMessage | undefined {
+  if (!toolCallId) return undefined
   const siblings = index.toolMsgsById.get(toolCallId)
-  if (!siblings) return ''
-  for (let j = siblings.length - 1; j >= 0; j--) {
+  if (!siblings) return undefined
+  const ownIndex = siblings.indexOf(ownMessage)
+  if (ownIndex < 0) return undefined
+  for (let j = ownIndex + 1; j < siblings.length; j++) {
     const m = siblings[j]
-    if (m.content.startsWith('🚫')) return m.content
-    // The pill's own 🔧 message reached without a 🚫 sibling above it — any
-    // earlier match would predate this call; stop scanning.
-    if (m === ownMessage) break
+    if (isToolCallRow(m.content)) break
+    if (isToolRefusedRow(m.content)) return m
   }
-  return ''
+  return undefined
+}
+
+/** The content of the pill's Refused: deny-sibling (`denySibling`), or ''. */
+export function denySiblingContent(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): string {
+  return denySibling(index, toolCallId, ownMessage)?.content ?? ''
 }

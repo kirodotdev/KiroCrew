@@ -35,12 +35,13 @@ nor removed does the config save itself fail, rather than leave an older file vo
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import secrets
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
@@ -55,22 +56,40 @@ RECORD_DIR_LEAF = "config-provenance"
 #: the first line is the nonce, each further line
 #: ``<leaf> <replaced dev> <replaced ino> <published dev> <published ino>``.
 RECORD_FILE = "published"
-#: The leaves whose gateway writes are vouched for. The two sealed runtime-config files.
-PUBLISHED_LEAVES: tuple[str, ...] = ("config.json", "config.local.json")
+#: The leaves whose gateway writes are vouched for: the two sealed runtime-config files,
+#: the MCP page's server store, and the masked refresh-token chain state, which
+#: ``dashboard.refresh_tokens`` rewrites on every token rotation; all saved through a rename.
+PUBLISHED_LEAVES: tuple[str, ...] = (
+    "config.json",
+    "config.local.json",
+    "mcp.json",
+    "refresh_chains.json",
+)
 #: Fresh per gateway process. The launcher is told it in its plan and accepts only a
 #: record that carries it, so a record written by an earlier process, or planted by a
 #: sandbox of a build that did not yet seal this directory, vouches for nothing.
 _NONCE = secrets.token_hex(16)
 
 _LOCK = threading.Lock()
-#: Per leaf, the LATEST save: the identity of the file it replaced, the identity it
-#: published, and the descriptors held on both. The launcher admits the new file only
-#: for a spawn whose pass saw the replaced one, so an older file put back at the name, or
-#: a save by another process in between, is not vouched for. The descriptors keep both
-#: inodes allocated, so neither number can be reused by a file the gateway did not write
-#: while the record lists it.
+#: How many consecutive saves of one leaf the record carries. The gateway's own saves can
+#: come several in a row on a fresh host (the boot meta stamp, a load-time migration, a
+#: default install's grant), so a spawn's pass can see a file a few saves older than the
+#: one its pin meets. A pass that saw a file more saves back than this refuses, which is
+#: the pin's answer to any change it holds no evidence for.
+_MAX_RUN = 8
+#: One save: the identity of the file it replaced, the identity it published, and the
+#: descriptors held on both. The descriptors keep both inodes allocated, so neither
+#: number can be reused by a file the gateway did not write while the record lists it.
 _Entry = tuple[tuple[int, int], tuple[int, int], tuple[int, ...]]
-_PUBLISHED: dict[str, _Entry] = {}
+#: Per leaf, the unbroken run of this process's own saves that ends at the latest one,
+#: oldest first: each save replaced the file the one before it published. The launcher
+#: admits the latest file for a spawn whose pass saw any file of that run, because every
+#: file between the two was replaced by the gateway's own rename and so left the name
+#: with no other. A save that replaced a file the gateway did not publish -- a save by
+#: another process, or any other rewrite, in between -- starts a new run, so nothing
+#: before it is vouched for. Only the latest file is ever admitted, so an older file put
+#: back at the name is not.
+_PUBLISHED: dict[str, list[_Entry]] = {}
 
 
 def record_path() -> Path:
@@ -81,7 +100,7 @@ def record_path() -> Path:
 def launcher_record() -> tuple[str, str, tuple[str, ...]]:
     """``(record path, nonce, names)`` for the launcher's plan.
 
-    *names* are the two config files under the data home, the only targets whose
+    *names* are the :data:`PUBLISHED_LEAVES` under the data home, the only targets whose
     changed occupant the launcher will look the record up for.
     """
     home = config_dir()
@@ -92,12 +111,20 @@ def launcher_record() -> tuple[str, str, tuple[str, ...]]:
     )
 
 
-def _render(published: dict[str, _Entry]) -> str:
+def _render(published: dict[str, list[_Entry]]) -> str:
+    """The record text: one line per file of each run, each naming the run's latest file.
+
+    The launcher reads each line as "a spawn whose pass saw <replaced> may meet
+    <published>", so pointing every line of a run at its latest file is what admits a
+    pass that saw any earlier file of the run, and nothing else.
+    """
     lines = [_NONCE]
     for leaf in PUBLISHED_LEAVES:
-        if leaf in published:
-            (pdev, pino), (dev, ino), _held = published[leaf]
-            lines.append(f"{leaf} {pdev} {pino} {dev} {ino}")
+        run = published.get(leaf)
+        if run:
+            dev, ino = run[-1][1]
+            for (pdev, pino), _ident, _held in run:
+                lines.append(f"{leaf} {pdev} {pino} {dev} {ino}")
     return "\n".join(lines) + "\n"
 
 
@@ -137,8 +164,8 @@ def staging_hook(name: Path) -> Callable[[int], None] | None:
 def _note_staged(leaf: str, fd: int, prev: int | None) -> None:
     """Record the staged file open at *fd* as the one about to be published at *leaf*.
 
-    The record on disk never lists an older file once a newer one is about to take the
-    name: when the new record cannot be written, the record is removed before the save
+    The record on disk never vouches for an older file once a newer one is about to take
+    the name: when the new record cannot be written, the record is removed before the save
     goes ahead, which leaves the pin refusing exactly as it did before the record
     existed. When it cannot be removed either, this raises, and ``atomic_write`` then
     abandons the config save rather than publish a file the record does not describe.
@@ -157,8 +184,8 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("the staged config is not a regular file")
     ident = (info.st_dev, info.st_ino)
-    current = _PUBLISHED.get(leaf)
-    if current is not None and current[1] == ident:
+    current = _PUBLISHED.get(leaf, [])
+    if current and current[-1][1] == ident:
         return
     directory = config_dir() / RECORD_DIR_LEAF
     if prev is None:
@@ -167,6 +194,10 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
         pinfo = os.fstat(prev)
         replaced = (pinfo.st_dev, pinfo.st_ino)
     held = (os.dup(fd),) if prev is None else (os.dup(fd), os.dup(prev))
+    entry_new = (replaced, ident, held)
+    # The run continues only when this save replaces the file the previous one published.
+    run = [*current, entry_new] if current and current[-1][1] == replaced else [entry_new]
+    run = run[-_MAX_RUN:]
     try:
         try:
             entry = os.lstat(directory)
@@ -178,17 +209,14 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
             # opens the directory no-follow), and writing through a link would put the
             # record somewhere else entirely.
             raise NotADirectoryError(str(directory))
-        atomic_write(
-            directory / RECORD_FILE,
-            _render({**_PUBLISHED, leaf: (replaced, ident, held)}),
-            mode=0o600,
-        )
+        atomic_write(directory / RECORD_FILE, _render({**_PUBLISHED, leaf: run}), mode=0o600)
     except BaseException:
         _close(held)
         raise
-    _PUBLISHED[leaf] = (replaced, ident, held)
-    if current is not None:
-        _close(current[2])
+    _PUBLISHED[leaf] = run
+    for dropped in current:
+        if dropped not in run:
+            _close(dropped[2])
 
 
 def _close(fds: tuple[int, ...]) -> None:
@@ -208,6 +236,34 @@ def _withdraw() -> None:
             exc_info=True,
         )
         raise
-    for _replaced, _ident, held in _PUBLISHED.values():
-        _close(held)
+    for run in _PUBLISHED.values():
+        for _replaced, _ident, held in run:
+            _close(held)
     _PUBLISHED.clear()
+
+
+#: Per thread, not a context variable: a task or thread started inside must not inherit it.
+_upkeep = threading.local()
+
+
+@contextlib.contextmanager
+def upkeep(own: bool = True) -> Iterator[None]:
+    """Mark the ``config.json`` writes of this thread inside as Kiro Crew's own upkeep.
+
+    A load that brings an old or emptied file up to date, or the version stamp at a start, is
+    on the way to something else, which can be ``kirocrew config restore ID``: every command
+    loads first. Such a write keeps versions as any save does but deletes none, or the version
+    the owner named would be gone before the restore looks for it. The outermost mark counts:
+    the config watcher says ``False`` around its load, which ends a write by another program.
+    """
+    before = getattr(_upkeep, "own", None)
+    _upkeep.own = own if before is None else before
+    try:
+        yield
+    finally:
+        _upkeep.own = before
+
+
+def in_upkeep() -> bool:
+    """Whether what this thread writes now is such a write."""
+    return bool(getattr(_upkeep, "own", None))

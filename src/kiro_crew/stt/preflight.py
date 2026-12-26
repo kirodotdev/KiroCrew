@@ -9,8 +9,8 @@ lands on does not matter, and the whole gateway dies -- every chat session, ever
 channel, every cron -- for the sake of an optional speech feature. With the boot
 prewarm loading the model a few seconds after every start, that is a crash loop
 the supervisor cannot escape and no config change made from the crashed process
-can end (kirodotdev/KiroCrew#13179: a Broadwell Xeon with no AVX-512, and a build
-that assumed it).
+can end (for example, a build that assumes AVX-512 loaded on a Broadwell Xeon,
+which has none).
 
 Two mechanisms, both cheap, both consulted by :func:`kiro_crew.stt.engine.probe`
 so that every surface asking "can voice run here" -- the boot prewarm, a live
@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.stt import capabilities
 
@@ -181,12 +182,9 @@ def _read_marker_bounded(path: Path) -> bytes | None:
     not block and is refused by ``fstat``, and a file over :data:`_MARKER_MAX_BYTES`
     is refused by its size before a byte of it is read. ``None`` is "not a marker
     the writer could have produced"; the caller ignores it exactly like garbage.
-    Raises ``FileNotFoundError`` when there is no file, so the caller can tell
-    "nothing there" from "something there that is not ours".
+    Raises ``FileNotFoundError`` when there is no file.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    flags |= getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > _MARKER_MAX_BYTES:
@@ -257,8 +255,8 @@ class Verdict:
     ``ok`` with an empty ``code`` is a pass. ``ok`` with a non-empty ``detail`` and
     an empty ``code`` is an INCONCLUSIVE pass: the probe could not run to a
     conclusion (no interpreter, a timeout, an import failure the engine's own
-    probe will report better) and the caller proceeds as before this module
-    existed. A refusal has ``ok=False`` and one of the ``CODE_*`` values.
+    probe will report better) and the caller proceeds as it does on a pass. A
+    refusal has ``ok=False`` and one of the ``CODE_*`` values.
     """
 
     ok: bool
@@ -319,18 +317,16 @@ def binary_identity() -> _BinaryIdentity | None:
 def host_flags(cpuinfo_path: Path | None = None) -> frozenset[str] | None:
     """The CPU feature tokens the kernel reports, lower-cased, or ``None``.
 
-    Linux only. x86-64 goes through :func:`kiro_crew.embeddings._linux_x86_64_cpu_flags`
-    and AArch64 through :func:`kiro_crew.embeddings._linux_aarch64_cpu_features`,
-    the readers the embedding runtime already uses against the same ggml/SIGILL
-    threat (features shared by EVERY visible core, ``sse3`` added beside ``pni``),
-    so this repository keeps one cpuinfo parser per architecture.
+    Linux only. Reuses the embedding runtime's readers
+    (:func:`kiro_crew.embeddings._linux_x86_64_cpu_flags`,
+    :func:`kiro_crew.embeddings._linux_aarch64_cpu_features`) so the repository keeps
+    one cpuinfo parser per architecture.
 
-    ``None`` means "unknown", and an unknown host is never refused on -- the
-    subprocess probe is the evidence that stands on its own on every platform;
-    this comparison is the second line, for a build whose probe executed none of
-    the instructions it was compiled to use. macOS is therefore covered by the
-    child alone: its published wheel is arm64-only and every Apple Silicon part
-    shares the baseline the wheel targets.
+    ``None`` means "unknown", and an unknown host is never refused on: the
+    subprocess probe is the main evidence, and this comparison only catches a build
+    whose probe executed none of the instructions it was compiled for. macOS relies
+    on the probe alone: its wheel is arm64-only and every Apple Silicon part shares
+    its baseline.
 
     *cpuinfo_path* is injectable so a test can hand it a Broadwell.
     """
@@ -638,10 +634,9 @@ def previous_load_crashed(models_dir: Path) -> Verdict:
     try:
         raw = _read_marker_bounded(path)
         data = None if raw is None else json.loads(raw.decode("utf-8"))
-    except FileNotFoundError:
-        return Verdict(True)
     except (OSError, ValueError):
-        # Unreadable is not evidence either way, and not ours to remove.
+        # No marker (``FileNotFoundError``) or an unreadable one: not evidence
+        # either way, and an unreadable one is not ours to remove.
         return Verdict(True)
     if not isinstance(data, dict):
         return Verdict(True)

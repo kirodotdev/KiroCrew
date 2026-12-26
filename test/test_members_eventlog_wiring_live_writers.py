@@ -229,6 +229,36 @@ class TestBaselineSuppression:
             ws, types.WS_MEMBER_PROJECTION, {"slug": "alice", "key": types.PROJ_ROSTER}
         ), "the socket stayed suppressed after the baseline failed"
 
+    @pytest.mark.asyncio
+    async def test_a_projection_held_during_a_failed_baseline_read_is_still_replayed(
+        self, tmp_path, monkeypatch
+    ):
+        state = _make_state(tmp_path)
+        ws = self._WS()
+        state.register_ws(ws, owner=True)
+        svc = get_service()
+
+        def _held_then_boom():
+            state._ws_client_allowed(
+                ws, types.WS_MEMBER_PROJECTION, {"slug": "alice", "key": types.PROJ_ROSTER}
+            )
+            raise RuntimeError("log unreadable")
+
+        monkeypatch.setattr(svc, "last_seqs", _held_then_boom)
+        monkeypatch.setattr(
+            svc,
+            "redacted_snapshot",
+            lambda slug: {
+                "asOfSeq": 9,
+                "values": {types.PROJ_ROSTER: {"slug": slug, "name": slug}},
+            },
+        )
+
+        await state.send_members_subscribed(ws)
+
+        replay = [f for f in ws.sent if f["type"] == types.WS_MEMBER_PROJECTION]
+        assert [f["data"]["slug"] for f in replay] == ["alice"]
+
 
 def test_the_connect_baseline_call_site_exists_in_the_ws_handler():
     """ws.py must call ``send_members_subscribed``, or the client never prunes.
@@ -251,9 +281,12 @@ def test_the_connect_baseline_call_site_exists_in_the_ws_handler():
     # connection and requires it to be `slots`, using its arrival as proof the
     # socket is registered for echoes. Moving the baseline ahead of register_ws
     # makes it the first frame and fails that contract on four shards plus E2E.
+    # The snapshot send starts as a task, so the frames held for the socket queue
+    # right behind it, and the connect awaits that task before the baseline.
     baseline_at = source.index("await state.send_members_subscribed(ws)")
-    snapshot_at = source.index("await ws.send_str(snapshot_payload)")
-    assert snapshot_at < baseline_at, (
+    snapshot_at = source.index("ws.send_str(snapshot_payload)")
+    snapshot_awaited_at = source.index("await snapshot_send", snapshot_at)
+    assert snapshot_awaited_at < baseline_at, (
         "the members_subscribed baseline precedes the slots connect snapshot, which "
         "test_chat_send_echo_scope requires to be the first frame on the socket"
     )

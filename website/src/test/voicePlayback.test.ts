@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { VoicePcmPlayer, voiceBoundary, createVoiceRequestId } from '../lib/voicePlayback'
+import { VoicePcmPlayer, voiceBoundary, voiceSentences, createVoiceRequestId } from '../lib/voicePlayback'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -16,6 +16,26 @@ describe('speech boundaries', () => {
     const text = 'Value 3.14 stays intact.\n```js\nconst x = 2.0;\n```\nReady!'
     expect(voiceBoundary(text.slice(0, text.indexOf('```\nReady')), 0)).toBe(25)
     expect(voiceBoundary(text, 0)).toBe(text.length)
+  })
+  it('cuts a text at the end of each sentence and fence, keeping decimals, tables, links and clauses whole', () => {
+    expect(voiceSentences('I found three windows. Open Safari.')).toEqual(['I found three windows.', 'Open Safari.'])
+    expect(voiceSentences('你好。请继续！还有尾巴')).toEqual(['你好。', '请继续！', '还有尾巴'])
+    expect(voiceSentences('Value 3.14 stays intact.\n```js\nconst x = 2.0;\n```\nReady!')).toEqual(['Value 3.14 stays intact.', '```js\nconst x = 2.0;\n```', 'Ready!'])
+    expect(voiceSentences('  ')).toEqual([])
+    expect(voiceSentences('| Tab | Title |\n| --- | --- |\n| 1 | Notes |')).toEqual(['| Tab | Title |\n| --- | --- |\n| 1 | Notes |'])
+    expect(voiceSentences('See https://example.com/a?b=1 for it. Then go!')).toEqual(['See https://example.com/a?b=1 for it.', 'Then go!'])
+    expect(voiceSentences('Here are your tabs.\n| Tab | Title |\n| 1 | Open Notes. Then Mail |\nSee https://example.com/a?b=1 for more. Done!')).toEqual(['Here are your tabs.', '| Tab | Title |\n| 1 | Open Notes. Then Mail |', 'See https://example.com/a?b=1 for more.', 'Done!'])
+    const long = 'I opened Notes, found the list you asked for, sorted it by date, and kept the old copy'
+    expect(voiceSentences(long)).toEqual([long])
+  })
+  it('by sentence, cuts a flush only where a sentence or a table has ended, never at text still arriving', () => {
+    expect(voiceBoundary('See https://example.com/a?b', 0, true)).toBe(0)
+    expect(voiceBoundary('See https://example.com/a?b=1 for it.', 0, true)).toBe(0)
+    expect(voiceBoundary('See https://example.com/a?b=1 for it. Then', 0, true)).toBe('See https://example.com/a?b=1 for it.'.length)
+    expect(voiceBoundary('Tabs:\n| 1 | Open Notes. Then Mail |\n', 0, true)).toBe(0)
+    const table = 'Tabs:\n| 1 | Open Notes. Then Mail |\nDone'
+    expect(voiceBoundary(table, 0, true)).toBe(table.indexOf('Done'))
+    expect(voiceBoundary('One. Two. Three', 'One. '.length, true)).toBe('One. Two.'.length)
   })
   it('bounds the wait for a long clause without chopping a word', () => {
     const text = '这是需要尽快播放的内容'.repeat(7) + '，接下来'
@@ -41,8 +61,34 @@ describe('PCM streaming playback', () => {
     vi.stubGlobal('AudioContext', Context)
     const playing = vi.fn()
     const error = vi.fn()
-    return { nodes, playing, error, player: new VoicePcmPlayer(playing, error) }
+    const listener = { paused: false }
+    const audible = vi.fn()
+    return { nodes, playing, error, listener, audible, player: new VoicePcmPlayer(playing, error, () => listener.paused, audible) }
   }
+
+  it('reports the request of the chunk that plays, not of the newest one queued', async () => {
+    const { player, nodes, audible } = setup()
+    player.enqueue(new ArrayBuffer(2), 'first')
+    player.enqueue(new ArrayBuffer(4), 'second')
+    player.enqueue(new ArrayBuffer(6), 'third')
+    await vi.waitFor(() => expect(nodes).toHaveLength(3))
+    expect(audible.mock.calls).toEqual([['first']])
+    nodes[0].onended?.()
+    expect(audible).toHaveBeenLastCalledWith('second')
+    nodes[1].onended?.()
+    nodes[2].onended?.()
+    expect(audible.mock.calls).toEqual([['first'], ['second'], ['third'], [null]])
+    player.close()
+  })
+
+  it('reports nothing playing once stopped', async () => {
+    const { player, nodes, audible } = setup()
+    player.enqueue(new ArrayBuffer(2), 'first')
+    await vi.waitFor(() => expect(nodes).toHaveLength(1))
+    player.stop()
+    expect(audible).toHaveBeenLastCalledWith(null)
+    player.close()
+  })
 
   it('schedules adjacent chunks without a media-element loading gap', async () => {
     const { player, nodes, playing, error } = setup()
@@ -99,6 +145,113 @@ describe('PCM streaming playback', () => {
     await vi.waitFor(() => expect(nodes).toHaveLength(1))
     expect(resume).toHaveBeenCalledOnce()
     player.close()
+  })
+
+  describe('pause and resume', () => {
+    /** A context whose state follows suspend() and resume(), as a real one does. */
+    function stubStatefulContext(initial: 'running' | 'suspended' = 'running') {
+      const contexts: StatefulContext[] = []
+      class StatefulContext {
+        state: AudioContextState = initial
+        currentTime = 1
+        destination = {}
+        decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+        close = vi.fn().mockResolvedValue(undefined)
+        suspend = vi.fn(() => { this.state = 'suspended'; return Promise.resolve() })
+        resume = vi.fn(() => { this.state = 'running'; return Promise.resolve() })
+        createBufferSource() {
+          return { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+        }
+        constructor() { contexts.push(this) }
+      }
+      vi.stubGlobal('AudioContext', StatefulContext)
+      return contexts
+    }
+
+    function newPlayer() {
+      const listener = { paused: false }
+      const player = new VoicePcmPlayer(vi.fn(), vi.fn(), () => listener.paused)
+      return { player, listener }
+    }
+
+    it('suspends the audio clock on pause and resumes it on resume', async () => {
+      const contexts = stubStatefulContext()
+      const { player } = newPlayer()
+      player.enqueue(new ArrayBuffer(2))
+      await vi.waitFor(() => expect(contexts).toHaveLength(1))
+      await vi.waitFor(() => expect(contexts[0].decodeAudioData).toHaveBeenCalled())
+
+      player.pause()
+      expect(contexts[0].suspend).toHaveBeenCalledOnce()
+      expect(contexts[0].state).toBe('suspended')
+      player.resume()
+      expect(contexts[0].resume).toHaveBeenCalledOnce()
+      expect(contexts[0].state).toBe('running')
+      player.close()
+    })
+
+    it('does nothing when no audio has ever been queued', () => {
+      const contexts = stubStatefulContext()
+      const { player } = newPlayer()
+      player.pause()
+      player.resume()
+      expect(contexts).toHaveLength(0)
+    })
+
+    it('keeps audio that arrives while paused silent, without the autoplay resume, until resume', async () => {
+      const contexts = stubStatefulContext()
+      const { player, listener } = newPlayer()
+      listener.paused = true
+      player.enqueue(new ArrayBuffer(2))
+      await vi.waitFor(() => expect(contexts[0]?.decodeAudioData).toHaveBeenCalled())
+
+      expect(contexts[0].suspend).toHaveBeenCalledOnce()
+      expect(contexts[0].resume).not.toHaveBeenCalled()
+      expect(contexts[0].state).toBe('suspended')
+
+      listener.paused = false
+      player.resume()
+      expect(contexts[0].state).toBe('running')
+      player.close()
+    })
+
+    it('does not use the autoplay resume for a context that is already suspended while paused', async () => {
+      const contexts = stubStatefulContext('suspended')
+      const { player, listener } = newPlayer()
+      listener.paused = true
+      player.enqueue(new ArrayBuffer(2))
+      await vi.waitFor(() => expect(contexts[0]?.decodeAudioData).toHaveBeenCalled())
+      expect(contexts[0].resume).not.toHaveBeenCalled()
+      expect(contexts[0].suspend).not.toHaveBeenCalled()
+      player.close()
+    })
+
+    it('does not unlock a suspended context while paused', () => {
+      const contexts = stubStatefulContext('suspended')
+      const { player, listener } = newPlayer()
+      listener.paused = true
+      player.unlock()
+      expect(contexts[0].resume).not.toHaveBeenCalled()
+      player.close()
+    })
+
+    it('plays new audio after a stop that happened while paused', async () => {
+      const contexts = stubStatefulContext()
+      const { player, listener } = newPlayer()
+      player.enqueue(new ArrayBuffer(2))
+      await vi.waitFor(() => expect(contexts[0]?.decodeAudioData).toHaveBeenCalled())
+      listener.paused = true
+      player.pause()
+      expect(contexts[0].state).toBe('suspended')
+
+      player.stop()
+      listener.paused = false
+      player.enqueue(new ArrayBuffer(4))
+      await vi.waitFor(() => expect(contexts[0].decodeAudioData).toHaveBeenCalledTimes(2))
+      expect(contexts[0].resume).toHaveBeenCalledOnce()
+      expect(contexts[0].state).toBe('running')
+      player.close()
+    })
   })
 
   it('clears queued chunks after one decode failure instead of repeatedly reporting it', async () => {

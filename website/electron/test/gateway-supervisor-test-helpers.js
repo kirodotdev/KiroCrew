@@ -115,6 +115,7 @@ function harness(overrides = {}) {
   const warnings = [];
   const errors = [];
   const spawnCalls = [];
+  const tunnelCalls = [];
   const store = overrides.store || fakeStore();
   const mainWindow = overrides.mainWindow || null;
   const port = overrides.port ?? 5476;
@@ -136,7 +137,14 @@ function harness(overrides = {}) {
     existsSync() { return false; },
     openSync() { return 41; },
     closeSync() {},
-    readFileSync() { throw new Error("unexpected filesystem read"); },
+    readFileSync(file) {
+      // The gateway's shared-port record is read on every port-owner probe;
+      // this harness has none, which is what ENOENT says.
+      if (String(file).endsWith(".login-host")) {
+        throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+      }
+      throw new Error("unexpected filesystem read");
+    },
   };
 
   const supervisor = createGatewaySupervisor({
@@ -174,6 +182,10 @@ function harness(overrides = {}) {
     logPath: () => "/virtual/logs/gateway-launch.log",
     predictLocalPort: overrides.predictLocalPort,
     onStaleBundleRespawn: overrides.onStaleBundleRespawn,
+    onOwnedGatewayChange: overrides.onOwnedGatewayChange,
+    onOwnGatewayServing: overrides.onOwnGatewayServing,
+    readInternalSecret: overrides.readInternalSecret,
+    fetchFn: overrides.fetchFn,
     fsMod,
     osMod: { homedir: () => "/virtual/home" },
     pathMod: path.posix,
@@ -188,7 +200,10 @@ function harness(overrides = {}) {
       child.stderr = new EventEmitter();
       const call = [...args];
       call.child = child;
-      spawnCalls.push(call);
+      // The SSH forward keeper (tunnel-keeper.js) is recorded apart, so a
+      // count of gateway spawns is not moved by a client-only crew's forward.
+      const isTunnelKeeper = Array.isArray(args[1]) && args[1][0] === "desktop" && args[1][1] === "tunnel";
+      (isTunnelKeeper ? tunnelCalls : spawnCalls).push(call);
       return child;
     },
     execFileFn: overrides.execFileFn
@@ -201,10 +216,12 @@ function harness(overrides = {}) {
     clearIntervalFn: overrides.timers ? overrides.timers.clearIntervalFn : undefined,
     processRef,
     dirname: "/virtual/electron",
-    capturePySpyDumpFn: overrides.capturePySpyDumpFn,
+    // The real dump spawns py-spy, whose exit lands after a host-dependent number of loop turns.
+    capturePySpyDumpFn: overrides.capturePySpyDumpFn
+      || (async () => ({ ok: false, reason: "py-spy does not run in this harness" })),
   });
 
-  return { supervisor, store, logs, warnings, errors, spawnCalls, fsMod };
+  return { supervisor, store, logs, warnings, errors, spawnCalls, tunnelCalls, fsMod };
 }
 
 const APP_EXEC_PATH = "/virtual/Applications/KiroCrew.app/Contents/MacOS/KiroCrew";

@@ -11,7 +11,7 @@ import threading
 import weakref
 from html import unescape
 from html.parser import HTMLParser
-from typing import Any, cast
+from typing import Any, Callable, Iterable, cast
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import crew_log_enabled
@@ -30,6 +30,7 @@ from kiro_crew.crew_main_contract import (
     crew_main_phrases,
     merge_crew_main,
 )
+from kiro_crew.dashboard import card_tree_seed
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.dynamic_cards import (
     MAX_HTML_BYTES,
@@ -43,10 +44,14 @@ from kiro_crew.dashboard.dynamic_cards import (
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard_templates.parity import filled_fields
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import _extract_json_of_type, run_bg_oneliner
+from kiro_crew.reply_language import CODE_SPANS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.security.exfil import refuses
 from kiro_crew.security.redaction import redact_credentials_with_records
 from kiro_crew.session_summary import _is_injected
+from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
 
@@ -202,16 +207,17 @@ def is_root_session(slot: Any) -> bool:
     return node is None or node.parent_slot is None
 
 
-def _ask_for_lineage_seed() -> None:
+def _ask_for_lineage_seed(roster: Callable[[], tuple[str, ...]] | None = None) -> None:
     """Ask the dashboard's one seeder for the session tree. Never raises, never blocks.
 
     The seeder lives in :mod:`kiro_crew.dashboard.state`, which imports this module, so
     it is reached at call time. Its in-flight guard collapses a burst of asks into one.
+    *roster* is the live slots' session ids the seed admits first, as the slots frame passes.
     """
     try:
         from kiro_crew.dashboard.state import _request_lineage_seed
 
-        _request_lineage_seed()
+        _request_lineage_seed(roster)
     except Exception:
         logger.debug("root card: could not ask for a session-tree seed", exc_info=True)
 
@@ -320,8 +326,21 @@ def _hides_secret(text: str) -> bool:
     shows leaked nothing, and the caller redacts as usual.
     """
     redacted = _redact(text)
-    for projected, shown in zip(_html_texts(text), _html_texts(redacted)):
-        if _redact(shown) != shown:
+    return readings_hide_secret(zip(_html_texts(text), _html_texts(redacted)), _redact)
+
+
+def readings_hide_secret(readings: Iterable[tuple[str, str]], redact: Callable[[str], str]) -> bool:
+    """:func:`_hides_secret`'s test over ``(original, shown)`` reading pairs.
+
+    Each pair is one reading of how a document is shown -- of the original, and of
+    the per-piece-redacted version that would publish. True when ``redact`` still
+    removes something from the shown reading, or when a value the credential
+    catalogue finds in the original reading survives in it. Shared so every sink
+    that redacts a document piece by piece (a card's markup, a Slack view's HTML or
+    Block Kit elements) screens what is shown the same way, with its own redactor.
+    """
+    for projected, shown in readings:
+        if refuses(shown, redact):
             return True
         _, _, matches = redact_credentials_with_records(projected)
         if any(m.value.strip("\"' ") and m.value.strip("\"' ") in shown for m in matches):
@@ -342,14 +361,14 @@ def _redact_card_output(text: str, previous: dict | None) -> dict | None:
             value = "true" if value else "false"
         elif isinstance(value, (int, float)):
             value = str(value)
-        if not isinstance(key, str) or not isinstance(value, str) or _redact(key) != key:
+        if not isinstance(key, str) or not isinstance(value, str) or refuses(key, _redact):
             # Renaming a sensitive key would corrupt layout bindings or collide.
             return None
         data[key] = _redact(value)
     # Some credentials are identified by a neighbouring label, not their value.
     # Keep that check after decoding without rewriting keys or JSON structure.
     contextual = json.dumps(data, ensure_ascii=False)
-    if _redact(contextual) != contextual:
+    if refuses(contextual, _redact):
         return None
     clean: dict[str, Any] = {"data": data}
     if "html" in raw:
@@ -368,7 +387,7 @@ def _redact_card_output(text: str, previous: dict | None) -> dict | None:
         # The browser interprets character references in HTML, not textContent
         # data. Check that bounded interpretation without rewriting the layout.
         interpreted = unescape(payload["html"])
-        if _redact(interpreted) != interpreted:
+        if refuses(interpreted, _redact):
             return None
     return payload
 
@@ -422,9 +441,28 @@ def _evidence_rows(messages: list[dict]) -> list[dict]:
 
 #: Characters of the user's own typing handed over as the language sample.
 _USER_SAMPLE_CHARS = 300
-#: Spans a user pastes rather than types: a stack trace, a command or a link
-#: says nothing about the language they write in.
-_PASTED = re.compile(r"```.*?(?:```|$)|`[^`\n]*`|https?://\S+", re.DOTALL)
+#: Spans a user pastes rather than types: code (``reply_language.CODE_SPANS``) and
+#: links say nothing about the language they write in.
+_PASTED = re.compile(CODE_SPANS.pattern + r"|https?://\S+", CODE_SPANS.flags)
+
+
+def _cut_pasted(match: re.Match[str]) -> str:
+    """What a pasted span leaves in the language sample.
+
+    A space, and for a link the words typed straight after it: a link ends
+    where :mod:`kiro_crew.url_token_end` says a raw link ends, so prose that
+    follows one without a space stays in the sample.
+    """
+    span = match.group(0)
+    if span.isascii() or not span.startswith("http"):
+        return " "
+    kept: list[str] = []
+    last = 0
+    for start, end in url_runs(_PASTED, span):
+        kept.append(span[last:start])
+        last = end
+    kept.append(span[last:])
+    return " " + " ".join(kept) + " "
 
 
 def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
@@ -443,7 +481,7 @@ def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
     for row in rows:
         if row.get("role") != "user":
             continue
-        text = " ".join(_PASTED.sub(" ", row.get("text") or "").split())
+        text = " ".join(_PASTED.sub(_cut_pasted, row.get("text") or "").split())
         if text:
             sample = f"{sample} {text}" if sample else text
         if len(sample) >= _USER_SAMPLE_CHARS:
@@ -466,10 +504,14 @@ def _read_card_folds(slot_key: str) -> _CardReads:
     fold it. No unit of this slot at all: the folds are read and empty, so each field
     says ``not recorded``. Units the store cannot rank: ``could not be read``.
 
-    Those folds come in one pass over one file, because that is what
-    ``fold_session`` is. ``work`` is slot-keyed and eager, so this is usually a memo
-    lookup rather than a walk. ``unit`` and ``no_unit`` carry that answer to
-    :func:`_read_card_tools`, which only the prompt path calls.
+    Those folds are continued from the unit's warm session cell, which the eager folder
+    advances on every committed entry, so a refresh after a growth reads the new entries
+    alone instead of resuming the unit from its savepoint
+    (:func:`~kiro_crew.crew_log.projection.fold_session_from_memo`). The read leaves the
+    cell to the eager folder, whose pass publishes the session frame for those entries.
+    ``work`` is slot-keyed and eager, so this is usually a memo lookup rather than a walk.
+    ``unit`` and ``no_unit`` carry that answer to :func:`_read_card_tools`, which only the
+    prompt path calls.
     """
     from kiro_crew.crew_log import projection as projections
     from kiro_crew.crew_log.emit import slot_previous_store
@@ -492,7 +534,7 @@ def _read_card_folds(slot_key: str) -> _CardReads:
     if unit:
         reads["unit"] = unit
         try:
-            bundle = projections.fold_session(unit, session_folds)
+            bundle = projections.fold_session_from_memo(unit, session_folds)
         except Exception:
             logger.debug("root card: session folds unreadable for %s", unit, exc_info=True)
         else:
@@ -837,7 +879,9 @@ class CardLifecycle:
     def __init__(self, state: Any, *, enabled: bool = False) -> None:
         self.state = state
         self.enabled = enabled
-        self.publisher = CardPublisher(self._generate, self._valid, self._changed)
+        self.publisher = CardPublisher(
+            self._generate, self._valid, self._changed, published=self._published
+        )
         #: Slot key -> a card the PRODUCT derived, with its owner identity and stamp. See
         #: :meth:`publish_derived`; deliberately not an entry in the queue above.
         self.derived: dict[str, dict] = {}
@@ -865,6 +909,11 @@ class CardLifecycle:
         # Per card, the worker slots its board folds, so a worker's report re-binds the
         # conductor's numbers rather than looking for a card under the worker's slot.
         self._card_workers: dict[str, frozenset[str]] = {}
+        # The open-session seed owed until the session tree can be read.
+        self._owed_seed = card_tree_seed.OwedSeed(
+            self._seed_owed_sessions,
+            lambda: _ask_for_lineage_seed(card_tree_seed.live_roster(state)),
+        )
         _listen_for_log_growth(self)
 
     def set_enabled(self, enabled: bool) -> None:
@@ -880,6 +929,7 @@ class CardLifecycle:
             # clearing it would make turning that cost off also delete the conductor's
             # board, which the owner did not ask for and cannot see the connection to.
             self.restart_after_cancel = False
+            self._owed_seed.drop()
             keys = list(self.publisher.entries)
             self.publisher.entries.clear()
             self._derived_pending.clear()
@@ -895,21 +945,39 @@ class CardLifecycle:
         """Stop producing and settle BOTH tasks this producer owns.
 
         There are two: the model queue and the number refresher. A teardown that awaited
-        only the first left the second running past shutdown.
+        only the first left the second running past shutdown. An owed open-session seed
+        holds no task, only a bus subscription, which disabling drops.
         """
         self.set_enabled(False)
         for task in (self.worker, self._derived_worker):
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
+                # gather() on a task already done returns without yielding, so the
+                # task's own discard callback can still be queued here.
+                self.state._background_tasks.discard(task)
 
     def seed_open_sessions(self) -> None:
-        """Enabling and post-restore bootstrap are events; GET never calls this."""
+        """Enabling and post-restore bootstrap are events; GET never calls this.
+
+        For a restored idle session this is the ONLY event, and the root test refuses an
+        unseeded tree, so until the tree can be read the seed is owed (:mod:`.card_tree_seed`).
+        """
         if not self.enabled:
             return
+        if not crew_log_enabled() or card_tree_seed.tree_trusted() or not self._owed_seed.owe():
+            self._seed_open_sessions_now()
+
+    def _seed_owed_sessions(self) -> None:
+        if self.enabled:
+            # A live event on the seeded tree may have queued a session already.
+            self._seed_open_sessions_now(skip_queued=True)
+
+    def _seed_open_sessions_now(self, *, skip_queued: bool = False) -> None:
         for slot in self.state._slots.values():
             if len(self.publisher.entries) >= self.publisher.budget.capacity:
                 break
-            self.notify(slot, RESTORED)
+            if not (skip_queued and slot.key in self.publisher.entries):
+                self.notify(slot, RESTORED)
 
     @staticmethod
     def _eligible(slot: Any) -> bool:
@@ -1002,6 +1070,18 @@ class CardLifecycle:
         self.state._background_tasks.add(self._derived_worker)
         self._derived_worker.add_done_callback(self.state._background_tasks.discard)
 
+    def _published(self, key: str) -> None:
+        """A generation's payload is stored: re-bind its numbers once, without a model call.
+
+        Growth after its last fold read found no card to re-bind (the session's first), or
+        one this publish just replaced with older numbers. The generation logs its own
+        spend, so that window is rarely empty; a refresh of equal numbers stores nothing.
+        """
+        if not self.enabled:
+            return
+        self._derived_pending.add(key)
+        self._start_derived_worker()
+
     def log_grew(self, session_id: str) -> None:
         """A crew log unit grew. Called on the emitter's WRITER thread.
 
@@ -1084,9 +1164,9 @@ class CardLifecycle:
         self._card_workers[key] = _bound_workers(reads)
         if entry.payload is None:
             return
-        # Written even while a generation is in flight: that generation re-reads the
-        # folds after its model call, so its numbers are newer still if it publishes,
-        # and if it fails these are the ones left standing.
+        # Written even while a generation is in flight, so if it fails these are the ones
+        # left standing. Its publish replaces them with its own read, which can be the
+        # OLDER one when the log moved after it; :meth:`_published` re-binds after that.
         judgment = cast(
             "CrewMainJudgment", {f: entry.payload["data"].get(f, "") for f in JUDGMENT_FIELDS}
         )
@@ -1158,10 +1238,13 @@ class CardLifecycle:
                 source = validate_source()
                 # The persisted transcript, not a possibly stale UI message
                 # cache after a rewrite, owns the evidence for derived content.
-                return (
-                    log.derive_recent(key, max_messages=_EVIDENCE_ROWS, roles=_EVIDENCE_ROLES),
-                    source,
-                )
+                try:
+                    rows = log.derive_recent(
+                        key, max_messages=_EVIDENCE_ROWS, roles=_EVIDENCE_ROLES
+                    )
+                except ArchivedRowsUnreadable as exc:
+                    rows = exc.rows
+                return rows, source
 
         messages, source = await asyncio.to_thread(source_snapshot)
         if entry.published_source is not None and entry.published_source != source:
@@ -1257,7 +1340,13 @@ class CardLifecycle:
     # keeps costs nothing, so gating it there would hide the one card on the machine that
     # is free -- and the conductor's board is the dashboard, not an extra.
 
-    def _out_of_order(self, key: str, revision: str, authoritative: bool) -> bool:
+    def _out_of_order(
+        self,
+        key: str,
+        revision: str,
+        authoritative: bool,
+        board: tuple[str, int, int] | None = None,
+    ) -> bool:
         """Whether a write carrying *revision* is older than what *key* already holds.
 
         ONE rule, shared by publication and RETIREMENT, because a retirement is a write whose
@@ -1287,7 +1376,16 @@ class CardLifecycle:
         # EQUAL is refused from the refresher only: a second-granularity stamp cannot separate
         # two records written in one second, so the tie goes to the writer that holds the record
         # rather than to whichever arrival lands last.
-        return stored == revision and not authoritative
+        if stored != revision or authoritative:
+            return False
+        # EXCEPT a card rebuilt from the SAME record (*board*'s source) over no fewer fold
+        # entries in a later build: a work entry moves the card's numbers but not the stamp.
+        held_board = held.get("board") if held is not None else None
+        if board is None or not isinstance(held_board, tuple):
+            return True
+        source, entries, build = board
+        held_source, held_entries, held_build = held_board
+        return not (source == held_source and entries >= held_entries and build > held_build)
 
     def forget_retired(self, key: str) -> None:
         """Drop *key*'s retirement stamp.
@@ -1321,6 +1419,7 @@ class CardLifecycle:
         payload: dict | None,
         revision: str = "",
         authoritative: bool = False,
+        board: tuple[str, int, int] | None = None,
     ) -> bool:
         """Store *payload* as *slot*'s card, if it is not older than what is stored.
 
@@ -1348,6 +1447,9 @@ class CardLifecycle:
         revision is NEWER (the store is behind, as after a restart) and when nothing is held
         at all (there is no card to make stale), which is what keeps it a rehydrator.
 
+        *board* is ``(record source, fold entries, build)`` for a card derived from a fold the
+        stamp does not follow; see ``_out_of_order`` for the equal-revision case it settles.
+
         An EMPTY *revision* is accepted, because a record with no ``published_at`` has no stamp
         to compare and refusing it would drop a real board over a missing field. It does not
         advance the stored stamp either, so it cannot make a later genuine write look older.
@@ -1364,7 +1466,7 @@ class CardLifecycle:
         if not _derived_allowed(slot):
             return False
         held = self.derived.get(slot.key)
-        if self._out_of_order(slot.key, revision, authoritative):
+        if self._out_of_order(slot.key, revision, authoritative, board):
             return False
         # NOT ``_eligible``: that also excludes a session another session created, and its
         # stated reason is the shared hourly budget -- a fan-out of workers would spend it
@@ -1398,6 +1500,8 @@ class CardLifecycle:
             # one record have the same revision and different store times, and it is the record
             # they describe that decides which is newer.
             "revision": revision or (held or {}).get("revision", ""),
+            # What the card was derived from beside the record stamp: see ``_out_of_order``.
+            "board": board,
         }
         # The STORE is written either way, even when the content is unchanged: the stamp it
         # carries is what orders the next write, so leaving it at an older revision would let

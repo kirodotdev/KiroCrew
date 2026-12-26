@@ -35,8 +35,8 @@ about one turn.
 **Outcome is passed in, never guessed.** The ``event`` argument those callers
 pass is heterogeneous (an ``LLMEvent`` from the chat path, a bare ``TurnUsage``
 from the helper sites), so a stop reason cannot be read off it reliably. Each
-surface states its own outcome instead, and ``test_turn_duration_recorded.py``
-holds every call site to that. Defaulting to ``ok`` would have been the harmful
+surface states its own outcome instead: ``emit_turn_duration`` takes ``outcome`` as a
+required keyword, so no call site can leave it out. Defaulting to ``ok`` would have been the harmful
 alternative: it would bury exactly the failing background turns the metric is
 being widened to expose.
 """
@@ -46,6 +46,7 @@ from __future__ import annotations
 import logging
 
 from kiro_crew.messaging.link import telemetry_channel_of
+from kiro_crew.metrics.feature_usage import record_app_credits, record_app_run_time
 from kiro_crew.metrics.harness import ATTR_HARNESS, HARNESS_UNKNOWN
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.metrics.turn_completed import emit_turn_completed
@@ -55,17 +56,14 @@ logger = logging.getLogger(__name__)
 
 # The stop-reason strings this mapping recognises, spelled here rather than
 # imported from ``kiro_crew.acp.types``. Application code must not reach the ACP
-# layer -- ``scripts/check_agent_sdk_boundary.py`` enforces that, and the
-# baseline it ratchets can only shrink, so a metrics leaf is not the place to add
-# an exemption. The file already spelled the clean-completion vocabulary
-# ("end_turn" / "stop" / "completed") as literals for the same reason.
+# layer -- ``scripts/check_agent_sdk_boundary.py`` enforces that with a baseline
+# that can only shrink. The clean-completion vocabulary ("end_turn" / "stop" /
+# "completed") is spelled as literals for the same reason.
 #
-# Duplicating a wire constant is only safe with a guard, so
 # ``test/metrics/test_turn_profile.py`` pins each of these against the ACP
-# constant it mirrors: the test tree is outside the boundary gate's scope
-# (``DEFAULT_TARGETS = ("src",)``), so the pin can import what this module may
-# not. A change to the backend's vocabulary reddens there instead of silently
-# reclassifying every turn of one kind as ``error``.
+# constant it mirrors (the test tree is outside the boundary gate's
+# ``DEFAULT_TARGETS = ("src",)``), so a vocabulary change fails there instead of
+# silently reclassifying every turn of one kind as ``error``.
 _STOP_CANCELLED = "cancelled"
 _STOP_TOOL_STALL = "error: tool stall"
 _STOP_STALE_RECOVER = "stale_recover"
@@ -73,10 +71,8 @@ _STOP_STALE_RECOVER = "stale_recover"
 #: The instrument name. ``dashboard/handlers/telemetry.py`` reads the same
 #: constant, so emitter and reader cannot drift apart.
 #:
-#: ``metrics/provider.py``'s bucket table keeps its own literal, and that is not
-#: an oversight: this module imports ``get_recorder`` from it, so having it import
-#: the name back would be a cycle. That one duplicate is the cost of the import
-#: direction, not a spelling nobody noticed.
+#: ``metrics/provider.py``'s bucket table keeps its own literal: this module
+#: imports ``get_recorder`` from it, so importing the name back would be a cycle.
 TURN_METRIC = "kirocrew.turn.duration"
 
 #: Per-turn token volume. ONE instrument with a ``direction`` attribute rather
@@ -105,13 +101,10 @@ TURN_COST_METRIC = "kirocrew.turn.cost_usd"
 
 #: Outcome for a turn whose surface could not determine a stop reason at all.
 #: Deliberately NOT ``unknown``: that label is in
-#: ``telemetry._TERMINAL_FAULT_OUTCOMES``, so every clean background turn
-#: reaching a helper site that passes a bare ``TurnUsage`` would have landed in
-#: the fault-rate NUMERATOR and inflated the fault rate the moment this metric
-#: was widened. It is also not folded into ``ok``, which would claim a success
-#: nobody observed. It is its own slice, excluded from faults and visible in the
-#: outcome breakdown, so the blind spot is a number an operator can see rather
-#: than a guess in either direction.
+#: ``telemetry._TERMINAL_FAULT_OUTCOMES``, so every clean background turn from a
+#: helper site that passes a bare ``TurnUsage`` would count as a fault. Nor ``ok``,
+#: which would claim a success nobody observed. Its own slice keeps the blind spot
+#: visible in the outcome breakdown and out of the fault rate.
 OUTCOME_UNCLASSIFIED = "unclassified"
 
 
@@ -182,6 +175,7 @@ def emit_turn_duration(
     harness: str = HARNESS_UNKNOWN,
     trigger: str = TRIGGER_OTHER,
     origin: str | None = None,
+    owning_app: str = "",
 ) -> None:
     """Emit one ``kirocrew.turn.duration`` sample (best-effort, never raises).
 
@@ -193,6 +187,11 @@ def emit_turn_duration(
     that passes nothing records ``other``. ``origin`` overrides the origin
     derived from ``session_key``, for a surface whose key does not say where the
     input arrived (a webhook).
+
+    ``owning_app`` is the live provider's trusted ``owning_app``. When it is set,
+    the turn's seconds also go to ``kirocrew.app.run_time``
+    (:func:`kiro_crew.metrics.feature_usage.record_app_run_time`); a turn with no
+    duration adds nothing there, as here.
 
     ``harness`` is the EFFECTIVE harness of the session that ran the turn, as
     :func:`kiro_crew.metrics.harness.harness_of` resolved it from the live
@@ -207,14 +206,13 @@ def emit_turn_duration(
 
     ``duration_ms`` is the provider-reported duration and ``elapsed_ms`` the
     locally measured wall clock; the first non-zero wins. Both are needed
-    because the acp provider ALWAYS reports ``TurnUsage.duration_ms == 0``
-    (nothing in the codebase assigns it — only claude_code fills it in), so a
-    provider-only value silently skipped the emit for effectively all traffic
-    and left turn latency / fault rate / throughput reading a flat 0.
+    because the acp provider ALWAYS reports ``TurnUsage.duration_ms == 0`` (only
+    claude_code fills it in), so a provider-only value would skip the emit for
+    almost all traffic.
 
     A still-zero duration skips the emit deliberately: an absent sample reads as
     "no data" on the Telemetry page, whereas a recorded 0 would render as a
-    plausible-looking 0ms p50 — the very symptom that guard's misuse caused.
+    plausible-looking 0ms p50.
 
     ``session_source`` is derived with
     :func:`kiro_crew.messaging.link.telemetry_channel_of`, which exists for
@@ -266,6 +264,7 @@ def emit_turn_duration(
         get_recorder().histogram(TURN_METRIC, value, unit="ms", attrs=attrs)
     except Exception:
         logger.debug("turn metric emit failed", exc_info=True)
+    record_app_run_time(owning_app, value)
 
 
 def _model_attrs(model: str, provider: str) -> dict:
@@ -315,6 +314,7 @@ def emit_turn_usage(
     model: str = "",
     provider: str = "",
     harness: str = HARNESS_UNKNOWN,
+    owning_app: str = "",
 ) -> None:
     """Emit this turn's token / billing samples (best-effort, never raises).
 
@@ -348,6 +348,12 @@ def emit_turn_usage(
     in ``test_provider_bucket_views.py``, which finds histograms by reading the
     first argument of every ``histogram(...)`` call — a loop variable there is
     exactly how an unregistered histogram slips onto OTEL's default buckets.
+
+    ``owning_app`` is the live provider's trusted ``owning_app``, as on
+    :func:`emit_turn_duration`. When it is set, the turn's credits also go to
+    ``kirocrew.app.credits``
+    (:func:`kiro_crew.metrics.feature_usage.record_app_credits`), under the same
+    positive-only gate.
     """
     attrs = {**_model_attrs(model, provider), ATTR_HARNESS: harness}
     tokens_in = _positive(input_tokens)
@@ -379,6 +385,7 @@ def emit_turn_usage(
             get_recorder().histogram(TURN_CREDITS_METRIC, credit_amount, unit="credit", attrs=attrs)
         except Exception:
             logger.debug("turn credits metric emit failed", exc_info=True)
+        record_app_credits(owning_app, credit_amount)
     if usd_amount:
         try:
             get_recorder().histogram(TURN_COST_METRIC, usd_amount, unit="usd", attrs=attrs)

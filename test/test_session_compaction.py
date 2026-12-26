@@ -9,6 +9,7 @@ compact timeout, and the cooldowns after a failed or an ineffective compaction.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,11 +17,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     _mock_provider_factory,
+    _raw_sid,
     cfg_fixture,
 )
 
+from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK
+from kiro_crew.agent_sdk.backend_identity import ACP_BACKEND_CLAUDE
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.session import SessionManager
+from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
 from kiro_crew.testing.wait import await_until
+
+#: What a claude session's provider reports: it keeps its native session across
+#: ``/compact``, so ``_compact_session`` takes the in-place arm.
+CLAUDE_CAPABILITIES = capabilities_for(ACP_BACKEND_CLAUDE)
 
 
 class TestCompactCallback:
@@ -75,7 +85,9 @@ class TestCompactCallback:
         # This fixture's provider serves no native compaction, so the in-place
         # attempt falls through to the recycle. The callback reports the arm that
         # ran; the key/pct/success threading this case exists for is unchanged.
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="recycled")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="recycled", method="native"
+        )
         # A fresh successor holds the key.
         assert mgr._sessions["dashboard:chat-1"].first_turn.is_new
         await mgr.close_all()
@@ -120,7 +132,9 @@ class TestCompactCallback:
         # This fixture's provider serves no native compaction, so the in-place
         # attempt falls through to the recycle. The callback reports the arm that
         # ran; the key/pct/success threading this case exists for is unchanged.
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="recycled")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="recycled", method="native"
+        )
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -182,7 +196,7 @@ class TestCompactCallback:
         mgr.release("dashboard:chat-2")
         captured: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             captured.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
@@ -205,7 +219,7 @@ class TestCompactCallback:
         provider.context_usage_pct = lambda: 93.0
         captured: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             captured.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
@@ -398,7 +412,7 @@ class TestCompaction:
         mgr.release("k1")
         callback_args: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             callback_args.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
@@ -426,12 +440,12 @@ class TestClaudeBackendCompaction:
         provider.compact = AsyncMock()
         callback_args: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             callback_args.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         provider.compact.assert_awaited_once()
@@ -439,6 +453,25 @@ class TestClaudeBackendCompaction:
         assert mgr.has_session("k1")
         assert callback_args == [("k1", 92.0, True)]
         assert "k1" not in mgr._compacting
+
+    @pytest.mark.asyncio
+    async def test_the_in_place_arm_follows_the_capability_not_the_backend_name(self, cfg):
+        """A non-claude backend whose record says it keeps its session takes the arm."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        provider, _, _ = await mgr.get_or_create("k1")
+        mgr.release("k1")
+        provider.compact = AsyncMock()
+        keeps = dataclasses.replace(
+            capabilities_for(ACP_BACKEND_DEEPSEEK), keeps_session_across_compaction=True
+        )
+
+        with patch.object(provider, "capabilities", keeps):
+            await mgr._compact_session("k1", 92.0)
+
+        provider.compact.assert_awaited_once()
+        provider.shutdown.assert_not_awaited()
+        assert mgr.has_session("k1")
+        await mgr.close_all()
 
     @pytest.mark.asyncio
     async def test_compact_session_claude_failure_keeps_session(self, cfg, caplog):
@@ -450,7 +483,7 @@ class TestClaudeBackendCompaction:
         mgr.set_compact_callback(cb)
 
         with (
-            patch("kiro_crew.session._is_claude_backend", return_value=True),
+            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
             caplog.at_level(logging.ERROR, logger="kiro_crew.session"),
         ):
             await mgr._compact_session("k1", 92.0)
@@ -459,7 +492,7 @@ class TestClaudeBackendCompaction:
         provider.shutdown.assert_not_awaited()
         # Failure callback fires with success=False so the dashboard can
         # show a "compact failed" banner. (Behavior changed in the I2 fix.)
-        cb.assert_awaited_once_with("k1", 92.0, success=False, outcome="compacted")
+        cb.assert_awaited_once_with("k1", 92.0, success=False, outcome="compacted", method="native")
         assert "k1" not in mgr._compacting
         assert any("Compact failed" in r.message for r in caplog.records)
 
@@ -643,7 +676,9 @@ class TestKiroInPlaceCompaction:
         assert mgr._sessions["dashboard:chat-1"].provider is provider
         provider.stream_command.assert_called_once_with("/compact")
         provider.shutdown.assert_not_awaited()
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="compacted")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="compacted", method="native"
+        )
         # Semaphore released: the next turn can proceed immediately.
         assert not mgr._sessions["dashboard:chat-1"].semaphore.locked()
         await mgr.close_all()
@@ -667,8 +702,35 @@ class TestKiroInPlaceCompaction:
         provider.shutdown.assert_awaited_once()
         # The provider was REPLACED, not summarized, so the callback
         # reports that arm -- what the notice needs to tell the user.
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="recycled")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="recycled", method="native"
+        )
         assert "dashboard:chat-1" not in mgr._recycling
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_failed_successor_restores_kept_sid_and_memory_mode(self, cfg):
+        provider_factory = self._inplace_provider_factory({"type": "failed"})
+        old_provider = provider_factory()
+        old_provider.kas_memory_mode = "read_only"
+        failed_successor = provider_factory()
+        failed_successor._client = None
+        failed_successor.start.side_effect = RuntimeError("successor failed")
+        mgr = SessionManager(
+            cfg,
+            provider_factory=MagicMock(side_effect=[old_provider, failed_successor]),
+        )
+        key = "dashboard:chat-1"
+        provider, _, _ = await mgr.get_or_create(key)
+        mgr.release(key)
+        mgr._session_map.set(key, "old-sid", provider="acp", kas_memory="read_only")
+
+        await mgr._compact_session(key, 92.0)
+
+        assert mgr._sessions[key].provider is provider
+        assert mgr._session_map.get_discarded_sid(key) == "old-sid"
+        assert _raw_sid(mgr, key) == "old-sid"
+        assert mgr._session_map.get_kas_memory(key) == "read_only"
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -690,7 +752,9 @@ class TestKiroInPlaceCompaction:
         provider.shutdown.assert_awaited_once()
         # The provider was REPLACED, not summarized, so the callback
         # reports that arm -- what the notice needs to tell the user.
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="recycled")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="recycled", method="native"
+        )
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -734,7 +798,9 @@ class TestKiroInPlaceCompaction:
         assert "dashboard:chat-1" in mgr._sessions
         provider.wait_for_compaction.assert_not_awaited()
         provider.shutdown.assert_not_awaited()
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="compacted")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="compacted", method="native"
+        )
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -940,7 +1006,7 @@ class TestKiroInPlaceCompaction:
         old_provider.shutdown.assert_awaited_once()
         # The provider was REPLACED, not summarized, so the callback
         # reports that arm -- what the notice needs to tell the user.
-        cb.assert_awaited_once_with("k1", 92.0, success=True, outcome="recycled")
+        cb.assert_awaited_once_with("k1", 92.0, success=True, outcome="recycled", method="native")
         await mgr.close_all()
 
 
@@ -955,7 +1021,7 @@ class TestCompactFailureCooldown:
         mgr.release("k1")
         provider.compact = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         # flake-ok: the awaited failure arms the cooldown at monotonic plus 60 s and the real clock is read right after; only a 60 s stall flips it; moved verbatim
@@ -984,7 +1050,7 @@ class TestCompactFailureCooldown:
         # Pre-existing cooldown from an earlier failure.
         mgr._compact_cooldown_until["k1"] = time.monotonic() + 60.0
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         assert "k1" not in mgr._compact_cooldown_until
@@ -1026,13 +1092,13 @@ class TestCompactTimeout:
         provider.compact = _hang
         callback_calls: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             callback_calls.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
 
         with (
-            patch("kiro_crew.session._is_claude_backend", return_value=True),
+            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
             # Only the outer cap is scaled — see _COMPACT_RESULT_WAIT_FLOOR_SECS
             # note above if the inner wait must time out quickly.
             # flake-ok: the 0.05 s budget is meant to expire: the stand-in compact sleeps 10 s so the timeout arm runs on any host; moved verbatim
@@ -1044,6 +1110,31 @@ class TestCompactTimeout:
         assert mgr._compact_cooldown_until.get("k1", 0.0) > time.monotonic()
         assert callback_calls == [("k1", 92.0, False)]
         assert "k1" not in mgr._compacting
+        # The abandoned /compact can still finish, so the next prompt carries
+        # the startup context again.
+        assert mgr.consume_needs_reinjection("k1") is True
+        # On disk too, so a restart before the next prompt still owes it.
+        assert SessionMap().get_flag("k1", COMPACTED_FLAG) is True
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_compact_timeout_parked_on_turn_arms_no_reinjection(self, cfg):
+        """A budget spent waiting behind a live turn sent no /compact, so it arms nothing."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        provider, _, _ = await mgr.get_or_create("k1")
+        provider.compact = AsyncMock()
+
+        with (
+            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
+            # flake-ok: the 0.05 s budget is meant to expire: the held turn is released only after it, so the timeout arm runs on any host
+            patch("kiro_crew.session.COMPACT_WAIT_TIMEOUT_SECS", 0.05),
+        ):
+            await mgr._compact_session("k1", 92.0)
+
+        provider.compact.assert_not_awaited()
+        assert mgr.consume_needs_reinjection("k1") is False
+        assert mgr._session_map.get_flag("k1", COMPACTED_FLAG) is not True
+        mgr.release("k1")
         await mgr.close_all()
 
 
@@ -1060,12 +1151,12 @@ class TestCompactCallbackSuccessFlag:
 
         calls: list[tuple[str, float, bool]] = []
 
-        async def cb(key, pct, *, success, outcome="compacted"):
+        async def cb(key, pct, *, success, outcome="compacted", method="native"):
             calls.append((key, pct, success))
 
         mgr.set_compact_callback(cb)
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         assert calls == [("k1", 92.0, True)]
@@ -1139,7 +1230,7 @@ class TestIneffectiveCompactionCooldown:
         provider.context_usage_pct = lambda: 40.0
         mgr._compact_cooldown_until["k1"] = time.monotonic() + 999
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         assert "k1" not in mgr._compact_cooldown_until
@@ -1267,7 +1358,7 @@ class TestIneffectiveCompactionCooldown:
         provider.compact = AsyncMock()
         provider.context_usage_pct = lambda: 92.0  # unchanged: stats never reset
 
-        with patch("kiro_crew.session._is_claude_backend", return_value=True):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         # Deferred, not damped: a successful compaction must not be punished.
@@ -1316,7 +1407,9 @@ class TestIneffectiveCompactionCooldown:
         # The compaction DID complete and rewrote the conversation: the
         # callback stays success=True (reinjection must run; the failure
         # notice would misdescribe a completed attempt).
-        cb.assert_awaited_once_with("dashboard:chat-1", 92.0, success=True, outcome="compacted")
+        cb.assert_awaited_once_with(
+            "dashboard:chat-1", 92.0, success=True, outcome="compacted", method="native"
+        )
         # The immediate next trigger is suppressed by the cooldown.
         assert mgr._trigger_compaction("dashboard:chat-1", "context 92%", 92.0, provider) == (
             "cooldown"
@@ -1336,7 +1429,7 @@ class TestIneffectiveCompactionCooldown:
         mgr.set_compact_callback(cb)
 
         with (
-            patch("kiro_crew.session._is_claude_backend", return_value=True),
+            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
             caplog.at_level(logging.WARNING, logger="kiro_crew.session"),
         ):
             await mgr._compact_session("k1", 92.0)
@@ -1344,7 +1437,7 @@ class TestIneffectiveCompactionCooldown:
         # flake-ok: the awaited Claude branch arms the cooldown at monotonic plus 60 s and the real clock is read right after; only a 60 s stall flips it; moved verbatim
         assert mgr._compact_cooldown_until.get("k1", 0.0) > time.monotonic()
         assert any("ineffective" in r.message for r in caplog.records)
-        cb.assert_awaited_once_with("k1", 92.0, success=True, outcome="compacted")
+        cb.assert_awaited_once_with("k1", 92.0, success=True, outcome="compacted", method="native")
         assert mgr.has_session("k1")  # in place: the session survives
         await mgr.close_all()
 

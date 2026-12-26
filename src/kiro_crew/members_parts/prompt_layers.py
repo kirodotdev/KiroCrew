@@ -1,8 +1,9 @@
-"""The two file layers of a member's system prompt: its rules and its briefing.
+"""The file layers of a member's system prompt: its rules, its Soul and its briefing.
 
-The user-owned permanent rules under ``member-records/`` (path, read, the human write path) and
-the member-owned briefing in its own directory (path, the race-free bounded read, the
-injection cap with its visible marker).
+The user-owned permanent rules under ``member-records/`` (path, read, the human write path), the
+owner-written Soul beside them (path, the total read, the human write path) and the
+member-owned briefing in its own directory (path, the race-free bounded read, the injection
+cap with its visible marker).
 
 :mod:`kiro_crew.members` stays the import path and the patch surface; see
 :mod:`kiro_crew.members_parts`.
@@ -23,7 +24,9 @@ from kiro_crew.members_parts.member_space import (
     BRIEFING_FILE_NAME,
     MEMBER_BRIEFING_MAX_CHARS,
     MEMBER_RULES_MAX_CHARS,
+    MEMBER_SOUL_MAX_CHARS,
     RULES_DIR_NAME,
+    SOUL_DIR_NAME,
     MemberSlugError,
     _stable_member_slug,
     member_dir,
@@ -44,12 +47,17 @@ def member_rules_path(slug: str) -> Path:
     member, symlink containment re-checked behind ``validate_slug``. JSON
     rather than bare text because the payload records the EXACT member name
     (slugification is lossy, and a safety-rules file shared between two
-    colliding crew names must be attributable — the same reason ``dm.json``
+    colliding crew names must be attributable — the same reason the DM binding
     records the name). Does NOT create the directory;
     :func:`write_member_rules` does on demand.
     """
+    return _member_record_path(RULES_DIR_NAME, slug)
+
+
+def _member_record_path(kind: str, slug: str) -> Path:
+    """``member-records/<kind>/<slug>.json``, containment re-checked behind ``validate_slug``."""
     validate_slug(slug)
-    root = member_records.records_dir(RULES_DIR_NAME).resolve()
+    root = member_records.records_dir(kind).resolve()
     target = (root / f"{slug}.json").resolve()
     if target.parent != root and root not in target.parents:
         raise MemberSlugError(f"member slug {slug!r} escapes {root}")
@@ -189,12 +197,10 @@ def _write_member_rules(slug: str, *, member: str, text: str) -> None:
         raise ValueError(
             f"member rules for {slug!r} exceed {MEMBER_RULES_MAX_CHARS} chars ({len(text)})"
         )
-    # JSON permits escaped lone surrogates ("\ud800"), so request-parsed text
-    # can hold code points UTF-8 cannot encode. Reject them HERE, before any
-    # state changes: letting the write raise mid-flight (atomic_write encodes
-    # to UTF-8) turns a bad payload into a 500, and escaping them into the
-    # file (ensure_ascii=True) only defers the same crash to prompt-encode
-    # time — inside the member's turn instead of at the save.
+    # JSON allows escaped lone surrogates ("\ud800"), which UTF-8 cannot
+    # encode. Reject them HERE, before any state changes: the UTF-8 write
+    # would raise mid-flight (a 500), and escaping them (ensure_ascii=True)
+    # only moves the crash into the member's turn.
     try:
         text.encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -202,15 +208,28 @@ def _write_member_rules(slug: str, *, member: str, text: str) -> None:
             f"member rules for {slug!r} contain characters UTF-8 cannot encode"
         ) from exc
     if not text.strip():
+        _persist_member_record(path, None)
+        return
+    payload = {
+        "member": member,
+        "member_id": slug if _stable_member_slug(slug, member) else "",
+        "slug": slug,
+        "rules": text,
+    }
+    _persist_member_record(path, payload)
+
+
+def _persist_member_record(path: Path, payload: dict | None) -> None:
+    """Write *payload* at *path* atomically and durably, or delete the file for ``None``."""
+    if payload is None:
         try:
             path.unlink()
         except FileNotFoundError:
             return
-        # The unlink changed a directory ENTRY, which atomic_write's file-level
-        # fsync never covers: without syncing the parent, a power-off after the
-        # 200 can bring the cleared rules back. best_effort: the clear is
-        # already committed — see fsync_dir's contract for why a raise here
-        # would report completed work as failed.
+        # The unlink changed a directory ENTRY; without syncing the parent, a
+        # power-off after the 200 can bring the cleared record back.
+        # best_effort: the clear is done, and a raise would report it failed
+        # (see fsync_dir).
         fsync_dir(path.parent, best_effort=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -222,22 +241,85 @@ def _write_member_rules(slug: str, *, member: str, text: str) -> None:
             platform_compat.restrict_dir_to_owner(_dir)
         except OSError:
             logger.debug("could not tighten mode on %s", _dir, exc_info=True)
-    payload = {
-        "member": member,
-        "member_id": slug if _stable_member_slug(slug, member) else "",
-        "slug": slug,
-        "rules": text,
-    }
     atomic_write(path, json.dumps(payload, ensure_ascii=False), fsync=True)
-    # atomic_write's fsync=True forces the file DATA; the rename that
-    # publishes it — and, on first save, the just-created member-rules
-    # directory's own entry in ITS parent — live in directory metadata a
-    # power-off can still lose, returning the dashboard's confirmed save to
-    # the old (or no) rules. Sync both levels, raising like the write itself:
-    # the caller is the rules PUT endpoint and the human must know their
-    # safety boundary did not land.
+    # fsync=True covers the file DATA only. The rename, and on first save the
+    # new record directory's entry in its parent, are directory metadata a
+    # power-off can lose, undoing a confirmed save. Sync both levels and raise
+    # on failure: the caller is a PUT endpoint, and the person must know their
+    # record did not land.
     fsync_dir(path.parent)
     fsync_dir(path.parent.parent)
+
+
+def member_soul_path(slug: str) -> Path:
+    """Absolute path to one member's Soul record (``member-records/member-soul/<slug>.json``)."""
+    return _member_record_path(SOUL_DIR_NAME, slug)
+
+
+def read_member_soul(slug: str, member: str) -> tuple[str, bool]:
+    """``(text, voice)`` of *member*'s own Soul; ``("", False)`` when it has none.
+
+    *voice* is the owner's switch that this Soul sets how the Bot talks, so the
+    global reply style is left out of its turns. Name-scoped like the rules read:
+    a colliding slug's file is another member's and reads as none.
+
+    Total, unlike the rules read: a Soul is not a safety boundary, so a file that
+    cannot be read or parsed is logged and reads as none, and the Bot keeps the
+    project ``SOUL.md`` and the global reply style it had before. Blocking file IO.
+    """
+    try:
+        raw = read_bytes_with_retry(member_soul_path(slug), max_bytes=64 * 1024)
+    except FileNotFoundError:
+        return "", False
+    except (OSError, MemberSlugError):
+        logger.warning("member soul for %r cannot be read; using none", slug, exc_info=True)
+        return "", False
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        logger.warning("member soul for %r is malformed; using none", slug)
+        return "", False
+    if not isinstance(data, dict) or not isinstance(data.get("soul"), str):
+        logger.warning("member soul for %r is malformed; using none", slug)
+        return "", False
+    if data.get("member_id") != slug and data.get("member") != member:
+        return "", False
+    text = data["soul"].strip()
+    return text, bool(text) and data.get("voice") is True
+
+
+#: Every Soul write in this process holds it, so two saves land in request order.
+_SOUL_WRITE_LOCK = threading.Lock()
+
+
+def write_member_soul(slug: str, *, member: str, text: str, voice: bool) -> None:
+    """Persist a member's Soul atomically (human write path only).
+
+    ``ValueError`` on a text over :data:`MEMBER_SOUL_MAX_CHARS` or one UTF-8 cannot
+    encode, refused before any state changes; ``OSError`` propagates. An empty or
+    whitespace *text* deletes the record, whatever *voice* says: no Soul is the
+    absent state, and a voice switch with no Soul has nothing to speak in.
+    """
+    if len(text) > MEMBER_SOUL_MAX_CHARS:
+        raise ValueError(f"member soul for {slug!r} exceeds {MEMBER_SOUL_MAX_CHARS} chars")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(
+            f"member soul for {slug!r} contains characters UTF-8 cannot encode"
+        ) from exc
+    path = member_soul_path(slug)
+    payload = None
+    if text.strip():
+        payload = {
+            "member": member,
+            "member_id": slug if _stable_member_slug(slug, member) else "",
+            "slug": slug,
+            "soul": text,
+            "voice": bool(voice),
+        }
+    with _SOUL_WRITE_LOCK:
+        _persist_member_record(path, payload)
 
 
 def member_briefing_path(slug: str) -> Path:
@@ -276,6 +358,9 @@ def _briefing_pinned_target(slug: str) -> tuple[str, str]:
     that component is opened with ``O_NOFOLLOW`` like every other and a link
     there is refused, which is the property the agent-writable
     ``members/<slug>/`` directory needs.
+
+    Read-only site: the link at ``members`` is resolved by name here, for a read that
+    writes nothing. A write opens :func:`kiro_crew.member_folder.open_member_folder`.
     """
     validate_slug(slug)
     root = members_root().resolve()
@@ -303,6 +388,9 @@ def read_member_briefing_bounded(slug: str) -> tuple[str, float | None, bool]:
     from the same open as the text and ``None`` whenever the text reads as no
     briefing. Blocking file IO.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.bounded_read import bounded_read_fd
+
     try:
         parent, name = _briefing_pinned_target(slug)
     except (MemberSlugError, OSError, RuntimeError):
@@ -332,7 +420,7 @@ def read_member_briefing_bounded(slug: str) -> tuple[str, float | None, bool]:
             # A FIFO, device or socket is never a briefing; reading one can
             # block or misbehave, so it reads as "no briefing yet".
             return "", None, False
-        data = os.read(fd, byte_cap + 1)
+        data = bounded_read_fd(fd, byte_cap + 1)
     except OSError:
         return "", None, False
     finally:

@@ -26,8 +26,7 @@ SEED_HOME_PY = Path(__file__).resolve().parents[2] / "scripts" / "gui-user-test"
 
 
 SHIPPED_SMOKE = {
-    "apps-discover-enable-notes",
-    "apps-discover-enable-research-lab",
+    "apps-disable-enable-workflows",
     "artifacts-library-table-and-kind-filter",
     "auth-sign-in-card-signed-out",
     "capabilities-agents-list-and-open-editor",
@@ -94,8 +93,8 @@ class TestShippedScenarios:
             assert s.max_steps <= 14, s.name
         smoke_steps = sum(s.max_steps for s in smoke)
         smoke_seconds = sum(s.max_seconds for s in smoke)
-        assert smoke_steps == 321, f"smoke max_steps total is {smoke_steps}; re-pin"
-        assert smoke_seconds == 8720, f"smoke max_seconds total is {smoke_seconds}; re-pin"
+        assert smoke_steps == 307, f"smoke max_steps total is {smoke_steps}; re-pin"
+        assert smoke_seconds == 8420, f"smoke max_seconds total is {smoke_seconds}; re-pin"
 
     def test_nightly_includes_smoke(self) -> None:
         nightly = scenarios.select(scenarios.load_all(SCENARIOS_DIR), tier="nightly")
@@ -195,7 +194,7 @@ class TestShippedScenarios:
                     for i, step in enumerate(sc.steps)
                     if any(label in step for label in labels)
                     and re.search(r"\b(click|find)\b", step, re.IGNORECASE)
-                    and "Search Bots" not in step
+                    and "Search bots" not in step
                 ),
                 None,
             )
@@ -203,7 +202,7 @@ class TestShippedScenarios:
                 continue
             checked += 1
             searched = any(
-                "Search Bots" in step and any(m.split("-")[0] in step.lower() for m in sc.members)
+                "Search bots" in step and any(m.split("-")[0] in step.lower() for m in sc.members)
                 for step in sc.steps[:click_at]
             )
             assert (
@@ -353,7 +352,7 @@ class TestShippedScenarios:
             "knowledge": ["knowledge-add-folder-source-and-scan"],
             "artifacts": ["artifacts-library-table-and-kind-filter"],
             "files": ["chat-files-side-panel-browse"],
-            "apps": ["apps-discover-enable-notes", "apps-discover-enable-research-lab"],
+            "apps": ["apps-disable-enable-workflows"],
             "task-runner": ["taskrunner-projects-page-compose"],
             "schedule": [
                 "schedule-add-cron-job",
@@ -417,7 +416,7 @@ class TestShippedScenarios:
     def test_members_dm_scenario_says_where_the_list_is_before_the_search(self) -> None:
         """The page reopens the last mate with the list in the switcher; the steps say so before the search."""
         sc = scenarios.load_scenario(SCENARIOS_DIR / "members-dm-hello.yaml")
-        search = next(i for i, s in enumerate(sc.steps) if "Search Bots" in s)
+        search = next(i for i, s in enumerate(sc.steps) if "Search bots" in s)
         before = " ".join(sc.steps[:search])
         assert "avatar switcher" in before
         assert '"Show the full roster"' in before
@@ -502,7 +501,9 @@ class TestShippedScenarios:
 
         A quoted label the dashboard does not draw fails the scenario on every
         nightly, at a model-call cost, so the quote is read from the same en
-        catalog the page renders and the retired readings are refused.
+        catalog the page renders and the retired readings are refused. The
+        memory scenario starts on About, so that page's subtitle must not
+        promise memory there either.
         """
         locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
         en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
@@ -537,10 +538,13 @@ class TestShippedScenarios:
 
         memory = text("memory-open-browser-from-overview")
         memory_tab = pages["overview"]["memoryTab"]
+        assert f'"{manual["settings"]["tabs"]["memory"]["label"]}"' in memory
+        assert f'"{manual["memoryPage"]["tab_settings"]}"' in memory
         assert f'"{memory_tab["consolidation_idle_hours"]}"' in memory
         assert f'"{memory_tab["memory_settings"]}"' in memory
-        assert f'"{pages["overview"]["memoryStoreCard"]["memory_store"]}"' in memory
-        assert "Consolidation idle" not in memory
+        for retired in ("View details", "Memory store", "Consolidation idle"):
+            assert retired not in memory, retired
+        assert "memory" not in manual["settings"]["tabs"]["about"]["description"].lower()
 
     def test_shortcuts_scenario_judges_everything_on_the_frame_it_lands_on(self) -> None:
         """The harness judges every expectation on the last screenshot.
@@ -555,6 +559,118 @@ class TestShippedScenarios:
         for exp in sc.expectations:
             assert "screenshot taken" not in exp, exp
             assert "Panel Navigation" not in exp, exp
+
+    def test_notifications_scenarios_quote_the_shipped_empty_sheet(self) -> None:
+        """The bell scenarios quote the empty state the sheet draws.
+
+        It has no "Activity will appear here" line under "No notifications", and
+        a scenario that expects one fails every night whatever the product does.
+        """
+        locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
+        en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
+        empty = en["components"]["notifications"]["notificationFeed"]["no_notifications"]
+        for name in ("notifications-bell-sheet-open-close", "notifications-center-empty-state"):
+            sc = scenarios.load_scenario(SCENARIOS_DIR / f"{name}.yaml")
+            text = " ".join([*sc.steps, *sc.expectations])
+            for label in (en["app"]["notifications"], empty, en["app"]["open_inbox"]):
+                assert f'"{label}"' in text, (name, label)
+            assert "Activity will appear here" not in text, name
+
+    def test_crewmate_panel_tabs_quotes_the_bot_panels_workspace_label(self) -> None:
+        """The Bot panel titles its Files view with the Profile card's word.
+
+        A scenario that asks for a "Files" tab there stalls the tester every night.
+        """
+        locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
+        en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
+        workspace = en["pages"]["membersPage"]["profile_workspace"]
+        sc = scenarios.load_scenario(SCENARIOS_DIR / "crewmate-panel-tabs.yaml")
+        text = " ".join([*sc.steps, *sc.expectations])
+        assert f'Click the "{workspace}" tab' in text
+        assert '"Files"' not in text
+
+    def test_crewmate_chat_clean_finds_the_speaker_in_the_chat_header(self) -> None:
+        """A Bot's replies carry no author line; the chat header names the speaker.
+
+        The reply is drawn as the bubble alone (``CrewmateMessage``), so a
+        scenario that asks for an avatar and a name above each reply fails
+        every night whatever the product does.
+        """
+        sc = scenarios.load_scenario(SCENARIOS_DIR / "crewmate-chat-clean.yaml")
+        speaker = [e for e in sc.expectations if "avatar" in e]
+        assert len(speaker) == 1
+        assert speaker[0].startswith("The header above the conversation shows")
+        assert "no avatar or name of their own" in speaker[0]
+
+    def test_settings_security_scenarios_read_the_panes_as_they_render(self) -> None:
+        """The Documentation and Layers scenarios quote what those panes draw.
+
+        A settings card has no frame, and the Layers intro sits behind the
+        heading's info icon, so a scenario expecting a card or an intro line
+        fails every night whatever the product does.
+        """
+        locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
+        en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
+        manual = json.loads((locales / "en.manual.json").read_text(encoding="utf-8"))
+        panel = {
+            **en["pages"]["settings"]["securityPanel"],
+            **manual["pages"]["settings"]["securityPanel"],
+        }
+
+        def text(name: str) -> str:
+            sc = scenarios.load_scenario(SCENARIOS_DIR / f"{name}.yaml")
+            return " ".join([*sc.steps, *sc.expectations])
+
+        docs = text("settings-security-docs-section")
+        for key in (
+            "documentation",
+            "section_group_reference",
+            "security_model",
+            "security_deep_dive",
+            "security_module_spec",
+        ):
+            assert f'"{panel[key]}"' in docs, key
+        assert "card" not in docs
+
+        layers = text("settings-security-layers-section")
+        for key in (
+            "defense_in_depth_architecture",
+            "feature_os_sandbox",
+            "feature_sensitive_paths",
+            "feature_credential_redaction",
+        ):
+            assert f'"{panel[key]}"' in layers, key
+        assert "info icon" in layers
+        for retired in ("intro line", "six", "6 security layers"):
+            assert retired not in layers, retired
+
+    def test_show_timestamps_scenario_reads_the_time_under_an_answer(self) -> None:
+        """The switch is found on the Transcript pane and read under the first answer.
+
+        Its description is the label's info tip, and once the transcript
+        scrolls the question above that answer is the pinned prompt, a card
+        whose "Jump to this turn" tooltip covers the row under it, so a
+        scenario that hovers that question fails a full run whatever the
+        product does.
+        """
+        root = Path(__file__).resolve().parents[2]
+        en = json.loads((root / "website/src/i18n/locales/en.json").read_text(encoding="utf-8"))
+        chat = en["pages"]["settings"]["chatPanel"]
+        fixture = root / "src/kiro_crew/tests_fixtures/rich/sessions/dashboard_starter.jsonl"
+        rows = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
+        answer = next(r["content"] for r in rows if r.get("role") == "assistant")
+        sc = scenarios.load_scenario(SCENARIOS_DIR / "settings-chat-toggle-show-timestamps.yaml")
+        steps = " ".join(sc.steps)
+        for key in ("transcript", "show_timestamps"):
+            assert f'"{chat[key]}"' in steps, key
+        assert chat["display_time_on_each_message"] not in steps
+        hovers = [s for s in sc.steps if "Move the mouse" in s]
+        assert len(hovers) == 2
+        for step in hovers:
+            assert "last sentence" in step, step
+            ending = step.split('it ends "', 1)[1].split('"', 1)[0]
+            assert answer.endswith(ending), step
+            assert "first message" not in step, step
 
     def test_scenarios_name_the_dormant_row_by_its_shipped_sentence(self) -> None:
         """The sleeping-session expander row is named by its shipped sentence.
@@ -937,7 +1053,7 @@ class TestReport:
         md = report.render_features(catalog, _summary(), run_url="https://x/run")
         assert md.startswith("# GUI user-test feature catalog\n")
         assert (
-            f"_18 of {len(scenarios.FEATURES)} features covered · 44 scenarios (33 smoke / 11 nightly)._"
+            f"_18 of {len(scenarios.FEATURES)} features covered · 43 scenarios (32 smoke / 11 nightly)._"
             in md
         )
         assert (

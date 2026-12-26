@@ -18,10 +18,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-#: Operation-head option names. Keys, drags and bound typing get their own names.
+from kiro_crew.credential_cut import cut_head
+
+#: The wait option's name on the operation head. A plan move (a key press, scroll, drag
+#: or bound typing) is named by its ``key``, upper-cased with ``_`` for spaces (``_option``).
 WAIT = "WAIT"
-SCROLL_UP = "SCROLL_UP"
-SCROLL_DOWN = "SCROLL_DOWN"
 #: Operations that need a target, by the walker's ``ops`` word.
 TARGETED = {"click": "CLICK", "hover": "HOVER", "type": "TYPE_TEXT", "select": "SELECT"}
 #: Their plain-words labels on the operation head.
@@ -31,8 +32,8 @@ _TARGETED_LABELS = {
     "type": "Replace the text in one of the editable fields with one of the given values.",
     "select": "Pick one of the offered values in a dropdown.",
 }
-#: Elements offered to one target head; the walker sends at most 250.
-TARGET_CAP = 200
+#: Options per target head, each dropdown option counting as one (see decide.MAX_OPTIONS).
+TARGET_CAP = 100
 
 
 @dataclass
@@ -51,6 +52,19 @@ class Move:
     guard: str = ""
     #: Risk is judged by code (``0.0``) or by one Noul, once; ``None`` until then.
     risky: float | None = None
+    #: *label* without the element's current value or a dropdown option's words, for
+    #: the site notes (``browser_harness.judge``); empty means *label* holds neither.
+    note: str = ""
+    #: The walker's hash of the element's words before any cut: *label* is cut, and two
+    #: long names can read the same in it.
+    words: str = ""
+    #: *label* with the page's own first characters where it is cut: for the live card
+    #: and the agent's result, never for a request. Empty when the two are the same.
+    shown: str = ""
+
+    @property
+    def said(self) -> str:
+        return self.shown or self.label
 
 
 @dataclass
@@ -83,8 +97,7 @@ class Space:
         return cands.get(picks.get(operation or "") or "")
 
 
-def describe(row: dict[str, Any]) -> str:
-    """One element as the model reads it: role, name, current value and state."""
+def _words(row: dict[str, Any]) -> str:
     text = f'{row.get("role") or "generic"} "{row.get("name") or ""}"'
     if row.get("value"):
         text += f' value "{row["value"]}"'
@@ -95,7 +108,36 @@ def describe(row: dict[str, Any]) -> str:
     ]
     if flags:
         text += " [" + ", ".join(flags) + "]"
-    return text[:240]
+    return text
+
+
+def describe(row: dict[str, Any]) -> str:
+    """One element as the model reads it: role, name, current value and state."""
+    # A Move label or a Choice option holds this text, which is not redacted.
+    return cut_head(_words(row), 240)
+
+
+#: Roles whose accessible name can come from what the field holds.
+_EDITABLE_ROLES = frozenset({"textbox", "searchbox", "combobox", "spinbutton", "slider", "listbox"})
+
+
+def note_words(row: dict[str, Any]) -> str:
+    """One element as a site note names it (``browser_harness.judge``).
+
+    A control that holds a value (a field, a dropdown, anything that can be typed
+    into) is named by its role alone: its accessible name can fall back to what it
+    holds, so no part of the name is kept. Any other element keeps its role and name.
+    """
+    role = str(row.get("role") or "generic")
+    holds = (
+        role in _EDITABLE_ROLES
+        or "type" in (row.get("ops") or [])
+        or "options" in row
+        or row.get("value") not in (None, "")
+    )
+    if holds:
+        return role
+    return f'{role} "{row.get("name") or ""}"'[:240]
 
 
 def element_state(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -144,8 +186,6 @@ def build(
     for op in targeted:
         cands: dict[str, Move] = {}
         for row in rows or []:
-            if len(cands) >= TARGET_CAP:
-                break
             ref = row.get("ref")
             if not isinstance(ref, str) or op not in (row.get("ops") or []):
                 continue
@@ -153,19 +193,25 @@ def build(
                 continue
             if op == "type" and not values:
                 continue
+            pairs: list[tuple[str, Move]] = []
             for option, move in _targets(op, row):
                 held = known.get(move.key)
                 if held is not None:
-                    if held.label != move.label:
+                    if (held.label, held.words) != (move.label, move.words):
                         # The same element now reads differently ("Next" became
                         # "Place order"): its risk is judged again, as it reads now.
                         held.risky = move.risky
                     held.guard, held.args, held.label = move.guard, move.args, move.label
+                    held.note, held.words, held.shown = move.note, move.words, move.shown
                     move = held
-                else:
-                    known[move.key] = move
-                if not offer(move):
-                    continue
+                if offer(move):
+                    pairs.append((option, move))
+            # Only what is offered takes room: a row that still does not fit is
+            # skipped whole, and its new moves are not kept.
+            if len(cands) + len(pairs) > TARGET_CAP:
+                continue
+            for option, move in pairs:
+                known.setdefault(move.key, move)
                 cands[option] = move
                 guards[move.key] = move.guard
         if cands:
@@ -183,9 +229,12 @@ def _option(move: Move) -> str:
 
 def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     ref, guard, label = str(row["ref"]), str(row.get("g") or ""), describe(row)
+    own = row.get("shown") or row
+    said = _words(own)[:240]
+    plain, words_hash = note_words(row), str(row.get("w") or "")
     if op == "select":
         out = []
-        for opt in row.get("options") or []:
+        for opt, own_opt in zip(row.get("options") or [], own.get("options") or []):
             index = opt.get("i")
             if not isinstance(index, int):
                 continue
@@ -200,6 +249,9 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
                         f"Select {text}",
                         {"ref": ref, "index": index},
                         guard,
+                        note=f"Select an option in {plain}",
+                        words=words_hash,
+                        shown=f'Select {said} -> "{own_opt.get("label", "")}"',
                     ),
                 )
             )
@@ -207,4 +259,7 @@ def _targets(op: str, row: dict[str, Any]) -> list[tuple[str, Move]]:
     words = {"click": "Click", "hover": "Hover", "type": "Type into"}[op]
     # Hover and typing (a replaced field value) can be undone: code judges them safe.
     risky = 0.0 if op in ("hover", "type") else None
-    return [(ref, Move(f"{op} {ref}", op, f"{words} {label}", {"ref": ref}, guard, risky))]
+    move = Move(f"{op} {ref}", op, f"{words} {label}", {"ref": ref}, guard, risky)
+    move.note, move.words = f"{words} {plain}", words_hash
+    move.shown = f"{words} {said}"
+    return [(ref, move)]

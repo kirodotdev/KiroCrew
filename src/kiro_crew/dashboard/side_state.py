@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -71,14 +72,16 @@ class SideState:
     #: destroy, acquire or release the old session — never the replacement's.
     gen: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     #: The binding the live side session was created under, as
-    #: ``(derived agent name, cwd, derived-spec digest)`` — set by
-    #: ``_run_side_turn`` after ``get_or_create``. A later turn whose binding
-    #: differs (the slot's project or agent changed, or the base spec changed so
-    #: the derived spec's content did) destroys the session first: kiro-cli
-    #: loads the spec at spawn, so a retained session would keep running under
-    #: the old agent, in the old cwd, with the old grants. ``None`` = no live
-    #: session has been bound through this sidecar yet.
-    binding: tuple[str, str, str] | None = None
+    #: ``(derived agent name, cwd, derived-spec digest)``, plus
+    #: ``"memory_withheld"`` while the parent chat is incognito or temporary —
+    #: set by ``_run_side_turn`` after ``get_or_create``. A later turn whose
+    #: binding differs (the slot's project or agent changed, the base spec changed
+    #: so the derived spec's content did, or the parent was tightened) destroys
+    #: the session first: kiro-cli loads the spec at spawn, so a retained
+    #: session would keep running under the old agent, in the old cwd, with the
+    #: old grants. ``None`` = no live session has been bound through this
+    #: sidecar yet.
+    binding: tuple[str, ...] | None = None
     #: The asyncio task driving the in-flight turn, so a stop request can cancel
     #: it by lookup. The turn's own handle is otherwise only in
     #: ``state._background_tasks`` (a set with no per-slot key), which a stop
@@ -100,6 +103,10 @@ class SideState:
     #: queue drain both honour it, so no successor is admitted until the stop
     #: handler clears it after recording and broadcasting the terminal row.
     is_stopping: bool = False
+    #: The running turn's keeper of what it has streamed (stores it once, ahead of
+    #: a notice row), so a stop whose cancel outlasts its wait still keeps the text.
+    #: Set when the turn starts, cleared in its ``finally``; ``None`` between turns.
+    keep_streamed: Callable[[], None] | None = None
 
     @property
     def turn_in_flight(self) -> bool:
@@ -127,13 +134,22 @@ class SideState:
         return str(entry["id"])
 
     def append_assistant(
-        self, content: str, ts: str = "", *, run_id: str = "", is_error: bool = False
+        self,
+        content: str,
+        ts: str = "",
+        *,
+        run_id: str = "",
+        is_error: bool = False,
+        redactions: list[dict[str, Any]] | None = None,
     ) -> str:
         """Append an assistant turn and return its id. ``is_error`` marks a row the
-        panel draws as a notice, the way the frame that announced it did."""
+        panel draws as a notice, the way the frame that announced it did;
+        ``redactions`` are the credential records its placeholders need."""
         entry = self._entry("assistant", content, ts, run_id)
         if is_error:
             entry["is_error"] = True
+        if redactions:
+            entry["redactions"] = redactions
         self.messages.append(entry)
         return str(entry["id"])
 

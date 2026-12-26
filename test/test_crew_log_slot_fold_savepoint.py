@@ -159,9 +159,7 @@ def _stored_state(payload: dict[str, Any]) -> dict[str, Any]:
     return json.loads(encoded) if isinstance(encoded, str) else state
 
 
-# --------------------------------------------------------------------------- #
 # the replay is gone
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_read_parses_nothing_below_the_savepoint(_cheap_writes):
@@ -192,6 +190,36 @@ def test_a_resumed_read_parses_only_the_entries_appended_since(_cheap_writes):
 
     assert parsed == 3, "only the three entries above the savepoint"
     assert value == _cold((FIRST,))
+
+
+def test_a_resumed_read_leaves_no_uncharged_state_on_its_fold(_cheap_writes, monkeypatch):
+    """The fold a resumed read keeps in its memo holds no ``latest`` after the pass.
+
+    A resumed tail steps the fold through ``apply_owned``, which records the state it is
+    stepping on ``latest``. The memo outlives the pass and a warm step later replaces the
+    cell, so a reference left there pins a state ``slot_fold_cache_bytes`` never counts.
+    """
+    from kiro_crew.crew_log import projection_slot_memo
+
+    _unit(FIRST)
+    _steps(FIRST, 1, 6)
+    _read((FIRST,))
+    _steps(FIRST, 7, 9)
+    folds: list[Any] = []
+    real_init = projection_slot_memo._SlotFold.__init__
+
+    def recording_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        folds.append(self)
+
+    monkeypatch.setattr(projection_slot_memo._SlotFold, "__init__", recording_init)
+
+    value, parsed = _restart((FIRST,))
+
+    assert parsed == 3, "the read resumed from the savepoint"
+    assert value == _cold((FIRST,))
+    assert folds, "the resumed read registered a fold"
+    assert all(fold.latest is None for fold in folds)
 
 
 def test_a_resumed_read_joins_the_units_a_slot_ran_under(_cheap_writes):
@@ -429,9 +457,7 @@ def test_a_slot_below_the_write_threshold_leaves_no_savepoint():
     assert value == _cold((FIRST,))
 
 
-# --------------------------------------------------------------------------- #
 # resumed equals cold on every shape a continuation refuses
-# --------------------------------------------------------------------------- #
 
 
 # Every helper below edits a crew log IN BYTES, and that is a platform requirement
@@ -610,9 +636,7 @@ def test_a_savepoint_is_not_read_across_slots(_cheap_writes):
     assert parsed == 6
 
 
-# --------------------------------------------------------------------------- #
 # a restart after a rollover resumes from an older unit's savepoint
-# --------------------------------------------------------------------------- #
 
 THIRD = "acp-sp-third"
 
@@ -774,9 +798,7 @@ def test_sealing_a_slot_with_no_warm_cell_folds_and_writes_nothing():
     assert not _savepoint_path(FIRST).exists()
 
 
-# --------------------------------------------------------------------------- #
 # what the file is, and is not
-# --------------------------------------------------------------------------- #
 
 
 def test_the_slot_savepoint_does_not_share_a_file_with_a_session_fold(_cheap_writes):

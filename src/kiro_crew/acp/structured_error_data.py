@@ -18,17 +18,42 @@ provider sentence was lost from the usage-limit row and the "temporarily
 unavailable" retry never matched. :func:`provider_data_text` returns the text
 those readers should treat as the provider field.
 
-Only this shape is read differently: a ``data`` mapping that names a string
-``errorType``, next to a ``message`` that is not the fixed ``Internal error``
-boilerplate. A string ``data``, an ``errorKind`` mapping (claude-agent-acp) and
+opencode does the same for a provider failure it relays, with its own key::
+
+    {"code": -32603,
+     "message": "Internal error: <provider text>",
+     "data": {"errorName": "APIError", "service": "session"}}
+
+so the many-image pixel cap, among others, reached the user as the raw frame.
+
+Only these shapes are read differently: a ``data`` mapping that names a string
+``errorType`` or ``errorName``, next to a ``message`` that is not the fixed
+``Internal error`` boilerplate. A string ``data``, an ``errorKind`` mapping (claude-agent-acp) and
 a frame with no ``data`` read exactly as before.
+
+The structured readers that tag an ``AcpError`` live here too: ``errorKind``
+(claude-agent-acp's provider answers) and the ACP SDK's unknown-session answer.
 
 Split out of ``transport_errors.py`` to keep that module under the file-line cap.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+
+#: KAS's ``data.errorType`` for a request that failed on the network path:
+#: ``ClientNetworkError`` (KAS's name for ECONNREFUSED, ETIMEDOUT, ECONNABORTED or a
+#: timeout) and ``NetworkUnreachableError`` (ENOTFOUND, EAI_AGAIN, ENETUNREACH or
+#: EHOSTUNREACH). The ``message`` beside it names no such code, so the classifiers read
+#: the type name, which :func:`provider_data_text` keeps in the ``repr``.
+_RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableError)\b")
+
+#: The ``data`` of the error reply the runtime hands a session in place of a chat
+#: prompt reply it dropped as oversize. ``transport_errors`` shows that error's
+#: ``message`` as one plain sentence (the byte counts stay in the reader's log),
+#: still through its credential redaction, since a backend can send it too.
+OVERSIZE_REPLY_DATA = "kirocrew:oversize-reply-dropped"
 
 
 def structured_data_prose(error: object) -> str:
@@ -36,7 +61,9 @@ def structured_data_prose(error: object) -> str:
     if not isinstance(error, dict):
         return ""
     data = error.get("data")
-    if not isinstance(data, Mapping) or not isinstance(data.get("errorType"), str):
+    if not isinstance(data, Mapping):
+        return ""
+    if not isinstance(data.get("errorType"), str) and not isinstance(data.get("errorName"), str):
         return ""
     message = error.get("message")
     if not isinstance(message, str):
@@ -59,3 +86,61 @@ def provider_data_text(error: object) -> str:
     data = str(error.get("data", "") or "") if isinstance(error, dict) else ""
     prose = structured_data_prose(error)
     return f"{prose} {data}" if prose else data
+
+
+def _error_kind_from_frame(error: object) -> str:
+    """Return the structured ``errorKind`` a raw ACP frame's ``data`` carries.
+
+    claude-agent-acp names some provider answers with a machine-readable kind
+    alongside the prose (``{"code": -32603, "message": "Internal error",
+    "data": {"errorKind": "cloud_credential_error"}}`` -- the same field the
+    ``{'errorKind': 'unknown'}`` wrapper note at
+    ``transport_errors_classification._RE_5XX_HINT`` describes). Only a ``data`` that
+    IS a mapping is read: the formatter pastes a non-mapping ``data`` verbatim into the
+    user-visible message, so matching the kind out of that string would be the prose
+    path structured readers exist to avoid. Returns "" when the frame names no kind.
+    """
+    if not isinstance(error, dict):
+        return ""
+    data_field = error.get("data")
+    if isinstance(data_field, dict):
+        kind = data_field.get("errorKind")
+        return kind if isinstance(kind, str) else ""
+    return ""
+
+
+#: The message of a credential the model provider refused, with the provider's own text.
+CREDENTIALS_REFUSED_TEXT = (
+    "The model provider refused the agent's credentials. Refresh them, then send "
+    "your message again. Details: {detail}"
+)
+
+
+def frame_names_authentication_failure(error: object) -> bool:
+    """True when a raw ACP frame names a rejected credential by its structured kind.
+
+    claude-agent-acp 0.117.1 fails a prompt whose provider refused the
+    credentials (an expired AWS token, among others) with ``{"code": -32603,
+    "data": {"errorKind": "authentication_failed"}}``; earlier releases sent the same
+    answer as ``-32000 Authentication required``. Its prose names the remedy's
+    "proxy token" beside the provider's 403, so only the kind tells it from a proxy's
+    own refusal.
+    """
+    return _error_kind_from_frame(error) == "authentication_failed"
+
+
+def frame_is_unknown_session(error: object) -> bool:
+    """True when a raw ACP frame says the backend holds no session under the asked id.
+
+    The ACP SDK's ``RequestError.sessionNotFound``, which newer claude-agent-acp
+    releases (verified on 0.107.0) send for a session they do not hold::
+
+        {"code": -32002, "message": "Resource not found", "data": {"sessionId": "<id>"}}
+
+    The same code with ``data: {"uri": ...}`` is the SDK's generic
+    ``resourceNotFound`` and is not read as a lost session.
+    """
+    if not isinstance(error, dict) or error.get("code") != -32002:
+        return False
+    data_field = error.get("data")
+    return isinstance(data_field, dict) and isinstance(data_field.get("sessionId"), str)

@@ -35,6 +35,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_span import (
     _ConsolidationNotDispatched,
@@ -47,9 +48,13 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance, ClaimRefusal
 from kiro_crew.skills_dedupe import VERDICT_DUP, VERDICT_NEW, VERDICT_UPDATE
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from kiro_crew.history import ConversationLog
     from kiro_crew.history_consolidation import HistoryConsolidator
 
 
@@ -209,7 +214,7 @@ def _count_tool_call_messages(messages: list[dict]) -> int:
     return count
 
 
-def _session_touched_sensitive(messages: list[dict]) -> bool:
+def _session_touched_sensitive(messages: Iterable[dict]) -> bool:
     """Return True if any tool call in the session referenced a sensitive path.
 
     Checks both recording schemas:
@@ -239,6 +244,29 @@ def _session_touched_sensitive(messages: list[dict]) -> bool:
                     if pattern in lower:
                         return True
     return False
+
+
+def _rotated_session_touched_sensitive(log: ConversationLog, key: str) -> bool:
+    """:func:`_session_touched_sensitive` over a rotated transcript, archived rows included.
+
+    ``False`` for one that never rotated: its live rows, which the caller checks, are
+    all there is. ``True`` when an archived row cannot be read, since nothing then
+    shows that the session is clear. So for a segment that is gone, unless retention
+    noted it as clear before it removed it. BLOCKING.
+    """
+    from kiro_crew.history_archive_tail import has_archive, newest_first, unclear_archive
+
+    # Asked first: retention writes its note before it removes a segment, so the note
+    # of one that is not found here is there to read.
+    archived = has_archive(log, key)
+    if unclear_archive(log, key):
+        return True
+    if not archived:
+        return False
+    touched, whole = newest_first(
+        log, key, _session_touched_sensitive, all_recorded=True, clear_gone=True
+    )
+    return bool(touched) or not whole
 
 
 async def _run_skill_detection(
@@ -301,7 +329,7 @@ async def _run_skill_detection(
     marker = (generation, len(all_messages))
     if self._last_skillgen_marker.get(key) == marker:
         return
-    window = all_messages[-_SKILL_DETECTION_WINDOW:]
+    window = [m for m in all_messages[-_SKILL_DETECTION_WINDOW:] if not is_out_of_memory(m)]
     if _count_tool_call_messages(window) < self._auto_min_tool_calls:
         return
     if _session_touched_sensitive(window):
@@ -379,6 +407,18 @@ async def _run_skill_detection(
         + conversation
         + "\n\nRespond with ONLY valid JSON, no markdown fences."
     )
+    with skill_drafting():
+        await _ask_and_stage(self, prompt, key, marker, commit_state)
+
+
+async def _ask_and_stage(
+    self: HistoryConsolidator,
+    prompt: str,
+    key: str,
+    marker: tuple[int, int],
+    commit_state: _RunCommitState | None,
+) -> None:
+    """The part of a detection pass a user waits for: the model call, then the staging."""
     try:
         result = await self._call_llm(prompt)
     except (_ConsolidationNotDispatched, _ConsolidationReplyUnusable):
@@ -407,13 +447,19 @@ async def _run_skill_detection(
     # thread-offloaded dedupe judge can marshal back onto the gateway loop.
     refusal = ClaimRefusal()
     await asyncio.to_thread(
-        self._process_auto_skills,
+        # Marked in the worker too, which outlives a cancelled await.
+        skill_drafting()(self._process_auto_skills),
         result,
         key,
         guard_publication=True,
         commit_state=commit_state,
         refusal=refusal,
     )
+    # Before the caller's wait ends: the read which that end causes must find it.
+    # No field, or one neither null nor an object, is no verdict: the last result stays.
+    named = [result[field] for field in ("new_skill", "refined_skill") if field in result]
+    if named and all(skill is None or isinstance(skill, dict) for skill in named):
+        note_check(any(named))
     if refusal.retryable:
         # A claim path refused because the slug claim lock was unavailable --
         # a property of the moment, not of the candidate. The marker recorded
@@ -503,12 +549,15 @@ async def _dedupe_judge(self: HistoryConsolidator, prompt: str) -> str:
     Runs on that session's existing model — no per-turn
     ``set_model`` switch, because the ``BACKGROUND_KEY`` session is shared
     with other lightweight jobs and a switch would leak into later
-    turns when recycling doesn't fire. Fail-open (returns "" on any error)."""
+    turns. Each judge ends on a fresh conversation. Fail-open (returns "" on any error)."""
     if not self._sessions:
         return ""
     try:
         async with background_turn(
-            self._sessions, task="skill_dedupe", agent="kirocrew-lite"
+            self._sessions,
+            task="skill_dedupe",
+            agent="kirocrew-lite",
+            fresh_conversation=True,
         ) as client:
             text = await _facade_stream_and_collect(
                 client,
@@ -546,7 +595,10 @@ async def _merge_skill_update(
     )
     try:
         async with background_turn(
-            self._sessions, task="skill_merge", agent="kirocrew-lite"
+            self._sessions,
+            task="skill_merge",
+            agent="kirocrew-lite",
+            fresh_conversation=True,
         ) as client:
             text = await _facade_stream_and_collect(
                 client,
@@ -1086,7 +1138,7 @@ def _process_auto_skills(
                                 archive_after_days=self._archive_after_days,
                             )
                         except Exception:  # pragma: no cover - defensive
-                            self._logger.debug("Skill lifecycle pass failed", exc_info=True)
+                            self._logger.warning("Skill lifecycle pass failed", exc_info=True)
                     else:
                         # create_auto_skill returned None: invalid slug,
                         # oversized procedure, or directory already exists.

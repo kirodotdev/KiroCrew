@@ -3,25 +3,38 @@
 KAS takes the agent spec over the ACP wire, so the projection
 (:func:`kiro_crew.acp.kas_agents._project_mcp_servers`) withholds every ``env``
 value it cannot prove is not a credential, and every ``headers`` block. A stdio
-server's env and a streamable-HTTP server's headers then reach it through Crew's
-local launcher, so only what that launcher cannot carry is named. The server
-is still declared and still starts, so a server that needs one of those settings
-fails with no visible cause; before this notice the only trace was an INFO log
-line. The gateway rewriter leaves a credentialed server unwrapped when a shared
-backend would withhold its env, expecting the session to apply it, which is the
-case a KAS session cannot honour.
+server's env and a remote server's headers then reach it through Crew's local
+launcher, so what is left is a server that launcher did not carry. Every
+such server keeps the projection's INFO log line, which names the field.
 
 The same notice names servers that will not run at all: in MCP registry mode,
 every server Crew withholds, and Crew's own, which KAS drops when the Kiro profile
-is registry-governed too (KAS keeps only admin-catalog servers then); and a plain
-``http`` url to another host (KAS refuses it as ``insecure-url``).
+is registry-governed too (KAS keeps only admin-catalog servers then); a plain
+``http`` url to another host (KAS refuses it as ``insecure-url``). A server a global
+MCP config switches off is not named: the user switched it off, and Crew keeps it off
+over an agent's own declaration without a notice.
+A server Crew withholds in registry mode that a global (``~/.kiro`` or ``KIRO_HOME``)
+or workspace ``mcp.json`` declares as ``"type": "registry"`` is named apart: KAS reads those files itself and
+starts it when the profile's registry lists it.
 
-Names only: a key name passes through
-:func:`kiro_crew.acp.kas_env_literals._loggable_key_names`, so a credential-shaped NAME is
-counted rather than printed, and no value is ever read here.
+For a server that does run, the chat gets a notice only when the user can fix it:
+a stdio server Crew does not ship that lost env. Turning on Share for it in MCP
+Management hands it to the gateway, which starts it on this machine with its whole
+env. A server Share alone would not fix (a lost key the gateway does not forward),
+a remote server whose headers the bridge did not carry, and a server Crew or the
+edition ships are left to the log line, so the chat never asks for a step its user
+cannot take there. That line names no config term: the server, the Share switch
+and where it is.
+
+Names only: a server name is printed only when it is one plain word, or an app's
+``<app>:<server>`` pair of them, that the credential redactor leaves alone
+(:func:`kiro_crew.acp.kas_env_literals._printable_server_name`), so a
+credential-shaped NAME is never printed, and no value is ever read here.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping, Set
 
 from kiro_crew.acp.kas_agents import (
     NOT_RUN_INSECURE_URL,
@@ -29,87 +42,93 @@ from kiro_crew.acp.kas_agents import (
     NOT_RUN_REGISTRY_IF_GOVERNED,
     WithheldOut,
 )
-from kiro_crew.acp.kas_env_literals import _loggable_key_names
+from kiro_crew.acp.kas_env_literals import _printable_server_name
 
 
-def withheld_credentials_notice(withheld: WithheldOut) -> str:
-    """The notice for *withheld*, or ``""`` when nothing was withheld.
+def withheld_credentials_notice(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> str:
+    """The notice for *withheld*, or ``""`` when the user has nothing to act on.
 
     *withheld* is what :func:`kiro_crew.acp.kas_agents.build_kas_custom_agents`
-    collected: per server, the withheld ``env`` key names and the fields
-    (``env``, ``headers``) anything went from.
+    collected: per server, the withheld ``env`` key names, the fields (``env``,
+    ``headers``, or a not-run reason) anything went from, and whether it is a
+    stdio server. *own_registry* false leaves Crew's own servers out of the
+    registry-mode part (:func:`started_without_own_notice` names them after the start).
+    *from_file* is the servers the ``mcp.json`` files KAS reads itself declare as
+    switched-on registry entries (``kas_settings_mcp.stamp_settings_mcp``'s
+    *registry_out*): KAS can start those, so they are not called ones that will not run.
     """
-    not_run = _not_run_notice(withheld)
-    lines = []
-    routable = remote = False
-    for name in sorted(withheld):
-        env_keys, fields, stdio = withheld[name]
-        if _NOT_RUN.intersection(fields):
-            continue
-        routable = routable or (stdio and "env" in fields)
-        remote = remote or not stdio
-        parts = []
-        if "env" in fields:
-            parts.append(f"env {_loggable_key_names(list(env_keys))}" if env_keys else "its env")
-        if "headers" in fields:
-            parts.append("headers")
-        if not parts:
-            continue
-        server = _server_label(name)
-        lines.append(f"• {server}: {' and '.join(parts)}")
-    if not lines:
-        return not_run
     return "\n\n".join(
         part
-        for part in (
-            not_run,
-            "ℹ This session runs on the KAS backend, which receives MCP servers over the "
-            "ACP connection, and Crew does not send credentials over it. These servers "
-            "start without the settings named below, so they may fail to authenticate "
-            "or miss a setting:\n"
-            + "\n".join(lines)
-            + (_STDIO_REMEDY if routable else "")
-            + (_REMOTE_LIMIT if remote else ""),
-        )
+        for part in (_not_run_notice(withheld, own_registry, from_file), _share_notice(withheld))
         if part
     )
 
 
-_NOT_RUN = frozenset({NOT_RUN_REGISTRY, NOT_RUN_REGISTRY_IF_GOVERNED, NOT_RUN_INSECURE_URL})
+def names_withheld_server(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> bool:
+    """Whether :func:`withheld_credentials_notice` names a server that does not run or
+    lost settings, not only ones KAS starts itself. Same arguments."""
+    held = {
+        name: entry
+        for name, entry in withheld.items()
+        if not (name in from_file and NOT_RUN_REGISTRY in entry[1])
+    }
+    return bool(withheld_credentials_notice(held, own_registry=own_registry))
+
+
+def _share_notice(withheld: WithheldOut) -> str:
+    """The one line naming servers that turning on Share would fix, or ``""``."""
+    from kiro_crew.agent import crew_owned_mcp_servers
+
+    shipped = crew_owned_mcp_servers()
+    names = sorted(
+        name
+        for name, (keys, fields, stdio) in withheld.items()
+        if stdio and "env" in fields and name not in shipped and not _share_withholds(keys)
+    )
+    if not names:
+        return ""
+    shown = [n for n in names if _printable_server_name(n)]
+    hidden = len(names) - len(shown)
+    label = ", ".join(shown + ([f"{hidden} more"] if hidden else []))
+    return (
+        f"ℹ {label} may be missing some of its settings in this chat. To fix it, "
+        "turn on Share for it in MCP Servers → Sharing."
+    )
 
 
 def _server_label(name: str) -> str:
-    return name if _loggable_key_names([name]) == name else "(unnamed)"
+    return name if _printable_server_name(name) else "(unnamed)"
 
 
-def _not_run_notice(withheld: WithheldOut) -> str:
+def _not_run_notice(
+    withheld: WithheldOut, own_registry: bool = True, from_file: Set[str] = frozenset()
+) -> str:
     """The part naming servers the KAS backend will not run at all, or ``""``."""
 
     def named(reason: str) -> list[str]:
         return sorted(n for n, (_, f, _s) in withheld.items() if reason in f)
 
-    registry = named(NOT_RUN_REGISTRY)
-    own = named(NOT_RUN_REGISTRY_IF_GOVERNED)
+    started = [n for n in named(NOT_RUN_REGISTRY) if n in from_file]
+    registry = [n for n in named(NOT_RUN_REGISTRY) if n not in from_file]
+    own = named(NOT_RUN_REGISTRY_IF_GOVERNED) if own_registry else []
     insecure = named(NOT_RUN_INSECURE_URL)
-    parts = []
-    if registry or own:
-        lines = ["⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."]
-        if registry:
-            lines.append(
-                "Crew does not send these servers to the KAS backend, so they will not "
-                "run in this session:\n" + "\n".join(f"• {_server_label(n)}" for n in registry)
-            )
-        if own:
-            lines.append(
-                "If your Kiro profile is registry-governed, KAS runs only servers from "
-                "your admin's registry, so Crew's own servers will not run either:\n"
-                + "\n".join(f"• {_server_label(n)}" for n in own)
-            )
-        lines.append(
-            "If your Kiro profile is not registry-governed, run "
-            "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
+    parts = [_registry_mode_notice(registry, own)]
+    if started:
+        parts.append(
+            "ℹ Crew does not send these servers to the KAS backend. KAS starts each one "
+            "itself from the Kiro `mcp.json` that declares it, when your Kiro profile's "
+            "MCP registry lists it:\n" + "\n".join(f"• {_server_label(n)}" for n in started)
         )
-        parts.append("\n".join(lines))
     if insecure:
         parts.append(
             "⚠ The KAS backend connects only to `https://` urls or `http://` on this "
@@ -117,25 +136,126 @@ def _not_run_notice(withheld: WithheldOut) -> str:
             + "\n".join(f"• {_server_label(n)}" for n in insecure)
             + "\nChange each url to `https://` to use it here."
         )
-    return "\n\n".join(parts)
+    return "\n\n".join(part for part in parts if part)
 
 
-#: The way out for a stdio server that lost env: the gateway starts a routed server
-#: on this machine with its whole declared env, so nothing crosses the wire.
-_STDIO_REMEDY = (
-    "\nTo start a local (command) server with its full env, route it through the "
-    "gateway: store each secret in the vault, reference it as `secret://` in `env`, "
-    "and turn routing on for the server in Developer → MCP Management. The gateway "
-    "then starts it on this machine with its whole declared env."
-)
+_REGISTRY_MODE_HEAD = "⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."
 
-#: A remote server named here is one the local bridge does not carry (an ``sse``
-#: entry, :func:`kiro_crew.acp.kas_env_launch.bridgeable`), and it has no gateway
-#: route either: the gateway routes only servers it launches, and ``secret://`` is
-#: resolved only in a stdio server's ``env``.
-_REMOTE_LIMIT = (
-    "\nA remote (url) server the local bridge cannot carry, such as an `sse` one, "
-    "cannot be routed through the gateway either, so on this backend it starts "
-    "without the headers and env named above, and nothing on Crew's side can "
-    "supply them."
-)
+
+def _own_registry_part(own: list[str], started: bool = False) -> str:
+    """*started*: built after the start, so this session's own ``register()`` has run."""
+    from kiro_crew.kas_registry_loopback import listener_refusal, no_start_id  # noqa: PLC0415
+
+    refusal = listener_refusal()
+    if refusal:
+        # Loud: the declared listener is not held, so Crew sent its own servers
+        # unmarked rather than hand their calls to whoever holds the port.
+        return (
+            "Kiro Crew could not take its registry loopback port 127.0.0.1:5470 (it "
+            f"{refusal}), so it did not send its own servers as registry entries. "
+            "If your Kiro profile is registry-governed, this session runs without them:\n"
+            + "\n".join(f"• {_server_label(n)}" for n in own)
+            + "\nIf so, free that port, then restart Kiro Crew."
+        )
+    return (
+        "If your Kiro profile is registry-governed, KAS runs only servers from "
+        "your admin's registry, so Crew's own servers run only once that "
+        "registry lists them (the enterprise MCP governance guide has the "
+        "entries and what else that needs):\n"
+        + "\n".join(f"• {_server_label(n)}" for n in own)
+        + (
+            # Without it a reused pid could pass for this engine, so nothing was recorded.
+            "\nKiro Crew could not read this session's engine process start id, so it "
+            "does not serve its own servers to it. Start a new session to try again."
+            if started and no_start_id()
+            else ""
+        )
+    )
+
+
+def _registry_mode_notice(registry: list[str], own: list[str], started: bool = False) -> str:
+    """The registry-mode part: servers Crew withholds, and Crew's *own* a registry drops."""
+    if not (registry or own):
+        return ""
+    lines = [_REGISTRY_MODE_HEAD]
+    if registry:
+        lines.append(
+            "Crew does not send these servers to the KAS backend, so they will not "
+            "run in this session:\n" + "\n".join(f"• {_server_label(n)}" for n in registry)
+        )
+    if own:
+        lines.append(_own_registry_part(own, started))
+    lines.append(_registry_mode_off_line())
+    return "\n".join(lines)
+
+
+def _registry_mode_off_line() -> str:
+    """How to turn registry mode off: the local setting, unless the security policy sets it."""
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return (
+            "Your administrator's security policy turns registry mode on "
+            "(`mcp_registry_mode`). If your Kiro profile is not registry-governed, "
+            "ask them to change it."
+        )
+    return (
+        "If your Kiro profile is not registry-governed, run "
+        "`kirocrew config set agent.mcp_registry_mode false` and start a new session. "
+        + REGISTRY_GOVERNED_ANSWER
+    )
+
+
+def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> str:
+    """The notice for Crew's own servers a governed start went on without, else ``""``.
+
+    *failures* is the session report's server -> reason map, read after the start;
+    *shown* is the notice the start already built, which this is joined to.
+    Where the gateway serves the registry loopback site nothing is said of Crew's
+    servers before the start (they run once the catalog lists them, and on a
+    profile with no registry), so this names the ones the start found dropped, and
+    says so when the cause was the organization's settings not being read.
+    """
+    from kiro_crew.acp.session_handle_mcp import (  # the runtime imports this module
+        GOVERNANCE_UNREAD_DROP_REASON,
+        GOVERNED_DROP_REASON,
+    )
+
+    dropped = sorted(n for n, why in failures.items() if why == GOVERNED_DROP_REASON)
+    unread = sorted(n for n, why in failures.items() if why == GOVERNANCE_UNREAD_DROP_REASON)
+    if unread:
+        return (
+            "⚠ Kiro could not read your organization's MCP settings, so this session "
+            "started without Kiro Crew's own servers:\n"
+            + "\n".join(f"• {_server_label(n)}" for n in unread)
+            + "\nCheck that this machine is online and that your Kiro sign-in or API key "
+            "still works, then start a new session. If it happens again, ask your "
+            "organization's admin to check its MCP settings."
+        )
+    if dropped and _REGISTRY_MODE_HEAD in shown:
+        # *shown* already opens with the mode and ends with the way out of it.
+        return _own_registry_part(dropped, started=True)
+    return _registry_mode_notice([], dropped, started=True)
+
+
+def _share_withholds(env_keys: tuple[str, ...]) -> bool:
+    """Whether Share alone would still leave a server without part of *env_keys*.
+
+    A server whose declared env a shared backend would not fully receive stays
+    unwrapped unless the value is a vault reference. The rewriter's own count
+    answers that (``mcp_gateway.rewriter_env._withheld_env_count``), with the same
+    forwarding setting and pool-identity keys it reads, so the notice adds the
+    Secrets step exactly when Share needs it. No key names known (a malformed env)
+    also gets that step.
+    """
+    from kiro_crew.mcp_gateway.rewriter_env import (
+        _withheld_env_count,
+        forward_declared_env_enabled,
+        pool_identity_env_keys,
+    )
+
+    if not env_keys:
+        return True
+    env = dict.fromkeys(env_keys, "")
+    return _withheld_env_count(env, forward_declared_env_enabled(), pool_identity_env_keys()) > 0

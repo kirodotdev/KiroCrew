@@ -23,7 +23,7 @@ from slack_wire_helpers import SlackWire, slack_wire
 
 from conftest import MockSlackClient
 from kiro_crew import agent_discovery
-from kiro_crew.config.loader import ConfigReadError
+from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
 from kiro_crew.messaging import auto_title
 from kiro_crew.messaging import commands as mc
 from kiro_crew.providers.base import LLMEvent
@@ -31,11 +31,10 @@ from kiro_crew.slack import handler as h
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
-pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory", "task_runner_on")
 
-# ──────────────────────────────────────────────────────────────────────
 # doubles
-# ──────────────────────────────────────────────────────────────────────
 
 
 #: These tests exercise the SLACK side (thread renaming), not the record
@@ -115,9 +114,7 @@ def _texts(slack: MockSlackClient) -> str:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # state hygiene
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture(autouse=True)
 def _clean_state():
     """Reset the module globals these tests touch, before and after."""
@@ -160,6 +157,7 @@ def sessions():
     sm._session_map = None
     sm.try_acquire = AsyncMock(return_value=True)
     sm.has_session = MagicMock(return_value=False)
+    sm.is_retiring = MagicMock(return_value=False)
     sm.release = MagicMock()
     sm.destroy = AsyncMock()
     sm.discard_conversation = AsyncMock()
@@ -167,9 +165,7 @@ def sessions():
     return sm
 
 
-# ──────────────────────────────────────────────────────────────────────
 # StatusReactionController — Slack API failures
-# ──────────────────────────────────────────────────────────────────────
 class TestStatusReactionControllerFailures:
     """Every reaction call is best-effort; none may propagate."""
 
@@ -188,9 +184,7 @@ class TestStatusReactionControllerFailures:
         assert ctrl._current_emoji == h._PHASE_EMOJIS["error"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # config writers — read/write failures must surface as ValueError
-# ──────────────────────────────────────────────────────────────────────
 class TestConfigWriteFailures:
     """Both writers fail CLOSED: a bad read must never write a {} baseline."""
 
@@ -236,6 +230,42 @@ class TestConfigWriteFailures:
         with pytest.raises(ValueError, match="Failed to write config"):
             h._persist_channel_config("C1", agent="kirocrew")
 
+    @pytest.mark.parametrize("cmd", ["!channel observe", "!agent off", "!voice global on"])
+    @pytest.mark.parametrize(
+        "error,shown,logged",
+        [
+            (
+                OSError(28, "No space left on device", "/home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            (
+                ConfigReadError("could not read config at /home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            # A refused value tells the owner what to fix: its text still reaches the chat.
+            (ConfigWriteRefused("agent.env FOO reaches no agent"), "agent.env FOO", ""),
+        ],
+        ids=["write", "read", "refused"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_its_detail_out_of_the_chat(
+        self, cmd, error, shown, logged, monkeypatch, sessions, owner, caplog
+    ):
+        # A read or write error names a host path: the chat gets a fixed line, the log the detail.
+        def _boom(_path, *, mutate):
+            raise error
+
+        monkeypatch.setattr(h, "update_config_locked", _boom)
+        caplog.set_level("WARNING", logger=h.logger.name)
+        slack = MockSlackClient()
+        await h._handle_slash_command(cmd, slack, sessions, "C1", "t1", "m1", "slack:t1", owner)
+        posted = _texts(slack)
+        assert shown in posted
+        assert "/home/someone" not in posted and "No space left" not in posted
+        assert logged in caplog.text
+
     def test_persist_channel_config_merges_both_fields(self, monkeypatch, tmp_path):
         # Real file through the real locked primitive: the write must merge
         # into existing settings, not overwrite them.
@@ -260,9 +290,7 @@ class TestSensitivePathRefusal:
             h._persist_channel_config("C1", activation="mention")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # set_yolo_mode — the headless --slack-only startup path
-# ──────────────────────────────────────────────────────────────────────
 class TestSetYoloMode:
     def test_enabled_grants_a_standing_yolo(self, monkeypatch):
         calls: list[str] = []
@@ -279,9 +307,7 @@ class TestSetYoloMode:
         assert calls == ["duration"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent-name resolution — project specs, path validation, bad JSON
-# ──────────────────────────────────────────────────────────────────────
 class TestResolveAgentName:
     def test_project_spec_wins_over_user_level_agents(self, monkeypatch, tmp_path):
         spec = tmp_path / "reviewer.agent-spec.json"
@@ -341,10 +367,20 @@ class TestIterCcAgentNames:
     def test_declared_name_is_yielded(self, tmp_path):
         assert list(h._iter_cc_agent_names(self._cc_dir(tmp_path))) == ["reviewer"]
 
+    def test_a_file_saved_with_a_utf8_byte_order_mark_is_yielded(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(
+            b"\xef\xbb\xbf---\r\nname: bom-agent\r\n---\r\nbody\r\n"
+        )
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer", "bom-agent"]
 
-# ──────────────────────────────────────────────────────────────────────
+    def test_a_byte_order_mark_without_frontmatter_is_still_skipped(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(b"\xef\xbb\xbfname: bom-agent\n")
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer"]
+
+
 # !compact — every cosmetic/teardown failure arm
-# ──────────────────────────────────────────────────────────────────────
 def _provider(*, compact_raises: bool = False, result: str = "completed") -> MagicMock:
     provider = MagicMock()
     if compact_raises:
@@ -433,9 +469,7 @@ class TestCompactCommandFailureArms:
         sessions.release.assert_called_once_with("slack:t1")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !unknown — the catch-all that must not fall through to the LLM
-# ──────────────────────────────────────────────────────────────────────
 class TestUnknownBangCommand:
     @pytest.mark.asyncio
     async def test_unknown_command_is_answered_not_forwarded(self, sessions, owner):
@@ -448,9 +482,7 @@ class TestUnknownBangCommand:
         assert "Unknown command" in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # small command helpers — empty-argument early returns
-# ──────────────────────────────────────────────────────────────────────
 class TestCommandHelperEarlyReturns:
     @pytest.mark.asyncio
     async def test_spawn_with_no_task_declines(self):
@@ -487,9 +519,7 @@ class TestCommandHelperEarlyReturns:
         assert await h._handle_cron_command("cron bogus job1", cron, "C1", "t1") is None
 
 
-# ──────────────────────────────────────────────────────────────────────
 # auto-title — manual-title race and conversation-log failure
-# ──────────────────────────────────────────────────────────────────────
 class _TitleClient:
     """Minimal ACP client double that streams a one-chunk title."""
 
@@ -523,7 +553,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -540,7 +570,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             log,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -560,7 +590,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi",
             pin=_PRESENT_PIN,
         )
@@ -568,9 +598,7 @@ class TestAutoTitle:
         assert not [a for a in slack.actions if a[0] == "set_thread_title"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — early keyword dispatch and permission replies
-# ──────────────────────────────────────────────────────────────────────
 async def _msg(slack, sessions, text, *, user="U1", **kw):
     await h.handle_message(slack, sessions, "C1", text, None, "m1", user, **kw)
 
@@ -673,7 +701,7 @@ class TestHandleMessageKeywordDispatch:
             ),
             pytest.param(
                 "!agent kirocrew",
-                "Owner-only command.",
+                "Only the owner can use that.",
                 id="test_owner_only_command_denied_for_a_stranger",
             ),
         ],
@@ -699,9 +727,7 @@ class TestHandleMessageKeywordDispatch:
         sessions.get_or_create.assert_not_called()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _safe_update / _safe_final_update — Slack edit failures
-# ──────────────────────────────────────────────────────────────────────
 class TestSafeUpdates:
     @pytest.mark.asyncio
     async def test_safe_update_truncates_and_swallows_failure(self):
@@ -738,9 +764,7 @@ class TestSafeUpdates:
         assert boom.actions == []
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent listing — union across both sources, dedup, hidden variant
-# ──────────────────────────────────────────────────────────────────────
 class TestListAllAgentNames:
     def test_union_dedups_and_hides_the_internal_variant(self, monkeypatch, tmp_path):
         agents = tmp_path / "agents"

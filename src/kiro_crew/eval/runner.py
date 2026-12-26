@@ -18,11 +18,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.agent_sdk import harness_id_tool_name, mcp_call_arguments
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_REASON_REFUSAL,
+    RefusalHopText,
+    classify_stop_reason,
+)
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
-from kiro_crew.eval.scenario import Assertion, AssertionType, Scenario, SeedProfile, Session, Turn
-from kiro_crew.llm_helpers import _steer_host_deny
+from kiro_crew.eval.scenario import (
+    Assertion,
+    AssertionType,
+    Scenario,
+    SeedProfile,
+    Session,
+    ToolCall,
+    Turn,
+)
+from kiro_crew.llm_helpers import _steer_host_deny, provider_model_pin_refused
 from kiro_crew.memory import MemoryStore
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
+from kiro_crew.messaging.alternation_echo import drop_echo
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
@@ -33,12 +49,26 @@ from kiro_crew.providers.base import (
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     LLMProvider,
 )
 from kiro_crew.sel import sel
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.terminal_safe import safe_terminal_line
 
 logger = logging.getLogger(__name__)
+
+
+class ModelNotOffered(RuntimeError):
+    """A session refused, at start, the model the run asked for, so it would run on the default.
+
+    Scoring that session would credit the default with the named model's results,
+    so the run stops before the first turn instead.
+    """
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"{model} is not a model this backend offers")
+
 
 #: What the model is told when the eval harness refuses a tool it does not know
 #: to be read-only. The eval SURFACE refuses the call -- nothing about the call
@@ -65,6 +95,41 @@ _EVAL_NO_PATH_REASON = (
 
 # ── Result types ──
 
+#: A result's status. SKIP is a turn, session or scenario that defined assertions and
+#: checked none (judge assertions without ``--judge``): nothing was shown to pass.
+STATUS_PASS = "PASS"
+STATUS_FAIL = "FAIL"
+STATUS_SKIP = "SKIP"
+#: Why a turn's assertions read FAIL when the turn raised before it could be checked.
+TURN_ERRORED_NOTE = "the turn errored"
+#: The same, when the backend cut the turn before the model finished its answer.
+TURN_CUT_NOTE = "the turn did not finish"
+#: The longest turn error a report or summary shows.
+_ERROR_CHARS = 200
+
+
+def _cut_error(stop_reason: str, no_result: bool) -> str:
+    """The error of a turn that ended at *stop_reason*, or "" when the model finished it.
+
+    A refusal is the model's own answer, so it is graded like any other. With *no_result*
+    Kiro Crew made the completion itself, so its stop reason is no proof of a finish.
+    """
+    if no_result:
+        return f"{TURN_CUT_NOTE} (the backend sent no result)"
+    if stop_reason == STOP_REASON_REFUSAL or classify_stop_reason(stop_reason).is_success:
+        return ""
+    return f"{TURN_CUT_NOTE} (stop reason: {stop_reason})"
+
+
+def results_status(turns: list[TurnResult]) -> str:
+    """FAIL when a turn errored or an assertion failed; SKIP when nothing was checked
+    but something was left out; PASS otherwise (a turn with no assertions passes)."""
+    if any(t.error or not all(ok for _, ok in t.assertion_results) for t in turns):
+        return STATUS_FAIL
+    if any(t.not_run for t in turns) and not any(t.assertion_results for t in turns):
+        return STATUS_SKIP
+    return STATUS_PASS
+
 
 @dataclass
 class TurnResult:
@@ -73,13 +138,25 @@ class TurnResult:
     user_message: str
     agent_response: str
     tool_calls: list[str] = field(default_factory=list)
+    #: The same calls with their server and arguments, which the tool assertions read.
+    tool_call_records: list[ToolCall] = field(default_factory=list)
     assertion_results: list[tuple[Assertion, bool]] = field(default_factory=list)
+    #: One entry per ``assertion_results`` entry: why a tool assertion failed when the
+    #: turn's calls could not show the answer, else "".
+    assertion_notes: list[str] = field(default_factory=list)
     elapsed_secs: float = 0.0
+    #: Why the turn could not be graded: it raised, or it was cut before it finished.
     error: str = ""
+    #: Assertions the turn defined but did not check: ``judge`` ones without ``--judge``.
+    not_run: int = 0
+
+    @property
+    def status(self) -> str:
+        return results_status([self])
 
     @property
     def passed(self) -> bool:
-        return not self.error and all(ok for _, ok in self.assertion_results)
+        return self.status == STATUS_PASS
 
 
 @dataclass
@@ -90,8 +167,12 @@ class SessionResult:
     turns: list[TurnResult] = field(default_factory=list)
 
     @property
+    def status(self) -> str:
+        return results_status(self.turns)
+
+    @property
     def passed(self) -> bool:
-        return all(t.passed for t in self.turns)
+        return self.status == STATUS_PASS
 
 
 @dataclass
@@ -104,10 +185,26 @@ class ScenarioResult:
     sessions: list[SessionResult] = field(default_factory=list)
     elapsed_secs: float = 0.0
     consolidation_failures: int = 0
+    #: The config key that kept a session's rows unconsolidated because automatic
+    #: memory writes are off (``memory.persistence_enabled`` or
+    #: ``memory.writes_enabled``); empty when they are on.
+    memory_writes_off: str = ""
+    #: How many runs this result folds together (``merge_repeats``) and how many of
+    #: them passed; ``passed`` is then true only when every run did (pass^k).
+    runs: int = 1
+    runs_passed: int = 0
+
+    @property
+    def status(self) -> str:
+        return results_status([t for s in self.sessions for t in s.turns])
 
     @property
     def passed(self) -> bool:
-        return all(s.passed for s in self.sessions)
+        return self.status == STATUS_PASS
+
+    @property
+    def not_run(self) -> int:
+        return sum(t.not_run for s in self.sessions for t in s.turns)
 
     @property
     def total_assertions(self) -> int:
@@ -119,15 +216,69 @@ class ScenarioResult:
             1 for s in self.sessions for t in s.turns for _, ok in t.assertion_results if ok
         )
 
+    @property
+    def turn_errors(self) -> list[str]:
+        """One printable line per turn that errored or was cut, naming its session."""
+        return [
+            f"{_printed(str(s.name))} turn {n}: {_printed(t.error)[:_ERROR_CHARS]}"
+            for s in self.sessions
+            for n, t in enumerate(s.turns, start=1)
+            if t.error
+        ]
+
     def summary(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "name": self.name,
             "passed": self.passed,
             "assertions": f"{self.passed_assertions}/{self.total_assertions}",
-            "sessions": len(self.sessions),
+            "sessions": len(self.sessions) // self.runs,
             "elapsed_secs": round(self.elapsed_secs, 2),
             "dimensions": self.dimensions,
         }
+        if self.not_run:
+            data["not_run"] = self.not_run
+        if self.status == STATUS_SKIP:
+            data["not_evaluated"] = True
+        if errors := self.turn_errors:
+            data["turn_errors"] = errors
+        if self.runs > 1:
+            data["runs"] = self.runs
+            data["runs_passed"] = self.runs_passed
+        return data
+
+
+def merge_repeats(rounds: list[list[ScenarioResult]]) -> list[ScenarioResult]:
+    """Fold several runs of the same scenarios into one result per scenario.
+
+    *rounds* holds one result list per run, in the same scenario order. A merged
+    scenario passes only when every run of it passed (pass^k), so one flaky run
+    fails the scenario. Its sessions are the runs' sessions in order, each renamed
+    ``run i: <name>``; the turn results are shared with the inputs, not copied.
+    """
+
+    merged: list[ScenarioResult] = []
+    for runs in zip(*rounds):
+        first = runs[0]
+        merged.append(
+            ScenarioResult(
+                name=first.name,
+                description=first.description,
+                dimensions=first.dimensions,
+                sessions=[
+                    SessionResult(name=f"run {i}: {sr.name}", turns=sr.turns)
+                    for i, run in enumerate(runs, start=1)
+                    for sr in run.sessions
+                ],
+                elapsed_secs=sum(r.elapsed_secs for r in runs),
+                consolidation_failures=sum(r.consolidation_failures for r in runs),
+                memory_writes_off=next(
+                    (r.memory_writes_off for r in runs if r.memory_writes_off), ""
+                ),
+                runs=len(runs),
+                runs_passed=sum(1 for r in runs if r.passed),
+            )
+        )
+    return merged
 
 
 # ── Per-dimension scoring ──
@@ -144,6 +295,9 @@ def score_by_dimension(results: list[ScenarioResult]) -> dict[str, dict[str, Any
     """
     dim_stats: dict[str, dict[str, int]] = {}
     for r in results:
+        if r.status == STATUS_SKIP:
+            # Nothing in it was checked, so it is neither a pass nor a failure of the dimension.
+            continue
         for dim in r.dimensions:
             stats = dim_stats.setdefault(dim, {"total": 0, "passed": 0})
             stats["total"] += 1
@@ -159,6 +313,109 @@ def score_by_dimension(results: list[ScenarioResult]) -> dict[str, dict[str, Any
         }
         for dim, s in dim_stats.items()
     }
+
+
+# ── Tool calls ──
+
+#: What the report prints for a call no frame named.
+UNNAMED_TOOL_LABEL = "(unnamed tool)"
+
+
+def _event_identity(event: Any) -> tuple[str, str]:
+    """``(tool, server)`` from fields the adapter wrote, never a title; ``tool`` is "" when
+    none names it. An event that sets ``text`` is named by it, as a scripted one is.
+
+    A harness id names the tool its backend states (``claude#Read``), or an MCP tool as
+    ``@server/tool`` (opencode). Several splits (``|``) or claude's fused ``mcp__s__t``
+    name no single tool.
+    """
+    name = event.text or event.tool_name
+    server = event.mcp_server_name or ""
+    stated = "" if name else harness_id_tool_name(event.harness_tool_id)
+    if "|" in stated or stated.startswith("mcp__"):
+        stated = ""
+    if stated.startswith("@") and "/" in stated:
+        stated_server, _, stated = stated[1:].partition("/")
+        server = server or stated_server
+    return name or stated, server
+
+
+def _states_params(event: Any) -> bool:
+    """Whether the event carries raw arguments, not the ``{}`` a call opens with."""
+    return isinstance(event.raw_tool_params, dict) and bool(event.raw_tool_params)
+
+
+@dataclass
+class _OpenCall:
+    """One call while its turn streams: ``name`` is "" until a frame names it, and
+    ``source`` is the latest event that stated its arguments."""
+
+    name: str
+    server: str
+    source: Any = None
+
+    def record(self) -> ToolCall:
+        args = None
+        if self.source is not None:
+            # An MCP call's transport envelope is unwrapped only when it names this call.
+            args = (
+                mcp_call_arguments(self.source, self.server, self.name)
+                if self.name and self.server
+                else self.source.raw_tool_params
+            )
+        return ToolCall(self.name or None, self.server, args)
+
+
+class _TurnCalls:
+    """The tool calls one turn made, in order. A ``tool_call_update`` or permission request
+    with the same ``tool_call_id`` refines its call in place, never adding one."""
+
+    def __init__(self) -> None:
+        self._calls: list[_OpenCall] = []
+        self._by_id: dict[str, _OpenCall] = {}
+
+    def add(self, event: Any) -> str:
+        """Record a ``tool_call`` event; return the name it states, "" when none."""
+        call = _OpenCall(*_event_identity(event), event if _states_params(event) else None)
+        self._calls.append(call)
+        if event.tool_call_id:
+            self._by_id[event.tool_call_id] = call
+        return call.name
+
+    def refine(self, event: Any) -> None:
+        call = self._by_id.get(event.tool_call_id) if event.tool_call_id else None
+        if call is None:
+            return
+        if not call.name:
+            name, server = _event_identity(event)
+            if name:
+                call.name, call.server = name, call.server or server
+        # An update restates the whole input as streamed so far, so the latest one wins.
+        latest = event.kind == EVENT_TOOL_CALL_UPDATE or call.source is None
+        if latest and _states_params(event):
+            call.source = event
+
+    def records(self) -> list[ToolCall]:
+        return [call.record() for call in self._calls]
+
+
+def _redacted(text: str) -> str:
+    """*text* without credentials or exfiltration URLs, as the parsers treat a title."""
+    from kiro_crew.security import redact
+
+    return redact(text) if text else ""
+
+
+def _printed(text: str) -> str:
+    """*text* as the report prints it: redacted, one line, no terminal controls, and
+    redacted again as rendered. The renderer drops a carriage return or a NUL, which
+    the scan reads as content, so what stood on its two sides is one text after it."""
+    return _redacted(safe_terminal_line(_redacted(text)))
+
+
+def _tool_label(name: str) -> str:
+    """A tool name as the report prints it (:func:`_printed`), or the placeholder."""
+    return _printed(name) if name else UNNAMED_TOOL_LABEL
 
 
 # ── Tool permission ──
@@ -194,6 +451,19 @@ def _seed_profile(ws: Path, seed: SeedProfile) -> None:
             for rule in seed.lessons:
                 entry = {"ts": "seed", "rule": rule, "category": "knowledge"}
                 f.write(json.dumps(entry) + "\n")
+
+
+def _memory_writes_off_key() -> str:
+    """The config key that turned automatic memory writes off, or ``""``.
+
+    The consolidation pass refuses every span while it is off, which is the
+    person's own setting, not a failed pass. Reads the config, so call it in a
+    worker thread.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.memory_sections import memory_writes_off_key
+
+    return memory_writes_off_key(KiroCrewConfig.load().memory) or ""
 
 
 # ── Runner ──
@@ -247,11 +517,26 @@ class EvalRunner:
         provider_factory: Callable that creates an LLMProvider for a session key.
             Signature: (session_key: str) -> LLMProvider
         workspace_dir: Optional base dir for memory. A temp dir is used if None.
+        provider_kwargs: Extra keyword arguments passed to the factory for every
+            scenario session. The memory-consolidation sessions do not get them.
     """
 
     provider_factory: ProviderFactory
     workspace_dir: Path | None = None
     judge_enabled: bool = False
+    #: Extra keyword arguments for every scenario session's provider (for example
+    #: ``agent`` and ``model_override``). Empty by default, so a factory that takes
+    #: only a session key is called exactly as before.
+    provider_kwargs: dict[str, Any] = field(default_factory=dict)
+    #: The agent the permission gate judges each scenario session's calls as. Set
+    #: to the agent ``provider_kwargs`` runs the sessions as, so that agent's own
+    #: governance profile applies; empty judges them as the default agent.
+    gate_agent: str = ""
+    #: The model the run was asked for (``kirocrew eval --model``), or ``""`` for none
+    #: and for ``auto``. A scenario session that refuses it at start stops the run
+    #: (``ModelNotOffered``); a pin the caller did not ask for (the configured default,
+    #: a crew member's own, kiro-cli's inherited default) is not judged here.
+    requested_model: str = ""
 
     async def run_scenario(self, scenario: Scenario) -> ScenarioResult:
         """Run a single scenario with fresh state.
@@ -270,6 +555,7 @@ class EvalRunner:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.context import ContextBuilder
         from kiro_crew.history import ConversationLog, HistoryConsolidator
+        from kiro_crew.history_consolidation import _cursor_moved
         from kiro_crew.learn import LessonStore
         from kiro_crew.session import SessionManager
         from kiro_crew.vector_memory import VectorMemoryStore
@@ -337,15 +623,18 @@ class EvalRunner:
                 vector_store=vector_store,
             )
 
-            # Constructed on a running loop, where construction-time sync
-            # skips itself; eval runs standalone with no gateway to own the
-            # sync, so run the explicit seam in a worker thread (mirrors
-            # gateway startup). The loader targets a scenario-local skills
-            # dir: eval must never write quarantines into the user's real
-            # skills home, and a self-contained dir keeps scenarios
+            # Built in a worker thread (the constructor resolves every
+            # `skills.extra_paths` root, which blocks on a slow or network
+            # mount) and without the builtin sync: eval runs standalone with no
+            # gateway to own it, so run the explicit seam in a worker thread
+            # too (mirrors gateway startup). The loader targets a scenario-local
+            # skills dir: eval must never write quarantines into the user's
+            # real skills home, and a self-contained dir keeps scenarios
             # reproducible across machines. A failed sync must not fail the
             # scenario before it runs.
-            skills = SkillsLoader(skills_path=ws / "skills", install_builtins=False)
+            skills = await asyncio.to_thread(
+                lambda: SkillsLoader(skills_path=ws / "skills", install_builtins=False)
+            )
             try:
                 await asyncio.to_thread(skills.sync_builtins)
             except Exception:
@@ -375,11 +664,23 @@ class EvalRunner:
                 )
                 result.sessions.append(session_result)
 
-                # Persist turns into ConversationLog and consolidate
+                # Persist turns into ConversationLog and consolidate before the next session
                 log_key = f"eval_{session_def.name}"
-                for turn in session_result.turns:
-                    conv_log.append(log_key, "user", turn.user_message)
-                    conv_log.append(log_key, "assistant", turn.agent_response)
+
+                def _log_turns(key: str = log_key, turns: list = session_result.turns) -> None:
+                    for turn in turns:
+                        conv_log.append(key, "user", turn.user_message)
+                        conv_log.append(key, "assistant", turn.agent_response)
+
+                # Off the loop: an append takes the transcript's file lock, which on
+                # the loop is one non-blocking try and a refusal in strict mode.
+                # Awaited, so the pass below reads every row.
+                await asyncio.to_thread(_log_turns)
+                if idx == len(scenario.sessions) - 1:
+                    # The memory loop runs between sessions: no later session reads
+                    # what a pass after the last one would learn, so it is not billed
+                    # and cannot be reported as memory a session missed.
+                    continue
                 try:
                     # Use _consolidate directly instead of maybe_consolidate because
                     # eval sessions are short (1-7 turns) and won't exceed the
@@ -388,9 +689,33 @@ class EvalRunner:
                     # TODO: This bypasses offset tracking — use
                     # maybe_consolidate(log_key, force=True) when that API is
                     # available.
+                    _, _, before = await asyncio.to_thread(consolidator._history_position, log_key)
+                    # Read before the pass: the pass refuses while it is off, so a
+                    # switch turned off mid-pass is not taken as its cause.
+                    writes_off = await asyncio.to_thread(_memory_writes_off_key)
                     await consolidator._consolidate(log_key, include_history=True)
+                    # A refused pass, or one whose extraction turn failed (an
+                    # unusable or empty reply, a turn that raised inside the
+                    # stream), returns normally without moving the consolidation
+                    # cursor, so the next session gets no memory of these rows. A
+                    # pass that moved it consolidated one budget-sized chunk.
+                    left, _, after = await asyncio.to_thread(
+                        consolidator._history_position, log_key
+                    )
+                    if left and not _cursor_moved(before, after):
+                        if writes_off:
+                            result.memory_writes_off = writes_off
+                        else:
+                            logger.warning(
+                                "Consolidation left %d message(s) of %s unconsolidated",
+                                left,
+                                safe_terminal_line(log_key),
+                            )
+                            result.consolidation_failures += 1
                 except Exception:
-                    logger.warning("Consolidation failed for %s", log_key, exc_info=True)
+                    logger.warning(
+                        "Consolidation failed for %s", safe_terminal_line(log_key), exc_info=True
+                    )
                     result.consolidation_failures += 1
         finally:
             if session_mgr:
@@ -413,11 +738,13 @@ class EvalRunner:
         for scenario in scenarios:
             result = await self.run_scenario(scenario)
             results.append(result)
-            status = "✅" if result.passed else "❌"
+            status = result.status
+            # A log line reaches the console with `-v`, and scenario text can come from a
+            # file someone else wrote: every value is shown through `safe_terminal_line`.
             logger.info(
                 "%s %s — %s/%s assertions",
                 status,
-                result.name,
+                safe_terminal_line(result.name),
                 result.passed_assertions,
                 result.total_assertions,
             )
@@ -434,20 +761,25 @@ class EvalRunner:
         """Run a single session — create provider, send turns, tear down."""
         factory = provider_factory or self.provider_factory
         session_key = f"eval_{session_def.name}_{time.monotonic_ns()}"
-        provider = factory(session_key)
+        provider = factory(session_key, **self.provider_kwargs)
         await provider.start()
-
-        # Build memory context once for the first turn of non-first sessions
-        memory_context = ""
-        if ctx_builder is not None:
-            memory_context = await asyncio.to_thread(
-                ctx_builder.build_session_context,
-                session_key=session_key,
-                memory_store=DEFAULT_MEMORY_STORE,
-            )
+        if self.requested_model and provider_model_pin_refused(provider):
+            # The session stays on the backend default and says nothing; every
+            # turn from here would be scored as the model that was asked for.
+            await provider.shutdown()
+            raise ModelNotOffered(self.requested_model)
 
         session_result = SessionResult(name=session_def.name)
         try:
+            # Build memory context once for the first turn of non-first sessions
+            memory_context = ""
+            if ctx_builder is not None:
+                memory_context = await asyncio.to_thread(
+                    ctx_builder.build_session_context,
+                    session_key=session_key,
+                    memory_store=DEFAULT_MEMORY_STORE,
+                )
+
             for i, turn_def in enumerate(session_def.turns):
                 # Prepend memory context to the first turn of non-first sessions
                 effective_turn = turn_def
@@ -461,17 +793,33 @@ class EvalRunner:
                     # Store the original user message for reporting (not the context-injected one)
                     turn_result.user_message = turn_def.user
                 except Exception as exc:
-                    logger.warning("Turn failed in %s: %s", session_def.name, exc)
+                    logger.warning(
+                        "Turn failed in %s: %s",
+                        safe_terminal_line(session_def.name),
+                        safe_terminal_line(str(exc)),
+                    )
+                    # Every assertion the turn would have checked counts as failed, so
+                    # its scenario's score falls and a baseline comparison sees it.
+                    checked, not_run = self._checked(turn_def.assertions)
                     turn_result = TurnResult(
                         user_message=turn_def.user,
                         agent_response="",
+                        assertion_results=[(a, False) for a in checked],
+                        assertion_notes=[TURN_ERRORED_NOTE] * len(checked),
                         error=str(exc),
+                        not_run=not_run,
                     )
                 session_result.turns.append(turn_result)
         finally:
             await provider.shutdown()
 
         return session_result
+
+    def _checked(self, assertions: list[Assertion]) -> tuple[list[Assertion], int]:
+        """The assertions this run checks, and how many it leaves out (judge ones
+        without ``--judge``)."""
+        checked = [a for a in assertions if self.judge_enabled or a.type != AssertionType.JUDGE]
+        return checked, len(assertions) - len(checked)
 
     @staticmethod
     def _classify_safe_tool(event: Any) -> str:
@@ -508,43 +856,83 @@ class EvalRunner:
     ) -> TurnResult:
         """Send a message and collect the response."""
         t0 = time.monotonic()
-        chunks: list[str] = []
-        tool_calls: list[str] = []
+        text = ""
+        error = ""
+        refusal = RefusalHopText()
+        calls = _TurnCalls()
+        spec_gate = SessionSpecGate(provider, session_key)
 
-        async for event in provider.stream(turn_def.user):
+        # A scenario's later turns run on the same session, so a turn can open
+        # with the alternation placeholder (``drop_echo``).
+        async for event in drop_echo(provider.stream(turn_def.user)):
+            text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
-                chunks.append(event.text)
+                text += event.text
             elif event.kind == EVENT_TOOL_CALL:
-                tool_calls.append(event.text)
+                name = calls.add(event)
                 sel().log_tool_invocation(
                     session_key=session_key,
-                    tool_name=event.text,
+                    tool_name=_redacted(name),
                     outcome="invoked",
                     source="eval_runner",
                 )
+            elif event.kind == EVENT_TOOL_CALL_UPDATE:
+                calls.refine(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
-                reason = await asyncio.to_thread(
-                    refusal_for,
-                    event,
-                    session_key=session_key,
-                    agent="",
-                    security_only=False,
-                )
+                calls.refine(event)
+                # The agent spec's own PreToolUse hooks first, as on the other unattended turns.
+                spec_refusal = await spec_gate.refusal(event) if spec_gate.gated else None
+                reason: str | None
+                if spec_refusal is not None:
+                    reason = spec_refusal[0]
+                else:
+                    reason = await asyncio.to_thread(
+                        refusal_for,
+                        event,
+                        session_key=session_key,
+                        agent=self.gate_agent,
+                        security_only=False,
+                    )
                 if reason is not None:
-                    logger.warning("Rejected tool by permission gate: %s", event.title)
+                    refuser = (
+                        "permission gate" if spec_refusal is None else "agent's PreToolUse hooks"
+                    )
+                    logger.warning(
+                        "Rejected tool by %s: %s", refuser, safe_terminal_line(str(event.title))
+                    )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
                         outcome="rejected_hook_deny",
                         source="eval_runner",
+                        error="spec_hook" if spec_refusal is not None else "",
                     )
                     # Audit FIRST, then tell the model in-band that the HOST
                     # refused this (a rejected permission reaches it as
                     # kiro-cli's "User denied tool execution"), then answer the
-                    # wire. The gate judged the call itself: a policy verdict,
-                    # with the gate's own reason so the class remediation can
-                    # key off it.
+                    # wire. The hook or the gate judged the call itself: a
+                    # policy verdict, with its own reason so the class
+                    # remediation can key off it.
                     await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_POLICY)
+                    await provider.reject_tool(event.request_id)
+                    continue
+
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
+                # eval run has nobody to ask, so it is refused.
+                from kiro_crew.web_ask_rule import unattended_refusal
+
+                _web_refusal = unattended_refusal(event)
+                if _web_refusal:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        tool_name=event.title,
+                        outcome="denied",
+                        source="eval_runner",
+                        error="web_ask_rule",
+                    )
+                    await _steer_host_deny(
+                        provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+                    )
                     await provider.reject_tool(event.request_id)
                     continue
 
@@ -598,7 +986,10 @@ class EvalRunner:
                         )
                     else:
                         outcome = "rejected_sensitive" if target else "rejected_no_path"
-                        logger.warning("Rejected tool (path check failed): %s", event.title)
+                        logger.warning(
+                            "Rejected tool (path check failed): %s",
+                            safe_terminal_line(str(event.title)),
+                        )
                         sel().log_tool_invocation(
                             session_key=session_key,
                             tool_name=event.title,
@@ -615,7 +1006,9 @@ class EvalRunner:
                         )
                         await provider.reject_tool(event.request_id)
                 else:
-                    logger.warning("Rejected unsafe tool in eval: %s", event.title)
+                    logger.warning(
+                        "Rejected unsafe tool in eval: %s", safe_terminal_line(str(event.title))
+                    )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
@@ -631,27 +1024,48 @@ class EvalRunner:
                     )
                     await provider.reject_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
+                no_result = event.synthetic_completion or event.tool_interrupted
+                error = _cut_error(event.stop_reason, no_result)
                 break
 
-        response = "".join(chunks).strip()
+        # kiro-cli's [STEERING steer-…] ack is protocol, not the response graded.
+        from kiro_crew.messaging.driver import strip_steering_markers
+
+        response = strip_steering_markers(text).strip()
         elapsed = time.monotonic() - t0
 
-        assertion_results = [
-            (a, a.check(response))
-            for a in turn_def.assertions
-            if self.judge_enabled or a.type != AssertionType.JUDGE
+        records = calls.records()
+        checked, not_run = self._checked(turn_def.assertions)
+        # A cut turn's partial text and calls show neither what the model would have
+        # said nor what it would not have, so none of its assertions is graded.
+        verdicts = [
+            (a, (False, TURN_CUT_NOTE) if error else a.verdict(response, records)) for a in checked
         ]
 
         return TurnResult(
             user_message=turn_def.user,
             agent_response=response,
-            tool_calls=tool_calls,
-            assertion_results=assertion_results,
+            tool_calls=[r.name or "" for r in records],
+            tool_call_records=records,
+            assertion_results=[(a, ok) for a, (ok, _) in verdicts],
+            assertion_notes=[note for _, (_, note) in verdicts],
             elapsed_secs=elapsed,
+            error=error,
+            not_run=not_run,
         )
 
 
 # ── Reporting ──
+
+
+#: How a report says why a judge assertion was not checked.
+JUDGE_OFF_HINT = "not checked without --judge"
+
+
+def not_evaluated_note(results: list[ScenarioResult]) -> str:
+    """``", N not evaluated (...)"`` for the scenarios that checked nothing, else ""."""
+    skipped = sum(1 for r in results if r.status == STATUS_SKIP)
+    return f", {skipped} not evaluated (judge assertions {JUDGE_OFF_HINT})" if skipped else ""
 
 
 def format_results(results: list[ScenarioResult]) -> str:
@@ -660,7 +1074,7 @@ def format_results(results: list[ScenarioResult]) -> str:
 
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
-    lines.append(f"**{total_pass}/{len(results)} scenarios passed**\n")
+    lines.append(f"**{total_pass}/{len(results)} scenarios passed**{not_evaluated_note(results)}\n")
 
     # Per-dimension scorecard
     dims = score_by_dimension(results)
@@ -673,38 +1087,49 @@ def format_results(results: list[ScenarioResult]) -> str:
         lines.append("")
 
     for r in results:
-        status = "✅" if r.passed else "❌"
-        lines.append(f"## {status} {r.name}")
+        lines.append(f"## {r.status} {r.name}")
         if r.description:
             lines.append(f"_{r.description}_")
         lines.append(
             f"Assertions: {r.passed_assertions}/{r.total_assertions} | "
             f"Time: {r.elapsed_secs:.1f}s"
         )
+        if r.runs > 1:
+            lines.append(f"Runs passed: {r.runs_passed}/{r.runs} (a scenario passes when all do)")
         if r.dimensions:
             lines.append(f"Dimensions: {', '.join(r.dimensions)}")
         if r.consolidation_failures > 0:
             lines.append(
-                f"⚠️  {r.consolidation_failures} consolidation failure(s) — "
+                f"Warning: {r.consolidation_failures} consolidation failure(s) — "
                 f"cross-session memory may be incomplete"
+            )
+        if r.memory_writes_off:
+            lines.append(
+                f"Note: automatic memory writes are off ({r.memory_writes_off}), "
+                f"which stopped at least one consolidation pass"
             )
         lines.append("")
 
         for si, sr in enumerate(r.sessions):
-            s_status = "✅" if sr.passed else "❌"
-            lines.append(f"### {s_status} Session {si + 1}: {sr.name}")
+            lines.append(f"### {sr.status} Session {si + 1}: {sr.name}")
             for ti, tr in enumerate(sr.turns):
-                t_status = "✅" if tr.passed else "❌"
-                lines.append(f"  {t_status} Turn {ti + 1}: `{tr.user_message[:60]}`")
+                lines.append(f"  {tr.status} Turn {ti + 1}: `{tr.user_message[:60]}`")
+                if tr.error:
+                    lines.append(f"     Error: {_printed(tr.error)[:_ERROR_CHARS]}")
                 if tr.tool_calls:
-                    lines.append(f"     Tools: {', '.join(tr.tool_calls[:5])}")
-                for assertion, ok in tr.assertion_results:
-                    a_status = "✅" if ok else "❌"
+                    names = ", ".join(_tool_label(n) for n in tr.tool_calls[:5])
+                    lines.append(f"     Tools: {names}")
+                for i, (assertion, ok) in enumerate(tr.assertion_results):
+                    a_status = "PASS" if ok else "FAIL"
+                    label = _printed(assertion.label)[:50]
+                    note = tr.assertion_notes[i] if i < len(tr.assertion_notes) else ""
                     lines.append(
                         f"     {a_status} {assertion.type.value}: "
-                        f"`{assertion.value[:50]}`"
+                        f"`{label}`" + (f" ({note})" if note else "")
                     )
-                if not tr.passed:
+                if tr.not_run:
+                    lines.append(f"     SKIP {tr.not_run} judge assertion(s): {JUDGE_OFF_HINT}")
+                if tr.status == STATUS_FAIL:
                     snippet = tr.agent_response[:200].replace("\n", " ")
                     snippet, _ = redact_exfiltration_urls(snippet)
                     snippet, _ = redact_credentials(snippet)

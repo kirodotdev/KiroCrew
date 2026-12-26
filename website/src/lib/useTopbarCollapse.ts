@@ -40,14 +40,12 @@ export type TopbarSide = 'left' | 'right'
  *  - Actions group (`tbr`): 1 metrics numbers -> waveform icon, 2 feedback
  *    labels -> icons, 3 credits counter -> coin icon, 4 the feedback pill,
  *    5 readout capsule -> connection dot and the metrics notice -> its icons,
- *    6 the update pill's label, so the pill cannot push the bell out.
+ *    6 the update pill's label, so the pill cannot push the bell out, and the
+ *    offline notice's text beside the connection dot.
  *  A group that still does not fit at its last level holds content no rung can
  *  hide (the open Windows menu, an extension widget), and clips its own tail
  *  inside its track. */
 export const TOPBAR_LEVELS: Record<TopbarSide, number> = { left: 3, right: 6 }
-
-/** A capsule child that is not one of its Liquid Glass effect layers. */
-const capsuleSegment = ':not([data-liquid-glass-layer])'
 
 /** What each group's `@container` rungs in index.css hide, keyed by the measured
  *  step that hides the same items. Steps 2 and 6 of the actions group have no
@@ -62,7 +60,7 @@ export const TOPBAR_CONTAINER_FOLDS: Record<TopbarSide, Readonly<Partial<Record<
     3: '.tb-drop-usage',
     4: '.tb-drop-feedback',
     // Joined from tokens so the i18n gate does not read the selector as copy.
-    5: ['.tb-capsule', '>', capsuleSegment, '~', capsuleSegment].join(' '),
+    5: ['.tb-capsule', '>', '.tb-capsule-keep', '~', '*'].join(' '),
   },
 }
 
@@ -193,16 +191,24 @@ export function useTopbarCollapse(header: RefObject<HTMLElement | null>, enabled
       setLeft(settleTopbarSide(el, 'left'))
       setRight(settleTopbarSide(el, 'right'))
     }
-    run()
     const groups = [...el.children].filter(c => c.classList.contains('tb-left') || c.classList.contains('tb-right'))
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(run)
+    // The observer's first delivery settles both sides after the browser's own
+    // layout and before paint. Settling here as well would force a layout of the
+    // whole page inside the commit that mounts it.
+    if (!ro) run()
     ro?.observe(el)
     // Not `attributes` in the subtree: each read writes the measurement wrapper's
     // inline style. A group's own class is watched on its own: `tb-has-update`
     // moves the container rungs' thresholds, and so the floor, without any
     // mutation inside the group while the pill's chunk is still loading.
-    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(run)
-    const classes = typeof MutationObserver === 'undefined' ? null : new MutationObserver(run)
+    // Mutations are delivered as a microtask of the task that made them, which
+    // is often a React commit: settling there forces a layout of the page in
+    // that task. The next frame's animation callback runs before it paints.
+    let frame = 0
+    const later = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; run() }) }
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(later)
+    const classes = typeof MutationObserver === 'undefined' ? null : new MutationObserver(later)
     for (const g of groups) {
       ro?.observe(g)
       mo?.observe(g, { childList: true, subtree: true, characterData: true })
@@ -216,6 +222,7 @@ export function useTopbarCollapse(header: RefObject<HTMLElement | null>, enabled
     const fonts = typeof document === 'undefined' ? undefined : document.fonts
     fonts?.addEventListener?.('loadingdone', run)
     return () => {
+      cancelAnimationFrame(frame)
       ro?.disconnect()
       mo?.disconnect()
       classes?.disconnect()

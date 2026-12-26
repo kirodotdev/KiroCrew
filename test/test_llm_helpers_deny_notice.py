@@ -38,6 +38,9 @@ import pytest
 # ``sel`` by name at import, and ``_resolve_permission`` reaches it lazily
 # (``hook_runtime.gate_tiers``); a first import under the broken-factory patch
 # would keep that factory for every later test in the same worker.
+from denied_builtins_on import keystone_with_builtins_on, manager_with_builtins_on
+from redaction_structured_cases import github_classic
+
 import kiro_crew.slack.gateway  # noqa: F401
 from kiro_crew import llm_helpers
 from kiro_crew.hooks import ToolHookResult
@@ -49,7 +52,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     LLMEvent,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
@@ -74,7 +77,7 @@ class _Provider:
         self.calls: list[str] = []
         self.steered: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -157,16 +160,46 @@ async def test_always_deny_pattern_steers_before_rejecting():
     # is likeliest to hit.
     provider = _Provider()
     ok = await _resolve_permission(
-        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+        provider,
+        _event(title="rm -rf /opt/build"),
+        ToolApprovalPolicy.AUTO_APPROVE,
+        manager_with_builtins_on(),
     )
     assert ok is False
-    notice = _assert_steered_then_rejected(provider, "rm -rf /", "safety policy")
+    notice = _assert_steered_then_rejected(provider, "rm -rf /opt/build", "safety policy")
     # The policy wording carries the route-around guidance; the always-deny
     # pattern needs no distinct cause text.
     assert _POLICY_GUIDANCE in notice
     # The scan's reason is forwarded VERBATIM, lead included: its fixed prefix is
     # what classify_deny reads structurally, so the notice may repeat "Blocked".
-    assert "rm -rf /: Blocked" in notice or "Blocked: rm -rf /:" in notice
+    assert "rm -rf /opt/build: Blocked" in notice or "Blocked: rm -rf /opt/build:" in notice
+
+
+@pytest.mark.asyncio
+async def test_no_hook_manager_still_applies_a_rule_the_owner_turned_on(monkeypatch):
+    # A workflow step or a self-review turn reaches the gate with no HookManager.
+    # The always-enforced scan reads the keystone there, so a built-in rule the
+    # owner turned on refuses on its own, whatever the permission floor answers.
+    from kiro_crew import permission_floor
+
+    keystone_with_builtins_on(monkeypatch)
+    monkeypatch.setattr(permission_floor, "refusal_for", lambda *_a, **_k: None)
+    provider = _Provider()
+    ok = await _resolve_permission(
+        provider, _event(title="rm -rf /opt/build"), ToolApprovalPolicy.AUTO_APPROVE, None
+    )
+    assert ok is False
+    _assert_steered_then_rejected(provider, "rm -rf /opt/build", "safety policy")
+
+
+@pytest.mark.asyncio
+async def test_no_hook_manager_leaves_a_rule_the_owner_never_turned_on(monkeypatch):
+    monkeypatch.setattr("kiro_crew.hooks.load_denied_commands_state", lambda: {})
+    provider = _Provider()
+    ok = await _resolve_permission(
+        provider, _event(title="rm -rf /opt/build"), ToolApprovalPolicy.AUTO_APPROVE, None
+    )
+    assert ok is True
 
 
 @pytest.mark.asyncio
@@ -363,7 +396,7 @@ async def test_backend_missing_the_attribute_only_rejects():
 @pytest.mark.asyncio
 async def test_a_failing_steer_still_rejects():
     class _Raising(_Provider):
-        async def steer(self, message: str) -> bool:
+        async def steer(self, message: str, *, origin: str = "user") -> bool:
             self.calls.append("steer")
             raise RuntimeError("transport gone")
 
@@ -376,7 +409,7 @@ async def test_a_failing_steer_still_rejects():
 @pytest.mark.asyncio
 async def test_agent_authored_text_is_redacted_before_it_reaches_the_model():
     provider = _Provider()
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = github_classic(seed=163)
     hooks = _hooks(ToolHookResult.deny(f"Blocked: key {secret} in command"))
     await _resolve_permission(
         provider, _event(title=f"curl -H 'x: {secret}'"), ToolApprovalPolicy.HOOK_BASED, hooks
@@ -425,7 +458,7 @@ async def test_audit_lands_before_the_steer_and_survives_cancellation(monkeypatc
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sel)
 
     class _Stalled(_Provider):
-        async def steer(self, message: str) -> bool:
+        async def steer(self, message: str, *, origin: str = "user") -> bool:
             self.calls.append("steer")
             await asyncio.sleep(3600)
             return True
@@ -453,10 +486,9 @@ async def test_cancelled_mid_steer_does_not_hang_on_a_stalled_reject(monkeypatch
     cancellation IS the caller's deadline, so the helper re-raises at once
     rather than waiting on the reject; the task stays referenced and keeps
     trying, and its outcome is read when it settles."""
-    import time
 
     class _StalledBoth(_Provider):
-        async def steer(self, message: str) -> bool:
+        async def steer(self, message: str, *, origin: str = "user") -> bool:
             self.calls.append("steer")
             await asyncio.sleep(3600)
             return True
@@ -470,12 +502,17 @@ async def test_cancelled_mid_steer_does_not_hang_on_a_stalled_reject(monkeypatch
         _resolve_permission(provider, _event(), ToolApprovalPolicy.REJECT_ALL, None)
     )
     await async_wait_until(lambda: bool(provider.calls))
-    started = time.monotonic()
     task.cancel()
+    # No fixed wait stacked on top of the caller's own deadline: the cancel settles
+    # the task in loop turns alone, with no timer to run out. Turns are not seconds;
+    # the cap only ends a run whose task can never settle this way.
+    for _turn in range(50):
+        if task.done():
+            break
+        await asyncio.sleep(0)
+    assert task.done(), "the cancelled helper waited on something before re-raising"
     with pytest.raises(asyncio.CancelledError):
-        await await_until(task, timeout=2.0)
-    # No fixed wait stacked on top of the caller's own deadline.
-    assert time.monotonic() - started < 0.5
+        await task
     await asyncio.sleep(0)
     assert provider.calls == ["steer", "reject-started"], provider.calls
     (orphan,) = [t for t in llm_helpers._orphan_rejects if not t.done()]
@@ -493,7 +530,7 @@ async def test_cancelled_mid_steer_does_not_hang_on_a_stalled_reject(monkeypatch
 @pytest.mark.asyncio
 async def test_cancelled_mid_steer_still_answers_the_wire_for_the_bg_oneliner():
     class _Stalled(_Provider):
-        async def steer(self, message: str) -> bool:
+        async def steer(self, message: str, *, origin: str = "user") -> bool:
             self.calls.append("steer")
             await asyncio.sleep(3600)
             return True

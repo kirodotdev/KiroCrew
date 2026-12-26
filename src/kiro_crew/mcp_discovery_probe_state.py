@@ -12,13 +12,17 @@ every name here; that module's comment lists the owners.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
 from kiro_crew.env import MCP_PATH_HINT, describe_search_path
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, redact_mcp_error
 from kiro_crew.mcp_gateway.hashing import hash_command, hash_effective_env
@@ -54,9 +58,74 @@ def negotiated_protocol_version(reply: object, sent: str) -> str:
     return version if isinstance(version, str) and version else sent
 
 
+#: Most ``tools/list`` pages one listing asks for before it is an error.
+_MAX_TOOL_PAGES = 100
+#: JSON text the pages of one listing may hold together before no further page is asked for.
+_MAX_TOOL_PAGES_CHARS = 4 * 1024 * 1024
+
+
+async def list_every_page(ask: Callable[[dict[str, Any]], Awaitable[Any]], timeout: float) -> Any:
+    """The reply to ``tools/list`` with the tools of every page, all within *timeout*.
+
+    *ask* sends one request and returns its reply. A reply that is an error or holds no
+    tools list is returned as it is, whichever page it answers. A listing that never
+    ends (a repeated cursor, too many pages), whose cursor is not a string, or whose
+    pages are too large together is an error reply that holds no tools.
+    """
+    size = 0
+    tools: list[Any] = []
+    params: dict[str, str] = {}
+    cursors: set[str] = set()
+    why = f"more than {_MAX_TOOL_PAGES} pages"
+    async with asyncio.timeout(timeout):
+        for page in range(_MAX_TOOL_PAGES):
+            # Even ids only: the stdio probe's ``initialize`` is 1 and its ``ping`` is 3.
+            reply = await ask(
+                {"jsonrpc": "2.0", "id": 2 + 2 * page, "method": "tools/list", "params": params}
+            )
+            result = reply.get("result") if isinstance(reply, dict) else None
+            if not isinstance(result, dict) or reply.get("error"):
+                return reply
+            if not isinstance(result.get("tools"), list):
+                return reply
+            cursor = result.get("nextCursor")
+            if page or cursor is not None:  # a list in one reply is held to that reply's own limits
+                size += len(json.dumps(result))
+            if size > _MAX_TOOL_PAGES_CHARS:
+                why = f"its pages hold more than {_MAX_TOOL_PAGES_CHARS} characters"
+                break
+            tools += result["tools"]
+            if cursor is None:
+                return {"result": {"tools": tools}}
+            if not isinstance(cursor, str):  # "" is a cursor like any other
+                why = "the server sent a page cursor that is not text"
+                break
+            if cursor in cursors:
+                why = "the server repeated a page cursor"
+                break
+            cursors.add(cursor)
+            params = {"cursor": cursor}
+    return {"error": {"message": f"incomplete list ({why})"}}
+
+
+def listed_tool_names(tools: list[Any]) -> list[Any]:
+    """A tools list's names, each once, without the empty ones (``""``, ``null``, ``{}``)."""
+    names = [n for tool in tools if isinstance(tool, dict) and (n := tool.get("name", ""))]
+    return list({json.dumps(name, sort_keys=True): name for name in names}.values())
+
+
 # How long to wait for MCP handshake before marking server as unreachable.
 # Configurable via dashboard.mcp_probe_timeout_secs in <config_dir>/config.json.
 _PROBE_TIMEOUT_SECS = 15  # fallback if config not loaded yet
+
+# A local probe STARTS the server, so each wait includes the program's own start-up
+# (a package download, an interpreter importing its modules, a sign-in) that a remote
+# server has already paid. A session gives that start-up 120 s; giving it only the
+# probe timeout would report a server that works in every chat as timed out, and the
+# quarantine would then stop probing it. Four times the timeout (60 s by default,
+# never past the setting's own ceiling) covers a slow start, and a server that really
+# hangs still costs one bounded wait.
+_LOCAL_PROBE_TIMEOUT_FACTOR = 4
 
 # Teardown budget for a probed child, paid TWICE on a server that ignores a
 # closed stdin: once waiting for a graceful exit, then again after SIGKILL. A
@@ -96,6 +165,13 @@ def _get_probe_timeout() -> int:
         return _PROBE_TIMEOUT_SECS
 
 
+def _get_local_probe_timeout() -> int:
+    """How long a local (stdio) probe waits for each reply; see ``_LOCAL_PROBE_TIMEOUT_FACTOR``."""
+    from kiro_crew.config.sections_limits import MCP_PROBE_TIMEOUT_MAX
+
+    return min(_get_probe_timeout() * _LOCAL_PROBE_TIMEOUT_FACTOR, MCP_PROBE_TIMEOUT_MAX)
+
+
 # Probe results expire after 30 minutes → status becomes "outdated"
 _PROBE_TTL_SECS = 1800
 
@@ -120,6 +196,29 @@ _PROBE_TTL_SECS = 1800
 _unresolvable_warned: set[tuple[str, str]] = set()
 
 
+#: Programs that come with Node.js. A missing one means Node.js is missing, which
+#: the program's own name does not tell a reader.
+_NODE_PROGRAMS = frozenset({"node", "npm", "npx"})
+
+
+def _node_hint(command: str) -> str:
+    """The sentence naming Node.js as what to install, or ``""`` for other commands.
+
+    Matches a bare name only, with or without a Windows ``.cmd`` / ``.exe``
+    suffix: a command written as a path names its own location, so the remedy
+    there is that path. The restart is part of the fix because the Node version
+    directories on the search path are listed once per gateway process.
+    """
+    name = command.casefold().removesuffix(".cmd").removesuffix(".exe")
+    if name not in _NODE_PROGRAMS:
+        return ""
+    return (
+        f" {name} is part of Node.js, which is not installed on this computer or "
+        f"was not found. Install Node.js {format_node_version(MIN_NODE_VERSION)} "
+        "or later, then restart the gateway."
+    )
+
+
 def _unresolved_error(command: str, search_path: str = "") -> str:
     """The dashboard-facing string for a command that resolved nowhere.
 
@@ -127,15 +226,18 @@ def _unresolved_error(command: str, search_path: str = "") -> str:
     does not distinguish the two causes a reader can act on: the binary is not
     installed, or it is installed somewhere the search path does not cover. The
     full directory list goes to the log (:func:`_warn_unresolvable_once`) rather
-    than here -- this string renders in a fixed-width dashboard cell.
+    than here -- this string renders in a fixed-width dashboard cell. A Node.js
+    program also says that Node.js is what to install (:func:`_node_hint`).
     """
-    if not search_path:
-        return f"command not found: {command}"
-    count = len([d for d in search_path.split(os.pathsep) if d])
-    return (
-        f"command not found: {command} — not in any of the {count} directories "
-        "searched (see the gateway log for the list)"
-    )
+    message = f"command not found: {command}"
+    if search_path:
+        count = len([d for d in search_path.split(os.pathsep) if d])
+        message += (
+            f" — not in any of the {count} directories searched "
+            "(see the gateway log for the list)"
+        )
+    hint = _node_hint(command)
+    return f"{message}.{hint}" if hint else message
 
 
 def _warn_unresolvable_once(name: str, command: str, search_path: str = "") -> None:
@@ -282,6 +384,7 @@ class _ProbeResult:
     # all of its life showing the vaguer wording.
     auth_challenge: bool = False
     auth_grant_present: bool | None = None
+    auth_crew_held: bool = False
     # The probe's declared-temp refusals (see ``McpServerInfo.temp_refusals``),
     # cached so the panel keeps showing them for the whole TTL.
     temp_refusals: list[dict[str, str]] = field(default_factory=list)
@@ -314,9 +417,10 @@ def _probe_identity(server: McpServerInfo) -> str:
 
     Local and remote are decided by ``McpServerInfo.is_remote`` — the same
     property ``probe_server`` dispatches on. A spec carrying BOTH a url and a
-    command is probed as local, so fingerprinting it as remote would leave an
-    edit to its command invisible to this cache: the original bug, surviving
-    for exactly the shape that looks most like a misconfiguration.
+    real command is probed as local unless its ``type`` is ``http`` or ``sse``,
+    so fingerprinting it as remote would leave an edit to its command invisible
+    to this cache: the original bug, surviving for exactly the shape that looks
+    most like a misconfiguration.
 
     Every input is coerced before hashing. ``_server_from_spec`` passes
     on-disk JSON through unvalidated, so ``env`` can be null, ``args`` can hold
@@ -363,6 +467,11 @@ def _probe_identity(server: McpServerInfo) -> str:
     dimension covers that case for execution. Fold ``binary_fingerprint`` in
     here only off the ``GET /api/mcp`` read path — it content-hashes the
     binary, and this function runs once per server per request.
+
+    The MCP Apps gate and gateway routing also shape a stdio probe's answer
+    (``probe_server``) but are left out on purpose: after a flip an entry can name a
+    tool the session lacks or miss one it has, the same error any stale list here
+    carries and every reader of the list already takes.
     """
     if server.is_remote:
         headers = server.headers if isinstance(server.headers, dict) else {}
@@ -506,6 +615,11 @@ def _cache_probe(server: McpServerInfo) -> None:
         protocol_version = server.protocol_version
         server_info = dict(server.server_info)
         probed_at_wall = server.probed_at
+    if not probe_failed and tools:
+        # The durable copy the exact-grant writer reads after a restart.
+        from kiro_crew.mcp_tool_names_store import record_tool_names_soon
+
+        record_tool_names_soon(server.name, list(tools))
     _probe_cache[server.name] = _ProbeResult(
         status=server.status,
         tools=tools,
@@ -521,6 +635,7 @@ def _cache_probe(server: McpServerInfo) -> None:
         probe_mode=server.probe_mode,
         auth_challenge=server.auth_challenge,
         auth_grant_present=server.auth_grant_present,
+        auth_crew_held=server.auth_crew_held,
         temp_refusals=[dict(r) for r in server.temp_refusals],
         identity=identity,
     )

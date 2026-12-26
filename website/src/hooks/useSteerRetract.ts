@@ -9,6 +9,7 @@ import { DRAFT_TTL_MS } from '../utils/draftConstants'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
 import { createSlotDraftStore } from '../utils/slotDraftStore'
 import type { ChatMessage } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** What the person asked to do with a steer the running turn has not read yet. */
 export type SteerRetractAction = 'unsend' | 'edit' | 'queue'
@@ -87,6 +88,7 @@ export function __resetSteerTakeBacksForTests(): void {
   attemptedRecovery.clear()
   takeBackStore.__resetForTests?.()
 }
+registerModuleStateReset(__resetSteerTakeBacksForTests)
 
 export interface SteerRetractOptions {
   /** The slot whose transcript `messages` is. */
@@ -397,7 +399,9 @@ export function useSteerRetract({ slot, messages, transcriptAuthoritative = true
     if (state === 'retracted') {
       if (taken.action === 'edit') restoreAndSettle(taken)
       else settle(taken)
-    } else if (state === 'consumed' || state === 'requeued') {
+    } else if (state === 'consumed' || state === 'requeued' || state === 'superseded') {
+      // `superseded`: the requeued row already ran as its own drained turn, so
+      // nothing is held to give back.
       settle(taken)
     } else if (row?.meta?.steerRetract === false && row.meta.steerRetractExpired === true) {
       // A later turn withdrew the offer because this steer's turn ended without

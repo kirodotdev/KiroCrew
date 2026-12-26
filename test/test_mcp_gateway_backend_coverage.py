@@ -15,7 +15,7 @@ direct test:
   (EOF, mid-line truncation, oversize-line drain, spill hook).
 * ``_route_backend_line`` routing/attribution: heartbeat pongs, unknown ids,
   notification ownership, global broadcast, deny-by-default drop, and the
-  server->client request recycle.
+  server->client request refusal.
 * Terminal/teardown paths: ``_broadcast_backend_gone``, ``_enqueue_to_stub``
   overflow, ``cancel_in_flight_for_stub``, ``recycle_if_idle``, ``shutdown``.
 * ``spawn_backend`` / ``send_initialize`` with the subprocess seam stubbed, and
@@ -374,7 +374,11 @@ class TestForwardFromStub:
             assert parsed is not None
             assert parsed.session_key == "reviewer"
         assert "forged.signature" not in json.dumps(meta)
-        assert meta["progressToken"] == "visible-progress"
+        # A pooled request goes upstream with a token of its own; a caller
+        # block still names the stub's own call id.
+        assert meta["progressToken"] != "visible-progress"
+        if parsed is not None:
+            assert parsed.tool_call_id == "visible-progress"
         assert "forged.signature" in json.dumps(msg)
 
     @pytest.mark.asyncio
@@ -790,6 +794,22 @@ class TestFirstHandshakeDeadline:
         assert backend._init_state == "ready"
         assert not cast(Any, backend.stdin).close.called
         assert backend._dead_reason is None
+
+    @pytest.mark.asyncio
+    async def test_a_reply_after_expiry_leaves_the_backend_failed(self) -> None:
+        # The deadline already errored every waiter and reaped the process, so
+        # a late reply must not reopen it as ready for the next stub to use.
+        backend = _make_backend()
+        await backend.attach_stub("s1")
+        await backend.forward_from_stub("s1", self._init(1))
+        await self._expire_now(backend)
+        await backend._on_upstream_initialize(
+            {"jsonrpc": "2.0", "id": "gw-1", "result": {"capabilities": {}}}
+        )
+        assert backend._init_state == "failed"
+        assert backend._init_result is None
+        with pytest.raises(BackendGone):
+            await backend._handle_initialize("s2", self._init(2))
 
     @pytest.mark.asyncio
     async def test_successful_handshake_disarms_the_deadline(self) -> None:

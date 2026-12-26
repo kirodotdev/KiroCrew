@@ -10,6 +10,7 @@ saves a registered name back as ``off``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import io
 import json
@@ -39,7 +40,7 @@ from kiro_crew.platform.interfaces import (
     ProviderAction,
     ProviderStatus,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 
 _SIGN_IN = ProviderAction(PROVIDER_ACTION_LOGIN, "Sign in to Acme")
 
@@ -253,7 +254,7 @@ class TestCapabilityResponses:
         names = [row["name"] for row in rows]
         assert names[-2:] == ["acme", "off"]
         assert [n for n in names if n not in ("acme", "off")] == [
-            n for n in ("local", "apple", "transcribe") if n in names
+            n for n in ("local", "apple", "transcribe", "codex") if n in names
         ]
         assert all(row["builtin"] for row in rows if row["name"] != "acme")
         assert next(row for row in rows if row["name"] == "acme") == {
@@ -421,9 +422,112 @@ class TestSttDispatch:
         assert transcribe.batch_duration_cap_secs(cfg) == transcribe._MAX_AUDIO_SECS
 
 
+class _WavOnlyStt(_AcmeStt):
+    """Acme with ``needs_pcm_wav``: notes the format of each clip while it still exists."""
+
+    needs_pcm_wav = True
+
+    async def transcribe_file(self, audio_path: str, stt_config: Any) -> Optional[str]:
+        with wave.open(audio_path, "rb") as wav:
+            shape = (wav.getframerate(), wav.getnchannels(), wav.getsampwidth())
+        self.clips.append((audio_path, shape))
+        return "hello from acme"
+
+
+def _fake_decoder(monkeypatch, *, rate: int = 16000, frames: int = 4) -> list:
+    """Stand in for ffmpeg: write a mono 16-bit WAV at *rate* to the requested output."""
+    calls: list = []
+
+    async def extract(audio_path, start_secs, end_secs, out_path, *, timeout_secs):
+        calls.append((audio_path, start_secs, end_secs, out_path))
+        with wave.open(out_path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(b"\x00\x00" * frames)
+        return True
+
+    monkeypatch.setattr(transcribe, "_extract_segment", extract)
+    return calls
+
+
+class TestPcmWavProvider:
+    @pytest.mark.parametrize(
+        "value, needs", [(True, True), (None, False), ("yes", False), (1, False)]
+    )
+    def test_only_exactly_true_asks_for_wav(self, value, needs) -> None:
+        acme = _AcmeStt()
+        if value is not None:
+            acme.needs_pcm_wav = value  # type: ignore[attr-defined]
+        assert speech_providers.needs_pcm_wav(acme) is needs
+
+    def test_a_webm_clip_arrives_as_a_wav_copy_that_is_then_removed(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        acme = _WavOnlyStt()
+        _install(stt=(acme,))
+        calls = _fake_decoder(monkeypatch)
+        clip = tmp_path / "recording.webm"
+        clip.write_bytes(b"\x1a\x45\xdf\xa3 webm bytes")
+        cfg = SttConfig(provider="acme")
+        assert asyncio.run(transcribe.transcribe_audio(str(clip), cfg)) == "hello from acme"
+        [(path, shape)] = acme.clips
+        assert path != str(clip) and shape == (16000, 1, 2)
+        assert calls == [(str(clip), 0.0, transcribe._MAX_AUDIO_SECS + 1, path)]
+        assert not Path(path).exists()
+
+    def test_a_pcm_wav_clip_is_passed_unchanged(self, tmp_path, monkeypatch) -> None:
+        acme = _WavOnlyStt()
+        _install(stt=(acme,))
+        calls = _fake_decoder(monkeypatch)
+        clip = tmp_path / "clip.wav"
+        clip.write_bytes(_wav(b"\x01\x00" * 4))
+        asyncio.run(transcribe.transcribe_audio(str(clip), SttConfig(provider="acme")))
+        assert acme.clips == [(str(clip), (16000, 1, 2))] and calls == []
+
+    @pytest.mark.parametrize("over_length", [False, True])
+    def test_no_usable_copy_fails_without_calling_the_provider(
+        self, over_length, tmp_path, monkeypatch
+    ) -> None:
+        acme = _WavOnlyStt()
+        _install(stt=(acme,))
+        if over_length:
+            # One frame a second: a header just past the hour, in a few bytes.
+            calls = _fake_decoder(monkeypatch, rate=1, frames=transcribe._MAX_AUDIO_SECS + 1)
+        else:
+            calls = []
+
+            async def no_decoder(audio_path, start_secs, end_secs, out_path, *, timeout_secs):
+                calls.append((audio_path, start_secs, end_secs, out_path))
+                return False
+
+            monkeypatch.setattr(transcribe, "_extract_segment", no_decoder)
+        clip = tmp_path / "memo.ogg"
+        clip.write_bytes(b"OggS")
+        assert (
+            asyncio.run(transcribe.transcribe_audio(str(clip), SttConfig(provider="acme"))) is None
+        )
+        assert acme.clips == []
+        assert not Path(calls[0][3]).exists()
+
+    def test_a_container_the_decoder_does_not_pin_is_never_converted(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A sniffed playlist would make ffmpeg open the files it names."""
+        acme = _WavOnlyStt()
+        _install(stt=(acme,))
+        calls = _fake_decoder(monkeypatch)
+        clip = tmp_path / "memo.m3u8"
+        clip.write_bytes(b"#EXTM3U\n#EXTINF:1,\n/elsewhere/private.wav\n")
+        assert (
+            asyncio.run(transcribe.transcribe_audio(str(clip), SttConfig(provider="acme"))) is None
+        )
+        assert calls == [] and acme.clips == []
+
+
 @pytest.mark.parametrize(
     "lookup, builtin",
-    [("stt", name) for name in ("local", "apple", "transcribe", "off")]
+    [("stt", name) for name in ("local", "apple", "transcribe", "codex", "off")]
     + [("tts", name) for name in ("system", "piper", "polly")],
 )
 def test_a_builtin_name_never_reaches_the_registry(lookup, builtin) -> None:
@@ -594,6 +698,40 @@ class TestStreaming:
         assert session.fed == [b"\x00\x01" * 8]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("endpointing", [False, True])
+    async def test_a_vad_stream_ends_each_utterance_with_no_model(
+        self, monkeypatch, endpointing
+    ) -> None:
+        from kiro_crew.dashboard import stt_stream
+
+        acme = _AcmeStt(streaming=True)
+        _install(stt=(acme,))
+        cfg = _cfg(provider="acme", endpointing=endpointing, silence_ms=0)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load", classmethod(lambda cls: cfg)
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True)
+        asked: list[str] = []
+
+        async def judge(_sessions, prompt, **_kwargs):
+            asked.append(prompt)
+            return "COMPLETE"
+
+        monkeypatch.setattr(stt_stream, "run_bg_oneliner", judge)
+        app = _make_app()
+        app["state"] = SimpleNamespace(sessions=object())
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/api/ws/stt?endpoint=vad")
+            assert (await _recv_json(ws))["type"] == "ready"
+            for pairs in (8, 4):
+                await ws.send_bytes(b"\x00\x01" * pairs)
+                assert await _recv_json(ws) == {"type": "final", "text": f"heard {2 * pairs} bytes"}
+                assert await _recv_json(ws) == {"type": "endpoint", "complete": True}
+            await ws.send_json({"type": "stop"})
+            await ws.close()
+        assert asked == []
+
+    @pytest.mark.asyncio
     async def test_a_non_streaming_provider_is_refused(self, monkeypatch) -> None:
         acme = _AcmeStt(streaming=False)
         _install(stt=(acme,))
@@ -658,6 +796,306 @@ def _record_deadline(monkeypatch) -> list[float]:
         stt_stream, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": recording_sleep})
     )
     return delays
+
+
+class _RefusedStt(_AcmeStt):
+    """A provider whose session does not start, or ends, and what its check says then."""
+
+    def __init__(
+        self, *, status: ProviderStatus, problem: Optional[str] = None, error: Optional[dict] = None
+    ) -> None:
+        super().__init__(streaming=True, status=status)
+        self._problem = problem
+        self._error = error
+
+    def open_stream(self, stt_config: Any) -> _Session:
+        session = _EndingSession(self._error or {})
+        problem = self._problem
+
+        async def start() -> Optional[str]:
+            return problem
+
+        session.start = start  # type: ignore[method-assign]
+        return session
+
+
+_SIGNED_OUT = ProviderStatus(
+    False, reason="Not signed in to Acme.", action=ProviderAction("login", "Acme account")
+)
+_UNAVAILABLE_FRAME = {
+    "type": "error",
+    "code": "stt_provider_unavailable",
+    "message": "Not signed in to Acme.",
+    "account": "Acme account",
+}
+_GENERAL_FRAME = {
+    "type": "error",
+    "code": "stt_session_failed",
+    "message": "speech helper stopped",
+}
+
+
+class TestAProviderThatCannotRunNow:
+    """The person sees the provider's own reason, and what to sign in to, at once."""
+
+    @pytest.fixture(autouse=True)
+    def _acme(self, _floor_monkeypatch) -> None:
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load",
+            classmethod(lambda cls: _cfg(provider="acme")),
+        )
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True
+        )
+
+    async def _failure(self, provider: _AcmeStt, *, starts: bool) -> dict:
+        _install(stt=(provider,))
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            if starts:
+                assert (await _recv_json(ws))["type"] == "ready"
+                await ws.send_bytes(b"\x00\x01" * 8)
+                assert (await _recv_json(ws))["type"] == "final"
+            frame = await _recv_json(ws)
+            await ws.close()
+        return frame
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_does_not_start(self) -> None:
+        acme = _RefusedStt(status=_SIGNED_OUT, problem="internal words")
+        assert await self._failure(acme, starts=False) == _UNAVAILABLE_FRAME
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_that_goes_in_the_middle(self) -> None:
+        error = {**_UNAVAILABLE_FRAME, "message": " Not signed in\nto Acme. "}
+        acme = _RefusedStt(status=ProviderStatus(True), error=error)
+        assert await self._failure(acme, starts=True) == _UNAVAILABLE_FRAME
+
+    async def _frames_after_refused_audio(self, acme, *, feed=None, finish=None) -> list:
+        """Every frame after ``ready`` of a session of *acme* that takes no audio."""
+
+        async def refuse(_pcm: bytes) -> bool:
+            if feed is not None:
+                await feed(session)
+            return False
+
+        async def end() -> None:
+            if finish is not None:
+                await finish(session)
+            await session._events.put(None)
+
+        session = _Session()
+        session.feed = refuse  # type: ignore[method-assign]
+        session.finish = end  # type: ignore[method-assign]
+        acme.open_stream = lambda _config: session
+        _install(stt=(acme,))
+
+        async def collect(ws) -> list:
+            return [json.loads(msg.data) async for msg in ws]
+
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            assert (await _recv_json(ws))["type"] == "ready"
+            await ws.send_bytes(b"\x00\x01" * 8)
+            return await finished(collect(ws), "the server closing the socket")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["unavailable", "available", "raises", "hangs"])
+    async def test_a_session_that_takes_no_more_audio(self, monkeypatch, answer) -> None:
+        """Only an answered "not available" names a reason; the rest is the general one."""
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                if answer == "raises":
+                    raise RuntimeError("no answer")
+                if answer == "hangs":
+                    await asyncio.Event().wait()
+                return _SIGNED_OUT if answer == "unavailable" else ProviderStatus(True)
+
+        if answer == "hangs":
+            monkeypatch.setattr(speech_providers, "CHECK_TIMEOUT_SECS", 0)
+        frames = await self._frames_after_refused_audio(_Asked())
+        assert frames == [_UNAVAILABLE_FRAME if answer == "unavailable" else _GENERAL_FRAME]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("judge", ["in flight", "after a late final"])
+    async def test_no_end_of_speech_goes_out_while_the_provider_is_asked(
+        self, monkeypatch, judge
+    ) -> None:
+        """The words are incomplete, so neither a verdict that lands during the check
+        nor one for a final that arrives then may send them before the error."""
+        from kiro_crew.dashboard import stt_stream
+
+        final = {"type": "final", "text": "said so far"}
+        in_flight = judge == "in flight"
+        judging, asked = asyncio.Event(), asyncio.Event()
+        made: list[Any] = []
+        sessions: list[_Session] = []
+
+        async def verdict(*_args, **_kwargs) -> str:
+            judging.set()
+            await await_until(asked, what="the provider being asked")
+            return "COMPLETE"
+
+        def build(ws, _cfg, _request):
+            if in_flight:
+                made.append(stt_stream._Endpointer(ws, object(), debounce=0))
+            else:
+                made.append(stt_stream._VadEndpointer(ws, silence_ms=0))
+            return made[0]
+
+        monkeypatch.setattr(stt_stream, "run_bg_oneliner", verdict)
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream._build_endpointer", build)
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                asked.set()
+                if not in_flight:
+                    await sessions[0]._events.put(final)
+                # The final is noted and every judgment has run to its end.
+                await async_wait_until(lambda: sessions[0]._events.empty() and not made[0]._tasks)
+                return _SIGNED_OUT
+
+        monkeypatch.setattr(speech_providers, "CHECK_TIMEOUT_SECS", default_timeout())
+
+        async def feed(session) -> None:
+            sessions.append(session)
+            if in_flight:
+                await session._events.put(final)
+                await await_until(judging, what="the judge running")
+
+        frames = await self._frames_after_refused_audio(_Asked(), feed=feed)
+        assert frames == [final, _UNAVAILABLE_FRAME]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("event_first", [True, False])
+    async def test_the_sessions_own_error_and_cores_are_one(self, monkeypatch, event_first) -> None:
+        """Whichever goes out first stands alone, on the socket and in the metrics."""
+        from kiro_crew.metrics import voice as voice_metrics
+
+        own = {**_UNAVAILABLE_FRAME, "message": "The session says so."}
+        counted: list[str] = []
+        relayed = asyncio.Event()
+        real_observe = voice_metrics.observe_stt_frame
+
+        def observe(frame) -> None:
+            if frame["type"] == "error":
+                counted.append(frame["code"])
+                relayed.set()
+            real_observe(frame)
+
+        monkeypatch.setattr(voice_metrics, "observe_stt_frame", observe)
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                if event_first:
+                    await await_until(relayed, what="the session's own error going out")
+                return _SIGNED_OUT
+
+        async def say(session) -> None:
+            await session._events.put(dict(own))
+
+        frames = await self._frames_after_refused_audio(
+            _Asked(), **{"feed" if event_first else "finish": say}
+        )
+        assert frames == [own if event_first else _UNAVAILABLE_FRAME]
+        assert counted == ["stt_provider_unavailable"]
+
+    @pytest.mark.asyncio
+    async def test_the_words_of_an_event_are_cut_and_its_account_is_optional(self) -> None:
+        error = {"type": "error", "code": "stt_provider_unavailable", "message": "x" * 500}
+        frame = await self._failure(_RefusedStt(status=_SIGNED_OUT, error=error), starts=True)
+        assert 0 < len(frame["message"]) <= 200 and "account" not in frame
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_names_no_reason_leaves_the_words_to_the_page(self) -> None:
+        acme = _RefusedStt(status=ProviderStatus(False), problem="internal words")
+        frame = await self._failure(acme, starts=False)
+        assert frame == {"type": "error", "code": "stt_provider_unavailable", "message": ""}
+
+    @pytest.mark.asyncio
+    async def test_a_request_cancelled_while_the_provider_is_asked_is_audited(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard import stt_stream
+
+        ends: list[str] = []
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream._emit_end_audit",
+            lambda _caller, *, outcome: ends.append(outcome),
+        )
+        asked = asyncio.Event()
+
+        async def refusal() -> None:
+            asked.set()
+            await asyncio.Event().wait()
+
+        async def start() -> str:
+            return "could not start"
+
+        ws = MagicMock(closed=True)
+        running = asyncio.ensure_future(
+            stt_stream._drive_helper_session(
+                ws,
+                "test",
+                SimpleNamespace(start=start),
+                None,
+                start_failure_code=lambda: "stt_session_failed",
+                label="acme",
+                refusal=refusal,
+            )
+        )
+        await await_until(asked, what="the provider was asked")
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert ends == ["error"]
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_can_run_keeps_the_general_failure(self) -> None:
+        acme = _RefusedStt(status=ProviderStatus(True), problem="it broke")
+        frame = await self._failure(acme, starts=False)
+        assert frame == {"type": "error", "code": "stt_session_failed", "message": "it broke"}
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_fails_is_no_sign_in_to_ask_for(self) -> None:
+        class _Broken(_RefusedStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                raise RuntimeError("no answer")
+
+        frame = await self._failure(_Broken(status=_SIGNED_OUT, problem="it broke"), starts=False)
+        assert frame["code"] == "stt_session_failed"
+
+    @pytest.mark.asyncio
+    async def test_another_code_names_no_account(self) -> None:
+        error = {"type": "error", "message": "x", "code": "acme_words", "account": "Acme account"}
+        frame = await self._failure(_RefusedStt(status=_SIGNED_OUT, error=error), starts=True)
+        assert frame == {"type": "error", "code": "stt_session_failed", "message": "x"}
+
+
+class TestTheLanguageNobodyChose:
+    """The picker says Auto for a registered provider, not a locale nobody picked."""
+
+    @pytest.mark.parametrize(
+        "provider, stored, shown, offered",
+        [
+            ("acme", "auto", "auto", True),
+            ("acme", "fr-FR", "fr-FR", True),
+            ("local", "auto", "auto", True),
+            ("transcribe", "auto", "en-US", False),
+            ("apple", "auto", "en-US", False),
+        ],
+    )
+    def test_the_picker(self, provider, stored, shown, offered) -> None:
+        from kiro_crew.config.sections import SttConfig
+        from kiro_crew.dashboard.handlers import core_stt_settings as settings
+
+        _install(stt=(_AcmeStt(),))
+        cfg = SttConfig(provider=provider, language_code=stored)
+        assert settings._stt_language_code(cfg) == shown
+        codes = settings._stt_language_codes(cfg)
+        assert ("auto" in codes) is offered
+        assert codes.count(shown) == 1
 
 
 class TestProviderOwnedSessionLimit:
@@ -1010,3 +1448,189 @@ class TestTtsLanguage:
             body = await (await client.get("/api/voice/config")).json()
         assert body["language_codes"][-1] == "th-TH"
         assert body["language_codes"].count("th-TH") == 1
+
+
+# ── voice product metrics, through the real handlers ─────────────────────────
+
+
+class TestVoiceMetrics:
+    """``metrics.voice`` readings at the real ``/api/ws/stt`` and synthesize handlers."""
+
+    @pytest.fixture
+    def emitted(self, monkeypatch) -> list[tuple[str, dict]]:
+        from kiro_crew.metrics import voice as voice_metrics
+
+        rows: list[tuple[str, dict]] = []
+        monkeypatch.setattr(voice_metrics, "_emit", lambda name, attrs: rows.append((name, attrs)))
+        return rows
+
+    def _point_at_acme(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load",
+            classmethod(lambda cls: _cfg(provider="acme")),
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True)
+
+    @pytest.mark.asyncio
+    async def test_a_session_counts_started_and_one_ended(self, monkeypatch, emitted) -> None:
+        from kiro_crew.metrics import voice as voice_metrics
+
+        _install(stt=(_AcmeStt(streaming=True),))
+        self._point_at_acme(monkeypatch)
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            assert (await _recv_json(ws))["type"] == "ready"
+            await ws.send_bytes(b"\x00\x01" * 8)
+            assert (await _recv_json(ws))["type"] == "final"
+            await ws.send_json({"type": "stop"})
+            await async_wait_until(
+                lambda: any(n == voice_metrics.VOICE_STT_ENDED for n, _ in emitted)
+            )
+            await ws.close()
+        started = [a for n, a in emitted if n == voice_metrics.VOICE_STT_STARTED]
+        ended = [a for n, a in emitted if n == voice_metrics.VOICE_STT_ENDED]
+        assert started == [{"provider": "registered"}]
+        assert len(ended) == 1
+        assert ended[0]["provider"] == "registered"
+        assert ended[0]["outcome"] == "ok"
+        assert ended[0]["transcript"] == "nonempty"
+        assert ended[0]["first_partial"] != "none"
+        # Nothing the person said is an attribute.
+        assert "heard" not in repr(emitted)
+
+    @pytest.mark.asyncio
+    async def test_a_refused_socket_counts_unavailable_and_no_session(
+        self, monkeypatch, emitted
+    ) -> None:
+        from kiro_crew.metrics import voice as voice_metrics
+
+        _install(stt=(_AcmeStt(streaming=False),))
+        self._point_at_acme(monkeypatch)
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            assert (await _recv_json(ws))["code"] == "stt_streaming_disabled"
+            await ws.close()
+        names = [n for n, _ in emitted]
+        assert voice_metrics.VOICE_STT_STARTED not in names
+        assert voice_metrics.VOICE_STT_ENDED not in names
+        assert (
+            voice_metrics.VOICE_UNAVAILABLE,
+            {"reason": "provider_not_streaming"},
+        ) in emitted
+
+    @pytest.mark.asyncio
+    async def test_a_provider_ended_session_counts_its_code_and_timeout(
+        self, monkeypatch, emitted
+    ) -> None:
+        from kiro_crew.metrics import voice as voice_metrics
+
+        error = {"type": "error", "message": "ended", "code": "stt_max_duration_exceeded"}
+        _install(stt=(_EndingStt(error),))
+        self._point_at_acme(monkeypatch)
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            assert (await _recv_json(ws))["type"] == "ready"
+            await ws.send_bytes(b"\x00\x01" * 8)
+            await _recv_json(ws)
+            await _recv_json(ws)
+            # Wait while the server is up: its teardown is what reaches the end.
+            await async_wait_until(
+                lambda: any(n == voice_metrics.VOICE_STT_ENDED for n, _ in emitted)
+            )
+            await ws.close()
+        errors = [a for n, a in emitted if n == voice_metrics.VOICE_STT_ERRORS]
+        (ended,) = [a for n, a in emitted if n == voice_metrics.VOICE_STT_ENDED]
+        assert {"provider": "registered", "code": "stt_max_duration_exceeded"} in errors
+        assert ended["outcome"] == "timeout"
+
+    @pytest.mark.asyncio
+    async def test_a_reply_counts_its_outcome_and_first_audio(
+        self, tmp_path, monkeypatch, emitted
+    ) -> None:
+        from kiro_crew.metrics import voice as voice_metrics
+
+        _install(tts=(_AcmeTts(),))
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        vc = SimpleNamespace(
+            provider="acme",
+            default_voice="Ruth",
+            default_engine="generative",
+            default_rate="100%",
+            default_pitch="+0%",
+            system_voice="",
+            language_code="",
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.chat_voice._vc", vc)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        async with TestClient(TestServer(_voice_app(state))) as client:
+            resp = await client.post("/api/voice/synthesize", json={"text": "hello", "slot": "s1"})
+            assert resp.status == 200
+        replies = [a for n, a in emitted if n == voice_metrics.VOICE_TTS_REPLIES]
+        assert len(replies) == 1
+        assert replies[0]["provider"] == "registered"
+        assert replies[0]["outcome"] == "ok"
+        assert replies[0]["first_audio"] != "none"
+
+    def _vc(self, monkeypatch, provider: str) -> SimpleNamespace:
+        vc = SimpleNamespace(
+            provider=provider,
+            default_voice="Ruth",
+            default_engine="generative",
+            default_rate="100%",
+            default_pitch="+0%",
+            system_voice="",
+            language_code="",
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.chat_voice._vc", vc)
+        return vc
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_reply_counts_cancelled_not_error(
+        self, tmp_path, monkeypatch, emitted
+    ) -> None:
+        from kiro_crew.dashboard import chat_voice
+        from kiro_crew.metrics import voice as voice_metrics
+
+        self._vc(monkeypatch, "system")
+
+        async def cancelled(*args, **kwargs):
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(chat_voice, "_synthesize_request", cancelled)
+        async with TestClient(TestServer(_voice_app(_make_state(tmp_path)))) as client:
+            with contextlib.suppress(Exception):
+                await client.post("/api/voice/synthesize", json={"text": "hello", "slot": "s1"})
+            await async_wait_until(
+                lambda: any(n == voice_metrics.VOICE_TTS_REPLIES for n, _ in emitted)
+            )
+        (reply,) = [a for n, a in emitted if n == voice_metrics.VOICE_TTS_REPLIES]
+        assert reply["outcome"] == "cancelled"
+
+    @pytest.mark.asyncio
+    async def test_a_reply_keeps_the_provider_that_spoke_it(
+        self, tmp_path, monkeypatch, emitted
+    ) -> None:
+        from kiro_crew.dashboard import chat_voice
+        from kiro_crew.metrics import voice as voice_metrics
+
+        vc = self._vc(monkeypatch, "polly")
+
+        async def switch_then_answer(*args, **kwargs):
+            vc.provider = "system"  # a settings PUT lands mid-synthesis
+            return web.json_response({"ok": True, "chunks": 1})
+
+        monkeypatch.setattr(chat_voice, "_synthesize_request", switch_then_answer)
+        async with TestClient(TestServer(_voice_app(_make_state(tmp_path)))) as client:
+            resp = await client.post("/api/voice/synthesize", json={"text": "hello", "slot": "s1"})
+            assert resp.status == 200
+        (reply,) = [a for n, a in emitted if n == voice_metrics.VOICE_TTS_REPLIES]
+        assert reply["provider"] == "polly"
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_reply_request_counts_nothing(self, tmp_path, emitted) -> None:
+        state = _make_state(tmp_path)
+        async with TestClient(TestServer(_voice_app(state))) as client:
+            resp = await client.post("/api/voice/synthesize", json={"text": 3})
+            assert resp.status == 400
+        assert emitted == []

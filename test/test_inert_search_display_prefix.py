@@ -17,6 +17,7 @@ verb outside the list -- is still refused under the prefix.
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import ALL_ON
 
 from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig, UserDeniedPattern
 from kiro_crew.llm_helpers import _title_denial
@@ -60,7 +61,7 @@ REFUSED_NEIGHBOURS = [
     f"grep '{ROOT_WIPE}' f && echo done",
     f'grep -rn "$({ROOT_WIPE})" test/',
     f'grep -rn "`{ROOT_WIPE}`" test/',
-    f"grep x <({ROOT_WIPE}tmp/victim)",
+    f"grep x <({ROOT_WIPE}etc)",
     f"grep x ${{ {ROOT_WIPE};}}",
     f"grep -rn '{ROOT_WIPE}' test/ > out.txt",
     f'/usr/bin/grep -rn "{ROOT_WIPE}" test/',
@@ -120,7 +121,7 @@ class TestTheHookGate:
         [ROOT_WIPE, f'grep -rn "needle" test/ && {ROOT_WIPE}', f"grep '{ROOT_WIPE}' f | sh"],
     )
     def test_the_real_delete_is_refused(self, command: str) -> None:
-        mgr = HookManager(HooksConfig())
+        mgr = HookManager(HooksConfig(denied_commands_enabled_ids=list(ALL_ON)))
         result = mgr.on_tool_call(_title(command), command=command, is_shell=True)
         assert result.action == TOOL_DENY
 

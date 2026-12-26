@@ -25,6 +25,7 @@ The helpers they share live in ``registry_store_art_prewarm_helpers.py``.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import subprocess
@@ -66,9 +67,7 @@ from kiro_crew.apps.registry import (
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # What lands where
-# ---------------------------------------------------------------------------
 
 
 class TestOwnerTierPrewarm:
@@ -93,6 +92,16 @@ class TestOwnerTierPrewarm:
             cached = _route_cache_path(entry, url)
             assert cached.is_file(), f"{rel} not where the blob proxy reads it"
             assert cached.read_bytes() == data
+
+    @pytest.mark.asyncio
+    async def test_a_manifest_saved_with_a_byte_order_mark_is_warmed(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        bom_manifest = codecs.BOM_UTF8 + json.dumps(MANIFEST).encode("utf-8")
+        _fake_fetch(monkeypatch, {**ART, "app.json": bom_manifest})
+        entry = _entry()
+
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 1
+        assert _read_manifest_cache(entry) == MANIFEST
 
     @pytest.mark.asyncio
     async def test_the_clone_runs_under_the_owner_posture_and_is_audited(self, monkeypatch):
@@ -146,9 +155,7 @@ class TestOwnerTierPrewarm:
         assert not _blob_cache_dir().exists() or not any(_blob_cache_dir().rglob("*.svg"))
 
 
-# ---------------------------------------------------------------------------
 # The trust boundary
-# ---------------------------------------------------------------------------
 
 
 class TestTrustBoundary:
@@ -204,9 +211,7 @@ class TestTrustBoundary:
         assert calls == []
 
 
-# ---------------------------------------------------------------------------
 # The transport allowlist: a plaintext repo never receives owner credentials
-# ---------------------------------------------------------------------------
 
 
 class TestTransportAllowlist:
@@ -257,9 +262,7 @@ class TestTransportAllowlist:
         assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # Every credential refusal on the prewarm path leaves a denied SEL record
-# ---------------------------------------------------------------------------
 
 
 class TestEveryRefusalIsAudited:
@@ -338,9 +341,7 @@ class TestEveryRefusalIsAudited:
         assert grants == ["prewarm_store_art_owner_tier"], "it records the grant instead"
 
 
-# ---------------------------------------------------------------------------
 # The provenance gate: an ambiguous repo key never prewarms
-# ---------------------------------------------------------------------------
 
 
 class TestAmbiguousRepoKeyProvenanceGate:
@@ -762,9 +763,7 @@ class TestClaimCapsBoundMemory:
         assert visited["n"] < 1000, "the whole oversized cache must not be traversed"
 
 
-# ---------------------------------------------------------------------------
 # The art gates
-# ---------------------------------------------------------------------------
 
 
 HOSTILE_PATHS = (
@@ -1032,9 +1031,7 @@ class TestOneGrammar:
         assert identities["branch"], "the index fetch has its own branch grammar"
 
 
-# ---------------------------------------------------------------------------
 # Warm rows are not re-cloned
-# ---------------------------------------------------------------------------
 
 
 class TestWarmth:
@@ -1163,9 +1160,7 @@ class TestWarmth:
         assert "'official'" in record.getMessage()
 
 
-# ---------------------------------------------------------------------------
 # A declared path the clone cannot supply does not keep the row cold
-# ---------------------------------------------------------------------------
 
 
 class TestUnobtainableArtRecord:
@@ -1271,9 +1266,7 @@ class TestUnobtainableArtRecord:
         assert record.name.endswith(reg_mod._UNOBTAINABLE_ART_SUFFIX)
 
 
-# ---------------------------------------------------------------------------
 # A Git LFS pointer checked out in an image's place is not published
-# ---------------------------------------------------------------------------
 
 
 class TestLfsPointerIsUnobtainable:
@@ -1360,9 +1353,7 @@ class TestLfsPointerIsUnobtainable:
         assert cached.is_file() and cached.read_bytes() == not_a_pointer
 
 
-# ---------------------------------------------------------------------------
 # A destination-write failure is not a source refusal
-# ---------------------------------------------------------------------------
 
 
 class TestDestinationWriteFailureIsNotUnobtainable:

@@ -82,6 +82,31 @@ def test_full_memo_refuses_new_rows_and_says_so_once(
     assert schedule._BAD_CRON_REFUSED == [2**31]  # saturates
 
 
+def test_no_next_run_warns_once_per_schedule_on_every_read(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(schedule, "_BAD_CRON_WARNED", {})
+    caplog.set_level(logging.WARNING, logger="kiro_crew.cron")
+    now = time.time()
+
+    def lines() -> int:
+        return sum(r.getMessage().startswith("No next run for job") for r in caplog.records)
+
+    for n in range(5):  # scheduler polls and Schedule page reads
+        assert cron.compute_next_run_ts(_job("0 0 31 2 *"), now + n) is None
+        assert cron._next_cron_boundary_ts(_job("0 0 31 2 *"), now + n) is None
+    assert lines() == 1
+    assert len(_boundary_warnings(caplog)) == 1  # its own line, still once
+
+    for n in range(5):  # the schedule changed to another impossible one
+        assert cron.compute_next_run_ts(_job("0 0 30 2 *"), now + n) is None
+    assert lines() == 2
+
+    assert cron.compute_next_run_ts(_job("*/5 * * * *"), now) is not None
+    assert cron.compute_next_run_ts(_job("0 0 30 2 *"), now) is None
+    assert lines() == 3  # a good schedule in between clears the memo
+
+
 def test_memo_retains_fixed_size_values_not_the_strings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(schedule, "_BAD_CRON_WARNED", {})
     job = _job("0 0 30 2 *")

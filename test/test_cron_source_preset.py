@@ -17,6 +17,7 @@ import json
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +57,7 @@ class TestFields:
         job.source_template_prompt = "Give me a standup brief."
         svc._save()
 
-        raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         entry = [j for j in raw["jobs"] if j["id"] == job.id][0]
         assert entry["source_preset"] == "standup-brief"
         assert entry["source_template_prompt"] == "Give me a standup brief."
@@ -65,7 +66,8 @@ class TestFields:
         """A crons.json record with neither key loads (the record simply omits
         them) and reads "". This pins the load-bearing "" default: such a job
         stays valid and never shows the hint."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         legacy = {
             "version": 2,
             "jobs": [
@@ -94,7 +96,8 @@ class TestFields:
         anchor is crash/availability, not one cosmetic row). A default handles a
         MISSING key; this pins the neighbouring case -- key present, wrong type
         -- for each bad shape and each field independently."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         record = {
             "id": "bad1",
             "name": "x",

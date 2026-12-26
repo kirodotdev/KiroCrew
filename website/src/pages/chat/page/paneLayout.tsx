@@ -3,14 +3,15 @@ import type { HoverIntent } from '../../../hooks/useHoverIntent'
 import type { AppDispatch } from '../../../store'
 import type { ChatSlot, ChatFolder } from '../../../types'
 import { openActivityPanel, createSlot, deleteSlot, requestSlotFolderOpen, setSidePanelAlwaysOpen } from '../../../store/chatSlice'
-import { safeSetItem } from '../../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { notePanelShown } from '../../../hooks/usePanelTabs'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { useComposerChips } from './composerChips'
 import type { MemoryMode } from '../../../components/MemoryModeChip'
 import { anchorForSlot, sessionSlots, loadLayout } from '../../../hooks/splitLayoutStore'
 import type { SplitDir } from '../../../hooks/useSessionGrid'
-import { CHAT_PANE_MIN_W, sidePanelFillWidth } from '../SidePanel'
+import { sidePanelFillWidth } from '../LazySidePanel'
+import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useSidePanelDock } from '../../../hooks/useSidePanelDock'
 import { parseStoredSidebarWidth, SIDEBAR_MAX } from '../sidebarWidth'
 import { focusComposerAfter, focusComposer } from '../composerFocus'
@@ -18,9 +19,11 @@ import { resolveFolderAgent, resolveFolderProjectDir, isStaleProjectDirError } f
 import { PanelLeftLight, PanelLeftSolid } from '../../../components/icons/panels'
 import { sidePanelDockMotion } from '../sidePanelMount'
 import { errMessage } from '../../../utils/thunkError'
+import { isSplitChord } from '../../../hooks/splitChord'
 import { memorySwitchTimeoutMs } from '../../../utils/memorySwitchTimeout'
 import { forgetSlotSuccession } from '../../../utils/slotSuccession'
 import type { MemorySwitchContext } from '../memoryModeSwitch'
+import { carryComposerDraft } from '../composerDraftCarry'
 import { crewWindowShown } from '../crew-window/crewWindowStore'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
@@ -87,8 +90,8 @@ export function usePaneLayoutState({
   }, [dispatch, companionEmbed, sidePanelAlwaysOpen, isMobile, sidePanelAlwaysOpenKnown])
   // Report the chat whose strip the side panel shows (null: none), so a show
   // ends when the panel closes or its chat changes. The report comes from this
-  // page, not from the panel's own mount, so a panel remount (the find pane
-  // closing, a resize across the phone breakpoint) is not a new show and does
+  // page, not from the panel's own mount, so a panel remount (a resize
+  // across the phone breakpoint) is not a new show and does
   // not move Pin Summary's tab. usePanelTabs keeps the last report (see
   // notePanelShown), so this page mounting again on the same chat ends nothing,
   // and a chat change made while it was unmounted ends the old chat's show.
@@ -108,7 +111,7 @@ export function usePaneLayoutState({
     // `autoOpenGitPanelKnown`.
     if (!autoOpenGitPanelKnown) return
     const key = `mc-git-panel-opened:${activeSlot}:${_slotProject}`
-    if (localStorage.getItem(key)) return
+    if (safeGetItem(key)) return
     // If the marker cannot be persisted, skip the auto-open entirely: opening
     // changes tabsCtl, which re-runs this effect, and an absent marker would
     // make it open again forever. safeSetItem reports whether the write landed
@@ -117,13 +120,13 @@ export function usePaneLayoutState({
     if (!safeSetItem(key, '1')) return
     // Without the Auto-Open Git setting the tab is only created for discovery,
     // so it is automatic: it neither stops Pin Summary's landing nor takes the
-    // focus from a Summary the landing chose. An Ultra Mode chat keeps the
+    // focus from a Summary the landing chose. A conductor mode chat keeps the
     // Board (or the tab the person picked) in front either way.
     tabsCtl.openView('git', { automatic: !autoOpenGitPanel || tabsCtl.boardFirst })
     if (autoOpenGitPanel) dispatch(openActivityPanel())
   }, [activeSlot, _slotProject, projectGit?.repo, projectGitError, tabsCtl, dispatch, autoOpenGitPanel, autoOpenGitPanelKnown])
 
-  const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem('mc-sidebar-pinned') !== 'false')
+  const [sidebarPinned, setSidebarPinned] = useState(() => safeGetItem('mc-sidebar-pinned') !== 'false')
   const sidebarPinnedRef = useRef(sidebarPinned)
   sidebarPinnedRef.current = sidebarPinned
   // Pre-focus session-list state while the Web Preview expand mode auto-hides
@@ -139,7 +142,7 @@ export function usePaneLayoutState({
   // Until it reports, read the stored width as the list views cap it: the
   // sidebar's first layout effect corrects it before the frame paints.
   const [sidebarWidth, setSidebarWidth] = useState(() =>
-    Math.min(parseStoredSidebarWidth(localStorage.getItem('mc-sidebar-width')) ?? 260, SIDEBAR_MAX))
+    Math.min(parseStoredSidebarWidth(safeGetItem('mc-sidebar-width')) ?? 260, SIDEBAR_MAX))
   const [sidebarDragging, setSidebarDragging] = useState(false)
   // Pinned to the slot the rename opened on: activeSlot moves the instant the user
   // switches sessions, and a live-resolved commit would rename the wrong session.
@@ -193,7 +196,7 @@ export function usePaneLayoutState({
   useEffect(() => {
     if (embedMode) return
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+      if (isSplitChord(e)) {
         // A crew window covers the pane: never split the hidden local session.
         if (!splitFeatureEnabled || splitMode || !activeSlot || crewWindowShown()) return
         e.preventDefault()
@@ -262,7 +265,7 @@ export function usePanelLayout({
     // it is bound to the ACTIVE slot, so focusing before creation fulfils puts
     // the caret on the old session and loses whatever is typed. See the module.
     // Agent-less: the server stamps the default custom agent (a template).
-    const created = dispatch(createSlot({ mode: mode || '', defaultFolder: true })).unwrap()
+    const created = dispatch(createSlot({ mode: mode || '', defaultFolder: true, crewModeDefault: true, previousProject: true })).unwrap()
     focusComposerAfter(created)
     // A failed create must not be a silent no-op: `createSlot.rejected` only
     // clears the pending flag and `focusComposerAfter` swallows the rejection
@@ -302,16 +305,10 @@ export function usePanelLayout({
     }
   }, [slotsLoaded, filteredSlots.length, sidebarPinned, previewExpanded, setSidebarPinned])
 
-  // Horizontal space (px) the detail panel must keep clear so it never grows
-  // past its flex row and collapses the chat pane: the open sidebar's width
-  // plus a usable chat-pane minimum. On mobile the panel is full-screen (no
-  // shared row), so no reserve applies.
-  const CHAT_PANE_MIN = CHAT_PANE_MIN_W
-  const panelReserve = isMobile ? undefined : (sidebarOpen ? effectiveSidebarWidth : 0) + CHAT_PANE_MIN
   // The panel takes its maximum only while the session list is actually hidden.
   // That maximum is measured against the header's reserve, which knows nothing
   // about the session list's width — so keeping it while the user reopens the
-  // list inside expand mode pushes the chat pane below CHAT_PANE_MIN and clips
+  // list inside expand mode pushes the chat pane below CHAT_PANE_MIN_W and clips
   // its content. Reverting to the normal width maths there costs the preview a
   // few hundred px in a state the user asked for by reopening the list.
   const panelMaximized = previewExpanded && !sidebarOpen
@@ -331,6 +328,7 @@ export function usePanelLayout({
     railW: railWidth,
     sidebarW: !isMobile && sidebarOpen ? effectiveSidebarWidth : 0,
     isMobile,
+    insetX: useSafeAreaSideX(),
   })
 
   // The mobile sessions toggle, rendered inline by whichever header owns the
@@ -398,6 +396,8 @@ export function usePanelLayout({
         ...(folderId ? { folder_id: folderId } : {}),
         ...(project ? { project } : {}),
         ...(prefill ? { prefill } : {}),
+        crewModeDefault: true,
+        previousProject: true,
       })).unwrap()
       // The current session can sit in a collapsed folder when it was opened
       // from search or a link, and createSlot opens the folder path only for a
@@ -496,10 +496,13 @@ export function usePanelLayout({
       }
     }
   }
+  // A Split View pane's memory-mode switch moves this page's own draft of the
+  // replaced session too: the page keeps it apart from the pane's.
+  const carryHostDraft = (from: string, next: string) => { carryComposerDraft(memorySwitch, from, next) }
   // The welcome screen puts its memory chip directly above the composer.
   const showComposerMemoryChip = isWelcomeState
   return {
-    flyoutNew, panelReserve, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip,
-    memorySwitching, composerOptimizing, handleOptimizingChange,
+    flyoutNew, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip,
+    memorySwitching, composerOptimizing, handleOptimizingChange, carryHostDraft,
   }
 }

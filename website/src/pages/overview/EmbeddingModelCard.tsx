@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Input, Badge } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
+import EmbeddingSetupStatus from './EmbeddingSetupStatus'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -150,7 +152,8 @@ export function embedModelErrorCode(err: unknown): string {
 
 const POLL_MS = 2000
 
-export default function EmbeddingModelCard() {
+/** `onDirtyChange` is true while the path field holds an edit not yet applied. */
+export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const queryClient = useQueryClient()
   const embeddingRead = useQuery({
     queryKey: ['member-memory', 'default', 'embedding-status'],
@@ -177,6 +180,9 @@ export default function EmbeddingModelCard() {
   // was SENT; a keystroke typed while the response is pending would otherwise be
   // overwritten by the configured path when it arrives.
   const touchedRef = useRef(false)
+  // Which blur check may still write: each check takes a number, and an edit
+  // takes the next one, so an answer for text the field no longer holds is dropped.
+  const checkSeq = useRef(0)
 
   const load = useCallback(async () => {
     try {
@@ -264,19 +270,24 @@ export default function EmbeddingModelCard() {
   // reapply is wanted. Any other path is a model change. The label never gates
   // the button: the disabled guards below are the same for both readings.
   const samePath = !!status && path.trim() === (status.model_path || '')
+  const dirty = touched && !samePath
+  useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false) }, [dirty, onDirtyChange])
 
   const check = useCallback(async () => {
     const p = path.trim()
+    const seq = ++checkSeq.current
     setChecked(null)
-    if (!p) { setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
+    if (!p) { setChecking(false); setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
     setChecking(true)
     try {
       const r = await api.vectorValidateEmbedModel(p) as { ok?: boolean; size_bytes?: number }
+      if (seq !== checkSeq.current) return
       const mb = Math.round((r.size_bytes ?? 0) / (1024 * 1024))
       setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.check_ok', { mb }) })
     } catch (e) {
+      if (seq !== checkSeq.current) return
       setChecked({ ok: false, msg: embedModelErrorMessage(e), code: embedModelErrorCode(e) })
-    } finally { setChecking(false) }
+    } finally { if (seq === checkSeq.current) setChecking(false) }
   }, [path])
 
   const apply = useCallback(async () => {
@@ -296,8 +307,8 @@ export default function EmbeddingModelCard() {
   return (
     <>
       <Card data-testid="embed-model-card">
-        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')}</CardTitle>
-        <div className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</div>
+        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')} <InfoTip text={i18nT('pages.overview.embedModel.subtitle')} /></CardTitle>
+        <EmbeddingSetupStatus />
 
         {/* Active model */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-bg-elevated border border-border rounded mb-3">
@@ -314,9 +325,12 @@ export default function EmbeddingModelCard() {
         </div>
 
         {/* Path field */}
-        <label className="block text-[11px] text-muted mb-1" htmlFor={EMBED_MODEL_PATH_ID}>
-          {i18nT('pages.overview.embedModel.path_label')}
-        </label>
+        <div className="flex items-center gap-1 mb-1">
+          <label className="block text-[11px] text-muted" htmlFor={EMBED_MODEL_PATH_ID}>
+            {i18nT('pages.overview.embedModel.path_label')}
+          </label>
+          <InfoTip text={i18nT('pages.overview.embedModel.path_hint')} />
+        </div>
         <Input
           id={EMBED_MODEL_PATH_ID}
           aria-invalid={statusPathError ? true : undefined}
@@ -325,10 +339,9 @@ export default function EmbeddingModelCard() {
           value={path}
           placeholder={i18nT('pages.overview.embedModel.path_placeholder')}
           disabled={busy || applying}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; setTouched(true); setPath(e.target.value); setChecked(null) }}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; checkSeq.current++; setChecking(false); setTouched(true); setPath(e.target.value); setChecked(null) }}
           onBlur={check}
         />
-        <div className="text-[11px] text-muted mt-1">{i18nT('pages.overview.embedModel.path_hint')}</div>
 
         {/* No hand-off: navigating away would discard unsaved memory edits elsewhere on this tab. */}
         <ErrorNotice
@@ -409,7 +422,7 @@ export default function EmbeddingModelCard() {
                 </span>
               )}
             </div>
-            {/* role/aria per the in-repo convention (DevFleetPage, TaskProgressBar):
+            {/* role/aria per the in-repo convention (TaskProgressBar):
               * without it a screen reader gets no re-embed progress at all. */}
             {reembed.step !== 'deferred' && <div
               className="w-full bg-bg-elevated rounded-full h-2 border border-border overflow-hidden"

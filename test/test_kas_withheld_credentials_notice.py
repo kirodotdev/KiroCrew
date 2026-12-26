@@ -5,9 +5,9 @@ KAS takes the agent spec over the ACP wire, so the projection withholds every
 (:func:`kiro_crew.acp.kas_agents._withhold_credential_fields`). The server is still
 declared and still starts, so a credentialed server left unwrapped by the gateway
 started with none of its settings and failed with no visible cause: the only trace
-was an INFO log line. These tests pin the notice that now names each such server
-and the key names it lost -- never a value, and never a variable the server does
-not declare -- from the projection to the row a new chat shows.
+was an INFO log line. These tests pin the projection's record of what it withheld
+and the one-line notice a new chat shows for a server the user can fix -- never a
+value, a key name or a command line.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ from kas_agents_helpers import _spec
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp.harness import harness_for
-from kiro_crew.acp.kas_agents import WithheldOut, build_kas_custom_agents, to_client_custom_agent
+from kiro_crew.acp.kas_agents import (
+    NOT_RUN_INSECURE_URL,
+    WithheldOut,
+    build_kas_custom_agents,
+    to_client_custom_agent,
+)
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -28,6 +33,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 #: Values that must never reach the notice. Long enough to be unique.
 _REFERENCE_VALUE = "${GITLAB_PERSONAL_ACCESS_TOKEN}"
@@ -116,20 +122,16 @@ class TestTheProjectionRecordsWhatItWithheld:
         )
         return withheld
 
-    def test_a_remote_server_the_local_bridge_carries_is_not_recorded(self, tmp_path, monkeypatch):
-        """In a session the projection hands a streamable-HTTP server's headers to
-        the local bridge, which adds them on this machine, so the notice is recorded
-        after that step and must not claim the server starts without them."""
+    @pytest.mark.parametrize("transport", ["http", "sse"])
+    def test_a_remote_server_the_local_bridge_carries_is_not_recorded(
+        self, tmp_path, monkeypatch, transport
+    ):
+        """In a session the projection hands a remote server's headers to the local
+        bridge, which adds them on this machine, so the notice is recorded after that
+        step and must not claim the server starts without them."""
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        remote = {"type": "http", "url": "https://mcp.example/v1", "headers": {"X": "y"}}
+        remote = {"type": transport, "url": "https://mcp.example/v1", "headers": {"X": "y"}}
         assert self._collect_in_session(_servers(remote=remote)) == {}
-
-    def test_an_sse_server_the_bridge_cannot_carry_is_still_recorded(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        remote = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": "y"}}
-        assert self._collect_in_session(_servers(remote=remote)) == {
-            "remote": ((), ("headers",), False)
-        }
 
     def test_a_server_that_lost_nothing_is_not_recorded(self):
         flags = {"command": "flags-mcp", "env": {"FEATURE_X_ENABLED": "true"}}
@@ -155,44 +157,108 @@ class TestTheProjectionRecordsWhatItWithheld:
 
     def test_build_kas_custom_agents_passes_the_collector_through(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        sse = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": "y"}}
+        insecure = {"type": "http", "url": "http://mcp.example/v1"}
         withheld: WithheldOut = {}
-        build_kas_custom_agents(tmp_path, "a", _servers(sse=sse), withheld_out=withheld)
-        assert set(withheld) == {"sse"}
+        build_kas_custom_agents(tmp_path, "a", _servers(insecure=insecure), withheld_out=withheld)
+        assert set(withheld) == {"insecure"}
 
 
 class TestTheNotice:
-    def test_it_names_the_server_and_keys_and_the_way_out(self):
-        notice = withheld_credentials_notice(
-            {
-                "gitlab-mcp": (("GITLAB_API_URL", "GITLAB_DENIED_TOOLS_REGEX"), ("env",), True),
-                "remote": ((), ("headers",), False),
-            }
-        )
-        assert "gitlab-mcp: env GITLAB_API_URL, GITLAB_DENIED_TOOLS_REGEX" in notice
-        assert "remote: headers" in notice
-        assert "secret://" in notice and "MCP Management" in notice
-        # A stored ``kiro`` backend loads as KAS once kiro-cli serves its v3 engine
-        # (``agent_sdk.backends.kiro_cli_pick_backend``), so it is no way out.
-        assert "acp_backend" not in notice
-
-    def test_a_remote_server_is_not_offered_the_gateway_route(self):
-        """The gateway routes only servers it launches, and ``secret://`` resolves
-        only in a stdio server's env, so a remote server is told plainly that
-        nothing supplies its headers rather than given a route that cannot work."""
-        remote = {"type": "http", "url": "https://mcp.example/v1", "headers": {"X": "y"}}
-        notice = withheld_credentials_notice(_collect(_servers(remote=remote)))
-        assert "remote: headers" in notice
-        assert "secret://" not in notice and "turn routing on" not in notice
-        assert "cannot be routed through the gateway" in notice
-
-    def test_a_stdio_server_alone_gets_only_the_gateway_route(self):
+    def test_it_is_one_line_naming_the_server_and_the_ui_place(self):
         notice = withheld_credentials_notice(_GITLAB_NOTICE)
-        assert "turn routing on" in notice
-        assert "cannot be routed" not in notice
+        assert notice == (
+            "ℹ gitlab-mcp may be missing some of its settings in this chat. To fix it, "
+            "turn on Share for it in MCP Servers → Sharing."
+        )
+
+    @pytest.mark.parametrize(
+        "key", ["AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN"]
+    )
+    def test_a_server_share_would_not_fix_is_left_to_the_log(self, key):
+        """The gateway leaves a shared server unwrapped while its env holds a key it
+        does not forward, so Share would change nothing and the chat says nothing,
+        exactly when the gateway's own count says so."""
+        from kiro_crew.mcp_gateway.rewriter_env import _withheld_env_count
+
+        assert _withheld_env_count({key: "x"}, True) == 1
+        assert withheld_credentials_notice({"vendor": ((key,), ("env",), True)}) == ""
+
+    @pytest.mark.parametrize("key", ["GITLAB_API_URL", "GITHUB_TOKEN"])
+    def test_env_share_forwards_gets_share_alone(self, key):
+        """The gateway forwards these to a shared server, so Share is enough."""
+        from kiro_crew.mcp_gateway.rewriter_env import _withheld_env_count
+
+        assert _withheld_env_count({key: "x"}, True) == 0
+        notice = withheld_credentials_notice({"vendor": ((key,), ("env",), True)})
+        assert notice.startswith("ℹ vendor may be missing")
+
+    def test_forwarding_off_shows_nothing(self, monkeypatch):
+        """With ``forward_declared_env`` off the gateway forwards no declared env,
+        so Share alone never carries a key; the notice follows that setting."""
+        from kiro_crew.mcp_gateway import rewriter
+
+        monkeypatch.setattr(rewriter, "forward_declared_env_enabled", lambda: False)
+        assert withheld_credentials_notice(_GITLAB_NOTICE) == ""
+
+    def test_it_names_no_key_and_no_command_line(self):
+        """The user has no terminal and may not know config terms, so the notice
+        carries no key, no ``env``, no ``secret://`` recipe and no CLI command."""
+        notice = withheld_credentials_notice(_GITLAB_NOTICE)
+        assert "GITLAB_API_URL" not in notice
+        for text in ("secret://", "kirocrew ", "config set", "acp_backend", "env", "\n"):
+            assert text not in notice
+
+    def test_a_remote_server_is_left_to_the_log(self):
+        """Nothing on Crew's side supplies an ``sse`` server's headers, so the chat
+        says nothing; the projection's log line still names it."""
+        remote = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": "y"}}
+        assert withheld_credentials_notice(_collect(_servers(remote=remote))) == ""
+
+    def test_a_server_crew_or_the_edition_ships_is_never_named(self, monkeypatch):
+        """An edition-shipped stdio server is not the user's to configure."""
+        monkeypatch.setattr(
+            agent_mod, "_extra_mcp_servers", lambda: {"edition-tools": {"command": "e"}}
+        )
+        withheld: WithheldOut = {
+            "edition-tools": (("X",), ("env",), True),
+            "kirocrew-core": (("X",), ("env",), True),
+        }
+        assert withheld_credentials_notice(withheld) == ""
+        withheld.update(_GITLAB_NOTICE)
+        notice = withheld_credentials_notice(withheld)
+        assert "gitlab-mcp" in notice
+        assert "edition-tools" not in notice and "kirocrew-core" not in notice
+
+    def test_a_not_run_server_keeps_its_line_beside_the_share_line(self):
+        """A server KAS will not run keeps its own line, and a server Share would
+        fix still gets the one-line pointer to MCP Management under it."""
+        withheld: WithheldOut = {
+            "plain": ((), (NOT_RUN_INSECURE_URL,), False),
+            **_GITLAB_NOTICE,
+        }
+        not_run, share = withheld_credentials_notice(withheld).split("\n\n")
+        assert "• plain" in not_run and "https://" in not_run
+        assert "gitlab-mcp" not in not_run
+        assert share == withheld_credentials_notice(_GITLAB_NOTICE)
+        assert "plain" not in share
 
     def test_nothing_withheld_is_no_notice(self):
         assert withheld_credentials_notice({}) == ""
+
+    def test_a_server_a_config_scope_switches_off_is_not_named(self):
+        """The agent declares ``srv`` with ``disabled: false`` and names it in its
+        ``tools``, while a global ``mcp.json`` mutes the name: KAS is not told about it,
+        and the chat says nothing, because the user switched it off."""
+        remote = {"url": "https://example.invalid/mcp", "disabled": False}
+        spec = _servers(srv=remote)
+        spec["tools"] = [*spec["tools"], "@srv"]
+        withheld: WithheldOut = {}
+        agent = to_client_custom_agent(
+            "a", spec, "p", withheld_out=withheld, scope_muted=frozenset({"srv"})
+        )
+        assert "srv" not in agent["mcpServers"]
+        assert withheld == {}
+        assert withheld_credentials_notice(withheld) == ""
 
     def test_no_value_and_no_undeclared_variable_reaches_it(self, monkeypatch):
         monkeypatch.setenv(_UNDECLARED, _UNDECLARED_VALUE)
@@ -201,22 +267,48 @@ class TestTheNotice:
         for value in (_REFERENCE_VALUE, _URL_VALUE, _REGEX_VALUE, _UNDECLARED, _UNDECLARED_VALUE):
             assert value not in notice
 
-    def test_a_credential_shaped_name_is_counted_not_printed(self):
-        key = "ghp_" + "a" * 36
+    def test_a_credential_shaped_server_name_is_counted_not_printed(self):
+        name = github_classic(seed=406)
         notice = withheld_credentials_notice(
-            {"vendor": ((key,), ("env",), True), "ghp_" + "b" * 36: (("X",), ("env",), True)}
+            {"vendor": (("X",), ("env",), True), name: (("X",), ("env",), True)}
         )
-        assert key not in notice and "b" * 36 not in notice
-        assert "vendor: env 1 unnamed" in notice
-        assert "(unnamed): env X" in notice
+        assert name.removeprefix("ghp_") not in notice
+        assert "vendor, 1 more may be missing" in notice
 
-    def test_a_malformed_env_is_named_whole(self):
+    def test_a_malformed_env_is_left_to_the_log(self):
+        """No key names to judge Share by, so the chat promises nothing."""
         spec = _servers(vendor={"command": "vendor-mcp", "env": ["not", "a", "map"]})
-        assert "vendor: its env" in withheld_credentials_notice(_collect(spec))
+        assert withheld_credentials_notice(_collect(spec)) == ""
 
-    def test_an_env_key_named_headers_is_an_env_key(self):
-        spec = _servers(vendor={"command": "vendor-mcp", "env": {"headers": "x-y"}})
-        assert "vendor: env headers" in withheld_credentials_notice(_collect(spec))
+    def test_an_app_servers_colon_name_is_named(self):
+        """An app mounts its servers as ``<app>:<server>``, so both the not-run
+        lines and the Share line name such a server instead of hiding it."""
+        withheld: WithheldOut = {
+            "notes:notes": ((), (NOT_RUN_INSECURE_URL,), False),
+            "notes:sync": (("GITLAB_API_URL",), ("env",), True),
+        }
+        not_run, share = withheld_credentials_notice(withheld).split("\n\n")
+        assert "• notes:notes\n" in not_run
+        assert share.startswith("ℹ notes:sync may be missing")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "scope/name",
+            "name with space",
+            "1 unnamed",
+            "a:b:c",
+            "notes:",
+            f"notes:{github_classic(seed=407)}",
+            f"password:{synth(16, seed=408)}",
+        ],
+    )
+    def test_any_other_server_name_stays_unnamed(self, name):
+        """Another shape, a credential-shaped part, or a whole name the redactor
+        changes is never printed."""
+        notice = withheld_credentials_notice({name: ((), (NOT_RUN_INSECURE_URL,), False)})
+        assert "• (unnamed)\n" in notice
+        assert name not in notice
 
 
 @pytest.fixture
@@ -236,7 +328,8 @@ def kas_spec_on_disk(monkeypatch, tmp_path):
 async def test_the_session_payload_carries_the_notice(kas_spec_on_disk, tmp_path, monkeypatch):
     """The KAS harness builds the notice from the same projection it sends. The
     stdio server's env reaches it through the launcher even with no session key,
-    so only the ``sse`` server, which the bridge cannot carry, is named."""
+    and the ``sse`` server, which the bridge cannot carry, is left to the log, so
+    neither is named."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     sse = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": _URL_VALUE}}
     spec = {
@@ -248,14 +341,43 @@ async def test_the_session_payload_carries_the_notice(kas_spec_on_disk, tmp_path
     (tmp_path / "a.json").write_text(json.dumps(spec), encoding="utf-8")
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
     assert "gitlab-mcp" in extras.custom_agents[0]["mcpServers"]
-    assert "sse: headers" in extras.withheld_credentials_notice
-    assert "gitlab-mcp" not in extras.withheld_credentials_notice
-    assert _URL_VALUE not in extras.withheld_credentials_notice
+    assert extras.withheld_credentials_notice == ""
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_session_names_no_stdio_server(kas_spec_on_disk, tmp_path, monkeypatch):
+    """The ordinary chat path: with a session key the local launcher carries every
+    withheld stdio value, so the notice the same build returns is empty."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    extras = await harness_for(ACP_BACKEND_KAS).session_extras(
+        "a", work_dir=str(tmp_path), session_key="chat-1"
+    )
+    assert extras.withheld_credentials_notice == ""
+    entry = extras.custom_agents[0]["mcpServers"]["gitlab-mcp"]
+    assert "kiro_crew.kas_env_shim" in entry["args"]
 
 
 @pytest.mark.asyncio
 async def test_a_session_that_withholds_nothing_has_no_notice(kas_spec_on_disk, tmp_path):
     spec = {"name": "a", "prompt": "p", "tools": [], "mcpServers": {"bare": {"command": "b"}}}
+    (tmp_path / "a.json").write_text(json.dumps(spec), encoding="utf-8")
+    extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+    assert extras.withheld_credentials_notice == ""
+
+
+@pytest.mark.asyncio
+async def test_mcp_json_servers_the_spec_does_not_list_add_no_notice(
+    kas_spec_on_disk, tmp_path, monkeypatch
+):
+    """The session notice names no mcp.json server, started or excluded: a
+    notice about agent-file settings is not one users can act on."""
+    monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+    mcp_json = tmp_path / "settings" / "mcp.json"
+    mcp_json.parent.mkdir()
+    servers = {"extra": {"command": "e"}, "off": {"command": "o", "disabled": True}, "bare": {}}
+    mcp_json.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", mcp_json)
+    spec = {"name": "a", "prompt": "p", "tools": ["*"], "mcpServers": {"bare": {"command": "b"}}}
     (tmp_path / "a.json").write_text(json.dumps(spec), encoding="utf-8")
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
     assert extras.withheld_credentials_notice == ""

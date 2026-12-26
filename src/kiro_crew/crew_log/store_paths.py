@@ -32,7 +32,9 @@ from kiro_crew.crew_log.schema import (
 )
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import file_lock, restrict_dir_to_owner
-from kiro_crew.session_ledger import _store_name, resolved_within
+from kiro_crew.resolved_pass import held, hold, once_per_pass, resolved_pass
+from kiro_crew.session_ledger import _store_name, resolved_within  # noqa: F401 - store serves it
+from kiro_crew.session_ledger_layout import resolved_within_once
 
 #: The store's one logger, named for the facade every caller imports, so a record
 #: names the store whichever owner writes it.
@@ -45,6 +47,13 @@ LOG_FILE = "log.jsonl"
 _SEGMENT_STEM = "log"
 _SEGMENT_SUFFIX = ".jsonl"
 _SEGMENT_GLOB = f"{_SEGMENT_STEM}.*{_SEGMENT_SUFFIX}"
+
+#: Size at which a session unit's writer starts its next segment. Checked under the
+#: append lock before each write, against the newest segment's size on disk, so a
+#: segment ends at most one write past it. Only a session unit rolls
+#: (:func:`kiro_crew.crew_log.store_handle.CrewLog._roll`): every other kind's reader
+#: still treats ``log.jsonl`` as the file that moves when the unit is written.
+SEGMENT_ROLL_BYTES = 8 * 1024 * 1024
 _LOCK_FILE = ".lock"
 
 
@@ -80,6 +89,28 @@ def crew_log_root(kind: str) -> Path:
     return data_home() / _ROOT_LEAF / _ROOT_DIR[require_kind(kind)]
 
 
+@contextmanager
+def resolved_home_for_pass() -> Iterator[None]:
+    """Resolve each crew log path at most once inside this block, for one pass.
+
+    Shared: the data home's resolution, the kind root's checked answer and each unit
+    directory's checked answer (:mod:`kiro_crew.resolved_pass`). The first call of a
+    pass runs every check, so a root or unit directory swapped for a link between two
+    passes is refused. A swap between two calls of ONE pass is seen by the next pass:
+    the crew log root is hidden from sandboxed processes, so only a writer that could
+    already write the log itself can make one. Every key names the data home, so a
+    home that changes mid-pass is checked afresh. A nested block reuses the outer one.
+    """
+    with resolved_pass():
+        yield
+
+
+def _canonical_home() -> Path:
+    """``data_home().resolve()``, shared across one :func:`resolved_home_for_pass` block."""
+    home = data_home()
+    return once_per_pass(("home", str(home)), home.resolve)
+
+
 def _checked_crew_log_root(kind: str) -> Path:
     """:func:`crew_log_root` for *kind*, refused when the directory is not the real one.
 
@@ -91,9 +122,9 @@ def _checked_crew_log_root(kind: str) -> Path:
     the data home establishes -- readable, and writable by whoever owns the
     target.
 
-    Two conditions, both cheap and both checked on every call rather than cached,
-    because the directory can be replaced between calls by anything that can
-    write the parent:
+    Two conditions, both cheap and both checked on every call outside a pass, and on
+    the first call of each pass inside one, because the directory can be replaced
+    between calls by anything that can write the parent:
 
     * the kind directory is not itself a link -- ``lstat`` rather than ``stat``,
       so the answer is about the name and not about what it points at;
@@ -101,11 +132,23 @@ def _checked_crew_log_root(kind: str) -> Path:
       ``crew-log`` tree, with both sides resolved so one symlinked ancestor cannot
       make two spellings of the same directory disagree.
 
+    Inside :func:`resolved_home_for_pass` a root that existed and passed is not checked
+    again until the pass ends. A pass is one call (a ledger record, a fold), so a root
+    swapped during it is refused by the next pass. Making that swap needs write access
+    to ``<data home>/crew-log``, which is hidden from sandboxed processes
+    (``sandbox_leaves``), so only a writer that could already write the log can.
+
     An absent directory is fine and is not an error: the callers that write
     create it, and the ones that read report their own absence. Only a directory
     that EXISTS and is wrong is refused.
     """
     root = crew_log_root(kind)
+    # Inside one pass a root already checked is not checked again
+    # (:func:`resolved_home_for_pass`). Only a root that EXISTED and passed is held:
+    # one created later in the pass is checked when it is first seen.
+    key = ("crew-log-root", str(root))
+    if held(key) is not None:
+        return root
     try:
         is_link = root.is_symlink()
     except OSError as exc:  # pragma: no cover -- a stat fault on the parent
@@ -125,7 +168,7 @@ def _checked_crew_log_root(kind: str) -> Path:
         # Anchored at the data home, NOT at ``<home>/crew-log`` resolved: resolving
         # the parent would accept a linked ``crew-log`` -- both sides would then
         # spell the link's target and agree, which is the same escape one level up.
-        canonical = data_home().resolve() / _ROOT_LEAF / _ROOT_DIR[require_kind(kind)]
+        canonical = _canonical_home() / _ROOT_LEAF / _ROOT_DIR[require_kind(kind)]
     except (OSError, RuntimeError) as exc:
         raise CrewLogError(
             f"cannot resolve the crew log root {root}: {exc}",
@@ -136,6 +179,7 @@ def _checked_crew_log_root(kind: str) -> Path:
             f"refusing a crew log root outside the data home: {root} resolves to {resolved}",
             code=CODE_BAD_ROOT,
         )
+    hold(key, root)
     return root
 
 
@@ -164,7 +208,8 @@ def crew_log_dir(kind: str, unit_id: str) -> Path:
     symlink-safely that the resolved path stays under the root.
     """
     require_unit_id(unit_id)
-    resolved = resolved_within(_checked_crew_log_root(kind), _store_name(unit_id))
+    root = _checked_crew_log_root(kind)
+    resolved = resolved_within_once(root, _store_name(unit_id))
     if resolved is None:
         raise CrewLogError(
             f"path traversal blocked for crew log id: {unit_id!r}",
@@ -219,8 +264,9 @@ def segment_paths(kind: str, unit_id: str) -> list[Path]:
     line byte-identical, so retention costs a reader the old entries and costs
     the format nothing.
 
-    ``log.jsonl`` is the segment that starts at seq 1 and is the only one a
-    writer creates today; a later segment is ``log.<first_seq>.jsonl``. The
+    ``log.jsonl`` is the segment that starts at seq 1; a later segment is
+    ``log.<first_seq>.jsonl``, which a session unit's writer starts once the newest
+    segment passes :data:`SEGMENT_ROLL_BYTES`. The
     first-seq is IN the name so ordering needs no file read, and so a reader can
     tell a gap at the front (retention) from a gap in the middle (damage).
     """
@@ -239,6 +285,13 @@ def segment_paths(kind: str, unit_id: str) -> list[Path]:
         found.append((first, candidate))
     found.sort(key=lambda pair: pair[0])
     return [path for _first, path in found]
+
+
+def segment_path_for(directory: Path, first_seq: int) -> Path:
+    """The path of the segment in *directory* whose first entry is *first_seq*."""
+    return directory / (
+        LOG_FILE if first_seq == 1 else f"{_SEGMENT_STEM}.{first_seq}{_SEGMENT_SUFFIX}"
+    )
 
 
 def segment_first_seqs(kind: str, unit_id: str) -> list[int]:
@@ -285,12 +338,14 @@ def oldest_segment(directory: Path) -> Path | None:
     return found[0][1]
 
 
-def newest_segment(directory: Path) -> Path | None:
+def newest_segment(directory: Path, *, nonempty: bool = False) -> Path | None:
     """The surviving segment of *directory* with the HIGHEST first seq, or ``None``.
 
     Where a unit's history ENDS today, which is the half :func:`oldest_segment`
     cannot answer: a decision recorded after the session opened lands at the end of
     the newest segment, not behind the header of the oldest one.
+
+    With *nonempty*, skip empty or vanished files.
 
     No name shortcut. ``log.jsonl`` is the oldest segment while it survives, so the
     newest is only knowable from the listing -- and a unit that has never been
@@ -307,10 +362,14 @@ def newest_segment(directory: Path) -> Path | None:
         for child in directory.iterdir()
         if (first := _segment_first_seq(child)) is not None
     ]
-    if not found:
-        return None
     found.sort(key=lambda pair: pair[0])
-    return found[-1][1]
+    for _, path in reversed(found):
+        try:
+            if not nonempty or path.stat().st_size:
+                return path
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def _is_segment_name(name: str) -> bool:

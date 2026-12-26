@@ -171,6 +171,7 @@ def open_turn_crew_log(
     store: tuple[str, bool, bool] | None = None,
     model_requested: str = "",
     workspace: str = "",
+    slot: str = "",
 ) -> None:
     """Open the channel session's crew log ahead of its turn, as the dashboard runner does.
 
@@ -184,7 +185,10 @@ def open_turn_crew_log(
     Only facts the dispatcher can establish are recorded; an absent field means
     "not observed". No ACP session id on *provider* means no log. ``slot`` is the
     channel key folded to the filename charset (``channel_slot_name``, also what
-    ``session_create`` stamps as ``_created_by``), so the session tree joins them.
+    ``session_create`` stamps as ``_created_by``), so the session tree joins them, and
+    *session_key* itself is recorded beside it for the slot carry's ledger join;
+    a cron run passes its tab's name as *slot* (``cron-<id>``), which the dashboard
+    writer records and ``session_ledger.canonical_slot`` folds a session-less read to.
     Served model and cwd come off the provider; ``model_requested`` comes from
     :func:`requested_model_sid`; ``resumed`` is ``get_or_create``'s answer. The
     class is stated only when ``ctx_builder.live_memory_mode_for_session`` knows the
@@ -198,7 +202,8 @@ def open_turn_crew_log(
     new log, which keeps history reachable across a cold successor after a failed
     compaction or a restart.
 
-    For the channel's OWN sessions only. A dashboard session resumed into the chat
+    For the channel's OWN sessions only, and a cron run's, which passes no
+    *ctx_builder* and so states no class. A dashboard session resumed into the chat
     (``!sessions``) is opened by the dashboard runner, which alone holds its
     lineage: an opener from here would create that log without its ``parent``.
     """
@@ -206,6 +211,7 @@ def open_turn_crew_log(
     # flag-off launch must not load the crew-log storage package.
     # ``test_crew_log_routes.py::test_this_module_does_not_load_the_storage_package_at_import``
     # fails if these move to module scope.
+    from kiro_crew import kas_record_retirement
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.crew_log import session_tree_projection as crew_log_tree
 
@@ -224,7 +230,7 @@ def open_turn_crew_log(
         crew_log_emit.on_session_opened(
             session_id,
             agent=agent or "",
-            slot=transcript_stem(session_key),
+            slot=slot or transcript_stem(session_key),
             model=str(getattr(provider, "served_model", "") or ""),
             model_requested=model_requested,
             cwd=str(getattr(provider, "cwd", "") or ""),
@@ -238,6 +244,10 @@ def open_turn_crew_log(
             workspace=workspace,
             previous_sid=previous_sid,
             previous_undecided=previous_undecided,
+            # The conversation's own key, which its ledger callers are keyed by while
+            # the slot is its filename fold; the slot carry joins it.
+            session_key=session_key,
+            minted=kas_record_retirement.minted_session(provider, session_id),
         )
     except Exception:
         logger.debug("crew log: opener skipped for %s", session_key, exc_info=True)

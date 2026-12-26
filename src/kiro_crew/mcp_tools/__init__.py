@@ -10,7 +10,7 @@ Adding a tool means adding its descriptor to the domain module's
 to change. A domain whose tools belong to something that can be switched off
 declares ALL of them in ``schemas()`` -- the half ``test_mcp_tool_registry``
 holds against ``HANDLERS`` -- and narrows what the full ``tools/list`` emits with
-an ``advertised()`` function; ``apps`` is the one domain that does. The
+an ``advertised()`` function; ``app_tools`` is the one domain that does. The
 names-only build (``build_tool_names``) reads ``schemas()``, never
 ``advertised()``, so it performs no enablement read.
 
@@ -42,10 +42,38 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "knowledge",
     "sessions",
     "workflows",
-    "apps",
     "browser",
     "server_request",
+    "code_channels",
+    "resources",
+    "aws_access",
+    "app_store",
+    "permissions",
+    "automation",
+    "result",
+    # Given to the desktop agent's chat alone, through its tool policy.
+    "desktop_sessions",
+    "desktop_screen",
+    # Last: the tools installed apps declare. A core name always wins over an app's.
+    "app_tools",
 )
+
+#: Domains whose tools a session has only from its tool policy, with those tools' names.
+#: The full list holds none of them, and a reader that needs the names alone has them here,
+#: so neither loads the module: every chat's helper would keep it for its life.
+GIVEN_DOMAINS: dict[str, tuple[str, ...]] = {
+    "desktop_sessions": ("sessions_overview", "sessions_find", "open_in_app"),
+    "desktop_screen": ("screen_draw", "screen_clear"),
+}
+#: The ones of :data:`GIVEN_DOMAINS` that are given on a Mac only.
+MACOS_DOMAINS: frozenset[str] = frozenset({"desktop_screen"})
+
+
+def given_domains() -> tuple[str, ...]:
+    """The domains a session's tool policy can give on this computer."""
+    from kiro_crew import platform_compat
+
+    return tuple(d for d in GIVEN_DOMAINS if platform_compat.IS_MACOS or d not in MACOS_DOMAINS)
 
 
 def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
@@ -55,8 +83,8 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
     value (the concurrent sub-agent cap), and a cache would pin the first
     reading for the life of the server process. A domain's ``advertised()``,
     when it defines one, is read in place of its ``schemas()`` on the full build
-    -- that is where the ``apps`` domain drops the tools of an app that is
-    switched off.
+    -- that is where the ``app_tools`` domain drops the tools of an app that is
+    switched off. A domain in ``GIVEN_DOMAINS`` is skipped there, and not loaded.
 
     ``names_only`` is the read path for a caller that keeps only tool NAMES and
     discards every description (``build_tool_names`` / in-process discovery). The
@@ -64,20 +92,24 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
     ``spawn.schemas`` (a user-level agents directory scan) and ``control.schemas``
     (a config read) -- are told not to, so a names-only read never performs that
     work. The names and their order are identical to a full build with every app
-    enabled; only the descriptions differ (empty under ``names_only``), and the
+    enabled, every shipped app installed and the ``GIVEN_DOMAINS`` included (``app_tools.schemas`` names the tools of
+    every shipped manifest, the deny universe); only the descriptions differ (empty under ``names_only``), and the
     caller discards those anyway. This is what lets those builders carry NO
     ``get_running_loop`` skip of their own: asking for descriptors does not pull
     in the live reads. The same rule covers ``advertised()``: the names-only path
     never consults it, so no app's enablement record is read there either -- it
-    lists every name a domain DECLARES, including the tools of a disabled app.
+    lists every name a domain DECLARES, including the tools of a disabled app and
+    of a ``GIVEN_DOMAINS`` one.
     """
     tools: list[dict[str, Any]] = []
     for name in DOMAIN_MODULES:
-        # Imported here, not at module scope. Every domain module imports
-        # ``mcp_core``, and ``mcp_core`` imports this package -- so hoisting these
-        # to the top would close that loop and turn it into an import-time
-        # failure on the gateway boot path. The laziness is load-bearing.
-        module = importlib.import_module(f"{__name__}.{name}")
+        if name in GIVEN_DOMAINS and not names_only:
+            continue
+        # The catalogue module, never the handler module of the same name: listing
+        # the tools must not import the code that runs them. Imported here, not at
+        # module scope, because ``app_tools`` reads this package back for the other
+        # domains' names.
+        module = importlib.import_module(f"{__name__}.catalog.{name}")
         # Only the two builders with a live-valued description accept the flag;
         # the rest build static descriptors cheaply and are called unchanged.
         schemas = module.schemas
@@ -94,8 +126,9 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
 def build_tool_names() -> list[str]:
     """Ordered ``kirocrew-core`` tool names, WITHOUT assembling descriptions.
 
-    Returns exactly the names ``build_tool_list`` would, in the same order, but
-    takes the ``names_only`` path so a names-only caller never triggers the
+    Returns every name a domain declares, in the order ``build_tool_list`` has them.
+    That is more than its full build lists: the tools ``advertised()`` leaves out and
+    those of ``GIVEN_DOMAINS`` too. It takes the ``names_only`` path so a names-only caller never triggers the
     live-value reads some descriptions carry. ``mcp_discovery`` reads this when it
     wants only names, which is every time it reaches the in-process path.
     """

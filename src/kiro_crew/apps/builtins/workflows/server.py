@@ -27,6 +27,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -34,6 +35,7 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.proxy_auth import verify_proxy_request
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform import boot_platform, redact_via_context
+from kiro_crew.strict_json import json_plain
 from kiro_crew.workflows.runner import WorkflowRunner
 from kiro_crew.workflows.validate import validate
 
@@ -85,7 +87,7 @@ def handle_validate(body: dict) -> dict:
     if not isinstance(source, str):
         return {"ok": False, "errors": ["'source' must be a string"], "meta": None}
     result = validate(source)
-    return {"ok": result.ok, "errors": result.errors, "meta": result.meta}
+    return {"ok": result.ok, "errors": result.errors, "meta": json_plain(result.meta)}
 
 
 def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
@@ -106,7 +108,12 @@ def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
     now = str(body.get("now") or _DEFAULT_NOW)
     args = body.get("args") if isinstance(body.get("args"), dict) else {}
     budget_total = body.get("budget_total")
-    if not isinstance(budget_total, int):
+    # A budget past float range would make ``Budget.remaining()`` raise mid-run.
+    if (
+        isinstance(budget_total, bool)
+        or not isinstance(budget_total, int)
+        or abs(budget_total) > sys.float_info.max
+    ):
         budget_total = None
 
     runner = runner or WorkflowRunner(agent_fn=_stub_agent)
@@ -115,7 +122,7 @@ def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
     )
     return {
         "ok": res.ok,
-        "result": res.result,
+        "result": json_plain(res.result),
         "error": res.error,
         "events": [e.to_json() for e in res.events],
     }

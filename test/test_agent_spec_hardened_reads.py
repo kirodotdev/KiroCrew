@@ -335,6 +335,38 @@ class TestFindServerSpecAnywhere:
 
         assert _find_server_spec_anywhere("real-hr") == {"command": "x"}
 
+    def test_a_copy_of_the_rendered_entry_leaves_its_provenance_records_behind(
+        self, agents_dir_resolver
+    ):
+        from kiro_crew import template_mcp_additions
+        from kiro_crew.mcp_provenance import DERIVED_KEY, SOURCE_KEY, WITHHELD_KEY
+
+        _plant(
+            agents_dir_resolver,
+            AGENT_FILENAME,
+            {
+                "name": "kirocrew",
+                "mcpServers": {
+                    # Short values: the planted file must stay under the read cap.
+                    "derived-hr": {
+                        "command": "/o/d",
+                        "args": [],
+                        DERIVED_KEY: {"from": "d", "emitted": "/o/d"},
+                        WITHHELD_KEY: True,
+                        SOURCE_KEY: "a:b",
+                        "disabled": True,
+                    }
+                },
+            },
+        )
+
+        found = _find_server_spec_anywhere("derived-hr")
+
+        assert found == {"command": "/o/d", "args": []}
+        # request_server records this copy, and the record refuses any key it does
+        # not know (unknown_key), so a derived server is addable only without them.
+        assert template_mcp_additions.validate_entry(found) == found
+
 
 class TestResolveMcpServer:
     """cron_script._resolve_mcp_server -- the zero-token script-cron path."""
@@ -738,7 +770,7 @@ class TestInstallHeartbeatAgent:
 
         written = json.loads((agents_dir / HEARTBEAT_AGENT_FILENAME).read_text(encoding="utf-8"))
         assert written["mcpServers"]["kirocrew-core"]["args"] == []
-        assert written["tools"] == ["@kirocrew-core"]
+        assert "@kirocrew-core/artifact_get" in written["tools"]
 
 
 class TestDenialAttribution:
@@ -1035,6 +1067,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     ],
     # The zero-tool confirmation reads the published alias file the harness loaded
     # after start; a link or an oversized file at the alias reads as unconfirmed.
+    # A claude session's pinned spec, read for the prompt its envelope carries.
+    "kiro_crew/acp/claude_spec_prompt.py": [("agent_prompt", "acp")],
     "kiro_crew/acp/client_mcp_array.py": [("zero_tool_confirmation", "acp")],
     # Three reads, deliberately labelled apart: the session-MCP translation resolves
     # the PROJECT checkout first (kiro-cli resolves --agent there before the user
@@ -1046,6 +1080,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/runtime_spawn_launch.py": [("app_agent_launch", "acp")],
     # The pinned spec a session's skill scope is read from (an app launch copy's).
     "kiro_crew/skill_scope_pin.py": [("agent_skill_globs", "unknown")],
+    # The steering files the dashboard's per-chat list says the agent declares.
+    "kiro_crew/steering_plan.py": [("steering_plan", "dashboard")],
     "kiro_crew/acp/session_mcp.py": [
         ("session_mcp_project_agent", "unknown"),
         ("session_mcp_servers", "unknown"),
@@ -1090,9 +1126,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("app_agent_launch", "unknown"),
         ("app_agent_launch", "unknown"),
     ],
-    "kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py": [
-        ("auto_improvement_assignment", "unknown")
-    ],
     "kiro_crew/cli_doctor_parts/mcp_sections.py": [("doctor", "cli")],
     "kiro_crew/cli_doctor_parts/model_section.py": [("doctor", "cli"), ("doctor", "cli")],
     "kiro_crew/config/loader_snapshots.py": [("load_config", "unknown")],
@@ -1100,15 +1133,21 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("connections_mint", "dashboard"),
         ("connections_mint", "dashboard"),
     ],
+    # The KAS route's read of the entry a sign-in mounts, and of which route each
+    # MCP Servers row's sign-in takes.
+    "kiro_crew/connections/mint_kas.py": [("connections_mint", "dashboard")],
     "kiro_crew/connections/warm.py": [
         ("connections_warm_mint", "dashboard"),
         ("connections_warm_mint", "dashboard"),
     ],
     "kiro_crew/context_assembly/agent_spec.py": [
+        # A pinned session's file, read for its ``includeCrossSessionContext`` key.
+        ("agent_context_scope", "context"),
         ("agent_prompt", "context"),
         ("steering_resources", "unknown"),
     ],
     "kiro_crew/cron_script_mcp.py": [("cron_resolve_mcp_server", "cron")],
+    "kiro_crew/knowledge/llm_pool_refusals.py": [("knowledge_spec_refusal", "unknown")],
     "kiro_crew/dashboard/agent_admin/agent_detail.py": [
         ("api_agent_detail", "dashboard"),
         ("api_agent_detail", "dashboard"),
@@ -1119,8 +1158,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     ],
     "kiro_crew/dashboard/agent_admin/fork_publish.py": [
         # Fork/publish create closures re-read the SOURCE inside the lock too —
-        # the pre-lock snapshot can miss a concurrent refresh's writes (GPT
-        # round-10 stale-copy finding).
+        # the pre-lock snapshot can miss a concurrent refresh's writes.
         ("api_agent_fork", "dashboard"),
         ("api_agent_publish", "dashboard"),
     ],
@@ -1137,16 +1175,26 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("api_agent_template_delete", "dashboard"),
         ("api_agent_template_delete", "dashboard"),
     ],
+    # The delete's lookup of an unreadable file by its exact stem labels
+    # itself as that delete; the roster re-reads only the files that back no
+    # shown row, to tell an unreadable one from a hidden duplicate.
+    "kiro_crew/dashboard/handlers/agent_templates_unlisted.py": [
+        ("api_agent_template_delete", "dashboard"),
+        ("api_agent_templates", "dashboard"),
+    ],
     "kiro_crew/dashboard/handlers/hooks_scripts.py": [("api_kiro_hooks", "dashboard")],
     # One read: the configured-server mint resolves the server's URL from the
     # owner's main spec, so the caller never supplies it.
     "kiro_crew/dashboard/handlers/connections.py": [("connections_mint", "dashboard")],
+    "kiro_crew/dashboard/handlers/mcp_agent_sync.py": [("mcp_app_owned_servers", "dashboard")],
     "kiro_crew/dashboard/handlers/mcp_config_entries.py": [("mcp_find_server_spec", "dashboard")],
+    "kiro_crew/dashboard/handlers/mcp_custom.py": [("mcp_restart_notice", "dashboard")],
     "kiro_crew/dashboard/handlers/mcp_gateway_routes.py": [
         ("mcp_server_rows", "dashboard"),
         ("mcp_stub_eligibility", "dashboard"),
     ],
     "kiro_crew/dashboard/handlers/mcp_probe.py": [("api_mcp_active", "dashboard")],
+    "kiro_crew/dashboard/handlers/request_server_page.py": [("mcp_card_share", "dashboard")],
     # The side chat reads the base spec in both scopes under one label. The two
     # ``agent_mode_refusal`` reads word an ACP refusal on any channel, so "unknown";
     # ``side_readonly_reap`` is gateway maintenance, so "unknown" as well.
@@ -1157,7 +1205,11 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("side_readonly_spec", "dashboard"),
         ("side_readonly_spec", "dashboard"),
     ],
+    # The doctor row naming each allowedCommands entry Kiro Crew's own gate cannot read.
+    "kiro_crew/doctor_checks/agents.py": [("doctor", "cli")],
     "kiro_crew/mcp_discovery_config.py": [("mcp_discovery_agent_config", "unknown")],
+    # The broker start keeps the shared backends of the servers an enabled app mounts.
+    "kiro_crew/mcp_gateway/auto_share.py": [("mcp_app_keep_alive", "unknown")],
     # The installed spec as an OAuth discovery trust anchor; any chat interface
     # can raise the banner that triggers it.
     "kiro_crew/mcp_oauth_discovery.py": [("mcp_oauth_discovery", "unknown")],
@@ -1174,7 +1226,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # reader refuses as unreadable (refuse) rather than as "no spec"; a denial
     # there belongs to the sub-agent surface that asked to spawn. The second
     # label is the same walk over the parent session's ``<project>/.kiro/agents``.
-    "kiro_crew/subagent_parts/agent_policy.py": [
+    "kiro_crew/subagent_parts/spawn_allowlists.py": [
         ("spawn_available_agents", "subagent"),
         ("spawn_available_agents_project", "subagent"),
     ],
@@ -1193,6 +1245,11 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # A manifest's `commands[].agent` is checked against the names its own source
     # specs declare; those live in the app root, which the app can rewrite.
     "kiro_crew/apps/manifest_containment.py": [("app_manifest_agent_names", "unknown")],
+    # A required run's spec check (step 3) reads the app's materialized agent; an
+    # unreadable or linked file reads as not bounded, so the run refuses.
+    "kiro_crew/required_harness.py": [("required_harness", "required_harness")],
+    # The hook fingerprint a folder's project-hooks "on" is bound to.
+    "kiro_crew/project_hooks_consent.py": [("project_hooks_fingerprint", "unknown")],
 }
 
 
@@ -1239,6 +1296,8 @@ _EXPECTED_PROJECT_FILES_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("side_readonly_spec", "dashboard"),
     ],
     "kiro_crew/member_essential_context.py": [("member_essentials", "context")],
+    # The hook fingerprint a folder's project-hooks "on" is bound to.
+    "kiro_crew/project_hooks_consent.py": [("project_hooks_fingerprint", "unknown")],
     # Slack's shared discovery helper forwards the operation its two routes name
     # (the listing, the name resolution); the channel is fixed, so it is a literal.
     "kiro_crew/slack/handler_runtime/agent_names.py": [("forward:operation", "slack")],
@@ -1259,7 +1318,6 @@ _EXPECTED_WARM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/chat_threads.py": [("thread_reply", "dashboard")],
     "kiro_crew/dashboard/chat_turn/turn_admission.py": [("chat_turn", "unknown")],
     "kiro_crew/dashboard/handlers/side.py": [("side_panel", "dashboard")],
-    "kiro_crew/dashboard/warm_task_brief_wake.py": [("warm_brief_wake", "dashboard")],
     "kiro_crew/spawn_warm.py": [("spawn_warm", "unknown")],
 }
 
@@ -1270,6 +1328,7 @@ _EXPECTED_WARM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 # lookup is a hit -- names the surface a denial during that first parse belongs
 # to. The channel is ``unknown``: the background session serves several.
 _EXPECTED_WARM_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    "kiro_crew/cli_commands_eval.py": [("eval_agent", "cli")],
     "kiro_crew/session_background.py": [("ensure_background", "unknown")],
 }
 
@@ -1347,6 +1406,9 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The guide's diagnose probe lists the models agent specs pin; a refused spec
     # pins nothing usable, so the folding snapshot is the right reader.
     "kiro_crew/diagnose_probes.py": [("diagnose", "dashboard")],
+    # The spawn tools' roster marks a user-level spec that mounts nothing. Every
+    # tools/list builds it, so it reads the snapshot and a warm build parses nothing.
+    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
     # Export/import warn about crew rows whose template this machine lacks.
     "kiro_crew/portability_templates.py": [("portability", "dashboard")],
 }
@@ -1357,11 +1419,11 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 # adding it here so its callers keep the two vocabularies separate too.
 # The declared-name scan serves the two surfaces that resolve an agent id
 # through it when they find no ``<agent_id>.json``: the KAS projection that
-# starts the session, and the tool-policy read that session's managed MCP
+# starts the session (through ``declared_spec_entry``, below, which also hands
+# back the file it took), and the tool-policy read that session's managed MCP
 # servers make. It reads specs it did not name in a user-writable directory, so
 # every caller names the surface whose resolution the denial belongs to.
 _EXPECTED_DECLARED_NAME_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
-    "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
@@ -1374,6 +1436,8 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
+    # The gateway-start copy of kiro-cli's MCP sign-ins serves no one channel.
+    "kiro_crew/mcp_grant_import.py": [("mcp_grant_import", "unknown")],
 }
 
 
@@ -1383,23 +1447,46 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 # prune re-reads a bound spec before deleting its row, so a failure must surface.
 _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
+    # The one-time list of agent files that keep KAS's own mcp.json behaviour.
+    "kiro_crew/acp/kas_mcp_json_legacy.py": [("kas_mcp_json_legacy", "unknown")],
+    # The KAS session-start notice reads each agent the backend may skip.
+    "kiro_crew/acp/kas_subagent_targets.py": [("kas_subagent_notice", "unknown")],
     "kiro_crew/acp/managed_agent_shadow.py": [("managed_agent_shadow", "unknown")],
     "kiro_crew/agent_materialization/conductor_agents.py": [
         ("conductor_spec_regeneration", "unknown"),
     ],
-    # The knowledge pool's pre-spawn repair compares Crew's own spec against its
-    # template; a link at the name is screened before it is followed.
-    "kiro_crew/agent_materialization/service_agents.py": [("knowledge_spec_repair", "unknown")],
+    # The pre-spawn repairs of the knowledge, guest and lite specs compare Crew's own
+    # spec against its template; a link at the name is screened before it is followed.
+    # Each repair names its own operation.
+    "kiro_crew/agent_materialization/service_agents.py": [("forward:operation", "unknown")],
+    # `kirocrew agent validate` reads each spec file it checks through the same gate.
+    "kiro_crew/cli_agent_validate.py": [("agent_validate", "cli")],
     "kiro_crew/crewmate_prune_migration.py": [("crewmate_prune", "dashboard")],
+    # Settings → Secrets lists the MCP servers whose env references each item; a
+    # spec that fails to read marks the scan incomplete instead of reading empty.
+    "kiro_crew/dashboard/handlers/secrets_usage.py": [("secrets_usage", "dashboard")],
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard"),
         ("session_tool_policy", "dashboard"),
     ],
     "kiro_crew/doctor_deadpath.py": [("doctor", "cli")],
-    # The crewmate half of the same overlay pass reads each crewmate file.
-    "kiro_crew/mcp_gateway/mate_overlays.py": [("mcp_overlay_rewrite", "unknown")],
+    "kiro_crew/execution_context.py": [("repair_session_execution", "unknown")],
+    # The crewmate half of the same overlay pass reads each crewmate file, and the
+    # export-shadowing check re-reads an app's own export to confirm its name.
+    "kiro_crew/mcp_gateway/mate_overlays.py": [
+        ("mcp_overlay_rewrite", "unknown"),
+        ("mcp_overlay_rewrite", "unknown"),
+    ],
     "kiro_crew/mcp_gateway/rewriter.py": [("mcp_overlay_rewrite", "unknown")],
+    # The value-free folder-use scan reads the same agent and crewmate files.
+    "kiro_crew/mcp_gateway/folder_use.py": [("mcp_folder_facts", "unknown")],
     "kiro_crew/slack/handler_runtime/agent_names.py": [("slack_resolve_agent", "slack")],
+    # A spawn refused because the parent's allowlist is unknown names each spec
+    # the reader refused; this re-read keeps the error class for that text.
+    "kiro_crew/subagent_parts/spawn_allowlists.py": [
+        ("spawn_available_agents", "subagent"),
+        ("spawn_available_agents_project", "subagent"),
+    ],
 }
 
 
@@ -1418,11 +1505,20 @@ _EXPECTED_SCOPE_GUARD_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The reaper decides a recorded checkout's sensitivity once, then lists it
     # itself, so a failed listing keeps the file instead of reading as "no agents".
     "kiro_crew/dashboard/side_readonly_spec.py": [("side_readonly_reap", "unknown")],
+    # The end-of-turn check stats each open chat's project, and asks first.
+    "kiro_crew/dashboard/agent_folders.py": [("agent_folders_turn_end", "dashboard")],
 }
 
 
 _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
-    "kiro_crew/context_assembly/agent_spec.py": [("agent_prompt", "context")],
+    # The spec a claude session's envelope prompt comes from, chosen as the block chooses it.
+    "kiro_crew/acp/claude_spec_prompt.py": [("agent_prompt", "acp")],
+    # The agent prompt, and the ``includeCrossSessionContext`` key of the same spec.
+    "kiro_crew/context_assembly/agent_spec.py": [
+        ("agent_context_scope", "context"),
+        ("agent_prompt", "context"),
+    ],
+    "kiro_crew/context_assembly/aws_access.py": [("aws_access_note", "context")],
     "kiro_crew/member_essential_context.py": [("member_essentials", "context")],
 }
 _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
@@ -1432,13 +1528,18 @@ _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("side_readonly_spec", "dashboard"),
     ],
     "kiro_crew/member_essential_context.py": [("forward:operation", "forward:source")],
+    # Whether a run's background steps keep the chat's template (taskrunner, workflows).
+    "kiro_crew/workflow_memory.py": [("inherited_step_agent", "unknown")],
 }
 _EXPECTED_DECLARED_ENTRY_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     "kiro_crew/agent_discovery_parts/spec_reads.py": [("forward:operation", "forward:source")],
 }
 
 
 _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    # The KAS session start's held-file refusal, under the projection's label.
+    "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     # The kiro-cli view's source for a contested name, and the launch refusal for
     # handing kiro-cli the authored name of one.
     "kiro_crew/acp/skill_projection_parts/preparation.py": [("native_skill_projection", "acp")],
@@ -1455,6 +1556,11 @@ _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The file a path reader and the pooled overlay follow for a pinned name.
     "kiro_crew/agent_parts/spec_lookup.py": [("session_agent_spec_path", "unknown")],
     "kiro_crew/mcp_gateway/session_servers.py": [("mcp_overlay_pin", "unknown")],
+    # The start refusal for a contested name on the hosts that read their servers
+    # from the session MCP read (R-SPEC-13).
+    "kiro_crew/acp/session_mcp_spec_check.py": [("session_start_spec_check", "acp")],
+    # The spawn roster's tool-less mark, judged on the claimant a spawn of the name runs.
+    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
 }
 _RATCHET_INVENTORY: dict[str, dict[str, list[tuple[str, str]]]] = {
     "declared_spec_claim": _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS,

@@ -61,7 +61,7 @@ const ALLOWLIST: ReadonlyArray<{ file: string; classes: string; reason: string }
       + 'landscape; the palette itself is centred by justify-center and needs no inset.',
   },
   {
-    file: 'src/apps/command-bar/CommandBarOverlay.tsx',
+    file: 'src/components/commandBar/CommandBarOverlay.tsx',
     classes: 'fixed left-0 right-0 z-[9999] flex items-start justify-center',
     reason: 'Same full-bleed backdrop as CommandPalette — the bar it centres carries no edge pin.',
   },
@@ -176,6 +176,14 @@ const FULL_VIEWPORT_ALLOWLIST: ReadonlyArray<{ file: string; classes: string; re
       'SCRIM_CLASS. Below sm the panel fills it and pads its own top and sides (PANEL_CLASS '
       + 'pt-safe px-safe, dropped from sm) while each footer pads the bottom inset; from sm up the scrim '
       + 'carries sm:p-safe-or-6. OnboardingChapterShell.test.tsx pins both halves.',
+  },
+  {
+    file: 'src/pages/overview/memoryPage/MemoryActionSheet.tsx',
+    classes: 'fixed inset-0 z-[90] flex items-end',
+    reason:
+      'The row only places the bottom sheet against the bottom edge, under a tap-to-close backdrop. The '
+      + 'sheet carries p-safe itself, so its background reaches the screen edge while its content stays '
+      + 'clear of the insets.',
   },
   {
     file: 'src/pages/chat/quickAsk/QuickAskSheet.tsx',
@@ -295,7 +303,7 @@ describe('four-edge safe-area utilities compile to every edge', () => {
   })
 
   it.each([
-    ['.p-safe-or-4', 'calc(var(--spacing) * 4)'],
+    ['.p-safe-or-4', 'calc(4px * 4)'],
     ['.p-safe-or-\\[10px\\]', '10px'],
   ])('%s keeps the gutter and widens it past each inset', (selector, gutter) => {
     const body = rule(selector)
@@ -312,6 +320,79 @@ describe('four-edge safe-area utilities compile to every edge', () => {
     expect(px).toContain('padding-left: env(safe-area-inset-left)')
     expect(px.match(/padding-/g)).toHaveLength(2)
     expect(rule('.pt-safe')).toContain('padding-top: var(--safe-area-top, env(safe-area-inset-top))')
+  })
+})
+
+/**
+ * The side-rail split (design-tokens.css): in a portrait-shaped viewport the
+ * shell clears only the side inset both edges share, and a bar pinned at the top
+ * adds the one-sided rest, the iPhone Duo's status rail. Elsewhere the shell
+ * clears each whole side, because a landscape side inset can be a camera cutout
+ * halfway down the edge. A block that read the wrong value here would put the
+ * rail back into the shell, the bars under the clock, or content under a cutout.
+ */
+describe('side-rail utilities split the side insets', () => {
+  let css = ''
+  beforeAll(async () => {
+    const compiler = await compile(
+      ['@import "tailwindcss/theme.css" layer(theme);', '@import "./src/tailwind-theme.css";',
+        '@tailwind utilities source(none);'].join('\n'),
+      { base: WEBSITE_ROOT, onDependency() {} },
+    )
+    css = compiler.build(['p-safe-shell', 'pl-rail-offset-2', 'pr-rail-offset-3', 'pr-rail-offset-[10px]', 'inset-x-safe-shell'])
+  })
+  const rule = (selector: string) => {
+    const body = css.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1]
+    expect(body, `${selector} was not emitted`).toBeDefined()
+    return body!
+  }
+  const tokens = readFileSync(join(SRC, 'styles', 'design-tokens.css'), 'utf8')
+
+  it('clears each whole side by default, with no rail', () => {
+    const root = tokens.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(root).toContain('--safe-area-shell-left: env(safe-area-inset-left, 0px);')
+    expect(root).toContain('--safe-area-shell-right: env(safe-area-inset-right, 0px);')
+    expect(root).toContain('--safe-area-rail-left: 0px;')
+    expect(root).toContain('--safe-area-rail-right: 0px;')
+  })
+
+  it('splits off the one-sided rail only in a portrait-shaped viewport', () => {
+    const portrait = tokens.match(/@media \(orientation: portrait\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1]
+    expect(portrait, 'the portrait rail block is missing').toBeDefined()
+    const shared = 'min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))'
+    expect(portrait).toContain(`--safe-area-shell-left: ${shared};`)
+    expect(portrait).toContain(`--safe-area-shell-right: ${shared};`)
+    expect(portrait).toContain('--safe-area-rail-left: max(0px, env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));')
+    expect(portrait).toContain('--safe-area-rail-right: max(0px, env(safe-area-inset-right, 0px) - env(safe-area-inset-left, 0px));')
+  })
+
+  it('p-safe-shell keeps top and bottom and clears the shell part of each side', () => {
+    const body = rule('.p-safe-shell')
+    expect(body).toContain('padding-top: var(--safe-area-top, env(safe-area-inset-top))')
+    expect(body).toContain('padding-bottom: env(safe-area-inset-bottom)')
+    expect(body).toContain('padding-left: var(--safe-area-shell-left, env(safe-area-inset-left))')
+    expect(body).toContain('padding-right: var(--safe-area-shell-right, env(safe-area-inset-right))')
+    expect(body.match(/padding-/g)).toHaveLength(4)
+  })
+
+  it('the rail offsets add the rail on their own side to the gutter', () => {
+    expect(rule('.pl-rail-offset-2')).toContain('padding-left: calc(var(--safe-area-rail-left, 0px) + calc(4px * 2))')
+    expect(rule('.pr-rail-offset-3')).toContain('padding-right: calc(var(--safe-area-rail-right, 0px) + calc(4px * 3))')
+    expect(rule('.pr-rail-offset-\\[10px\\]')).toContain('padding-right: calc(var(--safe-area-rail-right, 0px) + 10px)')
+  })
+
+  it('inset-x-safe-shell places a fixed surface where the shell content sits', () => {
+    const body = rule('.inset-x-safe-shell')
+    expect(body).toContain('left: var(--safe-area-shell-left, env(safe-area-inset-left))')
+    expect(body).toContain('right: var(--safe-area-shell-right, env(safe-area-inset-right))')
+  })
+
+  it('the app shell uses p-safe-shell, not p-safe', () => {
+    const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
+    const shell = stringLiterals(app).find(l => l.includes('overflow-hidden bg-bg') && l.includes('relative z-[1] h-full grid'))
+    expect(shell, 'dashboard-shell class literal not found').toBeDefined()
+    expect(shell).toMatch(/(?:^|\s)p-safe-shell(?=\s|$)/)
+    expect(shell).not.toMatch(/(?:^|\s)p-safe(?=\s|$)/)
   })
 })
 

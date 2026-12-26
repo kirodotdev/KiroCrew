@@ -1,5 +1,6 @@
-"""Approval decisions: the approval-mode change (``POST /api/chat/mode`` and its core
-``apply_approval_mode``), the approve route, and the caller gates both run first.
+"""The approval-mode change (``POST /api/chat/mode`` and its core ``apply_approval_mode``),
+and the caller gates and card readers it shares with the approve route (``slot_approve``);
+and the turn-start sweep of approvals no turn waits on (``_sweep_stale_permissions``).
 """
 
 from __future__ import annotations
@@ -11,37 +12,31 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS, is_deny_override_card
+from kiro_crew.dashboard.deny_override import is_deny_override_card
 
 if TYPE_CHECKING:
-    import time
-
     from kiro_crew.dashboard.chat_handlers import (
         _SLOT_SCOPED_TRUST_MODES,
+        KNOWN_APPROVAL_MODES,
         DashboardState,
-        GrantDeadline,
         _ChatSlot,
         _deny_app_yolo,
         _mark_permission_resolved,
-        approval_mode_permitted,
-        base_consent_pattern,
-        base_trust_patterns,
         cron_creator_admission,
         cron_mode_refusal,
         cron_slot_creator,
         deny_app_session_control,
         deny_non_dashboard_caller,
         effective_session_key,
-        exact_trust_pattern,
-        grant_deadline,
+        end_approve_for_me,
         logger,
-        parse_grant_ttl,
+        native_resolution_target,
         read_bounded_json,
-        record_trust_grant,
-        row_mid,
         safety_override,
         sel,
+        session_approval_refusal,
         session_grant,
+        session_mode_permitted,
         slot_not_found,
         trust_reaches_subagents,
         yolo_policy_permits,
@@ -128,37 +123,19 @@ async def deny_session_approval_caller(request: web.Request, operation: str) -> 
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("SEL audit failed for %s denial", operation, exc_info=True)
-    return web.json_response(
-        {
-            "error": "app cannot manage session approvals",
-            "code": "session_approval_not_granted",
-        },
-        status=403,
-    )
+    return await session_approval_refusal(request_app)
 
 
-def bare_approval_decide_allowed(request: web.Request) -> bool:
-    """Whether *request* may decide a tool approval by its request id alone.
+def _shared_crew_teammate(request: web.Request) -> bool:
+    """Whether *request* is a Shared Crew teammate's session, not the machine owner's.
 
-    A request id is minted by the caller that raised the approval and can recur,
-    so a decide that names only the id resolves whichever request holds it at
-    that moment. The owner-bound targets (``origin=coordinator`` with the exact
-    slot and instance, or ``origin: "native"`` with the row's ``request_mid``)
-    name the request a card actually showed and are accepted from every caller.
-
-    The bare form is accepted only from the dashboard user's own browser
-    session: the auth middleware sets a PRESENT, empty ``app`` claim for a
-    validated dashboard session token (the same positive proof
-    ``is_owner_dashboard_request`` reads), and ``internal_auth`` marks a loopback
-    ``X-Internal-Secret`` caller (an agent, MCP tool or cron), which is not a
-    person looking at a card. Every other caller (internal secret, or any
-    request the middleware left without a dashboard-user claim) must send an
-    owner-bound target. App callers are judged by their own grant path before
-    this check and never reach it.
+    A teammate passes the owner gate here as everywhere
+    (``shared_crew.teammate_access``); this only keeps the decide-by-id form the
+    owner's browser alone uses, since a teammate's card always names its request.
     """
-    if request.get("internal_auth") is True:
-        return False
-    return request.get("app", None) == ""
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+    return is_shared_crew_teammate(request)
 
 
 def _pending_elicitation_ids(slot: Any) -> set[str]:
@@ -184,16 +161,6 @@ def _pending_elicitation_ids(slot: Any) -> set[str]:
             if isinstance(rid, str) and rid:
                 ids.add(rid)
     return ids
-
-
-def _approval_target_required() -> web.Response:
-    return web.json_response(
-        {
-            "error": "an owner-bound approval target is required",
-            "code": "approval_target_required",
-        },
-        status=404,
-    )
 
 
 async def _end_trust_scopes(slots: list[Any], audit_caller: Callable[[str], str]) -> None:
@@ -297,30 +264,21 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # YOLO is process-global and stays dashboard-only.
     if request_app and mode == "yolo":
         return _deny_app_yolo(request_app, "chat_mode:yolo")
-    # Governance gate: the ``approval_modes`` policy scope governs ``yolo`` and
-    # only ``yolo``. Refuse a denied mode here, before any mutation, so it is
-    # blocked regardless of the UI. ``normal`` is the interactive floor, and
-    # ``trust`` / ``trust_reads`` are non-deniable because their live consumption
-    # predicates are not gated -- ``approval_mode_permitted`` short-circuits all
-    # three, and a policy naming one is refused at parse time. Kept as a general
-    # mode check rather than a YOLO special case so that widening the scope needs
-    # no change here; YOLO is additionally guarded at arming in ``safety_override``.
-    #
-    # ``yolo`` reads the PUSHED verdict, which is resolved when a ceiling is installed
-    # and so needs no thread: there is one answer for the ceiling in force, and a
-    # governance-evaluation error resolved to a deny at that install. Every other mode
-    # is non-deniable and short-circuits inside ``approval_mode_permitted`` -- but an
-    # unrecognised ``mode`` string does reach governance, so that branch keeps its
-    # offload.
-    if mode == "yolo":
-        if not yolo_policy_permits():
-            return _deny_approval_mode(
-                caller=audit_caller("dashboard:chat_mode"),
-                operation=f"chat_mode:{mode}",
-                mode=mode,
-                resource=str(body.get("slot") or ""),
-            )
-    elif not await asyncio.to_thread(approval_mode_permitted, mode):
+    # Governance gate: the ``approval_modes`` policy scope (KGL ``permission_mode``)
+    # governs ``yolo``, ``trust`` and ``trust_reads``; ``normal`` is the floor. Refuse
+    # a denied mode here, before any mutation, so it is blocked regardless of the UI.
+    # A mode id Crew does not know is refused as bad input, never passed on. Both
+    # verdicts are PUSHED at ceiling install, so neither needs a thread.
+    if mode not in KNOWN_APPROVAL_MODES:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": f"unknown approval mode: {str(mode)[:40]!r}",
+                "code": "unknown_approval_mode",
+            },
+            status=400,
+        )
+    if not (yolo_policy_permits() if mode == "yolo" else session_mode_permitted(mode)):
         return _deny_approval_mode(
             caller=audit_caller("dashboard:chat_mode"),
             operation=f"chat_mode:{mode}",
@@ -354,7 +312,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # cannot open a check/use gap. ``yolo`` is global and ignores ``slot``
     # entirely (a stale key must not refuse it).
     slot, denied = None, None
-    if mode != "yolo":
+    from kiro_crew.dashboard import chat_yolo
+
+    # A per-chat YOLO names its chat, as every other mode does.
+    if mode != "yolo" or chat_yolo.scope() == chat_yolo.SCOPE_CHAT:
         if raw_slot is not None and not isinstance(raw_slot, str):
             denied = web.json_response({"ok": False, "error": "unknown slot"}, status=400)
         elif slot_key is not None:
@@ -390,15 +351,62 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
 
-    return await apply_approval_mode(
-        state,
-        mode=mode,
-        slot=slot,
-        slot_key=slot_key,
-        request_app=request_app,
-        cron_creator=cron_creator,
-        audit_caller=audit_caller,
+    owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
+    from kiro_crew.dashboard import mode_scope
+
+    # No await before ``begin_pick``: it fixes this pick's place in the order.
+    # The slot check above already read the scope on the loop.
+    if mode == "yolo" and chat_yolo.pick_refused_off():
+        # A picker opened before YOLO was turned off: only Settings turns it on.
+        # Refused before ``begin_pick``, so it supersedes no other chat's pick.
+        return await mode_scope.refuse_yolo_off(
+            audit_caller("dashboard:chat_mode"),
+            "mode_change:yolo",
+            slot_key if isinstance(slot_key, str) else "",
+        )
+    # After every refusal above, so a denied pick keeps its own answer and audit.
+    loading = mode_scope.refuse_while_restoring(state)
+    if loading is not None:
+        return loading
+    from kiro_crew.dashboard.deny_override import slot_is_owners, wake_foreign_writes
+
+    # The owner's pick on a chat they drive vouches for it as of now: a foreign write
+    # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
+    wake_since = (
+        wake_foreign_writes(slot)
+        if owner_set and slot is not None and slot_is_owners(slot)
+        else None
     )
+    # Before this pick's first write: an All chats press in flight yields to it.
+    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
+    answer = await mode_scope.before_pick(
+        state, mode, slot, owner_set=owner_set, audit_caller=audit_caller, pick=undo_pick
+    )
+    if answer is not None:
+        if answer.status != 200:
+            undo_pick()
+        return answer
+    try:
+        answer = await apply_approval_mode(
+            state,
+            mode=mode,
+            slot=slot,
+            slot_key=slot_key,
+            request_app=request_app,
+            cron_creator=cron_creator,
+            audit_caller=audit_caller,
+            owner_set=owner_set,
+            still_live=mode_scope.apply_fence(undo_pick, slot, mode),
+            clears_wake_mark=wake_since,
+        )
+    except BaseException:
+        undo_pick()
+        raise
+    if answer.status == 200:
+        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
+    else:
+        undo_pick()
+    return answer
 
 
 async def apply_approval_mode(
@@ -410,6 +418,10 @@ async def apply_approval_mode(
     request_app: str,
     cron_creator: str,
     audit_caller: Callable[[str], str],
+    still_live: Callable[[], bool] | None = None,
+    cascade_may_raise: bool = True,
+    owner_set: bool = False,
+    clears_wake_mark: int | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -417,7 +429,42 @@ async def apply_approval_mode(
     passed. Shared with the crewmate profile write (``PUT /api/agents/{name}``),
     which applies the stored permission to the crewmate's live DM slot through
     this same path rather than a copy of it.
+
+    *still_live* ties the change to one approval prompt (a Slack Code channel's
+    "Trust this channel"): it is asked after the override deactivation (this
+    function's only await before a ``trust`` grant) and before any mode flag or
+    policy is written -- for ``trust`` with no yield between, and for
+    ``trust_reads`` on one slot again after its trust-scope ending -- and a
+    prompt that has stopped waiting gets a 409 and no mode change.
+
+    *cascade_may_raise* False keeps the creator-mode cascade lower-only for a
+    change that only takes a grant away from *slot* (a Slack Code channel
+    lowering one of its workers): *slot*'s tie to the caller may be unverified,
+    so its children are never raised on its behalf.
+
+    *owner_set* is True only for the machine owner's own dashboard request: a
+    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
+    False.
+
+    *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
+    chat's foreign-write count when the pick began: a ``trust`` that took effect also
+    clears *slot*'s job-wake mark, unless a foreign write came since.
     """
+    # Every caller reaches the mutation through here, so the session-mode policy is
+    # checked here too, not only in ``api_chat_mode``.
+    if mode in ("trust", "trust_reads") and not session_mode_permitted(mode):
+        return _deny_approval_mode(
+            caller=audit_caller("dashboard:chat_mode"),
+            operation=f"mode_change:{mode}",
+            mode=mode,
+            resource=slot_key or "",
+        )
+    # An explicit pick wins over a kept mode the boot restore has not applied yet.
+    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+    note_mode_pick(state, slot)
+    #: Channels this request turned trusted, so a late refusal can undo just those.
+    _granted_channels: list[object] = []
     # The safety override (YOLO) is PROCESS-GLOBAL while an approval mode is
     # per-slot, so revoking it on behalf of a request that named ONE slot drops
     # every OTHER slot out of YOLO too. That is how a programmatic per-slot
@@ -461,8 +508,29 @@ async def apply_approval_mode(
         # re-indexing state._slots.
         await asyncio.to_thread(safety_override().deactivate, "dashboard")
 
+    if still_live is not None and mode != "yolo" and not still_live():
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "the approval is no longer waiting",
+                "code": "approval_not_waiting",
+            },
+            status=409,
+        )
+
+    _stop_of: Callable[..., str] | None = None
     if mode == "yolo":
-        result = await asyncio.to_thread(safety_override().activate, "dashboard")
+        # Each rule's stop as saved now, read in the same worker call that arms the
+        # grant, so this request yields to the loop once, as before, and never
+        # between the arm and the sweeps: a YOLO sweep answers an override card by
+        # it (``_sweep_pending_approvals``).
+        from kiro_crew.security import deny_scope as _deny_scope
+
+        def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
+            stops = _deny_scope.rule_stops_now()
+            return stops, safety_override().activate("dashboard")
+
+        _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
         if not result.active:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
@@ -495,6 +563,17 @@ async def apply_approval_mode(
                 s for s in list(state._slots.values()) if effective_session_key(s) == _reads_key
             ]
             await _end_trust_scopes(_reads_sharing, audit_caller)
+            # Asked again past that await: no yield between it and the writes
+            # (the flags, the policy, then the creator-mode cascade).
+            if still_live is not None and not still_live():
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             _reads_live = _still_owning(state, _reads_sharing, _reads_key)
             for _sharing in _reads_live:
                 _sharing._trust = False
@@ -530,6 +609,7 @@ async def apply_approval_mode(
             for _sharing in state._slots.values():
                 if effective_session_key(_sharing) == _granted_key:
                     _sharing._trust = True
+                    _sharing._trust_owner_set = owner_set
                     _sharing._trust_card_scoped = False
             state.sessions.set_approval_policy(_granted_key, "auto")
             linked_ch = getattr(slot, "_slack_channel", None)
@@ -540,15 +620,20 @@ async def apply_approval_mode(
                 and linked_ch
                 and linked_ch in mgr._channels
             ):
+                if not mgr._channels[linked_ch].trusted:
+                    _granted_channels.append(mgr._channels[linked_ch])
                 mgr._channels[linked_ch].trusted = True
                 mgr._channels[linked_ch]._save()
         else:
             for s in state._slots.values():
                 s._trust = True
+                s._trust_owner_set = owner_set
                 s._trust_card_scoped = False
                 state.sessions.set_approval_policy(effective_session_key(s), "auto")
             if mgr:
                 for ch in mgr._channels.values():
+                    if not ch.trusted:
+                        _granted_channels.append(ch)
                     ch.trusted = True
                     ch._save()
         _trusted_chs = (
@@ -582,6 +667,16 @@ async def apply_approval_mode(
                 s for s in list(state._slots.values()) if effective_session_key(s) == _revoked_key
             ]
             await _end_trust_scopes(_revoked, audit_caller)
+            # Asked again past that await, as the ``trust_reads`` branch does.
+            if still_live is not None and not still_live():
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             _revoked_live = _still_owning(state, _revoked, _revoked_key)
             for _sharing in _revoked_live:
                 _sharing._trust = False
@@ -620,6 +715,44 @@ async def apply_approval_mode(
         except Exception:
             logger.warning("SEL audit failed for normal mode activation", exc_info=True)
 
+    # A ``permission_mode`` deny can land during the awaits above, after its own
+    # teardown ran: drop what this request just wrote, and sweep nothing on it.
+    if mode in ("trust", "trust_reads") and not session_mode_permitted(mode):
+        # The slots this request wrote: the named slot's sharing set, or every slot.
+        # Keyed on that, not on the held flag: the setters refuse a denied grant, so a
+        # write that landed after the deny holds nothing yet left its stored ``"auto"``.
+        written_key = effective_session_key(slot) if slot is not None else None
+        yolo_live = safety_override().has_grant()
+        # The channels this request turned trusted; one trusted before it keeps its grant.
+        # Cleared in memory first, so no await leaves them trusted; saved off the loop.
+        for ch in _granted_channels:
+            ch.trusted = False  # type: ignore[attr-defined]
+        for s in list(state._slots.values()):
+            if written_key is not None and effective_session_key(s) != written_key:
+                continue
+            if mode == "trust":
+                s._trust = False
+                s._trust_card_scoped = False
+                if not (yolo_live and state.yolo_reaches(s)):
+                    state.sessions.set_approval_policy(effective_session_key(s), "")
+            else:
+                s._trust_reads = False
+        # Every grant is cleared in memory above, so the saves may yield.
+        for ch in _granted_channels:
+            await asyncio.to_thread(ch._save)  # type: ignore[attr-defined]
+        return _deny_approval_mode(
+            caller=audit_caller("dashboard:chat_mode"),
+            operation=f"mode_change:{mode}",
+            mode=mode,
+            resource=slot_key or "",
+        )
+    if mode == "trust" and slot is not None and clears_wake_mark is not None:
+        # The owner's Trust pick on this chat took effect: its job wakes follow it
+        # again, unless a foreign write came since the pick began.
+        from kiro_crew.dashboard.deny_override import clear_wake_foreign
+
+        if slot._trust is True:
+            clear_wake_foreign(slot, since=clears_wake_mark)
     # The sessions this slot created follow its new mode, capped at it.
     inherited_slots: set[str] = set()
     # Only from the slot the branch above wrote: one closed or replaced during its
@@ -632,10 +765,13 @@ async def apply_approval_mode(
         inherited_slots = _apply_inherited_postures(
             state,
             slot,
-            may_raise=not request_app and not cron_creator,
+            may_raise=not request_app and not cron_creator and cascade_may_raise,
             audit_caller=audit_caller,
         )
 
+    # The slots whose held calls the sweep below approves; their held Kiro
+    # Workflows steps follow them (``recheck_step_approvals``).
+    swept: set[str] = set()
     # If any slot has a pending approval and mode is trust/yolo, auto-approve it
     if mode in ("trust", "yolo"):
         # A slot-scoped ``trust`` grants auto-approval to ONE session only (the
@@ -658,15 +794,37 @@ async def apply_approval_mode(
                 and _slot.key not in inherited_slots
             ):
                 continue
-            _sweep_pending_approvals(state, _slot, mode, audit_caller)
+            _sweep_pending_approvals(state, _slot, mode, audit_caller, _stop_of)
+            swept.add(_slot.key)
         # Background (cron/subagent/taskrunner) and channel approvals are NOT
         # slot-scoped, so a slot-scoped ``trust`` must leave them pending — it
         # asked for auto-approval on one session and cannot answer for unrelated
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
+            # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.approval_posture import mode_answers_card, note_mode_answer
+            from kiro_crew.dashboard.child_deny_override import sweep_yolo_override_cards
+            from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
+            if mode == "yolo":
+                # A sub-agent's deny-rule override card: a trust grant is not a
+                # person's answer to it. Turning YOLO on answers it Allow once
+                # when a live YOLO would have drawn no card for the call (the
+                # decision on cards YOLO would not have drawn); the run judges it again.
+                sweep_yolo_override_cards(
+                    state, lambda aid: _audit_yolo_override(audit_caller, aid), stop_of=_stop_of
+                )
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
+                _record = state._pending_approvals.get(aid) or {}
+                if is_override_record(_record):
+                    continue
+                if not mode_answers_card(_record, mode):
+                    # A call only a person may approve (``person_ask``): a trust
+                    # grant is not a person's answer to it.
+                    continue
                 if not fut.done():
+                    note_mode_answer(state, aid, mode)
                     state.resolve_approval(aid, True)
                     try:
                         sel().log_api_access(
@@ -683,7 +841,12 @@ async def apply_approval_mode(
                 for ch in mgr._channels.values():
                     for agent in ch.members.values():
                         fut = agent._approval_future
+                        if getattr(agent, "_pending_approval_person_only", False):
+                            # A call only a person may approve (``person_ask``):
+                            # not a trust grant's to answer.
+                            continue
                         if fut and not fut.done():
+                            agent._approval_answered_by = mode
                             fut.set_result("approved")
                             try:
                                 sel().log_api_access(
@@ -698,31 +861,110 @@ async def apply_approval_mode(
                                     exc_info=True,
                                 )
 
+    # Any mode set through here, from every entry point (the dashboard picker, a
+    # Slack code channel, a crewmate profile, a workflow), ends approve-for-me on
+    # the slots it names, every slot for YOLO or an unnamed request.
+    await end_approve_for_me(
+        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
+    )
+
+    await finish_approval_change(state)
+    # A Kiro Workflows step that asked under a chat's previous mode is judged
+    # again, and approved only in a chat whose own held calls the sweep above
+    # approved.
+    from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+    await recheck_step_approvals(swept)
+    return web.json_response({"ok": True, "mode": mode})
+
+
+async def finish_approval_change(state: DashboardState) -> None:
+    """The closing steps every approval change runs once its grants are written.
+
+    Re-derives each session's approval policy from what its slots hold, waits
+    for the kept-grant records to reach the disk (a refusal raises the not-saved
+    safety notice), then pushes the slot list. Shared by :func:`apply_approval_mode`
+    and the YOLO card's turn-off (``handlers/yolo_off.py``).
+    """
+    sync_session_policies(state)
+
+    from kiro_crew import kept_grants
+
+    if not await kept_grants.settle():  # the answer waits for the disk
+        state.notify(
+            "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+        )
+    state.push_slots_update()
+
+
+def _audit_yolo_override(audit_caller: Callable[[str], str], aid: str) -> None:
+    """The audit row of one override card turning YOLO on answered Allow once."""
+    try:
+        sel().log_api_access(
+            caller=audit_caller("dashboard:background"),
+            operation="tool_approval:bulk_yolo_deny_override",
+            outcome="approved",
+            resources=aid,
+        )
+    except Exception:
+        logger.warning("SEL audit failed for bulk approval %s", aid, exc_info=True)
+
+
+def sync_session_policies(state: DashboardState) -> None:
+    """Re-derive each session's stored approval policy from what its slots hold now.
+
+    Run by :func:`finish_approval_change` and after any per-chat YOLO change
+    (``chat_yolo``: an arm, an end, an expiry, a policy deny), so a chat whose own
+    YOLO ended does not keep the ``"auto"`` its sub-agents inherit. Any thread:
+    it touches the slot dict (snapshotted) and the session store only.
+    """
     # Propagate trust/yolo to session approval policies so subagents inherit.
     #
-    # Keyed by ``effective_session_key`` — the SAME derivation every grant above
-    # and the approval-card grants in ``api_chat_slot_approve`` use — because a
+    # Keyed by ``effective_session_key`` — the SAME derivation every grant a mode change
+    # writes and the approval-card grants in ``api_chat_slot_approve`` use — because a
     # grant and its revoke must address one key. A channel-surfaced or cron-born
     # slot runs its turns under ``linked_session_key``, which is what
     # ``messaging.approval.TextApprovalDecider.trusted()`` reads, so keying by
     # the slot name writes a session nobody consults and leaves the live one
     # holding whatever it was last granted: an un-revokable auto-approve.
-    # Safe as a per-slot write ONLY because both branches above apply their change
-    # to every slot sharing a session, so two slots addressing one key always agree
+    # Safe as a per-slot write ONLY because every caller applies its change to
+    # every slot sharing a session, so two slots addressing one key always agree
     # by the time this runs and iteration order cannot pick a winner.
-    for slot in state._slots.values():
-        yolo = safety_override().is_active() and state.yolo_reaches(slot)
+    if state.sessions is None:
+        return
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+    ended = chat_yolo.take_unsynced()
+    for slot in list(state._slots.values()):
+        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``), also while a
+        # ceiling install masks it: the mask is no withdrawal, and a "" here would
+        # stamp a revocation the unmask never clears. Every reader refuses that
+        # "auto" until the grant reads live again (``chat_yolo.refuses_auto``).
+        yolo = (state.is_yolo_active() and state.yolo_reaches(slot)) or chat_yolo_reaches(
+            slot, held=True
+        )
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
-
-    state.push_slots_update()
-    return web.json_response({"ok": True, "mode": mode})
+    chat_yolo.mark_synced(ended)
 
 
 def _sweep_pending_approvals(
-    state: DashboardState, slot: _ChatSlot, mode: str, audit_caller: Callable[[str], str]
+    state: DashboardState,
+    slot: _ChatSlot,
+    mode: str,
+    audit_caller: Callable[[str], str],
+    stop_of: Callable[..., str] | None = None,
 ) -> None:
-    """Approve *slot*'s pending tool prompts after a ``trust`` / ``yolo`` grant."""
+    """Approve *slot*'s pending tool prompts after a ``trust`` / ``yolo`` grant.
+
+    *stop_of* is each deny rule's stop as saved now (``deny_scope.rule_stops_now``,
+    read off the loop by the caller). A YOLO sweep answers an override card by the
+    stop as saved now of the rule that drew it (``deny_override.override_card_stop``),
+    not as it was when the card was drawn: below YOLO answers it Allow once, YOLO
+    (or no *stop_of*) leaves it for a person. The answer's own re-check of the saved
+    stop still runs (``permission_prompt``).
+    """
     if not slot._approval_futures:
         # Nothing is waiting, so there is no row to read. A card is appended to
         # the window before its future is registered, so a slot with no futures
@@ -730,15 +972,91 @@ def _sweep_pending_approvals(
         # row's window on the event loop (``load_window_off_loop`` is what a
         # reader awaits first), once per such slot on every all-slots grant.
         return
+    from kiro_crew import web_ask_rule
+    from kiro_crew.aws_vend.state import note_answered_by
+    from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_KEY_SHOWN_AS,
+        DENY_OVERRIDE_META_KEY,
+        DENY_OVERRIDE_ONCE,
+        override_card_stop,
+        slot_takes_chat_mode,
+        turn_follows_chat_mode,
+    )
+    from kiro_crew.dashboard.grant_answers import (
+        CARD_TURN_META_KEY,
+        TRUST_ANSWERS_META_KEY,
+        YOLO_ANSWERS_META_KEY,
+        note_yolo_swept,
+    )
+    from kiro_crew.security import deny_scope
+
     _elicitations = _pending_elicitation_ids(slot)
+    # Read live: a YOLO turned off while this request awaited answers nothing.
+    _yolo = mode == "yolo" and state.is_yolo_active() and state.yolo_reaches(slot)
     for aid, fut in list(slot._approval_futures.items()):
-        if aid in _elicitations or _is_deny_override_card(slot, aid):
-            # A server's own question to the person, or a security-rule
-            # override: a trust tier is not an answer to either, and the card
-            # stays open.
+        answer = "approved"
+        _swept = False
+        if (
+            _yolo
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, YOLO_ANSWERS_META_KEY)
+        ):
+            # A card YOLO would not have drawn: answered as YOLO would have, an
+            # override card by Allow once (re-judged), and only while the turn still
+            # follows the chat's mode (``grant_answering``).
+            if _is_deny_override_card(slot, aid) and not (
+                slot_takes_chat_mode(slot)
+                and turn_follows_chat_mode(slot)
+                and getattr(slot, "_turn_run_from_channel", False) is not True
+            ):
+                continue
+            if _is_deny_override_card(slot, aid) and (
+                stop_of is None
+                or deny_scope.applies_in(
+                    override_card_stop(
+                        stop_of,
+                        fut,
+                        _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
+                        shown=bool(
+                            _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_KEY_SHOWN_AS)
+                        ),
+                    ),
+                    deny_scope.STOP_YOLO,
+                )
+            ):
+                # The stop as saved now of the rule that drew the card is YOLO, or
+                # was not read: the card stays open for a person.
+                continue
+            _swept = True
+            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+        elif (
+            mode == "trust"
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, TRUST_ANSWERS_META_KEY)
+        ):
+            # A first use of an AWS identity, which Trust answers with no card.
+            pass
+        elif (
+            aid in _elicitations
+            or _is_deny_override_card(slot, aid)
+            or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
+            or _get_pattern_from_pending(slot, aid, CARD_TURN_META_KEY)
+        ):
+            # A server's own question to the person, a security-rule override, a call
+            # Trust asks about (a dangerous cloud command), a web call the
+            # organisation asks a person about (``web_ask_rule``), or a call of a turn
+            # that takes no auto-approval (a Dashboard card's turn): a trust tier is
+            # not an answer to any of them, and the card stays open.
             continue
         if not fut.done():
-            fut.set_result("approved")
+            # Read while still pending: names the row the frame settles.
+            _mid = slot.approval_instance(aid) or ""
+            if _get_pattern_from_pending(slot, aid, "aws_first_use"):
+                note_answered_by(_get_pattern_from_pending(slot, aid, "tool_call_id"), mode)
+            fut.set_result(answer)
+            if _swept:
+                # No person clicked: the card's path pins nothing and audits YOLO.
+                note_yolo_swept(slot.messages, aid)
             # Persist resolved state into the permission message. The
             # periodic flush skips non-dirty slots, so the mark must
             # flag the slot or the write can be lost on restart.
@@ -747,7 +1065,12 @@ def _sweep_pending_approvals(
             # ``slot`` keys the frame for the slot-scoped WS gate.
             state.broadcast_ws(
                 "approval_resolved",
-                {"id": aid, "approved": True, "slot": slot.key},
+                {
+                    "id": aid,
+                    "approved": True,
+                    "slot": slot.key,
+                    **native_resolution_target(_mid),
+                },
             )
             try:
                 sel().log_api_access(
@@ -795,6 +1118,7 @@ def _apply_inherited_postures(
         targets = [s for s in state._slots.values() if effective_session_key(s) == key]
         for _target in targets:
             _target._trust = change.posture == "trust"
+            _target._trust_owner_set = False
             _target._trust_card_scoped = False
             _target._trust_reads = change.posture == "trust_reads"
             _target._posture_inherited = True
@@ -866,557 +1190,47 @@ def _deny_approval_mode(
     )
 
 
-def _grant_deadline(ttl: int | None) -> GrantDeadline | None:
-    """Return a timed grant's deadline from now, ``None`` for a chat-long grant."""
-    if ttl is None:
-        return None
-    return grant_deadline(ttl, wall=time.time(), mono=time.monotonic())
-
-
-def _deny_trust_pattern(name: str, request_id: str, action: str, code: str) -> web.Response:
-    """Refuse and audit a command-scoped trust grant without resolving it."""
-    try:
-        sel().log_api_access(
-            caller=f"dashboard:{name}",
-            operation=f"tool_approval:{action}",
-            outcome="trust_pattern_denied",
-            resources=request_id,
-            error=code,
-        )
-    except Exception:
-        logger.warning("SEL audit failed for refused trust grant %s", request_id, exc_info=True)
-    errors = {
-        "pattern_required": "pattern required for command-scoped trust",
-        "pattern_underivable": "the pending tool has no grantable command scope",
-        "approval_superseded": "pattern does not match the pending command",
-        "approval_not_slot_owned": "command-scoped trust requires a live slot approval",
-        "ttl_unsupported": "only a command or command-family grant can be timed",
-        "ttl_invalid": "ttl_seconds must be a whole number of seconds from 1 to 86400",
-    }
-    return web.json_response({"error": errors[code], "code": code}, status=400)
-
-
 def _is_deny_override_card(owner: Any, request_id: str) -> bool:
     """Whether *owner*'s pending card for *request_id* is a deny-rule override card."""
     return is_deny_override_card(owner.messages, request_id)
 
 
-def _deny_override_answer_refusal(
-    request: web.Request,
-    owner: Any,
-    request_id: Any,
-    fut: Any,
-    action: Any,
-    *,
-    from_app: bool,
-    delegated: bool,
-    strict_native: bool,
-) -> web.Response | None:
-    """Refuse an answer a deny-rule override card may not take, else ``None``.
+def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
+    """Mark unresolved permissions from prior turns as stale.
 
-    An override card is answered by :data:`DENY_OVERRIDE_ACTIONS` or a rejection,
-    and its allow decisions come only from the owner's own dashboard session: not
-    an app's session grant, not a Crew Mode conductor's card, not an invited
-    person and not a loopback caller. The two decisions answer no other card.
+    Called once at turn-start, before the new user message is appended.
+    Safe: if we're starting a new turn, any prior unresolved permission
+    is definitionally orphaned — the LLM that requested it is gone.
 
-    An allow decision must also name the card instance it was clicked on
-    (``origin: "native"`` with the row's ``request_mid``, checked against the
-    slot's live instance before this runs): request ids recur when a session's
-    connection is replaced, and a stale card must not approve the command a
-    newer card under the same id shows.
+    Note: if the same slot is open in multiple tabs, an in-flight pending
+    approval in tab A may be marked stale by a turn-start in tab B. The
+    failure mode is benign (user re-clicks approve); single-tab use is
+    unaffected.
     """
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-
-    live = isinstance(request_id, str) and bool(request_id) and fut is not None and not fut.done()
-    override_card = live and _is_deny_override_card(owner, request_id)
-    wants_override = isinstance(action, str) and action in DENY_OVERRIDE_ACTIONS
-    if not (override_card or wants_override):
-        return None
-    code = ""
-    if wants_override and not override_card:
-        code = "deny_override_not_offered"
-    elif override_card and not wants_override and action not in ("rejected", "rejected_once"):
-        code = "deny_override_card_answer"
-    elif wants_override and (
-        from_app
-        or delegated
-        or request.get("internal_auth") is True
-        or not is_owner_dashboard_request(request)
-    ):
-        code = "deny_override_owner_only"
-    elif wants_override and not strict_native:
-        code = "deny_override_instance_required"
-    if not code:
-        return None
-    try:
+    for msg in slot.messages:
+        if msg.get("role") != "permission":
+            continue
+        try:
+            cls = json.loads(msg.get("cls", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(cls, dict):
+            # Valid JSON but not an object (e.g. [], "x", 123, null) — cannot
+            # carry a "resolved" key; skip rather than raise TypeError and
+            # abort the whole sweep. Mirrors parse_cls_meta() in state_parts/transcript_rows.py.
+            continue
+        if "resolved" in cls:
+            continue
+        if slot.approval_instance(str(cls.get("request_id") or ""), msg):
+            # Still open: its turn went on without the answer (``deferred_approvals``).
+            continue
+        cls["resolved"] = "stale"
+        msg["cls"] = json.dumps(cls)
+        slot._dirty = True
         sel().log_api_access(
-            caller=f"dashboard:{owner.key}",
-            operation=f"tool_approval:{action}",
-            outcome="denied",
-            resources=str(request_id or ""),
-            error=code,
+            caller="gateway",
+            operation="permission.resolve_stale",
+            outcome="allowed",
+            source="turn_start_sweep",
+            resources=cls.get("request_id", ""),
         )
-    except Exception:
-        logger.warning("SEL audit failed for refused deny override %s", request_id, exc_info=True)
-    errors = {
-        "deny_override_not_offered": "this approval does not offer a deny-rule override",
-        "deny_override_card_answer": (
-            "a security-rule override card is answered with allow once, "
-            "allow for this session, or reject"
-        ),
-        "deny_override_owner_only": "only the dashboard owner can override a security rule",
-        "deny_override_instance_required": (
-            "a security-rule override must name the card it answers (origin and request_mid)"
-        ),
-    }
-    return web.json_response(
-        {"error": errors[code], "code": code},
-        status=403 if code == "deny_override_owner_only" else 400,
-    )
-
-
-def _elicitation_not_an_approval() -> web.Response:
-    """Not a tool approval: the question is the MCP server's and only the
-    dashboard owner answers it, through the elicitation route."""
-    return web.json_response(
-        {
-            "error": "this request is an MCP elicitation; answer it through "
-            "/api/chat/slots/{slot}/elicitation",
-            "code": "elicitation_not_an_approval",
-        },
-        status=409,
-    )
-
-
-async def api_chat_slot_approve(request: web.Request) -> web.Response:
-    """POST /api/chat/slots/{slot}/approve — resolve a pending tool approval."""
-    state: DashboardState = request.app["state"]
-    denied = await deny_session_approval_caller(request, "chat_slot_approve")
-    if denied is not None:
-        return denied
-    request_app = str(request.get("app") or "")
-    # A Crew Mode conductor's approval card decides a WORKER's request through this
-    # same route (``crew_workers.api_crew_worker_approve``): that route gates the
-    # owner, refuses app tokens and other roots' workers, reads and narrows the
-    # body, and hands over ``(worker slot key, body)``. Nothing else sets it.
-    delegated = request.get("kirocrew_crew_worker_approve")
-    name = delegated[0] if delegated else request.match_info["slot"]
-
-    def audit_caller() -> str:
-        return f"app:{request_app}" if request_app else f"dashboard:{name}"
-
-    slot = state._slots.get(name)
-    if not slot:
-        return slot_not_found()
-    body: dict[str, Any] | None
-    body_err: web.Response | None
-    if delegated:
-        body, body_err = dict(delegated[1]), None
-    else:
-        body, body_err = await read_bounded_json(request)
-    if body_err is not None:
-        return body_err
-    assert body is not None  # read_bounded_json returns (dict, None) on success
-    action = body.get("action", "rejected")
-    original_action = action
-    request_id = body.get("request_id", "")
-    # ``response_id`` names this one click, so a retry of it replays the same
-    # outcome and a different collaborator's late click gets the winner back.
-    # Imported here: owner functions run on the handlers module's globals.
-    from kiro_crew.shared_crew import decisions as shared_decisions
-
-    response_id, response_id_ok = shared_decisions.read_response_id(body)
-    if not response_id_ok:
-        return web.json_response(
-            {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
-        )
-    if request_app and original_action == "yolo":
-        return _deny_app_yolo(request_app, "tool_approval:yolo")
-    # A FRESH grant read: the body upload above can take long enough for the
-    # flag to have been removed from the manifest since the checkpoint read it.
-    denied = await deny_app_session_control(
-        request, request_app, slot, name, "chat_slot_approve", fresh=True
-    )
-    if denied is not None:
-        return denied
-    if isinstance(request_id, str) and request_id in _pending_elicitation_ids(slot):
-        return _elicitation_not_an_approval()
-    strict_native = "origin" in body
-    if not strict_native and not request_app and not bare_approval_decide_allowed(request):
-        # A decide by request id alone, from a caller that is not the dashboard
-        # owner's browser session: refuse it rather than resolve whichever
-        # request now holds the id.
-        return _approval_target_required()
-    if strict_native:
-        request_mid = body.get("request_mid")
-        if (
-            body["origin"] != "native"
-            or not isinstance(request_id, str)
-            or not request_id
-            or not isinstance(request_mid, str)
-            or not request_mid
-            # A security-rule override's two decisions are instance-bound by
-            # design (``_deny_override_answer_refusal`` requires it).
-            or (
-                action not in ("approved", "rejected", "rejected_once")
-                and not (isinstance(action, str) and action in DENY_OVERRIDE_ACTIONS)
-            )
-        ):
-            return web.json_response(
-                {"error": "invalid approval target", "code": "invalid_approval_target"}, status=400
-            )
-        # This caller displayed a native request from this exact slot. A stale
-        # card must not select a same-id coordinator or another slot's future.
-        native_future = slot._approval_futures.get(request_id)
-        if (
-            not native_future
-            or native_future.done()
-            or slot.approval_instance(request_id) != request_mid
-        ):
-            settled = shared_decisions.settled_reply(
-                state,
-                slot.key,
-                request_id,
-                response_id,
-                shared_decisions.request_principal(request),
-            )
-            if settled is not None:
-                return shared_decisions.respond(settled)
-            return web.json_response(
-                {"error": "no pending approval", "code": "approval_not_pending"}, status=404
-            )
-    # A timed grant names its lifetime in ``ttl_seconds``. Only the two
-    # command-scoped tiers carry one, and an unreadable lifetime refuses the
-    # whole decision BEFORE any side effect: it never falls back to a grant
-    # that lasts for the chat, and never to an approval with no grant.
-    grant_ttl: int | None = None
-    if "ttl_seconds" in body:
-        if original_action not in ("trust_command", "trust_base"):
-            return _deny_trust_pattern(name, request_id, original_action, "ttl_unsupported")
-        grant_ttl = parse_grant_ttl(body["ttl_seconds"])
-        if grant_ttl is None:
-            return _deny_trust_pattern(name, request_id, original_action, "ttl_invalid")
-    # Locate the slot that OWNS the pending approval future. It is usually the
-    # addressed slot, but under session-sharing or a rehydrated/replaced slot the
-    # future can live on a different slot object under a different key. All
-    # slot-scoped side-effects (trust flags, trusted patterns, approval policy)
-    # and the resolved outcome MUST land on the OWNER slot — the one whose
-    # session loop consumes the future and gates subsequent tools — or the trust
-    # opt-in silently fails on the running session while the UI reports success.
-    owner = slot
-    if request_id:
-        fut = slot._approval_futures.get(request_id)
-        if (not fut or fut.done()) and not strict_native:
-            # The future can live on a DIFFERENT slot object only under
-            # session-sharing / rehydration — i.e. a slot that resolves to the
-            # SAME session identity as the addressed one. ACP request_ids are
-            # connection-scoped and can collide across unrelated sessions, so a
-            # bare id-match scan could approve (and, for trust, auto-approve) an
-            # unrelated slot's pending tool. Guard the scan on session identity:
-            # only a candidate whose effective session key equals the addressed
-            # slot's is a legitimate owner.
-            want_session = effective_session_key(slot)
-            for s in state._slots.values():
-                cand = s._approval_futures.get(request_id)
-                if not cand or cand.done():
-                    continue
-                cand_session = effective_session_key(s)
-                if cand_session != want_session:
-                    continue
-                owner, fut = s, cand
-                break
-    else:
-        # The implicit pick never lands on an elicitation: a bare approve with
-        # no id is a decision about the agent's tool, and the only open
-        # question being the MCP server's does not make it that.
-        elicitations = _pending_elicitation_ids(slot)
-        pending = [
-            (k, f)
-            for k, f in slot._approval_futures.items()
-            if not f.done() and k not in elicitations
-        ]
-        if len(pending) == 1:
-            request_id, fut = pending[0]
-        else:
-            fut = None
-    if fut is not None and not fut.done() and request_id in _pending_elicitation_ids(owner):
-        # Checked on the RESOLVED (owner, request_id), not only the addressed
-        # slot: under session-sharing the future the scan found lives on
-        # another slot, and the early guard above never read that slot's rows.
-        return _elicitation_not_an_approval()
-    if request_app and owner is not slot:
-        denied = await deny_app_session_control(
-            request, request_app, owner, owner.key, "chat_slot_approve"
-        )
-        if denied is not None:
-            return denied
-    if request_app and (not fut or fut.done()):
-        # No slot-level future means the id names (at most) a STATE-level
-        # approval. Those are raised only by background sources -- cron,
-        # autonudge, subagent, taskrunner -- and merely parked in the user's
-        # tab, so the grant, which reaches the user's own session only, never
-        # resolves one. The user's own tool prompts live on the slot future
-        # handled above. Same 404 as any other out-of-scope target.
-        return slot_not_found()
-    # A state-level approval carries only a boolean decision and has no owning
-    # slot, canonical command card, or scoped-pattern store.  Do not let a
-    # durable-trust action fall through to ``resolve_state_approval`` as ``True``:
-    # that would approve the tool after skipping every scope check.  Truly
-    # missing IDs retain the 404 from the common fallback below; this explicit
-    # denial covers a live state owner.
-    if original_action in ("trust", "trust_command", "trust_base") and (not fut or fut.done()):
-        state_fut = state._approval_futures.get(request_id) if request_id else None
-        if state_fut and not state_fut.done():
-            return _deny_trust_pattern(name, request_id, original_action, "approval_not_slot_owned")
-    # A deny-rule override card (``kiro_crew.dashboard.deny_override``) takes only
-    # its own two allow decisions, from the owner's dashboard alone, or a
-    # rejection; and those two decisions answer no other card. Checked before any
-    # side effect, so a refused answer changes nothing.
-    _override_refusal = _deny_override_answer_refusal(
-        request,
-        owner,
-        request_id,
-        fut,
-        original_action,
-        from_app=bool(request_app),
-        delegated=bool(delegated),
-        strict_native=strict_native,
-    )
-    if _override_refusal is not None:
-        return _override_refusal
-    # Trust: auto-approve remaining tools for this slot. The approval policy MUST
-    # be keyed by the OWNER's EFFECTIVE session key — a linked cron/workflow or
-    # channel-surfaced slot runs under ``linked_session_key``, not
-    # ``dashboard:{key}``, so writing the raw slot key would leave the running
-    # session on its old policy and the trust decision would silently not take.
-    # ``effective_session_key`` is the one derivation shared with ``api_chat_mode``'s
-    # grants AND revokes, so an off-switch always addresses the key a grant wrote.
-    if action == "trust":
-        # A pending-card trust decision may widen the slot only when this exact
-        # live card carries the server's durable-grant proof.  This check MUST
-        # precede every side effect: a forged/expired/state-owned request id
-        # must not leave _trust or the session policy enabled before the common
-        # resolver eventually returns 400/404.  Explicit session-mode changes
-        # use api_chat_mode and remain independent of this card-bound proof.
-        grantable = _get_pattern_from_pending(owner, request_id, "trust_grantable")
-        if not fut or fut.done():
-            # No state-level fallback for a trust grant.  The early state-owner
-            # guard above returns 400; a genuinely missing/expired id keeps the
-            # endpoint's existing 404 below without mutating anything.
-            action = "trust"
-        elif grantable != "1":
-            return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
-        else:
-            owner._trust = True
-            # A person chose this slot's mode: its creator's changes stop reaching it.
-            owner._posture_inherited = False
-            # A conductor card's "Trust this worker" trusts that worker and the
-            # subagents it spawns, not the sessions it creates; a trust pressed in
-            # the slot's own pane keeps the usual inheritance to those too.
-            owner._trust_card_scoped = bool(delegated)
-            state.sessions.set_approval_policy(
-                effective_session_key(owner), "auto" if trust_reaches_subagents(owner) else ""
-            )
-            action = "approved"
-    # Trust-reads: auto-approve read-only bash commands for this slot
-    # Defer setting _trust_reads until after the approval future is consumed
-    # to prevent the frontend from seeing trust_reads=true while still pending.
-    elif action == "trust_reads":
-        action = "approved_trust_reads"
-    # Trust-command: bind the grant to the SERVER-DERIVED pending command.  The
-    # client pattern is only proof that the card the user clicked describes the
-    # same command; it never supplies authority.
-    elif action == "trust_command":
-        if fut and not fut.done():
-            pattern = body.get("pattern", "")
-            expected = _get_pattern_from_pending(owner, request_id, "full_command")
-            trust_key = _get_pattern_from_pending(owner, request_id, "trust_command_key")
-            grantable = _get_pattern_from_pending(owner, request_id, "trust_command_grantable")
-            if not isinstance(pattern, str) or not pattern:
-                return _deny_trust_pattern(name, request_id, original_action, "pattern_required")
-            if grantable != "1" or not expected or not trust_key:
-                return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
-            if pattern != expected:
-                return _deny_trust_pattern(name, request_id, original_action, "approval_superseded")
-            # ``_trusted_patterns`` is the existing fnmatch store.  Escape every
-            # metacharacter so an exact grant for ``rm *.tmp`` cannot authorize
-            # ``rm secret.tmp``.
-            record_trust_grant(
-                owner._trusted_patterns,
-                owner._trusted_pattern_deadlines,
-                (exact_trust_pattern(trust_key),),
-                _grant_deadline(grant_ttl),
-            )
-        action = "approved"
-    # Trust-base: derive bases from the same canonical pending command, never
-    # from the client pattern or model-authored title.
-    elif action == "trust_base":
-        if fut and not fut.done():
-            pattern = body.get("pattern", "")
-            base = _get_pattern_from_pending(owner, request_id, "base_command")
-            grantable = _get_pattern_from_pending(owner, request_id, "trust_base_grantable")
-            if not isinstance(pattern, str) or not pattern:
-                return _deny_trust_pattern(name, request_id, original_action, "pattern_required")
-            if grantable != "1" or not base:
-                return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
-            if pattern != base_consent_pattern(base):
-                return _deny_trust_pattern(name, request_id, original_action, "approval_superseded")
-            record_trust_grant(
-                owner._trusted_patterns,
-                owner._trusted_pattern_deadlines,
-                base_trust_patterns(base),
-                _grant_deadline(grant_ttl),
-            )
-        action = "approved"
-    # YOLO: auto-approve all tools globally (all slots)
-    elif action == "yolo":
-        result = await asyncio.to_thread(safety_override().activate, "dashboard")
-        if not result.active:
-            # Same two-reason split as ``api_chat_mode``: an ``approval_modes``
-            # deny of ``yolo`` is a permanent policy answer the client can render
-            # (403 + the code the picker already understands), while anything else
-            # is a transient activation failure worth retrying (503).
-            if not yolo_policy_permits():
-                return _deny_approval_mode(
-                    caller=audit_caller(),
-                    operation="tool_approval:yolo",
-                    mode="yolo",
-                    resource=request_id,
-                )
-            return web.json_response(
-                {"ok": False, "error": "safety override activation refused"},
-                status=503,
-            )
-        for s in state._slots.values():
-            # Same effective-session-key rule as the single-slot trust above: a
-            # linked cron/workflow or channel-surfaced slot runs under its
-            # linked_session_key.
-            state.sessions.set_approval_policy(effective_session_key(s), "auto")
-        # Reconcile against a policy deny that landed while this was writing.
-        #
-        # This write is the grant's inherited half -- ``admission.parent_trusted``
-        # reads the slot's approval policy directly rather than any flag in
-        # ``safety_override`` -- and it happens OUTSIDE the lock the revocation takes.
-        # So a denying ceiling installed after the arm returned can revoke the grant
-        # and run its ``_on_expired`` cleanup, and this loop then puts the inherited
-        # trust straight back with nothing left to clear it: a subagent spawned under
-        # it is auto-approved, and is not un-spawned by the next event either.
-        #
-        # The two halves are complete together: a write that lands BEFORE the
-        # cleanup is cleared by the cleanup, and one that lands after -- or
-        # interleaved with it -- is cleared here. Standing trust is preserved on the
-        # same rule ``_on_override_expired`` uses, since a Trust press is a separate,
-        # longer-lived decision that no yolo deny expires.
-        if not yolo_policy_permits():
-            for s in state._slots.values():
-                if not (trust_reaches_subagents(s) or s._trust_reads):
-                    state.sessions.set_approval_policy(effective_session_key(s), "")
-            state.push_slots_update()
-        action = "approved"
-    resolved = (
-        action
-        if action in ("approved", "approved_trust_reads", "rejected_once")
-        or (isinstance(action, str) and action in DENY_OVERRIDE_ACTIONS)
-        else "rejected"
-    )
-    approved = resolved in ("approved", "approved_trust_reads") or resolved in DENY_OVERRIDE_ACTIONS
-    if not fut or fut.done():
-        # Distinguish ambiguous (multiple pending) from truly empty
-        if not request_id and slot._approval_futures:
-            pending_ids = [k for k, f in slot._approval_futures.items() if not f.done()]
-            if len(pending_ids) > 1:
-                return web.json_response(
-                    {
-                        "error": "multiple approvals pending, specify request_id",
-                        "pending": pending_ids,
-                    },
-                    status=400,
-                )
-        # No slot owns this future — fall back to the STATE-LEVEL-ONLY resolver so
-        # a background approval (cron/subagent/gateway) is still dismissed instead
-        # of 404-ing. MUST be resolve_state_approval, NOT resolve_approval: the
-        # latter re-scans every slot's futures by bare id-match, which would let a
-        # request-id collision resolve an unrelated slot's pending tool — exactly
-        # the cross-slot approval the session-identity owner scan above prevents.
-        # State-level futures have no per-slot trust semantics, so the bool
-        # coercion loses nothing.
-        if not strict_native and request_id:
-            state_reply = shared_decisions.resolve_state_approval(
-                state, request, request_id, approved, resolved, response_id
-            )
-            if state_reply is not None:
-                return shared_decisions.respond(state_reply)
-        settled = shared_decisions.settled_reply(
-            state,
-            slot.key,
-            request_id,
-            response_id,
-            shared_decisions.request_principal(request),
-        )
-        if settled is not None:
-            return shared_decisions.respond(settled)
-        return web.json_response({"error": "no pending approval"}, status=404)
-    if request_id:
-        resolution = shared_decisions.resolve_slot_approval(
-            state, request, owner, request_id, fut, resolved, response_id
-        )
-        if not resolution.applied:
-            lost = shared_decisions.lost_race_reply(resolution, response_id)
-            if lost is not None:
-                return shared_decisions.respond(lost)
-            return web.json_response(
-                {"error": "no pending approval", "code": "approval_not_pending"}, status=404
-            )
-    else:
-        fut.set_result(resolved)
-        resolution = None
-    # Persist resolved state into the permission message so it survives tab
-    # switches — on the owner slot, whose messages hold the permission card.
-    # Flagging the slot dirty is required for it to survive a RESTART too: the
-    # periodic flush skips non-dirty slots.
-    if request_id:
-        if _mark_permission_resolved(
-            (
-                [message for message in owner.messages if row_mid(message) == request_mid]
-                if strict_native
-                else owner.messages
-            ),
-            request_id,
-            (
-                original_action
-                if original_action in ("trust", "trust_reads")
-                else "approved" if resolved in DENY_OVERRIDE_ACTIONS else resolved
-            ),
-        ):
-            owner._dirty = True
-    # Broadcast first to ensure frontend is unblocked
-    if request_id:
-        state.broadcast_ws(
-            "approval_resolved",
-            {
-                "id": request_id,
-                "approved": approved,
-                # Keys the frame for the slot-scoped WS gate (see
-                # ws_event_scope._SLOT_SCOPED_EVENTS).
-                "slot": owner.key,
-                # An instance-bound answer names the card row it settled:
-                # request ids recur, so every window stamps that row alone.
-                **({"mid": request_mid} if strict_native else {}),
-            },
-        )
-    if resolution is not None and resolution.decision is not None:
-        shared_decisions.broadcast_decision(state, resolution.decision)
-    state.push_slots_update()
-    # SEL audit (best-effort — must not block the UI-unblocking path above)
-    try:
-        sel().log_api_access(
-            caller=audit_caller(),
-            operation=f"tool_approval:{original_action}",
-            outcome=resolved,
-            resources=request_id,
-        )
-    except Exception:
-        logger.warning("SEL audit failed for approval %s", request_id, exc_info=True)
-    if resolution is not None and resolution.decision is not None:
-        return web.json_response({"ok": True, "decision": resolution.decision.to_public_dict()})
-    return web.json_response({"ok": True})

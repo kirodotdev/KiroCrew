@@ -28,6 +28,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from redaction_structured_cases import github_classic
 
 import kiro_crew.autonudge_authz as autonudge_authz
 from kiro_crew.autonudge import NudgeAdmissionRefused, binding_key_for
@@ -66,9 +67,7 @@ async def _wait_terminal(svc: WorkflowService, run_id: str) -> dict:
     )
 
 
-# --------------------------------------------------------------------------- #
 # binding_key_for — single source of truth
-# --------------------------------------------------------------------------- #
 
 
 async def test_binding_key_for_mapping() -> None:
@@ -81,9 +80,7 @@ async def test_binding_key_for_mapping() -> None:
     assert binding_key_for("") is None
 
 
-# --------------------------------------------------------------------------- #
 # _nudge_port — the service bridge (delegates to the injected authorizer)
-# --------------------------------------------------------------------------- #
 
 
 async def test_nudge_port_maps_key_and_calls_authorizer() -> None:
@@ -134,9 +131,7 @@ async def test_nudge_port_swallows_authorizer_failure(caplog) -> None:
     assert messages == ["workflow ctx.nudge: failed to arm loop"]
 
 
-# --------------------------------------------------------------------------- #
 # end-to-end: a workflow calling ctx.nudge routes through the authorizer
-# --------------------------------------------------------------------------- #
 
 NUDGE_SCRIPT = (
     'META = {"name": "mon"}\n'
@@ -245,9 +240,7 @@ async def test_slow_nudge_arm_drained_before_terminal() -> None:
     assert out["run_id"] not in svc._nudge_tasks
 
 
-# --------------------------------------------------------------------------- #
 # AutoNudge add() cancellation safety (offloaded persistence)
-# --------------------------------------------------------------------------- #
 
 
 async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch) -> None:
@@ -262,12 +255,14 @@ async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch)
     svc = AutoNudgeService(base_dir=tmp_path)
     write_started = threading.Event()
     release_write = threading.Event()
+    write_finished = threading.Event()
     orig_write = svc._write_state
 
     def slow_write(payload):
         write_started.set()
         release_write.wait(timeout=5)
         orig_write(payload)
+        write_finished.set()
 
     monkeypatch.setattr(svc, "_write_state", slow_write)
     task = asyncio.ensure_future(svc.add("chat-cancel-1", "watch"))
@@ -277,20 +272,21 @@ async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch)
     with pytest.raises(asyncio.CancelledError):
         await task
     # The shielded inner task completes: the loop is registered AND persisted.
-    # Poll for the FILE — the in-memory mutation lands before the offloaded
-    # write, so the file is the true completion signal.
+    # The signal is the offloaded write RETURNING, not the file existing: the
+    # store file lands by rename before the write compacts the quarantine
+    # sidecar under its lock, and the loop-thread save below takes that lock
+    # in a single attempt.
     await async_wait_until(
-        (tmp_path / "autonudge.json").exists,
+        write_finished.is_set,
         describe=lambda: "shielded add did not persist after caller cancellation",
     )
+    assert (tmp_path / "autonudge.json").exists()
     loop = svc.get_by_slot("chat-cancel-1")
     assert loop is not None
     svc.remove_sync(loop.id)  # cleanup: cancel the armed timer
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — shared authorization chokepoint (security)
-# --------------------------------------------------------------------------- #
 
 
 class FakeNudgeSvc:
@@ -520,7 +516,8 @@ async def test_authz_redacts_llm_influenced_message(monkeypatch) -> None:
         lambda: SimpleNamespace(log_tool_invocation=lambda **kw: None),
     )
     svc = FakeNudgeSvc()
-    secret = "check AKIA" + "IOSFODNN7EXAMPLE and report"  # AWS access key id shape
+    planted = github_classic(seed=34)
+    secret = f"check {planted} and report"
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=_state(slots={"chat-1-1": SimpleNamespace(workspace="default", is_closing=False)}),
@@ -530,12 +527,10 @@ async def test_authz_redacts_llm_influenced_message(monkeypatch) -> None:
     )
     assert error is None and status == 200 and loop is not None
     stored_message = svc.added[0][1]
-    assert "AKIAIOSFODNN7EXAMPLE" not in stored_message, stored_message
+    assert planted not in stored_message, stored_message
 
 
-# --------------------------------------------------------------------------- #
 # authoring-prompt ↔ wired-ports parity (closes the advertised-but-unwired class)
-# --------------------------------------------------------------------------- #
 
 # ctx members implemented directly on _RunContext with no host port required.
 _CORE_CTX = {"agent", "parallel", "pipeline", "phase", "log", "budget", "args", "now"}

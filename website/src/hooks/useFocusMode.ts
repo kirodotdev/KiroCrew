@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { isEmbeddedPane } from '../lib/embedded'
+import { useIsTouchDevice } from './useIsTouchDevice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Focus mode — the dashboard's chrome (top bar + left nav rail) leaves the shell
@@ -12,6 +14,11 @@ import { isEmbeddedPane } from '../lib/embedded'
  * embedded remote pane agree, in both directions, because there is no per-origin
  * localStorage to diverge (a remote pane is a cross-origin iframe with its own
  * storage, so a persisted setting could never have been shared).
+ *
+ * The one saved input is opt-in and read-only here: Start in Focus Mode
+ * (`dashboard.focus_mode_default`, off by default) turns the mode on once per
+ * page load in the host window (`shell/focus/useFocusModeDefault.ts`). The value
+ * itself still lives only in this module, so a toggle lasts until the reload.
  *
  * Module-level rather than context, same shape as `useRailWidth`: the value has to
  * survive consumer remounts and be readable from a keydown handler, and every
@@ -63,6 +70,19 @@ export function useFocusMode() {
     enabled: value,
     toggle: () => setFocusModeEnabled(!enabled),
   }
+}
+
+/**
+ * Whether this window offers focus mode at all: never on the phone form
+ * (`isMobile`) or on a touch screen at any width (`useIsTouchDevice`). The
+ * hidden chrome comes back only on hover, and a tap's replayed mouseenter opens
+ * nothing, so turning the mode on there would strand the user. Every surface
+ * that offers the mode reads this one answer: the shell's gate and its top-bar
+ * toggle, and the Focus mode tip beside "Thinking…".
+ */
+export function useFocusModeOffered(isMobile: boolean): boolean {
+  const touchDevice = useIsTouchDevice()
+  return !isMobile && !touchDevice
 }
 
 /**
@@ -123,3 +143,4 @@ export function __resetFocusMode() {
   listeners.clear()
   chromeListeners.clear()
 }
+registerModuleStateReset(__resetFocusMode)

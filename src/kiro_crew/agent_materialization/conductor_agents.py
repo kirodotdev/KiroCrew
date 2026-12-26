@@ -29,6 +29,7 @@ from kiro_crew.agent_files import (
     SECURITY_CONDUCTOR_AGENT_FILENAME as _SECURITY_CONDUCTOR_AGENT_FILENAME,
 )
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
+from kiro_crew.context_assembly.output_contract import ASK_CORE, CONDUCTOR_ASK_TAIL
 
 
 def _conductor_prompt(charter: str) -> str:
@@ -37,6 +38,14 @@ def _conductor_prompt(charter: str) -> str:
     charter does not already state the ledger flow -- the pipeline and security
     conductors; ``_conductor_spec`` keeps the goal conductor's charter as is."""
     return charter + agent_mod._CONDUCTOR_WORK_LEDGER_PROTOCOL
+
+
+def with_conductor_ask(charter: str) -> str:
+    """*charter* followed by the shared ask core and conductor tail
+    (``context_assembly.output_contract``), the ask policy the team lead and the
+    goal conductors carry at agent rank. Appended here, at install, because an
+    ``agent_parts`` owner may not import a project module."""
+    return f"{charter.rstrip()}\n\n{ASK_CORE}{CONDUCTOR_ASK_TAIL}"
 
 
 def _conductor_shipped(
@@ -189,45 +198,59 @@ _HISTORY_DASHBOARD_VERBS: frozenset[str] = frozenset(
 # ledger verbs were on the goal AND pipeline conductors for one release before the
 # ledger flow moved to its own spec, and came back to the goal conductor with
 # ``work_brief`` when it took the alias's spec over; they are the base every
-# conductor ships; ``work_report`` is the
-# WORKER's verb and no conductor has ever shipped it, so it is nobody's to drop.
+# conductor ships (with ``work_ask_record``, recorded per spec below). ``work_report``, the worker's verb, joined them so a
+# nested conductor reports without a prompt; the pipeline and security
+# conductors have never shipped it.
 _HISTORY_WORK_VERBS: frozenset[str] = frozenset(
     {
         "@kirocrew-work/work_ledger_read",
         "@kirocrew-work/work_ledger_record",
         "@kirocrew-work/work_brief",
+        "@kirocrew-work/work_report",
     }
 )
+#: The goal conductor's fixed checks: ``accept_eval`` (``mcp_work.CHECK_TOOLS``)
+#: and the retired ``patrol_budget``, kept here so an existing install drops it
+#: (rfc-permanent-patrol.md: a work-ledger patrol has no bound to check).
+_HISTORY_CHECK_VERBS: frozenset[str] = frozenset(
+    {"@kirocrew-work/accept_eval", "@kirocrew-work/patrol_budget"}
+)
 #: Spec name -> every ``allowedTools`` grant any release has shipped on it. Retired
-#: today: the goal conductor's bare ``@kirocrew-core``. Beyond each spec's current
-#: tuple the table holds exactly that entry (pinned by test), so an entry can join
-#: it only as a grant some release is shown to have shipped. The pipeline
-#: conductor's two work-ledger verbs were shipped for one release, retired, and are
-#: shipped again as the base every conductor holds.
+#: today: the goal conductor's bare ``@kirocrew-core``, ``patrol_budget`` on the goal
+#: conductor and its ledger alias, and the folder verbs (``chat_folder_tree`` and
+#: ``chat_folder_create`` on all four specs, ``chat_folder_file_self`` on every spec
+#: that shipped it). Beyond each spec's current tuple the table holds exactly those
+#: entries (pinned by test), so an entry can join it only as a grant some release is
+#: shown to have shipped. The pipeline conductor's read and record verbs were shipped
+#: for one release, retired, and are shipped again as the base every conductor holds;
+#: ``work_ask_record`` joined that base later.
 _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
     "kirocrew-conductor": (
         frozenset({"session", "report", "tool_search", "@kirocrew-core"})
         | _HISTORY_CORE_VERBS
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
-        | {"@kirocrew-dashboard/chat_folder_file_self"}
+        | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
         | _HISTORY_WORK_VERBS
-        | {"@kirocrew-work/work_ledger_rebuild"}
+        | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
+        | _HISTORY_CHECK_VERBS
     ),
     "kirocrew-ledger-conductor": (
         frozenset({"session", "report", "tool_search"})
         | _HISTORY_CORE_VERBS
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
-        | {"@kirocrew-dashboard/chat_folder_file_self"}
+        | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
         | _HISTORY_WORK_VERBS
-        | {"@kirocrew-work/work_ledger_rebuild"}
+        | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
+        | _HISTORY_CHECK_VERBS
     ),
     "kirocrew-pipeline-conductor": (
         frozenset({"session", "report", "tool_search"})
         | _HISTORY_CORE_VERBS
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-work/work_ledger_read", "@kirocrew-work/work_ledger_record"}
+        | {"@kirocrew-work/work_ask_record"}
     ),
     "kirocrew-security-conductor": (
         frozenset({"session", "report", "tool_search"})
@@ -235,6 +258,7 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-dashboard/chat_folder_file_self"}
         | {"@kirocrew-work/work_ledger_read", "@kirocrew-work/work_ledger_record"}
+        | {"@kirocrew-work/work_ask_record"}
     ),
 }
 
@@ -276,8 +300,10 @@ class _SpecUnusable(Exception):
     sensitive target, a dangling link, a second hard link on the spec's inode), or
     bytes that are not a spec and will not become one on a re-read (not JSON, not
     UTF-8, not an object, over the size cap, an ``allowedTools`` that is not a
-    list). Nothing loadable is preserved by leaving such bytes where they are:
-    kiro-cli cannot load them either, so a conductor dispatched by name would
+    list). A sensitive target counts only when the bounded gate
+    (:func:`security.sensitive_path_refusal`) words it as a match. Nothing loadable
+    is preserved by leaving such bytes where they are: kiro-cli cannot load them
+    either, so a conductor dispatched by name would
     resolve to the DEFAULT agent -- a file-writing tool set with its own
     auto-approvals, in place of the deliberately file-tool-less conductor -- and a
     tightened governance ceiling could never be re-filtered onto the one
@@ -294,8 +320,10 @@ class _SpecUnusable(Exception):
 
     ``False`` -- a read that failed for a reason the reader calls transient: a
     permission or I/O error, a descriptor limit, a refused open. The bytes behind
-    it may be the user's intact spec and are never overwritten on a guess. The
-    read is attempted a bounded few more times first (:func:`_spec_to_replace`),
+    it may be the user's intact spec and are never overwritten on a guess. It also
+    covers a sensitive target the bounded gate does not word as a match: a
+    sensitive-path check that did not finish. The read is attempted a bounded few
+    more times first (:func:`_spec_to_replace`),
     because the pause costs less than the hold does; a failure that outlasts them
     leaves the file exactly where it is, the install reports that it did not write
     it, and the next rebuild -- the gateway's hourly maintenance wake retries one
@@ -348,6 +376,25 @@ def _spec_to_replace(path: Path) -> dict[str, Any] | None:
     return None  # pragma: no cover -- the loop returns or raises
 
 
+#: The two spec readers' own wording of a sensitive target, which a check that did not
+#: finish also gives: the shape check's reason and the end of the strict reader's message.
+_SENSITIVE_SHAPE = "the path resolves to a sensitive target"
+_SENSITIVE_READ = " resolves to a sensitive path"
+#: Ends the cause of a held sensitive target, so the warning does not word it as a match.
+_UNCONFIRMED = ", which the bounded sensitive-path check did not confirm"
+
+
+def _match_unconfirmed(path: Path) -> bool:
+    """Whether the bounded gate does not word *path*'s target as a sensitive match."""
+    from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
+
+    try:
+        reason = sensitive_path_refusal(str(path.resolve()))
+    except OSError:
+        return True
+    return reason is None or is_unverifiable_path_refusal(reason)
+
+
 def _spec_to_replace_once(path: Path, agents_dir: Path) -> dict[str, Any] | None:
     """One attempt at :func:`_spec_to_replace`.
 
@@ -362,7 +409,8 @@ def _spec_to_replace_once(path: Path, agents_dir: Path) -> dict[str, Any] | None
     so that a probe which failed to read the metadata at all is told apart from a
     shape that is refused: the first is held like every other read that may
     succeed next time, because the bytes behind the name may be the user's intact
-    spec; only the second is written over.
+    spec; only the second is written over, a sensitive target only when the bounded
+    gate words it as a match (:func:`_match_unconfirmed`).
     """
     try:
         shape = agent_mod._spec_path_shape_refusal(path, agents_dir)
@@ -373,7 +421,8 @@ def _spec_to_replace_once(path: Path, agents_dir: Path) -> dict[str, Any] | None
             replace=False,
         ) from exc
     if shape is not None:
-        raise _SpecUnusable(shape, replace=True)
+        held = shape == _SENSITIVE_SHAPE and _match_unconfirmed(path)
+        raise _SpecUnusable(shape + (_UNCONFIRMED if held else ""), replace=not held)
     # The link count is a shape, read from the inode's metadata before any byte
     # of it: a second hard link is permanent until someone unlinks it, so the
     # hardened reader's refusal of it is not a read that may succeed later -- and
@@ -402,9 +451,12 @@ def _spec_to_replace_once(path: Path, agents_dir: Path) -> dict[str, Any] | None
         # The reader's contract: a plain OSError is a read that MAY succeed on
         # retry (permissions, I/O, a refused open), not a verdict on the bytes.
         raise _SpecUnusable(str(exc), replace=False) from exc
+    except agent_discovery.SensitiveAgentSpecPathError as exc:
+        held = str(exc).endswith(_SENSITIVE_READ) and _match_unconfirmed(path)
+        raise _SpecUnusable(str(exc) + (_UNCONFIRMED if held else ""), replace=not held) from exc
     except ValueError as exc:
         # The reader's other class: the content is not a spec and a re-read will
-        # not change that (a sensitive target, over the cap, not UTF-8, not JSON).
+        # not change that (over the cap, not UTF-8, not JSON).
         raise _SpecUnusable(str(exc), replace=True) from exc
     if not isinstance(data, dict):
         raise _SpecUnusable("the document is not a JSON object", replace=True)
@@ -679,9 +731,11 @@ def _conductor_spec(
     ``session_send`` (runs text as a peer's turn) and ``chat_folder_move_session``
     (writes a peer session's ``folder_id``) are withheld, because the conductor
     ingests untrusted content by design and the server-side gates bound which
-    target is reachable, not what is done to it. ``work_report`` is withheld on
-    the same rule: it writes into a PARENT's record, across a dispatch
-    relationship.
+    target is reachable, not what is done to it. A send or close into a session
+    the conductor itself created is instead auto-approved at approval time
+    (``_conductor_own_child_call`` in ``dashboard/chat_turn/tool_approval.py``).
+    ``work_report`` is granted: it writes only the caller's own bound item, as it
+    does for every worker.
 
     ``execute_bash`` is withheld for a different reason that is worth keeping
     distinct: ``allowedTools`` is name-scoped with no argument matching, so
@@ -701,7 +755,7 @@ def _conductor_spec(
     config["description"] = description
     # The charter already states the work-ledger flow in detail, so the shared
     # protocol block (``_conductor_prompt``) is not appended here.
-    config["prompt"] = agent_mod._CONDUCTOR_SYSTEM_PROMPT
+    config["prompt"] = with_conductor_ask(agent_mod._CONDUCTOR_SYSTEM_PROMPT)
     # The skills this prompt names: ``goal-conductor`` carries the operating
     # procedure it says to read first, ``dashboard`` is how it changes the page
     # it reports on, and ``WIDGET_POINTER_SKILLS`` are how it draws the

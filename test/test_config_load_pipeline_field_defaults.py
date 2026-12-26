@@ -25,7 +25,7 @@ from named_cases_helpers import named_cases
 from test_config_load_pipeline import _DECLARED_EXCEPTIONS, _document, _section_fields
 
 from kiro_crew.acp_backends import selectable_backends
-from kiro_crew.config import loader, sections, validation
+from kiro_crew.config import loader, sections
 from kiro_crew.instances.constants import DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_MINT_TIMEOUT_SECS
 from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS
 from kiro_crew.stt import models as stt_models
@@ -42,10 +42,34 @@ _READ_STAGE_DEPARTURES = {
     ("agent", "crew_panel"): False,
     # Fail closed the same way: a malformed value must not start storing MCP tokens.
     ("agent", "kas_persist_mcp_sign_in"): False,
-    # A present but malformed harness choice is an unusable explicit choice, not
-    # an absent key: it takes the Kiro CLI floor, never the KAS product default.
-    ("agent", "acp_backend"): "",
+    # Fail closed: a malformed relay switch reads as off, never as unset, so it cannot
+    # let a team key start hosting (``config/section_builders._relay_enabled``).
+    ("tunnel", "relay_enabled"): False,
+    # Fail closed: a wrong-typed Region is kept as text so the relay refuses it,
+    # never repaired to "", which would lease from us-east-1.
+    ("tunnel", "relay_lease_region"): "{'not': 'a string'}",
+    # Fail closed: a malformed value must not auto-approve conductor sends.
+    ("agent", "conductor_own_child_verbs"): False,
+    # Fail closed: a malformed value must not move kiro-cli's KAS extract.
+    ("agent", "kas_repair_kiro_cli_extract"): False,
+    # Fail closed the same way: a malformed value turns the override card off.
+    ("agent", "deny_override"): False,
+    # Fail closed: a malformed value must not hand KIRO_API_KEY to the engine.
+    ("agent", "kas_api_key_sign_in"): False,
     ("skills", "project_skills_enabled"): False,
+    # Fail closed: a feature-preview map that is not an object reads every
+    # default-on preview as off, never as the on default.
+    ("dashboard", "feature_previews"): dict.fromkeys(sections.FEATURE_PREVIEW_DEFAULT_ON, False),
+    # Fail closed: a present non-bool must not ride the on default back into
+    # local recording.
+    ("telemetry", "enabled"): False,
+    # Fail closed: a malformed host limit reads as its tightest value, never as the
+    # default, which may allow more than the owner wrote
+    # (``config/sections_app_hosts.fail_closed_app_hosts``).
+    ("app_hosts", "max_live_per_app"): 0,
+    ("app_hosts", "lifetime_hours"): 1,
+    ("app_hosts", "max_attached_per_app"): 0,
+    ("app_hosts", "sizes"): [],
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
@@ -107,7 +131,6 @@ def _build(tmp_path: Path, document: dict) -> loader.KiroCrewConfig:
 # A wrong-typed value, through the read and build stages.
 
 
-@pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
 class TestAWrongTypedValueLoadsTheFieldDefault:
     @pytest.mark.parametrize("section", [name for name, _ in _section_fields()])
     def test_every_field_of_the_section(self, staged_load, section):
@@ -254,7 +277,6 @@ class TestTheDeclaredDepartures:
         assert read(_build(tmp_path, document)) == built
         assert read(_BARE) != built
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     @pytest.mark.parametrize(("document", "read", "built", "loaded"), _BUILD_DEPARTURES)
     def test_a_load_reads_the_declared_value_or_the_validated_default(
         self, staged_load, document, read, built, loaded
@@ -327,11 +349,15 @@ def _move_cases() -> list:
             [
                 (sections.ChannelConfig, "activation", "always"),
                 (sections.ChannelConfig, "agent", "reviewer"),
+                (sections.ChannelConfig, "bot", "helper"),
                 (sections.ChannelConfig, "thread_follow", False),
+                # Kept only beside the agent it names, so the moved default is that agent.
+                (sections.ChannelConfig, "shared_agent", "reviewer"),
+                (sections.ChannelConfig, "show_thinking", True),
             ],
             {"slack": {"channels": {"C1": {}}}},
             lambda c: dataclasses.astuple(c.slack_channels["C1"]),
-            ("always", "reviewer", False),
+            ("always", "reviewer", "helper", False, "reviewer", True),
         ),
         _case(
             "workspaces.dir-omitted",
@@ -348,11 +374,12 @@ def _move_cases() -> list:
                 (tailscale, "allowed_logins", ["owner@example.com"]),
                 (tailscale, "pin_scope", "login"),
                 (tailscale, "bind_refresh_chains", False),
+                (tailscale, "https_port", 8443),
                 (tailscale, "keep_awake", False),
             ],
             {"dashboard": {"tailscale": {}}},
             lambda c: dataclasses.astuple(c.dashboard.tailscale),
-            (True, True, ["owner@example.com"], "login", False, False),
+            (True, True, ["owner@example.com"], "login", False, 8443, False),
         ),
         _case(
             "dashboard.tailscale.keep_awake-malformed",
@@ -868,7 +895,8 @@ def _stub_roster_migration_cases() -> list:
     the effective set and the configured roster.
     """
     gateway = sections.McpGatewayConfig
-    moves = [(gateway, "enabled", True), (gateway, "stub_servers", ["moved"])]
+    # ``enabled`` defaults on, so the move is to off.
+    moves = [(gateway, "enabled", False), (gateway, "stub_servers", ["moved"])]
 
     def roster(c: loader.KiroCrewConfig) -> tuple[list[str], list[str]]:
         return c.mcp_gateway.stub_servers, c.mcp_gateway.stub_roster
@@ -948,3 +976,23 @@ class TestAMovedFieldDefaultMovesTheBuild:
             assert _build(tmp_path, {"session": {}}).session.pool_agent == "fixture-agent"
         assert (spec.default, sections.SessionConfig.pool_agent) == (shipped, shipped)
         assert _build(tmp_path, {"session": {}}).session.pool_agent == shipped
+
+
+@pytest.mark.parametrize("base", [None, False, "0", []])
+def test_an_overlay_of_app_hosts_keys_keeps_a_closed_base_closed(
+    staged_load, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: object
+) -> None:
+    # A base that is not an object reads as no launches; an overlay naming only the
+    # lifetime changes the lifetime, never the count.
+    home = tmp_path / "overlay-home"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps({"app_hosts": base}), encoding="utf-8")
+    (home / "config.local.json").write_text(
+        json.dumps({"app_hosts": {"lifetime_hours": 1}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(loader, "config_path", lambda: home / "config.json")
+    monkeypatch.setattr(loader, "config_local_path", lambda: home / "config.local.json")
+    monkeypatch.setattr(loader, "config_dir", lambda: home)
+    cfg = loader.build_config(loader.read_config_document())
+    loader.reset_degraded_observations()
+    assert cfg.app_hosts.max_live_per_app == 0 and cfg.app_hosts.lifetime_hours == 1

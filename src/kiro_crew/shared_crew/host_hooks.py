@@ -25,7 +25,9 @@ from kiro_crew.shared_crew import admission_gate as _gate
 from kiro_crew.shared_crew.admission import AcceptedWork, OperationKind, OperationState
 from kiro_crew.shared_crew.admission_entry import (
     CHAT_AUTHOR_PAYLOAD_KEY,
+    CHAT_CARD_ORIGIN_PAYLOAD_KEY,
     CHAT_PROMPT_PAYLOAD_KEY,
+    CHAT_ROW_META_PAYLOAD_KEY,
     CHAT_SEND_ID_PAYLOAD_KEY,
     QUEUED_WORK_META_KEY,
 )
@@ -84,6 +86,8 @@ class _Note:
     prompt: str
     author: Mapping[str, Any] | None
     send_id: str = ""
+    card_origin: bool = False
+    row_meta: Mapping[str, Any] | None = None
 
 
 def _restored_event(state: Any) -> asyncio.Event:
@@ -133,6 +137,8 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
         prompt = ""
         send_id = ""
         author: Mapping[str, Any] | None = None
+        card_origin = False
+        row_meta: Mapping[str, Any] | None = None
         if isinstance(payload, Mapping):
             raw = payload.get(CHAT_PROMPT_PAYLOAD_KEY)
             prompt = raw if isinstance(raw, str) else ""
@@ -140,6 +146,9 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
             author = raw_author if isinstance(raw_author, Mapping) else None
             raw_id = payload.get(CHAT_SEND_ID_PAYLOAD_KEY)
             send_id = raw_id if isinstance(raw_id, str) else ""
+            card_origin = payload.get(CHAT_CARD_ORIGIN_PAYLOAD_KEY) is True
+            raw_row_meta = payload.get(CHAT_ROW_META_PAYLOAD_KEY)
+            row_meta = raw_row_meta if isinstance(raw_row_meta, Mapping) else None
         owed = getattr(state, _OWED_ATTR, None)
         if not isinstance(owed, list):
             owed = []
@@ -147,7 +156,7 @@ def reconcile_note(state: Any) -> Callable[[AcceptedWork, "Mapping[str, Any] | N
         if len(owed) >= _OWED_MAX:
             logger.warning("shared crew: restart note for %s dropped (bound)", work.session_key)
             return
-        owed.append(_Note(work.session_key, text, prompt, author, send_id))
+        owed.append(_Note(work.session_key, text, prompt, author, send_id, card_origin, row_meta))
         task = getattr(state, _DELIVERY_ATTR, None)
         if task is None or task.done():
             setattr(state, _DELIVERY_ATTR, asyncio.ensure_future(deliver_owed_notes(state)))
@@ -186,14 +195,56 @@ async def _deliver(state: Any, item: _Note) -> bool:
         )
         return False
     if item.prompt and not _holds_user_row(slot, item.prompt, item.send_id):
-        meta: dict[str, Any] = {}
+        # Every mark the live row was written with comes back, so the rebuilt row
+        # reads as that row to regenerate, titling and the card checks.
+        meta: dict[str, Any] = dict(item.row_meta or {})
         if item.send_id:
             meta[CHAT_SEND_ID_PAYLOAD_KEY] = item.send_id
         if item.author is not None:
             meta[MESSAGE_AUTHOR_META_KEY] = dict(item.author)
+        if item.card_origin:
+            # The accepted send was a Dashboard card's: stamp the marker back so
+            # ``archived_prefix.request_marks`` sees it and a Continue on this recovered
+            # row stays untrusted, as the live path would have (lazy import: this
+            # module is on the gateway boot path, card_send pulls the dashboard in).
+            from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+            meta[CARD_ORIGIN_META_KEY] = True
         slot.append("user", item.prompt, _USER_CLS, meta=meta or None)
+    elif item.text == NOTE_UNKNOWN and _restart_row_follows(slot, item.send_id):
+        # The restore already told this send's turn that the restart cut it,
+        # with the Resume the session offers; a second note would say it again.
+        return True
     slot.append("error", item.text, _ERROR_CLS)
     return True
+
+
+def _restart_row_follows(slot: Any, send_id: str) -> bool:
+    """Whether the restore's restart-interruption row follows the row of *send_id*."""
+    if not send_id:
+        return False
+    # Lazy import: this module is on the gateway boot path.
+    from kiro_crew.dashboard.gateway_notice import (
+        GATEWAY_NOTICE_META_KEY,
+        GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART,
+    )
+
+    rows = getattr(slot, "messages", None)
+    if not isinstance(rows, list):
+        return False
+    seen_send = False
+    for row in rows[-_USER_ROW_SCAN:]:
+        if not isinstance(row, dict):
+            continue
+        meta = row.get("meta")
+        meta = meta if isinstance(meta, Mapping) else {}
+        if row.get("role") == "user":
+            seen_send = meta.get(CHAT_SEND_ID_PAYLOAD_KEY) == send_id
+        elif seen_send and meta.get(GATEWAY_NOTICE_META_KEY) == (
+            GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART
+        ):
+            return True
+    return False
 
 
 def _holds_user_row(slot: Any, prompt: str, send_id: str = "") -> bool:
@@ -213,14 +264,15 @@ def _holds_user_row(slot: Any, prompt: str, send_id: str = "") -> bool:
     return False
 
 
-async def ensure_slot_recorded(state: Any, slot: Any) -> bool:
+async def ensure_slot_recorded(state: Any, slot: Any, extra: dict | None = None) -> bool:
     """Write a never-saved session's metadata line before its work is accepted.
 
     Accepted work is durable at once while a new session's first save is
     deferred; writing the line first means a crash in between cannot leave a
     work record naming a session that is gone. A session that already has a
-    line is left as it is.
-    Off-loop write; True when the session has a line afterwards.
+    line is left as it is, so *extra* fields land only on a line this call writes;
+    with *extra* the disk is asked even for a key seen recorded, which a delete since
+    may have made new. Off-loop write; True when the session has a line afterwards.
     """
     log = getattr(state, "conversation_log", None)
     if log is None:
@@ -230,7 +282,7 @@ async def ensure_slot_recorded(state: Any, slot: Any) -> bool:
 
     try:
         history_key = slot_history_key(slot)
-        if history_key in _RECORDED:
+        if history_key in _RECORDED and not extra:
             return True
         line = {
             "_type": "metadata",
@@ -242,6 +294,7 @@ async def ensure_slot_recorded(state: Any, slot: Any) -> bool:
                     tab_id=getattr(slot, "_tab_id", None),
                 ),
             ),
+            **(extra or {}),
         }
         written = await drained_to_thread(
             log.update_metadata_if, history_key, line, lambda meta: not meta

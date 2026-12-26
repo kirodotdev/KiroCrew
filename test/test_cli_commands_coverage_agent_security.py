@@ -855,6 +855,68 @@ class TestSecurityCli:
         assert "Built-in deny patterns" in out
         assert "my-custom-pattern" in out
 
+    @pytest.mark.parametrize("value", [7, "rm", {"a": 1}])
+    def test_deny_list_says_a_non_list_value_enforces_nothing(
+        self, value: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The gate reads only a list of strings, so the CLI must not list letters or
+        keys as enforced patterns, nor crash on a number."""
+        (tmp_path / "config.json").write_text(
+            json.dumps({"hooks": {"auto_deny_tools": value}}), encoding="utf-8"
+        )
+        with patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path):
+            cc._security(_ns(sec_action="deny-list"))
+        out = capsys.readouterr().out
+        assert "Built-in deny patterns" in out
+        assert "User-configured deny patterns:" not in out
+        assert "hooks.auto_deny_tools is not a list" in out
+
+    def test_deny_list_shows_only_the_text_entries_the_gate_enforces(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "config.json").write_text(
+            json.dumps({"hooks": {"auto_deny_tools": ["keep-me", 5, None]}}), encoding="utf-8"
+        )
+        with patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path):
+            cc._security(_ns(sec_action="deny-list"))
+        out = capsys.readouterr().out
+        assert "  ✗ keep-me" in out
+        assert "  ✗ 5" not in out and "  ✗ None" not in out
+        assert "2 entries in hooks.auto_deny_tools are not text" in out
+
+    def test_deny_list_reads_the_local_overlay_the_gateway_merges(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "config.json").write_text(
+            json.dumps({"hooks": {"auto_deny_tools": ["base-pattern"]}}), encoding="utf-8"
+        )
+        (tmp_path / "config.local.json").write_text(
+            json.dumps({"hooks": {"auto_deny_tools": ["overlay-pattern"]}}), encoding="utf-8"
+        )
+        with patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path):
+            cc._security(_ns(sec_action="deny-list"))
+        out = capsys.readouterr().out
+        assert "  ✗ overlay-pattern" in out
+        assert "base-pattern" not in out
+
+    @pytest.mark.parametrize("value", [7, "rm", {"a": 1}, ["keep-me", 5, None], ["a", "b"]])
+    def test_deny_list_lists_exactly_what_the_gate_parses(
+        self, value: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from kiro_crew.hooks import HooksConfig
+
+        (tmp_path / "config.json").write_text(
+            json.dumps({"hooks": {"auto_deny_tools": value}}), encoding="utf-8"
+        )
+        with patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path):
+            cc._security(_ns(sec_action="deny-list"))
+        out = capsys.readouterr().out
+        user_half = (
+            out.split("User-configured deny patterns:")[1] if "User-configured" in out else ""
+        )
+        listed = [line[4:] for line in user_half.splitlines() if line.startswith("  ✗ ")]
+        assert listed == HooksConfig.from_dict({"auto_deny_tools": value}).auto_deny_tools
+
     def test_deny_list_without_config_file(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -872,7 +934,7 @@ class TestSecurityCli:
         clean audit says nothing about vector memory."""
         with (
             patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
-            patch("kiro_crew.cli_commands.scan_history", return_value=[]),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
             patch("kiro_crew.cli_commands.scan_memory", return_value=[]),
         ):
             cc._security(_ns(sec_action="audit"))
@@ -887,7 +949,7 @@ class TestSecurityCli:
         memory = [{"type": "semantic", "key": "k", "warning": "odd", "value": "v"}]
         with (
             patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
-            patch("kiro_crew.cli_commands.scan_history", return_value=history),
+            patch("kiro_crew.cli_commands.scan_history", return_value=(history, 3)),
             patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
             pytest.raises(SystemExit) as exc,
         ):
@@ -897,13 +959,50 @@ class TestSecurityCli:
         assert "1 suspicious entries found" in out and "s.jsonl" in out
         assert "1 suspicious memory entries" in out and "[semantic] k" in out
 
+    def test_audit_prints_a_memory_finding_without_its_control_codes(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        memory = [
+            {
+                "type": "semantic",
+                "key": "k\x1b]0;pwned\x07ey",
+                "warning": "odd",
+                "value": "keep\x1b[2J this",
+            }
+        ]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\x07" not in out
+        assert "keep" in out and "this" in out
+
+    def test_audit_preview_keeps_a_phrase_after_many_newlines(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The 120-character cut counts the stored text, not its escaped newlines.
+        value = "Step: ok\n" * 11 + "you are now"
+        memory = [{"type": "lesson", "key": "k", "warning": "odd", "value": value}]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        assert "you are now" in capsys.readouterr().out
+
     def test_audit_memory_findings_only_exits_nonzero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         memory = [{"type": "semantic", "key": "k", "warning": "odd", "value": "v"}]
         with (
             patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
-            patch("kiro_crew.cli_commands.scan_history", return_value=[]),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
             patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
             pytest.raises(SystemExit) as exc,
         ):
@@ -918,13 +1017,71 @@ class TestSecurityCli:
         history = [{"file": "s.jsonl", "warning": "w", "snippet": "x"}]
         with (
             patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
-            patch("kiro_crew.cli_commands.scan_history", return_value=history),
+            patch("kiro_crew.cli_commands.scan_history", return_value=(history, 3)),
             patch("kiro_crew.cli_commands.scan_memory", return_value=[]),
             pytest.raises(SystemExit) as exc,
         ):
             cc._security(_ns(sec_action="audit"))
         assert exc.value.code == 1
         assert "No suspicious content in vector memory." in capsys.readouterr().out
+
+    def test_audit_reads_session_transcripts(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A flagged shell command in ``sessions/*.jsonl`` is reported, end to end."""
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        rows = [
+            {"_type": "metadata", "title": "t"},
+            {"role": "user", "content": "tidy up"},
+            {
+                "role": "tool",
+                "content": "Run",
+                "meta": {"kind": "execute", "input": json.dumps({"command": "chmod 777 /srv"})},
+            },
+        ]
+        (sessions / "dashboard_chat-1-1.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=[]),
+            pytest.raises(SystemExit) as exc,
+        ):
+            cc._security(_ns(sec_action="audit"))
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "1 suspicious entries found" in out
+        assert "dashboard_chat-1-1.jsonl" in out and "chmod 777 /srv" in out
+
+    def test_audit_with_no_transcripts_says_nothing_was_scanned(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An empty data home is not a clean scan: no green check is printed."""
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=[]),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        out = capsys.readouterr().out
+        assert "No session transcripts scanned" in out
+        assert "No suspicious tool usage" not in out
+
+    def test_audit_of_transcripts_with_no_rows_does_not_say_none_were_found(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Files that held nothing to audit are named as such, not as absent."""
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        (sessions / "empty.jsonl").write_text('{"_type": "metadata"}\n', encoding="utf-8")
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=[]),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        out = capsys.readouterr().out
+        assert "held no rows to audit" in out
+        assert "none found" not in out
 
     def test_events_empty(self, capsys: pytest.CaptureFixture[str]) -> None:
         with patch("kiro_crew.cli_commands.sel") as sel:
@@ -1089,7 +1246,9 @@ class TestSecurityCli:
             with pytest.raises(SystemExit) as exc:
                 cc._security(_ns(sec_action="events", limit=5, since="yesterdayish"))
         assert exc.value.code == 2
-        assert "cannot read" in capsys.readouterr().out
+        # An error goes to stderr, so a script reading stdout never takes it for output.
+        captured = capsys.readouterr()
+        assert "cannot read" in captured.err and captured.out == ""
         sel.return_value.recent.assert_not_called()
 
     def test_events_rejects_an_inverted_window(self, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1104,7 +1263,8 @@ class TestSecurityCli:
                     )
                 )
         assert exc.value.code == 2
-        assert "--since must be earlier than --until" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "--since must be earlier than --until" in captured.err and captured.out == ""
         sel.return_value.recent.assert_not_called()
 
     def test_events_names_the_window_when_empty(self, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1146,14 +1306,9 @@ class TestSecurityCli:
                 "Audit history UNVERIFIABLE: segment directory refused to pin",
                 1,
             ),
-            (0, 0, False, "Audit history UNVERIFIABLE", 1),
-            (
-                5,
-                3,
-                False,
-                "the live log shows tampered entries: 3/5 entries valid",
-                1,
-            ),
+            (0, 0, False, "rotated history could not be verified — no entries were counted.", 1),
+            (5, 3, False, "the entries counted show tampered entries: 3/5 entries valid", 1),
+            (5, 5, False, "the entries counted verified intact: 5/5 entries", 1),
         ],
     )
     def test_verify_reports_chain_state(
@@ -1165,11 +1320,12 @@ class TestSecurityCli:
         exit_code: int,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
+        osc = "\x1b]0;x\x07"  # sets the terminal title when printed raw
         outcome = sel_mod.SelVerification(
             total=total,
             valid=valid,
             history_verifiable=verifiable,
-            reason="" if verifiable else "segment directory refused to pin (planted link?)",
+            reason="" if verifiable else f"segment directory refused to pin (planted link?){osc}",
         )
         with patch("kiro_crew.cli_commands.sel") as sel:
             sel.return_value.verify_integrity.return_value = outcome
@@ -1179,7 +1335,8 @@ class TestSecurityCli:
                 assert exc.value.code == exit_code
             else:
                 cc._security(_ns(sec_action="verify"))
-        assert expected in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert expected in out and "\x1b" not in out and "\x07" not in out
 
     def test_unknown_action_prints_usage(self, capsys: pytest.CaptureFixture[str]) -> None:
         cc._security(_ns(sec_action="nope"))
@@ -1276,13 +1433,17 @@ class TestPolicyCli:
     def test_show_without_policy_includes_denied_command_summary(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """`policy show` lists the built-in denied-command rules on a standalone install.
+        """`policy show` counts the denied-command rules that are on on a standalone install.
 
-        Totals are derived from the catalog; ``test_denied_commands_security.py`` pins
-        the literal count."""
+        Every built-in rule ships off, so the totals come from the Settings snapshot:
+        the rows that are on, out of every row."""
+        from kiro_crew.dashboard.handlers.security import build_denied_commands_snapshot
+
+        rows = build_denied_commands_snapshot()["builtins"]
         by_category: dict[str, int] = {}
-        for rule in BUILTIN_DENIED_RULES:
-            by_category[rule.category] = by_category.get(rule.category, 0) + 1
+        for row in rows:
+            if row["enabled"]:
+                by_category[row["category"]] = by_category.get(row["category"], 0) + 1
         biggest, biggest_n = max(by_category.items(), key=lambda kv: kv[1])
         with patch(
             "kiro_crew.platform.context.current_context",
@@ -1291,7 +1452,7 @@ class TestPolicyCli:
             cc._policy(_ns(policy_action="show"))
         out = capsys.readouterr().out
         assert (
-            f"commands.denied: {len(BUILTIN_DENIED_RULES)} rules "
+            f"commands.denied: {sum(by_category.values())} of {len(rows)} rules on "
             f"in {len(by_category)} categories"
         ) in out
         assert f"{biggest}({biggest_n})" in out
@@ -1308,11 +1469,18 @@ class TestPolicyCli:
             cc._policy(_ns(policy_action="show"))
         assert "commands.denied:" in capsys.readouterr().out
 
-    def test_show_ids_lists_rule_ids_per_category(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_show_ids_lists_rule_ids_per_category(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # Named --ids, not --verbose: the top-level parser already defines
         # --verbose/-v as an int `count` (log level); a same-named store_true
         # on this subparser would collide via argparse's parent/subparser
         # default-override gotcha.
+        from kiro_crew.dashboard.handlers import security as panel
+
+        # Every built-in rule ships off; the owner here turned them all on.
+        all_on = {"enabled_ids": [r.id for r in BUILTIN_DENIED_RULES]}
+        monkeypatch.setattr(panel, "_read_denied_data", lambda: dict(all_on))
         with patch(
             "kiro_crew.platform.context.current_context",
             return_value=SimpleNamespace(governance=None),
@@ -1484,7 +1652,7 @@ class TestPolicyCli:
 
     def test_explain_known_scope_prints_verdicts(self, capsys: pytest.CaptureFixture[str]) -> None:
         decision = SimpleNamespace(
-            permitted=False, rule="deny", layer="policy", reason="pinned off"
+            permitted=False, rule="deny", layer="policy", reason="pinned off", explicit_deny=True
         )
         gate = SimpleNamespace(permitted=True, reason="title allowed")
         with (
@@ -1533,7 +1701,7 @@ class TestPolicyCli:
             patch(
                 "kiro_crew.platform.governance.resolve",
                 return_value=SimpleNamespace(
-                    permitted=True, rule="allow", layer=None, reason="default"
+                    permitted=True, rule="allow", layer=None, reason="default", explicit_deny=False
                 ),
             ),
             patch(
@@ -1553,6 +1721,67 @@ class TestPolicyCli:
             )
         out = capsys.readouterr().out
         assert "ALLOWED: s" in out and "(none — policy only)" in out and "allow / —" in out
+
+    def test_explain_batch_answers_each_line_as_single_json_explain_does(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """One ``--batch`` run answers every request exactly as one ``--json`` call each
+        would, and a bad line is an error record that does not stop the run."""
+        from kiro_crew.platform.governance import parse_profile
+
+        profile = parse_profile({"name": "ci", "commands": {"mode": "deny", "deny": ["curl *"]}})
+        items = ("git status", "curl https://example.com")
+        batch = tmp_path / "checks.jsonl"
+        batch.write_text(
+            "".join(json.dumps({"scope": "commands", "item": item}) + "\n" for item in items)
+            + '{"scope": "nope.scope", "item": "x"}\n'
+            + "not json\n"
+            + '{"scope": "commands", "item": "x", "agent": 5}\n',
+            encoding="utf-8",
+        )
+        with (
+            patch(
+                "kiro_crew.platform.context.current_context",
+                return_value=SimpleNamespace(governance=None),
+            ),
+            patch(
+                "kiro_crew.platform.governance_profiles.resolve_active_scope",
+                return_value=profile,
+            ),
+        ):
+            for item in items:
+                cc._policy(
+                    _ns(
+                        policy_action="explain",
+                        scope="commands",
+                        item=item,
+                        session_key="cli_chat",
+                        agent="",
+                        app="",
+                        json=True,
+                    )
+                )
+            singles = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+            with pytest.raises(SystemExit) as exc:
+                cc._policy(
+                    _ns(
+                        policy_action="explain",
+                        scope=None,
+                        item=None,
+                        session_key="cli_chat",
+                        agent="",
+                        app="",
+                        batch=str(batch),
+                    )
+                )
+        assert exc.value.code == 1
+        answers = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert [s["verdict"] for s in singles] == ["ALLOWED", "DENIED"]
+        assert [s["gate_verdict"] for s in singles] == ["ALLOWED", "DENIED"]
+        assert [s["explicit_deny"] for s in singles] == [False, True]
+        assert answers[:2] == [{"line": n, **s} for n, s in enumerate(singles, 1)]
+        assert answers[2] == {"line": 3, "error": "unknown scope 'nope.scope'"}
+        assert [(a["line"], "error" in a) for a in answers[3:]] == [(4, True), (5, True)]
 
     def test_profile_missing(self, capsys: pytest.CaptureFixture[str]) -> None:
         with (

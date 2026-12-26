@@ -24,11 +24,13 @@ import asyncio
 import json
 import re
 import struct
+import threading
 import zlib
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from credential_cut_cases import cut_places, led, part_sent
 
 from kiro_crew.browser_harness import decide as decide_mod
 from kiro_crew.browser_harness import ops
@@ -37,8 +39,10 @@ from kiro_crew.config.sections import (
     DecisionProviderConfig,
     DecisionsConfig,
 )
-from kiro_crew.decisions import gate
+from kiro_crew.decisions import gate, local_models
+from kiro_crew.decisions import provider as provider_mod
 from kiro_crew.decisions.types import Answer, Box, Choice, ImageAsset, Noul
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SESSION = "dashboard:chat-1"
 
@@ -178,13 +182,18 @@ def seam(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     state = SimpleNamespace(
-        endpoint=DECISION_PROVIDER_ENDPOINT_DEFAULT, denied=False, provider=FakeProvider()
+        endpoint=DECISION_PROVIDER_ENDPOINT_DEFAULT,
+        model=DecisionProviderConfig().model,
+        denied=False,
+        provider=FakeProvider(),
     )
 
     def _config():
         return SimpleNamespace(
             decisions=DecisionsConfig(
-                provider=DecisionProviderConfig(endpoint=state.endpoint, timeout_ms=1000)
+                provider=DecisionProviderConfig(
+                    endpoint=state.endpoint, model=state.model, timeout_ms=1000
+                )
             )
         )
 
@@ -315,6 +324,74 @@ def test_every_request_carries_the_point_s_own_wait_ceiling(seam, tmp_path, monk
     )
 
 
+def _local_preset(seam, monkeypatch, preset_id: str) -> local_models.LocalModel:
+    """Point the seam at a route-built local preset the runtime attests."""
+    preset = local_models.get(preset_id)
+    assert preset is not None
+    seam.endpoint = local_models.endpoint_for(preset.default_port)
+    seam.model = preset.model
+    seam.write(endpoint=seam.endpoint)
+    monkeypatch.setattr("kiro_crew.decisions.capability.is_local_preset", lambda *a, **k: True)
+    return preset
+
+
+@pytest.mark.parametrize(
+    "preset_id,asked", [("plumb-4b", False), ("strands-decider-2b", False), ("laya", True)]
+)
+def test_a_local_model_slower_than_the_text_wait_is_not_asked_to_pick_or_check(
+    seam, tmp_path, monkeypatch, preset_id, asked
+):
+    """Plumb-4B and Strands Decider 2B typically answer after the 500 ms a pick or a
+    check waits: the op takes a timeout's path at once, with no request. Laya fits."""
+    _local_preset(seam, monkeypatch, preset_id)
+    for args in ({"ref": "e1"}, {"target": "red kettle add"}):
+        expected, expected_calls = _baseline("click", args, tmp_path)
+        page, sent = FakePage(), len(seam.provider.calls)
+        result = _run("click", args, _ctx(page, tmp=tmp_path))
+        assert (len(seam.provider.calls) > sent) is asked
+        if not asked:
+            assert result == expected and page.calls == expected_calls
+
+
+@pytest.mark.parametrize("preset_id", ["plumb-4b", "strands-decider-2b", "laya"])
+def test_reflex_still_asks_a_slow_local_model_and_waits_by_its_median(seam, monkeypatch, preset_id):
+    """The probe ``reflex`` shares stays armed, and its wait is three times the
+    preset's own median, never less than three times the local spec's figure."""
+    from kiro_crew.browser_harness import reflex
+
+    preset = _local_preset(seam, monkeypatch, preset_id)
+    assert decide_mod._probe(SESSION).text is True
+    caps = decide_mod.capabilities()
+    spec_ms = provider_mod.get(provider_mod.PROVIDER_LOCAL).latency_ms
+    assert caps.latency_ms == max(spec_ms, round(preset.p50_secs * 1000))
+    seen: list = []
+    real = gate.decide
+
+    async def _spy(*args, **kwargs):
+        seen.append(kwargs.get("max_wait_s"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(gate, "decide", _spy)
+    plan = reflex.parse({"goal": "Merge the tiles", "keys": ["ArrowRight"]})
+    loop = reflex.Loop(_ctx(FakePage()), plan, SESSION, False, caps)
+    verdict = asyncio.run(
+        decide_mod.reflex_step(
+            SESSION,
+            {"goal": "Merge the tiles"},
+            {"PRESS_ArrowRight": "press ArrowRight"},
+            {},
+            [],
+            [],
+            until=None,
+            subject="page",
+            frame=None,
+            step=1,
+            wait_s=loop.wait_s,
+        )
+    )
+    assert verdict is not None and seen == [pytest.approx(caps.latency_ms * 3 / 1000)]
+
+
 def test_a_frame_that_cannot_be_written_is_the_outline_path(seam, tmp_path):
     seam.write(browser_images=True)
     blocked = tmp_path / "not-a-dir"
@@ -352,9 +429,99 @@ def test_a_clear_pick_clicks_the_chosen_ref_and_says_which(seam, tmp_path):
         "Noul",
     ]
     choice = pick["questions"][0]
-    # Identical buttons differ by the heading above them.
-    assert choice.criteria["e1"] != choice.criteria["e2"]
+    # Identical buttons differ by the heading above them; page words stay in the state.
+    words = pick["state"]["pick_options"]
+    assert words["e1"] != words["e2"]
+    assert not choice.criteria
+    assert "Add to cart" not in choice.prompt
     assert pick["assets"] is None
+
+
+@pytest.mark.parametrize("role", ["link", "heading"])
+def test_no_request_holds_a_key_that_quotes_around_a_name_hide(seam, tmp_path, role):
+    """The gate reads this command's password in the name alone, not inside ``link "..."``."""
+    password = github_classic()[4:24]
+    name = f"docker login -u me -p {password} registry.example.com"
+    assert gate.scrub_reason("", [], unclipped=name) is not None
+
+    class Page(FakePage):
+        def _walker(self, method: str, args: list) -> Any:
+            out = super()._walker(method, args)
+            if method == "snapshot":
+                link = {"depth": 0, "role": "link", "name": "Docs", "ref": "e9"}
+                named = {**link, "name": name}
+                if role == "heading":
+                    named = {"depth": 0, "role": role, "name": name}
+                return {
+                    **out,
+                    "nodes": [named, *([link] if role == "heading" else []), *NODES_BEFORE],
+                }
+            return out
+
+    _run("click", {"target": "add the red kettle"}, _ctx(Page(), tmp=tmp_path))
+    pick = seam.provider.calls[0]["state"]
+    assert "docker login -u me -p \u2026" in pick["page"]
+    assert "-p \u2026" in pick["pick_options"]["e9"]
+    assert all(password not in json.dumps(call["state"]) for call in seam.provider.calls)
+
+
+def test_a_pick_scans_no_name_on_the_event_loop(seam, tmp_path, monkeypatch):
+    """A page can hold 1,500 names, and the detector reads each when one holds a key."""
+    from kiro_crew import credential_cut
+
+    ran: list[bool] = []
+    scan = credential_cut._found
+
+    def recorded(text: str) -> list[tuple[int, int]]:
+        ran.append(threading.current_thread() is threading.main_thread())
+        return scan(text)
+
+    monkeypatch.setattr(credential_cut, "_found", recorded)
+    result = _run("click", {"target": "add the red kettle"}, _ctx(FakePage(), tmp=tmp_path))
+    assert result["picked"]["ref"] == "e2"
+    assert ran and not any(ran)
+
+
+def test_a_picked_link_is_named_by_its_first_characters(seam, tmp_path):
+    """The request holds the cut name; two links that start alike differ by ``ref``."""
+    shown = "https://shop.example/" + "a" * 99
+    name = {"cutHead": shown, "cutAfter": "a" * 40}
+
+    class LongLinks(FakePage):
+        def _walker(self, method: str, args: list) -> Any:
+            out = super()._walker(method, args)
+            if method == "snapshot":
+                links = [{"depth": 0, "role": "link", "name": name, "ref": r} for r in ("e1", "e2")]
+                return {**out, "nodes": links}
+            return out
+
+    result = _run("click", {"target": "the second link"}, _ctx(LongLinks(), tmp=tmp_path))
+    assert result["picked"] == {"ref": "e2", "element": f'link "{shown}\u2026"', "by": "outline"}
+    state = seam.provider.calls[0]["state"]
+    assert state["pick_options"] == {"e1": 'link "\u2026"', "e2": 'link "\u2026"'}
+    assert "shop.example" not in state["page"]
+
+
+class _LongPage(FakePage):
+    """The shop page with 150 more links below it."""
+
+    def _walker(self, method: str, args: list) -> Any:
+        if method == "snapshot":
+            links = [
+                {"depth": 0, "role": "link", "name": f"Kettle {i}", "ref": f"e{i}", "state": {}}
+                for i in range(10, 160)
+            ]
+            return {"url": "https://shop.example/", "title": "Shop", "nodes": NODES_BEFORE + links}
+        return super()._walker(method, args)
+
+
+def test_a_long_page_sends_a_pick_laya_accepts(seam, tmp_path):
+    result = _run(
+        "click", {"target": "add the red kettle to the cart"}, _ctx(_LongPage(), tmp=tmp_path)
+    )
+    assert result["ok"] is True and result["ref"] == "e2"
+    choice = seam.provider.calls[0]["questions"][0]
+    assert len(choice.options) == 100
 
 
 @pytest.mark.parametrize(
@@ -446,8 +613,8 @@ def test_no_screenshot_while_a_password_box_is_on_the_page(seam, tmp_path):
 
 
 def test_no_screenshot_while_a_quick_ask_field_holds_its_value(seam, tmp_path):
-    # passwordBoxes stops at depth 8; askedValues fails closed deeper, so it is
-    # asked too: the person's code or email never reaches the decision model.
+    # A quick-ask field with no secret type or name is no password box, so
+    # askedValues is asked too: the person's code or email never reaches the model.
     seam.write(browser_images=True)
     page = FakePage()
     page.asked_values = 1
@@ -663,7 +830,7 @@ def test_the_image_header_is_sent_only_with_an_image_or_a_box(monkeypatch):
             sent.append(kwargs["headers"])
             return _Resp()
 
-    monkeypatch.setattr(impl, "_session_for_running_loop", lambda: _Session())
+    monkeypatch.setattr(impl, "_session_for_running_loop", lambda proxy=None: _Session())
     provider = impl.SystemOneProvider(
         SimpleNamespace(
             endpoint="http://127.0.0.1:9/v1/systemone", model="m", api_key="", timeout_ms=1000
@@ -896,3 +1063,24 @@ def test_a_fifo_in_the_screenshot_place_does_not_hold_the_read(tmp_path):
     shot = tmp_path / "shot.png"
     os.mkfifo(shot)
     assert decide_mod._read_png(shot) is None
+
+
+def test_an_outline_cut_inside_any_key_sends_no_part_of_it(monkeypatch):
+    cap = ops.TEXT_CAP
+    page = {"text": ""}
+
+    async def snapshot(_ctx, _what, **_kw):
+        return {"nodes": [], "title": "t"}
+
+    monkeypatch.setattr(ops, "_page", snapshot)
+    monkeypatch.setattr(ops, "format_outline", lambda _nodes: page["text"])
+    sent = []
+    for case, text, start, place in cut_places(cap, 4):
+        whole = page["text"] = led(text, place, cap)
+        snap = asyncio.run(decide_mod._snapshot(None))
+        assert snap is not None
+        outline = snap[0]
+        if part_sent(outline, whole, len(whole) - len(text) + start):
+            if gate.scrub_reason({"page": outline}, []) is None:
+                sent.append((case, place))
+    assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"

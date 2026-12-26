@@ -288,6 +288,10 @@ class _FakeTranscriptStore:
         """No-op stand-in: nothing in these tests races a resume."""
         yield
 
+    def has_log(self, key: str) -> bool:
+        """Only the one row this store was made for has a transcript."""
+        return key in self._meta
+
     def get_metadata_status(self, key: str) -> tuple[Any, bool]:
         self.calls.append(f"get_metadata:{key}")
         if key in self._meta:
@@ -675,8 +679,12 @@ class TestAnUnrecordedChannelOwnerIsFoundFromTheStore:
         request = self._request(state)
         request.match_info = {"key": history_key}
 
-        await api_session_delete(request)
+        resp = await api_session_delete(request)
 
+        assert (resp.status, json.loads(resp.body.decode("utf-8"))["code"]) == (
+            409,
+            CRON_STORE_BUSY_CODE,
+        )
         state.release_deleted_slot_keys.assert_not_called()
 
     @pytest.mark.asyncio

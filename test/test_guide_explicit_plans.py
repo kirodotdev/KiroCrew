@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from ui_index_planted_app import PLANTED_APP, plant_packaged_app
 
 from kiro_crew.guide_catalog import ui_show_plans
 from kiro_crew.mcp_guide import _find_ui_next
@@ -30,9 +31,14 @@ def test_reference_a_file_opens_a_session_then_the_plus_menu_then_its_item() -> 
     assert ("select", "sessions.list") in kinds
     assert kinds[-2][1] == "composer.add-menu"
     assert kinds[-1] == (None, "composer.add-menu.reference-file")
-    # The "+" menu is drawn for a mouse: the opener carries the predicate, so a
-    # touchscreen gets a blocker instead of an outline on nothing.
-    assert "mouse_input" in steps[-2].get("requires", [])
+    # The "+" menu is drawn on every device, so the opener needs no
+    # mouse, and a phone walks the same steps.
+    assert "mouse_input" not in steps[-2].get("requires", [])
+    phone = _steps("composer.add-menu.reference-file", "mobile")
+    assert [s["location"] for s in phone][-2:] == [
+        "composer.add-menu",
+        "composer.add-menu.reference-file",
+    ]
     assert ui_show_plans()["composer.add-menu.reference-file"]["placements"][0]["route"] == "/chat"
 
 
@@ -54,13 +60,20 @@ def test_pairing_a_phone_points_at_the_rail_button_and_names_its_blocker() -> No
             None,
         ),
         ("怎么扫码连接设备？", "shell.connect-phone", None),
-        ("怎么卸载 Command Bar 这个应用？", "apps.library.tile-uninstall", "Command Bar"),
-        ("How do I uninstall the Command Bar app?", "apps.library.tile-uninstall", "Command Bar"),
+        ("怎么卸载 {app} 这个应用？", "apps.library.tile-uninstall", PLANTED_APP),
+        ("How do I uninstall the {app} app?", "apps.library.tile-uninstall", PLANTED_APP),
     ],
 )
 def test_the_question_gets_the_planned_guide(
-    question: str, location_id: str, named: str | None
+    question: str,
+    location_id: str,
+    named: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    if named is not None:
+        # The app is planted, so the case does not depend on which built-ins ship.
+        question = question.format(app=plant_packaged_app(monkeypatch, tmp_path))
     d = find_ui(question)
     assert d.get("status") == "ok", d
     top = d["results"][0]
@@ -83,14 +96,17 @@ def _locations(location_id: str, placement: str) -> list[tuple[str | None, str]]
 
 
 def test_moving_an_artifact_chooses_it_in_the_library_then_points_on_its_own_page() -> None:
-    # The pick is made on /artifacts and used on /artifacts/<slug>: one
-    # placement route covers both, and the move step is bound to the pick.
+    # The pick is made on /artifacts?scope=all (All artifacts draws every
+    # record) and used on /artifacts/<slug>, a sub-route the guide counts as
+    # already there: one placement route covers both, and the move step is
+    # bound to the pick.
     assert _locations("artifacts.detail.move-to-folder", "any") == [
         ("select", "artifacts.list"),
         (None, "artifacts.detail.move-to-folder"),
     ]
     assert (
-        ui_show_plans()["artifacts.detail.move-to-folder"]["placements"][0]["route"] == "/artifacts"
+        ui_show_plans()["artifacts.detail.move-to-folder"]["placements"][0]["route"]
+        == "/artifacts?scope=all"
     )
 
 
@@ -154,7 +170,8 @@ def test_a_crewmate_control_is_not_the_pick_while_its_preview_is_off() -> None:
 
 
 def test_a_tie_with_no_pick_forbids_claiming_a_guide() -> None:
-    d = find_ui("add mcp server")
+    # Three "New folder" controls on three pages: nothing settles which.
+    d = find_ui("new folder")
     assert d.get("ambiguous") is True
     nxt = _find_ui_next(d) or ""
     assert "guide_ref" not in nxt and "never write that a guide" in nxt

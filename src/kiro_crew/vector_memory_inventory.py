@@ -3,8 +3,9 @@
 ``get_episodic_list`` pages the active episodes for the dashboard with an optional literal
 text and tag search (a member store lists them from ``memory_items`` with their carve
 columns). ``list_by_facets`` and ``count_by_facet`` page and count a crew store's carve and
-refuse a V1 store (``_require_facets``), and ``memory_stats`` reports the row counts the
-dashboard shows. Every read goes through the store's locked fetch helpers.
+refuse a V1 store (``_require_facets``), ``attach_export_facets`` copies a named V1
+store's facets onto the rows its export read, and ``memory_stats`` reports the row counts
+the dashboard shows. Every read goes through the store's locked fetch helpers.
 
 ``get_episodic_list`` names ``memory_items``, a relation only the crew lineage has, which
 the composition contract keeps out of ``vector_memory_runtime``, so the module lives beside
@@ -18,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kiro_crew import memory_schema
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 
@@ -147,24 +149,58 @@ def count_by_facet(
     return {str(row["value"]): int(row["total"]) for row in self._fetch_all_locked(sql, params)}
 
 
+def attach_export_facets(
+    self: VectorMemoryStore, semantic: list[dict], episodic: list[dict]
+) -> None:
+    """Copy each live row's carve facets, in place, onto the rows a named V1 store's export read.
+
+    A named V1 store is on the crew lineage and its writers stamp facets, but the export
+    reads its rows through the compatibility views, which omit every facet column. One
+    statement reads them all; facts match by key and episodes by id. A V2 store's export
+    rows come from ``memory_items`` with their facets already, and a v1-lineage file has
+    none, so both are left as they are.
+    """
+    if self._lineage != memory_schema.LINEAGE_CREW or self.algorithm_version == "v2":
+        return
+    by_key: dict[str | None, dict] = {}
+    by_id: dict[str | None, dict] = {}
+    for row in self._fetch_all_locked(memory_schema.LIVE_FACETS_SQL):
+        facets = {name: row[name] for name in memory_schema.FACET_NAMES}
+        if row["kind"] == memory_schema.KIND_EPISODE:
+            by_id[row["id"]] = facets
+        else:
+            by_key[row["key"]] = facets
+    for entry in semantic:
+        entry.update(by_key.get(entry.get("key"), {}))
+    for entry in episodic:
+        entry.update(by_id.get(entry.get("id"), {}))
+
+
 def memory_stats(self: VectorMemoryStore) -> dict:
     """Return counts and sizes for dashboard display."""
 
+    from kiro_crew import memory_self_repair
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _HAS_FAISS = vm._HAS_FAISS
     _HAS_NUMPY = vm._HAS_NUMPY
 
-    row = self._fetch_one_locked(
-        "SELECT "
-        "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0) AS sem_active, "
-        "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=1) AS sem_deleted, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0) AS ep_active, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=1) AS ep_deleted, "
-        "(SELECT COUNT(*) FROM memory_events) AS events_count, "
-        "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0 AND embedding IS NOT NULL) AS ep_with_vec"
-    )
-    assert row is not None  # a scalar-subquery SELECT always returns one row
+    def count() -> tuple[int, ...]:
+        row = self._fetch_one_locked(
+            "SELECT "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0) AS sem_active, "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=1) AS sem_deleted, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0) AS ep_active, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=1) AS ep_deleted, "
+            "(SELECT COUNT(*) FROM memory_events) AS events_count, "
+            "(SELECT COUNT(*) FROM episodic_memories WHERE is_deleted=0 AND embedding IS NOT NULL) AS ep_with_vec, "
+            "(SELECT COUNT(*) FROM semantic_memory WHERE is_deleted=0 AND embedding IS NOT NULL) AS sem_with_vec"
+        )
+        assert row is not None  # a scalar-subquery SELECT always returns one row
+        return tuple(row)
+
+    # Kept until a write moves the change token; the index size below is read live.
+    row = _count_cache.cached_count(self, "stats", count)
     faiss_size = len(self._faiss_id_map) if self._faiss_id_map else 0
     return {
         "semantic_active": row[0],
@@ -173,9 +209,14 @@ def memory_stats(self: VectorMemoryStore) -> dict:
         "episodic_deleted": row[3],
         "events_count": row[4],
         "faiss_index_size": faiss_size,
+        # Experiences only, as the CLI's "Embedded: n/episodic_active" reports it.
         "embedded_count": row[5],
+        # Facts and lessons with a vector: search by meaning reads them too.
+        "semantic_embedded": row[6],
         # The FAISS index is an optional in-RAM accelerator (needs both
         # faiss and numpy); without it, retrieval falls back to an exact
         # stdlib cosine scan over the same stored embeddings.
         "faiss_available": _HAS_FAISS and _HAS_NUMPY,
+        # What the gateway's model-free row repairs have done in this store.
+        "self_repair": memory_self_repair.stats(self),
     }

@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew.apps.cron_sdk import APP_OWNER_PREFIX, app_owner_name, owner_tag
 from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag as owner_tag_of_grant
 from kiro_crew.dashboard.handlers.cron import api_crons
 
 
@@ -76,6 +77,24 @@ class TestTheOwningAppOnTheWire:
         assert payload["app"] is None
 
 
+class TestACrewApiScheduleOnTheWire:
+    """The job form leaves out the settings a Crew API schedule's run does not read."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("created_by", "expected"),
+        [
+            (owner_tag_of_grant("grt_0123456789abcdef"), True),
+            (owner_tag_of_grant(None), True),
+            (owner_tag("my-ledger"), False),
+            ("U01ABCDEF", False),
+        ],
+    )
+    async def test_only_a_crew_api_schedule_says_so(self, created_by: str, expected: bool) -> None:
+        payload = await _job_payload(created_by=created_by, command="", message="Summarize")
+        assert payload.get("crew_api_schedule") is expected
+
+
 class TestAppOwnerName:
     def test_reads_the_app_out_of_an_owner_tag(self) -> None:
         assert app_owner_name(owner_tag("my-ledger")) == "my-ledger"
@@ -113,6 +132,33 @@ class TestThePauseReasonOnTheWire:
     async def test_a_user_paused_job_says_so(self) -> None:
         payload = await _job_payload(enabled=False, user_paused=True)
         assert payload["user_paused"] is True
+        assert payload["parked_after_run"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_fired_one_shot_says_its_run_parked_it(self) -> None:
+        # The park writes the user-pause flags, so `user_paused` alone would hide
+        # a failed one-shot from the rail's health signal.
+        payload = await _job_payload(
+            schedule=CronSchedule(kind="at", at_ts=1_700_000_000.0),
+            enabled=False,
+            user_paused=True,
+            last_run_ts=1_700_000_001.0,
+            last_status="error",
+        )
+        assert payload["user_paused"] is True
+        assert payload["parked_after_run"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_one_shot_the_user_paused_after_its_run_is_not_parked(self) -> None:
+        payload = await _job_payload(
+            schedule=CronSchedule(kind="at", at_ts=1_700_000_000.0),
+            enabled=False,
+            user_paused=True,
+            user_pause_requested=True,
+            last_run_ts=1_700_000_001.0,
+            last_status="error",
+        )
+        assert payload["parked_after_run"] is False
 
     @pytest.mark.asyncio
     async def test_an_auto_paused_job_is_not_reported_as_user_paused(self) -> None:
@@ -127,3 +173,17 @@ class TestThePauseReasonOnTheWire:
     async def test_a_normal_job_is_not_paused(self) -> None:
         payload = await _job_payload()
         assert payload["user_paused"] is False
+
+
+class TestTheOneShotTimeOnTheWire:
+    """The Schedule page tells a paused one-shot apart, and says it missed its time."""
+
+    @pytest.mark.asyncio
+    async def test_a_one_shot_carries_its_run_time(self) -> None:
+        payload = await _job_payload(schedule=CronSchedule(kind="at", at_ts=1_700_000_000.0))
+        assert payload["at"] == 1_700_000_000.0
+
+    @pytest.mark.asyncio
+    async def test_a_recurring_job_carries_none(self) -> None:
+        payload = await _job_payload()
+        assert payload["at"] is None

@@ -17,6 +17,7 @@ import asyncio
 import functools
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -27,11 +28,20 @@ from kiro_crew.auth.login.endpoints import (
     oidc_url,
     social_service_url,
 )
+from kiro_crew.auth.login.external_idp import granted_scope
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
 
 logger = logging.getLogger(__name__)
+
+# Every request to the sign-in service is bounded. aiohttp's own default is five
+# minutes, which on a black-holed route leaves a poll or a renewal hanging many
+# times longer than the dashboard's poll cadence or the engine's wait for a token;
+# 30s is longer than any healthy auth call and short enough that a dead route is
+# visible inside one login.
+HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 
 # Per-identity in-process locks, so concurrent coroutines in THIS process serialize
 # on the asyncio lock (cooperative, no event-loop block) before contending the
@@ -43,13 +53,32 @@ _locks_guard = LoopBoundLock()
 
 
 def _acquire_flock(fd: int) -> None:
-    """Blocking cross-process lock acquire — call only via asyncio.to_thread."""
+    """Blocking cross-process lock acquire — call only in a worker thread."""
     acquire_lock(fd, exclusive=True)
 
 
 def _release_flock(fd: int) -> None:
     """Cross-process lock release — call only via asyncio.to_thread."""
     release_lock(fd)
+
+
+def _release_and_close(fd: int, taken: bool) -> None:
+    """Release the refresh lock fd if it was taken, then close it — call only in a worker thread."""
+    try:
+        if taken:
+            release_lock(fd)
+    finally:
+        os.close(fd)
+
+
+def _close_after_acquire(fd: int, acquire: asyncio.Future[None]) -> None:
+    """Release and close the fd of an acquire that did not enter, in a thread off the loop."""
+    taken = not acquire.cancelled() and acquire.exception() is None
+    # A plain thread, not the loop's executor: that one refuses work once asyncio.run
+    # shuts it down, which would leave the lock held.
+    threading.Thread(
+        target=_release_and_close, args=(fd, taken), name="refresh-lock-close", daemon=True
+    ).start()
 
 
 async def _identity_lock(identity: str) -> LoopBoundLock:
@@ -123,29 +152,40 @@ async def ensure_fresh(
     token: KasToken,
     *,
     session: aiohttp.ClientSession,
+    rejected_access_token: str | None = None,
 ) -> KasToken:
     """Return a token satisfying the KAS refresh margin, refreshing under lock if needed.
 
     If ``token`` is still outside the refresh buffer it is returned unchanged. Otherwise
     the cross-process lock is taken; the store is re-read inside the lock and, if a peer
     already refreshed, that fresher token is returned without an HTTP call.
+
+    *rejected_access_token* is an access token a service refused before its expiry. It
+    forces a refresh only while the stored token is still that one. A stored token that
+    differs is treated as usual: a peer already replaced the refused one.
     """
-    if not token.is_expired():
+
+    def _keep(stored: KasToken) -> bool:
+        if rejected_access_token is not None and stored.access_token == rejected_access_token:
+            return False
+        return not stored.is_expired()
+
+    if rejected_access_token is None and not token.is_expired():
         return token
 
     # Two-layer serialization so a contended refresh never blocks the event loop:
     #  1. a per-identity asyncio.Lock cooperatively serializes coroutines in THIS
     #     process, so same-process callers await rather than racing the flock;
     #  2. the cross-process flock — whose acquire blocks on ANOTHER process's HTTP
-    #     refresh — is taken and released in a worker thread via asyncio.to_thread,
-    #     so a peer process holding it parks the thread, not the loop.
+    #     refresh — is waited for in a worker thread, so a peer process holding
+    #     it parks the thread, not the loop.
     identity_lock = await _identity_lock(token.identity)
     async with identity_lock:
         # Re-check after awaiting the in-process lock: a sibling coroutine may have
         # refreshed while we waited, making both the flock and the HTTP call moot.
         # Vault reads do file IO (plus owner-only key checks) — off-loop.
         current = await asyncio.to_thread(store.load, token.identity)
-        if current is not None and not current.is_expired():
+        if current is not None and _keep(current):
             return current
 
         def _open_refresh_lock() -> int:
@@ -159,9 +199,15 @@ async def ensure_fresh(
             return open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
 
         fd = await asyncio.to_thread(_open_refresh_lock)
+        # Blocking flock acquire runs off-loop. A cancel cannot stop that worker and a closed
+        # fd's number is reused, so a wait that does not enter closes it when the worker returns.
+        acquire = asyncio.get_running_loop().run_in_executor(None, _acquire_flock, fd)
         try:
-            # Blocking flock acquire runs off-loop.
-            await asyncio.to_thread(_acquire_flock, fd)
+            await asyncio.shield(acquire)
+        except BaseException:
+            acquire.add_done_callback(functools.partial(_close_after_acquire, fd))
+            raise
+        try:
             try:
                 # Re-read inside the cross-process lock: a peer process may have
                 # refreshed while we waited on the flock -- or a logout may have
@@ -170,8 +216,17 @@ async def ensure_fresh(
                 current = await asyncio.to_thread(store.load, token.identity)
                 if current is None:
                     raise IdentitySignedOut(f"identity {token.identity} was signed out")
-                if not current.is_expired():
+                if _keep(current):
                     return current
+                # The issuer already refused this very refresh token in this
+                # process: asking again cannot change the answer, and a KAS engine
+                # asks about twice a second while signed out, so each ask would be
+                # one more issuer call. A new sign-in saves another refresh token,
+                # which this check does not match.
+                if store.refused_in_process(current):
+                    raise RefreshRejected(
+                        f"{current.identity} refresh token was already refused by the issuer"
+                    )
                 try:
                     refreshed = await _refresh(current, session=session)
                 except RefreshRejected:
@@ -215,7 +270,10 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
 async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
     url = f"{social_service_url()}/refreshToken"
     async with session.post(
-        url, json={"refreshToken": token.refresh_token}, headers=_JSON_HEADERS
+        url,
+        json={"refreshToken": token.refresh_token},
+        headers=_JSON_HEADERS,
+        proxy=resolve_proxy(url),
     ) as resp:
         if resp.status != 200:
             body = await resp.text()
@@ -245,7 +303,9 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
         "grantType": "refresh_token",
         "refreshToken": token.refresh_token,
     }
-    async with session.post(url, json=payload, headers=_AMZ_HEADERS) as resp:
+    async with session.post(
+        url, json=payload, headers=_AMZ_HEADERS, proxy=resolve_proxy(url)
+    ) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise _http_failure("SSO-OIDC", resp.status, body)
@@ -260,6 +320,7 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
         region=region,
         client_id=token.client_id,
         client_secret=token.client_secret,
+        client_secret_expires_at=token.client_secret_expires_at,
         extra=dict(token.extra),
     )
 
@@ -275,7 +336,16 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
     }
     if token.client_id:
         form["client_id"] = token.client_id
-    async with session.post(endpoint, data=form, headers={"User-Agent": USER_AGENT}) as resp:
+    if token.scopes:
+        form["scope"] = token.scopes
+    if token.audience:
+        form["audience"] = token.audience
+    async with session.post(
+        endpoint,
+        data=form,
+        headers={"User-Agent": USER_AGENT},
+        proxy=resolve_proxy(endpoint),
+    ) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise _http_failure("external IdP", resp.status, body)
@@ -291,6 +361,8 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
         auth_method="external_idp",
         client_id=token.client_id,
         token_endpoint=token.token_endpoint,
+        scopes=granted_scope(data, token.scopes or ""),
+        audience=token.audience,
         extra=dict(token.extra),
     )
 

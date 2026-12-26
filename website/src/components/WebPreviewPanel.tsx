@@ -8,8 +8,9 @@ import {
 import ErrorNotice from './ErrorNotice'
 import { safeSetItem } from '../utils/safeStorage'
 import { Btn } from './ui'
-import { SettingRef } from './settingRef/SettingRef'
+import { SettingRef } from './settingRef/LazySettingRef'
 import { api } from '../api/client'
+import { saveFailureText } from '../api/apiError'
 import { isScreenSnipSupported } from '../hooks/useScreenSnip'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useNativeBrowser } from '../hooks/useNativeBrowser'
@@ -23,6 +24,9 @@ import {
 import { useWebPreviewPanelAnnotate } from './useWebPreviewPanelAnnotate'
 import { useFrameNavigationBlock } from './useFrameNavigationBlock'
 import WebPreviewPanelNativeSurface from './WebPreviewPanelNativeSurface'
+import { pollWhileVisible } from '../lib/pollWhileVisible'
+import { OwnerOnlyNotice } from './OwnerOnly'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 
 import { i18nT } from '../i18n/t'
 
@@ -162,19 +166,20 @@ export function withCacheBuster(url: string, key: number): string {
   }
 }
 
-/** URL-bar navigation history. `index` points at the current entry in `stack`.
+/** Back/forward history (URL-bar URLs here, folder paths in `FolderPanel`).
+ *  `index` points at the current entry in `stack`.
  *  (An iframe's own cross-origin page history isn't readable, so back/forward
  *  step through URLs committed via the bar / quick-picks / chat feed, not the
  *  site's internal link navigations.) */
-interface NavState {
+export interface NavState {
   stack: string[]
   index: number
 }
 const EMPTY_NAV: NavState = { stack: [], index: -1 }
 
-/** Push `url` as a new current entry, dropping any forward history (browser
- *  semantics). No-op when it already equals the current entry. */
-function pushNav(n: NavState, url: string): NavState {
+/** Push `url` (or a folder path) as a new current entry, dropping any forward
+ *  history (browser semantics). No-op when it already equals the current entry. */
+export function pushNav(n: NavState, url: string): NavState {
   const cur = n.index >= 0 ? n.stack[n.index] : null
   if (cur === url) return n
   const stack = [...n.stack.slice(0, n.index + 1), url]
@@ -218,8 +223,8 @@ function useLivenessProbe(url: string, enabled: boolean, resetKey = 0): boolean 
       }
     }
     void probe()
-    const id = setInterval(() => { void probe() }, PROBE_EVERY_MS)
-    return () => { cancelled = true; clearInterval(id) }
+    const stop = pollWhileVisible(() => { void probe() }, PROBE_EVERY_MS)
+    return () => { cancelled = true; stop() }
   }, [url, enabled, resetKey])
   return unreachable
 }
@@ -300,6 +305,8 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
   const canSnip = isScreenSnipSupported() && !isMobile
 
   const { origins, loaded: originsLoaded, loadError: originsError, allow } = usePreviewOrigins()
+  const allowHeld = useOwnerOnlyAction('config.security')
+  const pickOrigins = useMemo(() => origins.filter(o => normalizeLocalOrigin(o) !== null), [origins])
 
   // ── Native surface (desktop app) ──
   // Scoped by sessionKey: each Preview tab owns its own native view. `enabled`
@@ -801,11 +808,12 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
             <div className="text-[11px] text-muted max-w-[300px] leading-snug">
               {i18nT('components.webPreviewPanel.enter_your_dev_server_url_above_e_g_a_vite_or_st')}
             </div>
-            {/* The configured origins as one-click starting points; with none
-                configured, the way to add one. */}
-            {origins.length > 0 ? (
+            {/* The configured loopback origins as one-click starting points (a
+                listed dev name is for the agent's browser, which this tab never
+                frames); with none configured, the way to add one. */}
+            {pickOrigins.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 justify-center pt-1" data-testid="web-preview-origin-picks">
-                {origins.map(o => (
+                {pickOrigins.map(o => (
                   <button
                     key={o}
                     type="button"
@@ -872,8 +880,9 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
               <code className="text-[11px] font-mono px-2 py-1 rounded bg-bg-elevated text-text break-all max-w-[320px]">
                 {allowable}
               </code>
+              {allowHeld && <OwnerOnlyNotice />}
               <div className="flex flex-col items-center gap-2 pt-1">
-                <Btn primary onClick={() => allow.mutate(allowable)} disabled={allow.isPending || originsError} data-testid="web-preview-allow-origin" className="whitespace-nowrap">
+                <Btn primary onClick={() => allow.mutate(allowable)} disabled={allow.isPending || originsError || allowHeld} data-testid="web-preview-allow-origin" className="whitespace-nowrap">
                   <Check size={13} className="lucide-inline" aria-hidden />
                   {i18nT('components.webPreviewPanel.allow_origin', { origin: allowable })}
                 </Btn>
@@ -883,7 +892,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
               {allow.isError && (
                 <ErrorNotice
                   variant="inline"
-                  message={allow.error instanceof Error && allow.error.message ? allow.error.message : i18nT('components.webPreviewPanel.allow_origin_failed')}
+                  message={saveFailureText(allow.error, allow.error instanceof Error && allow.error.message ? allow.error.message : i18nT('components.webPreviewPanel.allow_origin_failed'))}
                   className="max-w-[360px] text-left"
                 />
               )}

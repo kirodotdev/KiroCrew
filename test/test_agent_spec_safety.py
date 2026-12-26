@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
 import unittest.mock
 from pathlib import Path
 
 import pytest
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
+from redaction_structured_cases import github_classic
 
 from conftest import requires_symlinks
 
@@ -65,6 +68,119 @@ def test_ensure_agent_materialized_regenerates_when_missing(tmp_path, monkeypatc
     managed = Path(agent_mod.AGENT_FILENAME).stem
     assert agent_mod.ensure_agent_materialized(managed) is True
     rebuild.assert_called_once()
+
+
+def test_ensure_agent_materialized_rebuilds_once_a_dropped_program_is_found(tmp_path, monkeypatch):
+    """A server the last rebuild dropped because its program was missing is
+    retried at the next session start once the program is found, not left out
+    until a gateway restart. While the program is still missing, nothing rebuilds."""
+    import kiro_crew.agent as agent_mod
+    from kiro_crew import mcp_dropped_servers
+
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: tmp_path)
+    (tmp_path / agent_mod.AGENT_FILENAME).write_text("{}", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    mcp_dropped_servers.record_rebuild_drops({"repo-manager": "kirocrew-test-returned-program"})
+    rebuild = unittest.mock.MagicMock()
+    monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+    managed = Path(agent_mod.AGENT_FILENAME).stem
+
+    assert agent_mod.ensure_agent_materialized(managed) is True
+    rebuild.assert_not_called()
+
+    # .bat on Windows: shutil.which resolves a bare name only through PATHEXT.
+    program = bin_dir / ("kirocrew-test-returned-program" + (".bat" if os.name == "nt" else ""))
+    program.write_text("#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
+
+    assert agent_mod.ensure_agent_materialized(managed) is True
+    rebuild.assert_called_once()
+
+
+@pytest.mark.parametrize("damaged", [b'{ "this is": corrupt', b"[]", b"\xff\xfe{"])
+def test_ensure_agent_materialized_rebuilds_a_damaged_spec_and_keeps_a_copy(
+    tmp_path, monkeypatch, damaged
+):
+    """A main spec that is present but does not parse failed every session
+    start ("is not a valid spec") until something else rebuilt it. The start
+    now rebuilds it, after keeping the damaged bytes beside it."""
+    import kiro_crew.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: tmp_path)
+    spec = tmp_path / agent_mod.AGENT_FILENAME
+    spec.write_bytes(damaged)
+
+    def _fake_rebuild(*_a, **_k):
+        spec.write_text("{}", encoding="utf-8")
+        return spec
+
+    rebuild = unittest.mock.MagicMock(side_effect=_fake_rebuild)
+    monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+    managed = Path(agent_mod.AGENT_FILENAME).stem
+
+    assert agent_mod.ensure_agent_materialized(managed) is True
+    rebuild.assert_called_once()
+    kept = tmp_path / (agent_mod.AGENT_FILENAME + ".damaged")
+    assert kept.read_bytes() == damaged
+    if os.name != "nt":
+        # A damaged spec can still hold a client secret: owner-only, like the spec.
+        assert kept.stat().st_mode & 0o777 == 0o600
+    assert agent_mod.ensure_agent_materialized(managed) is True
+    rebuild.assert_called_once()
+
+
+def test_ensure_agent_materialized_leaves_an_unreadable_spec_alone(tmp_path, monkeypatch):
+    """A spec that cannot be read (a permission, a Windows lock) holds unknown
+    contents, so nothing is copied or rebuilt over it."""
+    import kiro_crew.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: tmp_path)
+    (tmp_path / agent_mod.AGENT_FILENAME).write_text("{}", encoding="utf-8")
+
+    from kiro_crew import hooks
+
+    def _locked(_path):
+        raise PermissionError("[WinError 32] used by another process")
+
+    monkeypatch.setattr(hooks, "safe_read_file_bytes", _locked)
+    rebuild = unittest.mock.MagicMock()
+    monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+    managed = Path(agent_mod.AGENT_FILENAME).stem
+
+    assert agent_mod.ensure_agent_materialized(managed) is True
+    rebuild.assert_not_called()
+    assert not (tmp_path / (agent_mod.AGENT_FILENAME + ".damaged")).exists()
+
+
+@requires_symlinks
+def test_a_damaged_spec_linked_to_a_sensitive_file_is_never_copied_out(tmp_path, monkeypatch):
+    """A ``kirocrew.json`` linked to a file the hardened reader refuses (a sensitive
+    path) is not copied to ``.damaged``: that would put a file the agent may not read
+    where it can. A link to an ordinary file is copied, as a plain spec is."""
+    import kiro_crew.agent as agent_mod
+    import kiro_crew.hooks as safe_reads
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not json, a credential", encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
+    (agents / agent_mod.AGENT_FILENAME).symlink_to(secret)
+    real = safe_reads.validate_file_path
+    monkeypatch.setattr(
+        safe_reads,
+        "validate_file_path",
+        lambda raw, **kw: (
+            None if os.path.realpath(raw) == os.path.realpath(secret) else real(raw, **kw)
+        ),
+    )
+    monkeypatch.setattr(agent_mod, "rebuild_agent_config", unittest.mock.MagicMock())
+
+    agent_mod.ensure_agent_materialized(Path(agent_mod.AGENT_FILENAME).stem)
+
+    assert not (agents / (agent_mod.AGENT_FILENAME + ".damaged")).exists()
 
 
 def test_ensure_agent_materialized_swallows_errors(tmp_path, monkeypatch):
@@ -191,6 +307,42 @@ class TestSpecPathRefusesSymlinks:
         monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
 
         assert agent_mod.agent_spec_path("kirocrew") == agents / "kirocrew.json"
+
+
+class _ResolvesExtendedLength:
+    """A spec name whose ``resolve()`` returns Windows' extended-length spelling."""
+
+    def __init__(self, real: Path) -> None:
+        self._real = real
+
+    def __fspath__(self) -> str:
+        return str(self._real)
+
+    def resolve(self) -> Path:
+        return Path("\\\\?\\" + str(self._real))
+
+
+def test_the_outside_refusal_logs_whether_only_the_prefix_differs(tmp_path: Path, caplog):
+    """The containment refusal says, in booleans only, whether the two sides differ
+    by the extended-length prefix alone; the returned reason is unchanged."""
+    import kiro_crew.agent as agent_mod
+
+    agents = tmp_path.resolve() / "agents"
+    agents.mkdir()
+    spelled = _ResolvesExtendedLength(agents / "kirocrew.json")
+    outside = tmp_path.resolve() / "elsewhere" / "kirocrew.json"
+    refused = "the path resolves outside the agents directory"
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.agent"):
+        assert agent_mod._spec_path_shape_refusal(spelled, agents) == refused
+        assert agent_mod._spec_path_shape_refusal(outside, agents) == refused
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("spec path")]
+    head = "spec path refused: outside agents dir; "
+    assert lines == [
+        head + "resolved_ext_prefix=True agents_ext_prefix=False equal_after_prefix_strip=True",
+        head + "resolved_ext_prefix=False agents_ext_prefix=False equal_after_prefix_strip=False",
+    ]
 
 
 class TestSpecPathPrefersTheDeclaredName:
@@ -480,13 +632,16 @@ class TestSelHookRejectedRedaction:
         from kiro_crew.agent import _sel_hook_rejected
 
         events = self._capture_sel(monkeypatch)
-        # fabricated AKIA-shaped literal, inlined (a ``secret``-named binding
-        # trips CodeQL's name-based sensitive-source heuristic); the 200-char
-        # cut lands 8 chars into the 20-char key
-        command = "x" * 192 + "AKIAIOSFODNN7EXAMPLE" + " --flag"
+        # fabricated GitHub-token-shaped value with a valid checksum, so the
+        # plan redacts it (an AWS key ID would stay visible); not bound to a
+        # ``secret``-named variable, which trips CodeQL's name-based
+        # sensitive-source heuristic. The 200-char cut lands 8 chars into the
+        # 40-char value.
+        sample = github_classic(seed=101)
+        command = "x" * 192 + sample + " --flag"
         _sel_hook_rejected("preToolUse", command, "denied")
         assert len(events) == 1
-        assert "AKIA" not in events[0].resources
+        assert sample[:8] not in events[0].resources
 
     def test_plain_command_truncation_unchanged(self, monkeypatch) -> None:
         """Ordinary path is result-preserving: no secret ⇒ the same 200-char slice."""
@@ -496,3 +651,14 @@ class TestSelHookRejectedRedaction:
         _sel_hook_rejected("preToolUse", "c" * 250, "denied")
         assert len(events) == 1
         assert events[0].resources == f"event=preToolUse command={'c' * 200}"
+
+
+def test_a_renamed_spec_that_declares_the_name_still_resolves(tmp_path):
+    """Renaming a shadowing spec does not unshadow it: the declared ``name`` is
+    what the lookup matches, so the card says to move or remove the file."""
+    from kiro_crew.agent_parts.spec_lookup import agent_spec_path
+
+    renamed = tmp_path / "old-copy.json"
+    renamed.write_text(json.dumps({"name": "reviewer-agent"}), encoding="utf-8")
+
+    assert agent_spec_path("reviewer-agent", agents_dir=tmp_path) == renamed

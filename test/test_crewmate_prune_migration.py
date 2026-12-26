@@ -727,6 +727,114 @@ class TestKeptOnDoubt:
         assert KiroCrewConfig.load().agents["scout"].model == "some-model"
         assert not mig.marker_path().exists()
 
+    @pytest.mark.parametrize("trigger", ["refuse", "crash"])
+    def test_rows_a_refused_or_interrupted_pass_deleted_stay_listed_as_removed(
+        self, trigger, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # radar and scout are both never chatted and judged in that order: the
+        # first pass deletes radar, then refuses scout (its spec vanished while
+        # judged) or dies before judging it. Neither writes a marker.
+        from kiro_crew.execution_context import (
+            EXECUTION_CONTEXT_KEY,
+            ExecutionContext,
+            MemoryStoreRef,
+            execution_from_record,
+        )
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        original = mig.remove_never_chatted
+
+        def _second_goes_wrong(cfg_, cands, **kw):
+            if "scout" in cands:
+                if trigger == "crash":
+                    raise RuntimeError("the pass died after the radar delete")
+                _spec_path("scout").unlink()
+            return original(cfg_, cands, **kw)
+
+        with patch.object(mig, "remove_never_chatted", _second_goes_wrong):
+            if trigger == "crash":
+                with pytest.raises(RuntimeError):
+                    _run(old_style_config, log)
+            else:
+                assert _run(old_style_config, log).refused == ["scout"]
+        assert not mig.marker_path().exists()
+        assert "radar" not in KiroCrewConfig.load().agents
+        assert mig.removed_crewmate_names() == frozenset({"radar"})
+        record = ExecutionContext(
+            None, MemoryStoreRef("default"), "member", "radar", selection_name="radar"
+        )
+        decoded = execution_from_record({EXECUTION_CONTEXT_KEY: record.to_record()})
+        assert decoded.selection_kind == "template"
+
+        # The next pass judges scout again; both removals stay listed.
+        report = _run(old_style_config, log)
+        assert report.removed == ["scout"]
+        assert json.loads(mig.marker_path().read_text())["removed"] == ["scout"]
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    def test_a_torn_journal_line_does_not_hide_the_next_entry(self, monkeypatch):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text('"radar"\n"sco')  # an append torn before its sync
+        mig._journal_removal("scout")
+        assert mig.removed_crewmate_names() == frozenset({"radar", "scout"})
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO")
+    def test_a_fifo_at_the_journal_path_fails_the_pass_without_a_hang(
+        self, old_style_config, bindings_dir, log
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        os.mkfifo(config_dir() / mig.PRUNE_JOURNAL)
+        with pytest.raises(OSError, match="not a regular file"):
+            _run(old_style_config, log)  # raises: neither open waits on the FIFO
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+
+    def test_a_delete_whose_config_write_is_refused_is_not_listed_as_removed(
+        self, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # An outside edit of config.json is pending, so the first delete's write is
+        # refused after its journal entry was synced; the entry must go with it.
+        from config_pending_helpers import make_config_json_pending
+
+        from kiro_crew.config.loader import PendingEditBlocksSave
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        journal = config_dir() / mig.PRUNE_JOURNAL
+        journal.write_bytes(b'"gone"\n')  # an earlier pass's entry, which stays
+        make_config_json_pending(monkeypatch)
+        with pytest.raises(PendingEditBlocksSave):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert journal.read_bytes() == b'"gone"\n'
+        assert mig.removed_crewmate_names() == frozenset({"gone"})
+
+    def test_a_link_at_the_journal_path_fails_the_pass_and_leaves_its_target(
+        self, old_style_config, bindings_dir, log, monkeypatch, tmp_path
+    ):
+        from kiro_crew.config.paths import config_dir
+
+        monkeypatch.setattr(mig, "_removed_cache", None)
+        target = tmp_path / "elsewhere.json"
+        target.write_bytes(b'{"kept": true}')
+        try:
+            os.symlink(target, config_dir() / mig.PRUNE_JOURNAL)
+        except OSError as exc:
+            pytest.skip(f"cannot create a symlink here: {exc}")
+        with pytest.raises(OSError):
+            _run(old_style_config, log)
+        assert {"radar", "scout"} <= set(KiroCrewConfig.load().agents)
+        assert not mig.marker_path().exists()
+        assert mig.removed_crewmate_names() == frozenset()
+        assert target.read_bytes() == b'{"kept": true}'
+
     def test_a_legacy_row_with_fewer_keys_is_still_removed(
         self, old_style_config, bindings_dir, log
     ):
@@ -1358,6 +1466,7 @@ class TestTheGate:
         app.router.add_get("/api/members", _write)
         app.router.add_get("/api/members/{slug}/activity", _write)
         app.router.add_get("/api/membersx", _write)
+        app.router.add_post("/v1/crew/owner/cards/{card_id}/decision", _write)
         server_mod._register_crewmate_prune_gate(app, state)
         return app, state, hits
 
@@ -1440,6 +1549,30 @@ class TestTheGate:
             resp = await client.post("/api/chat/slots/s1/agent")
             assert resp.status == 503
             assert (await resp.json())["code"] == "prune_in_progress"
+        assert hits == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/v1/crew/owner/cards/cc_x/decision", "/v1/crew/chats"])
+    async def test_a_card_decision_held_past_the_budget_answers_the_crew_api_shape(
+        self, monkeypatch, path
+    ):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard import server as server_mod
+
+        monkeypatch.setattr(
+            server_mod,
+            "_CREWMATE_PRUNE_GATE_TIMEOUT_S",
+            0.05,  # flake-ok: the prune never settles here, so the budget always expires
+        )
+        app, _state, hits = self._app()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(path)
+            assert resp.status == 503
+            body = await resp.json()
+            assert body["error"]["code"] == "prune_in_progress"
+            assert body["error"]["type"] == "server_error"
+            assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
         assert hits == []
 
     @pytest.mark.asyncio
@@ -1649,6 +1782,47 @@ class TestOneProcess:
         assert report.lock_waits == 1
         assert report.removed == []
         assert "scout" in KiroCrewConfig.load().agents
+
+    def test_a_lock_error_that_is_not_contention_is_raised_not_retried(
+        self, old_style_config, bindings_dir, log, monkeypatch
+    ):
+        # Only a lock that is HELD is waited on again. A filesystem with no
+        # lock service answers at once with a real errno, so waiting for the
+        # "holder" would spin with no sleep and log a line per turn. The pass
+        # raises that error instead (the gateway logs it once and settles its
+        # barrier), deletes nothing and writes no marker, so the next boot
+        # tries again. The stand-in fails the sixth call so a retry loop ends
+        # the test without a clock.
+        import errno
+
+        calls = []
+
+        def _no_lock_service(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) > 5:
+                raise AssertionError("lock error retried")
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr(mig, "file_lock", _no_lock_service)
+        with pytest.raises(OSError) as raised:
+            _run(old_style_config, log)
+        assert raised.value.errno == errno.ENOLCK
+        assert len(calls) == 1
+        assert not mig.marker_path().exists()
+        assert "scout" in KiroCrewConfig.load().agents
+
+    def test_a_held_lock_still_ends_the_wait_with_an_error_that_has_no_errno(self):
+        # What the pass keys on to tell contention from a real lock error: the
+        # timeout `file_lock` raises for a held lock carries no errno.
+        from kiro_crew.platform_compat import file_lock, open_lock_file
+
+        mig.lock_path().parent.mkdir(parents=True, exist_ok=True)
+        with open_lock_file(mig.lock_path()) as holder, file_lock(holder, exclusive=True):
+            with open_lock_file(mig.lock_path()) as waiter:
+                with pytest.raises(OSError) as raised:
+                    with file_lock(waiter, exclusive=True, timeout=0):
+                        pass
+        assert raised.value.errno is None
 
     def test_the_marker_is_created_exclusively(self, bindings_dir):
         mig._write_marker(mig.PruneReport(kept=["radar"]))

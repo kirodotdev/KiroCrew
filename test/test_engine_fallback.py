@@ -19,6 +19,7 @@ import pytest
 from acp_frame_replay_harness import read_fixture
 from chat_runner_coverage_helpers import _complete, _drive, _runner_state, _set_stream
 from chat_runner_coverage_helpers import _slot as _runner_slot
+from redaction_structured_cases import github_classic
 from test_acp_runtime import (
     _await_routed,
     _feed,
@@ -90,7 +91,7 @@ def test_model_id_grammar_rejects_everything_else(value: object) -> None:
 
 
 def test_model_id_that_looks_like_a_credential_is_rejected() -> None:
-    assert parse_model_id("AKIAIOSFODNN7EXAMPLE") is None
+    assert parse_model_id(github_classic(seed=41)) is None
 
 
 # ── KAS decoder ──────────────────────────────────────────────────────────────
@@ -1068,8 +1069,9 @@ def test_dashboard_promotion_leaves_an_unpinned_slot_unpinned(pick: str) -> None
     for notice in normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"}):
         dash.record_engine_fallback(state, slot, client, walk, notice)
     assert slot.model == pick
-    # The chip still names the served model.
+    # The chip still names the served model, as the engine's promotion.
     slot.record_served_model.assert_called_once_with(B)
+    assert slot._engine_promoted_model == B
 
 
 # Crew's own fallback serves the session: P is the user's pin, F Crew's candidate,

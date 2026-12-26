@@ -1,7 +1,9 @@
 // The look-preview frame's fences (utils/lookPreviewBoot.ts). Must stay the
 // very first import: ES modules evaluate in import order, and this has to run
 // before any module -- the base-path shim and the extension root included --
-// touches storage, fetch or a socket.
+// touches storage, fetch or a socket. (A relayed remote pane's opaque-origin
+// stand-ins, lib/opaqueOriginShim.ts, run before even this: the relay injects
+// them as the shell's first classic script, vendor/opaque-origin-shim.js.)
 import './utils/lookPreviewBoot'
 // Base-path transport shims (sub-path builds only) run before any module that
 // could capture `fetch`. A no-op in the stock build. See ./lib/basePath.ts.
@@ -11,7 +13,11 @@ import './lib/installBasePath'
 // Empty in the stock build. See website/src/extensions.ts.
 import './extensions'
 import { startMemoryWatch } from './lib/memoryWatch'
-import React, { StrictMode, Suspense, lazy } from 'react'
+import { markSideInsetRail } from './lib/sideInsetRail'
+// Side effect only: when the slow frame log is on (Settings > Developer > Debug
+// tools), it starts here so it sees the page load. Off, it creates no observer.
+import './dev/slowFrameLog'
+import React, { StrictMode, Suspense, lazy, startTransition } from 'react'
 import { createRoot } from 'react-dom/client'
 import { withCommitProfiler, installCommitProfilerConsoleApi } from './lib/commitProfiler'
 import { Provider } from 'react-redux'
@@ -25,17 +31,30 @@ import { UIModeProvider } from './hooks/useUIMode'
 import ThemeExperienceLayer from './components/ThemeExperienceLayer'
 import { NavigationLeaveGuardProvider, NavigationBackGuard } from './components/NavigationLeaveGuard'
 import { RouteHistoryTracker } from './components/NavHistoryArrows'
+import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
+import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
-import { BASE_PATH } from './lib/basePath'
+import { installPaneLeaseAnswer } from './lib/paneLeaseAnswer'
+import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
+import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
+import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/desktopWindowTarget'
 // i18n must initialize before the first render — a component rendering ahead of
 // init would emit its bare translation key instead of text. The `/lazy` entry
 // fetches a non-English catalog on demand; plain `./i18n` has no loader, so
 // importing it here would render English for every user whatever they picked.
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
+import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
+import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
+import { isSpeculativeNotificationSheetChunkError } from './components/notifications/notificationSheetLoad'
+import { isUnpromptedChunkError } from './components/unpromptedChunkLoads'
+import { isGuideEngineChunkError } from './guide/guideEngineLoader'
+import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
+import { AppMotionConfig } from './AppMotionConfig'
 import App from './App'
 import { queryClient } from './api/queryClient'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -45,6 +64,7 @@ import { installStaleShellHeal } from './lib/staleShellHeal'
 import { installScrollReveal } from './lib/scrollReveal'
 import { installSwConnectedProbe } from './lib/swConnectedProbe'
 import { captureSafeReload, reloadKeepingSafe } from './lib/safeReload'
+import { failedChunkUrl, runningEntryScript, settleReloadBudget, takeReload, watchChunkLoaded } from './lib/preloadReloadBudget'
 import { captureUrlToken } from './lib/urlToken'
 import {
   hasUnreconciledKeys,
@@ -53,13 +73,12 @@ import {
   reconcileNewDurableKeys,
   startUiPrefsSync,
 } from './lib/uiPrefs'
-import 'katex/dist/katex.min.css'
 import './index.css'
 import './styles/cli-mode.css'
 import './styles/message-font-size.css'
 import './styles/crew-notes.css'
-// Register shared modules for federated app bundles (must be before any app loads)
-import './app-sdk/shared-modules'
+// The shared-modules registry for app bundles loads with the first app bundle
+// (components/appBundleImport.ts), not here: it holds every lucide icon.
 
 // Initialize RUM as early as possible
 initRum(__APP_VERSION__)
@@ -103,44 +122,45 @@ installSwConnectedProbe(() => store.getState().dashboard.connected)
 // strip) `?safe=1` before the router sees the URL. See lib/safeReload.ts.
 captureSafeReload()
 
+// Give the stale-chunk reload below its whole budget again once this load
+// proves the last reload worked (lib/preloadReloadBudget.ts).
+// One id per page load: Resource Timing's origin of this document.
+const preloadPageId = String(performance.timeOrigin)
+settleReloadBudget({ store: () => sessionStorage, entry: runningEntryScript(), page: preloadPageId, watchChunkLoaded })
+
 // Auto-recover from stale lazy-chunk errors after a frontend rebuild.
 // Vite fires `vite:preloadError` on window when a dynamic import() of a
 // hashed chunk 404s -- this happens when a tab loaded an old entry bundle
 // before a rebuild, then lazy-loads a page whose hash has since changed
 // (e.g. "Failed to fetch dynamically imported module: .../SomePage-<hash>.js").
 // Reloading pulls the fresh index.html + chunk map, which self-heals the tab.
-// Guarded by a short-lived sessionStorage timestamp so a genuinely-missing
+// Guarded in sessionStorage (lib/preloadReloadBudget.ts) so a genuinely-missing
 // chunk (persistent 404) can't trigger an infinite reload loop.
 window.addEventListener('vite:preloadError', (event) => {
   // Chromium and Firefox include the failed import URL in the Error message.
   // Suppress only known catalog chunks; URL-less errors keep the normal reload path.
   const preloadError = (event as Event & { payload?: unknown }).payload
   if (isCatalogChunkError(preloadError)) return
-  const AT_KEY = 'vite-preload-reloaded-at'
-  const N_KEY = 'vite-preload-reload-count'
-  const COOLDOWN_MS = 10_000
-  const MAX_RELOADS = 3
-  let last = 0
-  let count = 0
-  try {
-    last = Number(sessionStorage.getItem(AT_KEY) || 0)
-    count = Number(sessionStorage.getItem(N_KEY) || 0)
-  } catch { /* storage blocked (privacy/partitioned) — treat as a first attempt */ }
-  // Bail (let the error surface via ErrorBoundary) if we reloaded very recently
-  // (tight-loop guard) OR have already reloaded too many times this session
-  // (a genuinely-missing chunk whose reload round-trip keeps exceeding the
-  // cooldown must not loop forever).
-  if (Date.now() - last < COOLDOWN_MS || count >= MAX_RELOADS) return
-  let persisted = false
-  try {
-    sessionStorage.setItem(AT_KEY, String(Date.now()))
-    sessionStorage.setItem(N_KEY, String(count + 1))
-    persisted = true
-  } catch { /* storage blocked */ }
-  // Only auto-reload if we could PERSIST the guard. If storage is blocked we
-  // cannot count reloads, so a genuinely-missing chunk would loop forever —
-  // let the error surface via ErrorBoundary instead.
-  if (!persisted) return
+  // A hover or idle preload of the terminal is not worth a reload over unsaved work.
+  if (isSpeculativeTerminalChunkError(preloadError)) return
+  // Nor is a hover or startup-mount load of the app registry (appRegistryPrefetch.ts).
+  // Cancelled so Vite does not rethrow it; the load sees the failure itself.
+  if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the artifact page's idle warm-up of its publish panel (publishPanelLoad.ts).
+  if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the notification sheet's idle warm-up of its feed (notificationSheetLoad.ts).
+  if (isSpeculativeNotificationSheetChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is a part an agent or a startup app mounts unasked (unpromptedChunkLoads.ts).
+  if (isUnpromptedChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the guide engine, loaded when a guide arrives (guideEngineLoader.ts).
+  if (isGuideEngineChunkError(preloadError)) return
+  // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
+  if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
+  // Bail (let the error surface via ErrorBoundary) if we reloaded very recently,
+  // or have reloaded too many times in a row without a load that proved the
+  // reload worked, or cannot count the reload (lib/preloadReloadBudget.ts).
+  const page = { entry: runningEntryScript(), chunk: failedChunkUrl(preloadError, window.location.href), id: preloadPageId }
+  if (!takeReload(() => sessionStorage, Date.now(), page)) return
   // Prevent Vite from throwing the unhandled preload error before we reload.
   event.preventDefault()
   // Keep a crash-recovery load safe across this reload (see lib/safeReload.ts).
@@ -184,7 +204,7 @@ if (!isEmbeddedPane()) {
   idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
 }
 
-const WorldsPopout = lazy(() => import('./pages/WorldsPopout'))
+markSideInsetRail()
 
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),
@@ -198,6 +218,11 @@ startMemoryWatch('main')
 // disarmed withCommitProfiler returns the children untouched, so no Profiler
 // element enters the tree on a normal load.
 installCommitProfilerConsoleApi()
+
+// The installed web app opens at the manifest's `/`; reopen the page it last
+// showed instead (#29497). Before the router mounts, so it reads the new URL.
+// A browser tab is left alone. See lib/standaloneLastRoute.ts.
+restoreStandaloneLastRoute()
 
 const appTree = (
   <StrictMode>
@@ -224,8 +249,8 @@ const appTree = (
                         no route change unmounts it. Feeds the position store the
                         top-bar arrows and the ⌘/Ctrl+←/→ chords read. */}
                     <RouteHistoryTracker />
+                    <StandaloneRouteRecorder />
                     <Routes>
-                      <Route path="/worlds-popout" element={<BrandingProvider><ProviderProvider><Suspense fallback={null}><WorldsPopout /></Suspense></ProviderProvider></BrandingProvider>} />
                       <Route
                         path="*"
                         element={(
@@ -247,6 +272,23 @@ const appTree = (
     </ErrorBoundary>
   </StrictMode>
 )
+
+// A window the desktop shell hosts for an app mounts only that app's declared
+// module, never the dashboard (desktopWindow/DesktopWindowRoot.tsx). It is a
+// lazy chunk so the dashboard's own chunk graph does not carry it, and a chunk
+// that fails to load closes the window rather than leaving it unrevealed.
+const desktopTarget = desktopWindowTarget(appPathname())
+const DesktopWindowRoot = lazy(() =>
+  import('./desktopWindow/DesktopWindowRoot').catch((err: unknown) => {
+    // eslint-disable-next-line no-console -- the window is never revealed, so the log is the only trace
+    console.error('[DesktopWindow] could not load the window host:', err)
+    if (desktopTarget) desktopWindowBridge(desktopTarget)?.close()
+    return { default: () => null }
+  }),
+)
+const rootTree = desktopTarget
+  ? <Suspense fallback={null}><DesktopWindowRoot target={desktopTarget} /></Suspense>
+  : appTree
 
 // Restore the host-side backup of the renderer's own settings BEFORE the first
 // render, on any profile that has never successfully reached the host — a fresh
@@ -298,6 +340,11 @@ function announceBoot(stage: string): void {
   }
 }
 announceBoot('entry')
+if (isEmbeddedPane()) installPaneLeaseAnswer()
+// Tells the shell's boot-module reload in index.html that this entry and its
+// whole static import graph ran, so a module-script error it saw belongs to
+// something the app does not need, and reloading would only repeat the load.
+;(window as Window & { __kcBootEntryRan?: boolean }).__kcBootEntryRan = true
 
 // (See the block above announceBoot for why the first-time boot may reload.)
 function boot(startSync: boolean): void {
@@ -309,12 +356,33 @@ function boot(startSync: boolean): void {
   // definition for how the language is reconciled first).
   void catalogReady.then(() => {
     announceBoot('render')
-    createRoot(document.getElementById('root')!).render(appTree)
+    // The first render reads the display keys; index.html's early theme boot
+    // stops seeding them from here on (see its head script).
+    ;(window as Window & { __mcAppRendering?: boolean }).__mcAppRendering = true
+    const rootEl = document.getElementById('root')!
+    const root = createRoot(rootEl)
+    // The first render of the whole app is one long task when it runs
+    // synchronously. As a transition React renders it in slices and yields
+    // to the browser between them. Nothing is on screen to keep responsive yet,
+    // so the only visible effect is that this render no longer blocks input.
+    startTransition(() => { root.render(<AppMotionConfig>{rootTree}</AppMotionConfig>) })
     if (startSync) startUiPrefsSync()
   })
 }
 
-if (needsHydrate()) {
+if (isRelayedPane()) {
+  // A relayed pane's storage is an in-memory stand-in that starts empty on every
+  // load, so the reload the paths below take after a restore would hydrate and
+  // reload again forever. It restores the remote's preferences once into that
+  // storage and boots without a reload or a sync (the relay denies the write).
+  // shortcut: a preference a module read at import time keeps its default here
+  // until the pane is opened directly; restore before those imports to upgrade.
+  // Its unsent drafts come back from the host first (paneDraftMirror), so the
+  // composer reads them on mount, and every later change is mirrored back.
+  void seedPaneDrafts()
+    .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
+    .then(() => boot(false), () => boot(false))
+} else if (needsHydrate()) {
   void hydrateUiPrefs().then(
     (restored) => {
       if (restored > 0) reloadKeepingSafe()

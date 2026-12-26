@@ -13,6 +13,7 @@ not on the loader. This module imports neither the loader nor schema/validation.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -20,10 +21,13 @@ from dataclasses import MISSING, asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import edition
 from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.sections import DEFAULT_KIRO_TEMPLATE, KiroCrewAgentConfig, WorkspaceConfig
 from kiro_crew.config.superseded_defaults import (
     LEGACY_LAZY_LOAD_ADOPTION,
+    _section_of,
+    _split_dotted,
     adopted_superseded_if_readable,
     auto_adoptable,
     drift_summary,
@@ -56,11 +60,18 @@ MIGRATE_SUPERSEDED_DEFAULTS = "superseded_defaults"
 #: every config they saved (the key was the opt-in gate then, so a stored false
 #: was default noise, never a choice); post-launch the same bytes are the
 #: deliberate opt-out. The marker is the boundary between those two readings:
-#: a stored false found BEFORE it exists is stripped once, and any false found
-#: AFTER it exists is honoured forever. It lives beside ``config.json`` rather
+#: a stored false found BEFORE it exists is stripped once if a pre-launch build
+#: wrote it (:func:`connections_ui_strip_due`); any other false is honoured
+#: forever. It lives beside ``config.json`` rather
 #: than inside it for the same reason as the superseded-defaults ack file — a
 #: full ``to_dict()`` rewrite carries only schema fields and would drop it.
 CONNECTIONS_UI_MIGRATION_MARKER = "connections_ui_migrated.json"
+
+#: The field this build adds to that marker when it writes it, so on a home no earlier
+#: build used. A marker without it is an earlier build's: the gateway's start reads
+#: that as an upgrade and keeps Task Runner as it was
+#: (``taskrunner_switch.settle_task_runner_default``).
+NEW_HOME_MARKER_FIELD = "taskrunner_new_home"
 
 #: Remove a ``skills.lazy_load: false`` that a 0.6.x-or-earlier build materialized.
 #: Those builds wrote every default into ``config.json``, and their default was
@@ -82,17 +93,39 @@ LAZY_LOAD_KEY = LEGACY_LAZY_LOAD_ADOPTION[0]
 #: without this seed every agent-less session switches template on the first
 #: load of such a document. Only the template is carried: the row's folder,
 #: store and model pin stay the crewmate's own.
-#: One-shot by state: the field is UNSET in both shapes and stays set after --
-#: the star writes it directly, the stock template included, so any stored
-#: value, even ``kirocrew``, is a choice already made and the predicate is false.
+#: Once per document, decided by its writer stamp: a ``config.json`` that a build
+#: with the rule wrote (``_TEMPLATE_RULE_LINE``) holds no such pick, because
+#: plain sessions there already ran ``agent.default_agent``. A later change to
+#: the roster default's row (a private copy a capabilities save or a fork binds,
+#: another template, another roster default) is that crewmate's own and is never
+#: carried. Any stored value, even ``kirocrew``, is also a choice already made.
 MIGRATE_STAR_DEFAULT_TEMPLATE = "star_default_template"
 
-#: The newest release line whose writes are rewritten. ``CONNECTIONS_UI_MIGRATION_MARKER``
+#: Write ``slack.shared_access.verify_with_slack: true`` into a config that already
+#: shares Slack access (``enabled: true``) and does not name the key. Such an install
+#: was admitting listed IDs only after Slack confirmed them, and the key's default
+#: (``false``, list-only) would drop that check on upgrade. A stored value, either
+#: way, is the owner's choice and is never touched; a config with sharing off, and a
+#: config with no ``slack.shared_access`` at all, are left as they are and read the
+#: default. Decided on the base document, re-decided inside the write lock.
+MIGRATE_SHARED_ACCESS_VERIFY = "shared_access_verify"
+
+#: The newest release line whose writes are rewritten (the legacy ``skills.lazy_load``
+#: and ``connections_ui`` values). ``CONNECTIONS_UI_MIGRATION_MARKER``
 #: first shipped in 0.7.0 (0.7.0-insider.1) and every clean load of a later build
 #: writes it, so "stamped by this line or older AND no marker" proves that no 0.7+
 #: build has ever loaded the document -- and therefore that nobody chose ``false``
 #: under its current meaning.
 _LEGACY_LAZY_LOAD_LINE = (0, 6)
+
+#: The first release line whose plain sessions run ``agent.default_agent`` instead
+#: of the roster default's row. Its pre-releases count as written with the rule.
+#: Every gateway start of such a build restamps ``config.json`` (the refresh holds
+#: the old stamp while ``config.json`` alone makes the carry due), so the stamp
+#: tells a pre-rule document from one whose roster default changed after the
+#: upgrade. The LTS edition numbers its own releases from 0.1.0 and every one of
+#: them has the rule, so an LTS build reads any readable stamp as written with it.
+_TEMPLATE_RULE_LINE = (0, 10)
 
 # ``major.minor.patch`` plus at most a short suffix (``-insider.3``, ``.10``, ``rc1``).
 # Anything else is a stamp this cannot read, which is never proof.
@@ -116,6 +149,25 @@ def _legacy_writer_stamp(data: dict) -> str | None:
     if match is None or (int(match[1]), int(match[2])) > _LEGACY_LAZY_LOAD_LINE:
         return None
     return stamp
+
+
+def pre_launch_connections_ui_false(base_data: dict) -> bool:
+    """Whether *base_data* holds the ``connections_ui: false`` a pre-launch build wrote.
+
+    *base_data* is ``config.json`` alone: an exact ``false`` in a document whose
+    ``meta.lastTouchedVersion`` names 0.6.x or older. An absent, unparsable or newer
+    stamp is not that writer, so its ``false`` is a choice.
+    """
+    return base_data.get("connections_ui") is False and _legacy_writer_stamp(base_data) is not None
+
+
+def connections_ui_strip_due(base_data: dict, *, connections_marker: Path) -> bool:
+    """Whether a load should strip *base_data*'s pre-launch ``connections_ui: false``.
+
+    Due until *connections_marker* exists. ``refresh_config_meta_stamp`` holds its
+    refresh while this is due: a stamping write by this build would end the proof.
+    """
+    return not connections_marker.exists() and pre_launch_connections_ui_false(base_data)
 
 
 def _stores_lazy_load_false(data: dict) -> bool:
@@ -154,13 +206,18 @@ def legacy_lazy_load_rewrite_due(base_data: dict, *, connections_marker: Path) -
 
 
 def star_default_template_due(
-    stored_template: object, default_alias: object, rows: object
+    stored_template: object, default_alias: object, rows: object, *, writer_stamp: object
 ) -> str | None:
     """The template plain sessions ran before they were template sessions, when a
     document still carries it only on the roster's default alias; ``None`` when
     there is nothing to carry.
 
-    All must hold, on the document as given: ``agent.default_agent`` is unset
+    All must hold, on the document as given: *writer_stamp* (``config.json``'s
+    ``meta.lastTouchedVersion``) does not name a build of ``_TEMPLATE_RULE_LINE``
+    or later (on an LTS build, any readable stamp), whose roster default row is a
+    crewmate's template and not a pick for plain sessions; an absent or unreadable
+    stamp proves no such writer, so it does not stop the carry.
+    ``agent.default_agent`` is unset
     (any stored value, the stock template included, is a choice already made in
     the field: resetting the star to ``kirocrew`` stores that name, and a later
     load must not put the alias's template back); the top-level
@@ -169,9 +226,22 @@ def star_default_template_due(
     row is called and whatever folder, store or model it also binds, so only
     the template is carried and the rest stays the crewmate's own (RFC §5).
 
-    Pure over plain values, so the in-memory half (the merged config) and the
-    on-disk half (the base document inside the lock) apply one rule.
+    Pure over plain values and the build's edition, so the in-memory half (the
+    merged config) and the on-disk half (the base document inside the lock)
+    apply one rule. Known
+    limit: a writer that restamps the file before the carry lands (a settings
+    save after a first load that could not write) ends it, and plain sessions
+    then run ``kirocrew``; a template only ``config.local.json`` puts on the
+    roster default's row is carried in memory only, so the first gateway
+    start's restamp, which reads ``config.json`` alone, ends it in that run;
+    a pre-rule document an LTS build opens first is not carried.
     """
+    if isinstance(writer_stamp, str):
+        match = _VERSION_STAMP.fullmatch(writer_stamp)
+        if match is not None and (
+            edition.is_lts() or (int(match[1]), int(match[2])) >= _TEMPLATE_RULE_LINE
+        ):
+            return None
     if isinstance(stored_template, str) and stored_template:
         return None
     if not isinstance(default_alias, str) or not default_alias:
@@ -183,6 +253,58 @@ def star_default_template_due(
     if not isinstance(kiro, str) or not kiro or kiro == DEFAULT_KIRO_TEMPLATE:
         return None
     return kiro
+
+
+def star_default_template_due_on(document: dict) -> str | None:
+    """:func:`star_default_template_due` read off one ``config.json`` document."""
+    section = document.get("agent")
+    meta = document.get("meta")
+    return star_default_template_due(
+        section.get("default_agent") if isinstance(section, dict) else None,
+        document.get("default_agent"),
+        document.get("agents"),
+        writer_stamp=meta.get("lastTouchedVersion") if isinstance(meta, dict) else None,
+    )
+
+
+def shared_access_verify_due(data: dict, overlay: dict | None = None) -> dict | None:
+    """The stored ``slack.shared_access`` section when it needs ``verify_with_slack: true``.
+
+    ``None`` unless the section holds ``enabled: true`` (the literal, as the builder
+    reads it) and no ``verify_with_slack`` key at all: any stored value, ``false``
+    and a malformed one included, is a choice already made and is never rewritten.
+    *overlay* is ``config.local.json`` when the load has it: a key it names wins over
+    the base, so nothing is due. Pure over the documents, so the load's decision and
+    the write inside the lock apply one rule.
+    """
+    overlay_slack = overlay.get("slack") if overlay else None
+    overlay_shared = overlay_slack.get("shared_access") if isinstance(overlay_slack, dict) else None
+    if isinstance(overlay_shared, dict) and "verify_with_slack" in overlay_shared:
+        return None
+    slack = data.get("slack")
+    shared = slack.get("shared_access") if isinstance(slack, dict) else None
+    if not isinstance(shared, dict) or shared.get("enabled") is not True:
+        return None
+    return None if "verify_with_slack" in shared else shared
+
+
+def base_shared_access_verify_due(path: Path) -> bool:
+    """Whether ``config.json`` ITSELF (not the merged view) needs ``verify_with_slack: true``.
+
+    The load's document is the base with ``config.local.json`` merged over it, so a
+    section the overlay alone turns on looks due there while the base holds nothing
+    to write. This reads the base file, and only when the merged view already looks
+    due, so an ordinary load pays nothing. An unreadable file is never due.
+    """
+    # Function-local: this module sits under the loader_* owners and imports none
+    # of them at module scope (test_config_module_boundaries pins the layering).
+    from kiro_crew.config.loader_locations import read_config_text
+
+    try:
+        raw = json.loads(read_config_text(path))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(raw, dict) and shared_access_verify_due(raw) is not None
 
 
 def apply_document_migrations(
@@ -263,13 +385,14 @@ def apply_document_migrations(
             changed = True
 
     # Strip the pre-launch materialized ``connections_ui: false``. Re-checked
-    # against *data*: only an exact stored ``false`` is touched, so a concurrent
-    # writer that already removed the key, or set it ``true``, is left alone.
+    # against *data*: only an exact stored ``false`` a pre-launch build wrote is
+    # touched, so a concurrent writer that removed the key, set it ``true``, or
+    # re-stamped the document (``kirocrew config set``, a settings save) is left alone.
     # The one-shot boundary (a deliberate post-launch ``false`` must survive
     # every later load) is enforced by the caller via the marker file — this
     # delta is only ever pending on a load that found no marker.
     if MIGRATE_CONNECTIONS_UI in pending:
-        if data.get("connections_ui") is False:
+        if pre_launch_connections_ui_false(data):
             del data["connections_ui"]
             changed = True
 
@@ -290,25 +413,27 @@ def apply_document_migrations(
             changed = data["default_agent"] != stored_default or changed
 
     # Carry a pre-rule star pick into ``agent.default_agent``. Re-detected on
-    # *data*: a document another writer already seeded, or whose star row was
-    # edited since this load's read, answers None here and is left alone. The
-    # stored value is the row's ``kiro_agent`` resolved to the name kiro-cli
-    # declares (*dispatch*), the same mapping the crewmate path applies at
-    # dispatch time, since the template path reads this field verbatim.
+    # *data*: a document another writer already seeded, or wrote with its own
+    # stamp since this load's read (a rebind of the star row), answers None here
+    # and is left alone. The stored value is the row's ``kiro_agent`` resolved to
+    # the name kiro-cli declares (*dispatch*), the same mapping the crewmate path
+    # applies at dispatch time, since the template path reads this field verbatim.
     if MIGRATE_STAR_DEFAULT_TEMPLATE in pending:
-        stored_section = data.get("agent")
-        stored_template = (
-            stored_section.get("default_agent") if isinstance(stored_section, dict) else None
-        )
-        carried = star_default_template_due(
-            stored_template, data.get("default_agent"), data.get("agents")
-        )
+        carried = star_default_template_due_on(data)
         if carried is not None:
             section = data.get("agent")
             if not isinstance(section, dict):
                 section = {}
                 data["agent"] = section
             section["default_agent"] = dispatch(carried)
+            changed = True
+
+    # Keep the Slack check for an install that already shares access. Re-detected on
+    # *data*: a key another writer stored since this load's read is left alone.
+    if MIGRATE_SHARED_ACCESS_VERIFY in pending:
+        due = shared_access_verify_due(data)
+        if due is not None:
+            due["verify_with_slack"] = True
             changed = True
 
     # Un-materialize the auto-adopting superseded defaults this load found. Four
@@ -373,9 +498,9 @@ def _overlay_supplies(local_data: dict, dotted_key: str) -> bool:
     live overlay choice with a default -- the one thing an automatic adoption must
     never do.
     """
-    section, _, field = dotted_key.partition(".")
-    section_data = local_data.get(section)
-    return isinstance(section_data, dict) and field in section_data
+    sections, field = _split_dotted(dotted_key)
+    section = _section_of(local_data, sections)
+    return section is not None and field in section
 
 
 def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) -> None:
@@ -391,8 +516,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
     differs from *old_default* was clamped or coerced on the way in, and replacing
     that would discard the loader's own correction rather than a stale default.
     """
-    section, _, field = dotted_key.partition(".")
-    target = getattr(cfg, section, None)
+    sections, field = _split_dotted(dotted_key)
+    target: object = cfg
+    for name in sections:
+        target = getattr(target, name, None)
     if target is None:
         return
     fields_map = getattr(type(target), "__dataclass_fields__", {})
@@ -411,6 +538,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
         return
     setattr(target, field, live_default)
 
+
+#: LogRecord attribute that keeps a record off a short-lived command's terminal
+#: (``cli_logging._not_a_terminal_notice``); the gateway's own log still carries it.
+GATEWAY_LOG_ONLY = "kirocrew_gateway_log_only"
 
 # Keys already warned about in this process. The gateway loads config repeatedly
 # and a superseded default is per-install information, not per-load, so it is
@@ -432,10 +563,11 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
     the other. Telling the operator is the part that can be done without guessing.
 
     ONE line naming every drifted key, not one line per key. The registry is
-    append-only, so a per-key line means the terminal noise on a long-lived install
-    grows with every default the project ever changes -- and it lands on every
-    short-lived ``kirocrew`` invocation, where the once-per-process guard below
-    buys nothing because there the process IS the invocation. The per-key detail
+    append-only, so a per-key line means the log noise on a long-lived install
+    grows with every default the project ever changes. The line is marked
+    ``GATEWAY_LOG_ONLY``: on a short-lived ``kirocrew`` command the once-per-process
+    guard below buys nothing, because there the process IS the invocation, so the
+    terminal would print it on every command. The per-key detail
     belongs on the surface the operator asked for: ``kirocrew config defaults``,
     and ``doctor``. It is also emitted at debug here, so a gateway run with
     ``-vv`` still carries the full text in its own log. The one exception is the
@@ -475,4 +607,5 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
         len(drifted),
         ", ".join(e.dotted_key for e in drifted),
         notes,
+        extra={GATEWAY_LOG_ONLY: True},
     )

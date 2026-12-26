@@ -381,6 +381,8 @@ class _SameProcessRelay:
             if expr.endswith(".snapshot(1400)"):
                 nodes = [{"depth": 0, "role": "textbox", "name": "Email", "ref": "e1"}]
                 return {"result": {"value": {"url": IDMSA, "nodes": nodes}}}
+            if '.resolve("e1", false)' in expr:
+                return {"result": {"value": {"ok": True, "x": 10, "y": 21}}}
             if '.resolve("e1")' in expr:
                 return {"result": {"value": {"ok": True, "x": 10, "y": 20}}}
             if expr == "[innerWidth, innerHeight]":
@@ -404,6 +406,8 @@ async def test_a_same_process_cross_origin_frame_is_read_in_its_own_walker_world
     assert nodes == [{"depth": 0, "role": "textbox", "name": "Email", "ref": "f1e1"}]
     # Its refs click at page pixels: the frame's point plus its owner's content corner.
     assert await fo.call(1, "resolve", "e1") == {"ok": True, "x": 110.0, "y": 220.0}
+    # A no-scroll re-measure reaches the frame's walker and re-adds the owner corner.
+    assert await fo.call(1, "resolve", "e1", False) == {"ok": True, "x": 110.0, "y": 221.0}
     # Its password boxes count toward the guards.
     assert await fo.count("passwordBoxes") == 1
     # Gone from the page: forgotten, not counted as unreadable forever.
@@ -605,7 +609,7 @@ class FakeFrames:
             return {"ok": True, "focused": True}
         return None
 
-    async def focused(self) -> dict[str, Any] | None:
+    async def focused(self, _url_allowed: Any) -> dict[str, Any] | None:
         return self._focused
 
     async def count(self, _method: str) -> int:
@@ -616,6 +620,9 @@ class FakeFrames:
 
     async def url_for_ref(self, tag: int) -> str:
         return IDMSA if tag == 1 else ""
+
+    async def held(self, _frame_id: str) -> bool:
+        return False
 
     async def slot_frames(self, n: int) -> list[str]:
         return ["F2"][:n]
@@ -779,6 +786,10 @@ class _FocusRelay:
         return {}
 
 
+async def _allowed(_url: str) -> bool:
+    return True
+
+
 async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lies() -> None:
     reg = fr.FrameRegistry()
     reg.parent = "TOP"
@@ -791,9 +802,9 @@ async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lie
             }
         )
     ops_ = fr.FrameOps(_FocusRelay("F2"), "TOP", reg, "walker")
-    assert (await ops_.focused() or {}).get("asked") is True
+    assert (await ops_.focused(_allowed) or {}).get("asked") is True
     unknown = fr.FrameOps(_FocusRelay("F9"), "TOP", reg, "walker")
-    assert await unknown.focused() is None
+    assert await unknown.focused(_allowed) is None
 
 
 async def test_a_frame_outline_is_clamped_and_its_url_loses_query_and_fragment(

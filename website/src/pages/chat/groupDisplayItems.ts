@@ -1,9 +1,16 @@
 import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from './types'
-import { isSubagentCompletionMessage } from './subagentCompletion'
+import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
-import { isSystemNoticeRow } from './CompactionCard'
+import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
+import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
+
+/** The role a call's MCP App is drawn under in a crewmate's chat
+ *  (`crewmateLiveCards`). `ChatMessageList` keeps such a row out of every turn
+ *  block: moving it into one remounts the iframe, which reloads the app. */
+export const CREWMATE_MCP_APP_ROLE = 'crewmate_mcp_app'
 
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
@@ -90,9 +97,76 @@ export const opensDisplayTurn = (msg: ChatMessage): boolean =>
   TURN_OPENER_ROLES.has(msg.role) || injectOpensTurn(msg)
 
 /**
+ * A row that starts the next run turn. A steer (`meta.steer`, whatever its
+ * role: a typed one or a wake steered in) belongs to the turn already running.
+ * So does a parked send: drawn as a bubble (`withQueuedAsBubbles`), or written
+ * at send time with `queuedEntryId` while the running turn goes on below it.
+ * The parked turn starts once the running one ends (`isTurnEnd`).
+ */
+export const opensRunTurn = (msg: ChatMessage): boolean =>
+  opensDisplayTurn(msg) && !msg.meta?.steer && !msg.meta?.queuedBubble && !msg.meta?.queuedEntryId
+
+/**
+ * A steer the turn never took, whose own queued turn has since written a fresh
+ * row with the same text (`steerState: 'superseded'`, see `chat_delivery.py`).
+ * The row stays in the transcript for history; drawing it would show the
+ * message twice. A `user` row is a person's or a peer's steer, and a `nudge`
+ * row is an automation steer (a work-ledger wake).
+ */
+export function isSupersededSteerRow(m: ChatMessage): boolean {
+  const meta = m.meta as { steer?: unknown; steerState?: unknown } | undefined
+  return (m.role === 'user' || m.role === 'nudge') && meta?.steer === true && meta.steerState === 'superseded'
+}
+
+/**
+ * The index of the row drawn in place of the superseded steer at `idx`, or -1
+ * when that row is not in `messages`.
+ *
+ * The server names the successor by `meta.supersededBy` (its `mid`,
+ * `superseded_steer._retire_superseded_steer_row`). An ID match also requires a
+ * non-steer row with the superseded row's own role and the same text. A caller
+ * can supply `mid`, and a fork can copy `supersededBy`. These checks prevent an
+ * unrelated row from replacing the copied steer: a `user` row never takes a
+ * `nudge` steer's place, and a `nudge` row never takes a `user` steer's place.
+ * Rows that fail the checks do not stop the scan.
+ *
+ * In a live tab the successor of a `user` steer is the row `queue_pop`
+ * rebuilt. It has no `mid` until a refresh, so the fallback is the first later
+ * non-steer row with the same role, no `mid` and the same text. The server
+ * supersedes a row only when the drained text equals it.
+ */
+export function supersededSuccessorIdx(messages: ChatMessage[], idx: number): number {
+  const row = messages[idx]
+  if (!row || !isSupersededSteerRow(row)) return -1
+  const next = (row.meta as Record<string, unknown> | undefined)?.supersededBy
+  if (typeof next !== 'string' || !next) return -1
+  for (let i = idx + 1; i < messages.length; i++) {
+    const m = messages[i]
+    const meta = m.meta as Record<string, unknown> | undefined
+    if (m.role === row.role && !meta?.steer && meta?.mid === next && m.content === row.content) return i
+  }
+  for (let i = idx + 1; i < messages.length; i++) {
+    const m = messages[i]
+    const meta = m.meta as Record<string, unknown> | undefined
+    if (m.role === row.role && !meta?.steer && !meta?.mid && m.content === row.content) return i
+  }
+  return -1
+}
+
+/**
+ * Whether the row at `idx` is left undrawn: a superseded steer whose successor
+ * is in the same list. The successor always comes later, so any view that cuts
+ * it off (a fork made above it, a bounded page) still draws the old row, the
+ * only copy of the text in that view.
+ */
+export function isHiddenSupersededSteer(messages: ChatMessage[], idx: number): boolean {
+  return supersededSuccessorIdx(messages, idx) >= 0
+}
+
+/**
  * The synthesis injection that closes a sub-agent fan-out.
  *
- * `_run_pending_synthesis` (chat_runner.py) appends this row before dispatching
+ * `_run_pending_synthesis` (chat_turn/queue_cycle.py) appends this row before dispatching
  * the one turn that folds every sub-agent's result into a single answer, and
  * stamps `meta.injectKind = 'synthesis'` on it. Its presence is therefore proof
  * that everything the agent emitted since the user's prompt was INTERIM: the
@@ -109,7 +183,7 @@ export const isSynthesisInjection = (msg: ChatMessage): boolean =>
  * The row a turn that ENDED carries its per-turn stats on: its last
  * assistant-role row for a completed turn (`_attach_turn_stats`), the newest
  * reply the runner recorded for any other end (`_persist_partial_reply`,
- * chat_runner.py).
+ * chat_turn/turn_reply_seams.py).
  *
  * This is how the region walk finds where a synthesis turn ENDED. A synthesis
  * row opens a turn whose answer is real, user-facing content no later synthesis
@@ -130,6 +204,16 @@ export const isSynthesisInjection = (msg: ChatMessage): boolean =>
 export const isTurnEnd = (msg: ChatMessage): boolean =>
   msg.role === 'assistant' &&
   !!(msg.meta as Record<string, unknown> | undefined)?.turn_stats
+
+/** How a row ends a run turn. `final`: the row the gateway marked as the turn's last,
+ *  whatever its kind (`meta.turn_end`, `_mark_turn_end`), or a Stop that ended it; nothing
+ *  takes that turn up again. `resumable`: a reply with its footer and no mark, which a
+ *  `recovery` below it still resumes. Null for any other row. An error row alone says
+ *  nothing: one is also written while a turn goes on (a call the host declined), before
+ *  the turn is taken up again (a lost connection), and by the page itself (a message that
+ *  was not sent). */
+export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
+  msg.meta?.turn_end === true || (isStopEvent(msg) && stopCardStoppedTurn(msg.meta)) ? 'final' : isTurnEnd(msg) ? 'resumable' : null
 
 /** A `recovery` inject: the runner resuming the SAME turn after it ended
  *  abnormally (`build_recovery_requeue`), not a prompt of its own. */
@@ -201,12 +285,16 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * the fan-out toggle would hide content on the promise that something below
  * repeats it, which nothing does. An `mcp_app` row (an embedded MCP App's
  * ui/message delivery) is here for the same reason: the user's own click
- * landed it, and nothing in the fold repeats it.
+ * landed it, and nothing in the fold repeats it. A `workflow` follow-up is the
+ * same again: its answer is about a workflow run, not the fan-out; and so is a
+ * `heartbeat` prompt, whose answer is about the heartbeat task. A `resource`
+ * wake is a server-delivered turn about an outside change, not part of the
+ * sub-agent work being folded; a `webhook` message is another program's turn.
  *
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'approval_answered', 'webhook'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -273,7 +361,37 @@ function foldInterimRegion(turns: DisplayItem[], start: number): void {
  * The trailing turn is always flushed as `complete: true`; the caller applies
  * the running state in O(1) via `trailingTurnIdx`.
  */
-export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
+/** What the grouping may do beyond main's. */
+export interface GroupOptions {
+  /** The background-tasks preview is on: split a turn the agent started on its
+   *  own from the turn above (see `agentTurnStarts`). Off, main's grouping. */
+  backgroundTasks?: boolean
+  /** The wake turn running now, as `background_wake_turn` announced it: its
+   *  rows split off, divider included, before its first reply segment. */
+  liveWake?: LiveWake | null
+}
+
+/**
+ * The rows where a turn the agent started for a background task begins: the
+ * first row of a turn whose reply names a background-task origin
+ * (`wakeTurnStartingAt`). Only that positive sign splits: a reply carrying
+ * `turn_stats` is no sign, since a stopped turn's stats land on its last reply
+ * while its later tool rows still belong to it. Before the agent turn's first
+ * reply arrives, *live* (`background_wake_turn`) is that sign for the rows
+ * after the last reply.
+ */
+function agentTurnStarts(messages: ChatMessage[], liveWake: LiveWake | null): { at: number; origin: WakeOrigin | null }[] {
+  const out: { at: number; origin: WakeOrigin | null }[] = []
+  const live = liveWake ? { origin: liveWake.origin, start: liveWakeStart(messages, liveWake, opensRunTurn) } : null
+  // From 0: a loaded history window can open inside an agent-started turn.
+  for (let i = 0; i < messages.length; i++) {
+    const origin = wakeTurnStartingAt(messages, i, live)
+    if (origin) out.push({ at: i, origin })
+  }
+  return out
+}
+
+export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = {}): GroupedTurns {
   // Phase 1: build raw items (singles + groups)
   const raw: TurnItem[] = []
   let group: ChatMessage[] = [], groupStart = 0
@@ -284,6 +402,7 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
     // it, the user does not. One it CAN parse renders as a compact outcome row,
     // which is the only scrollback record that a wave's results arrived.
     if (messages[i].role === 'subagent' && !isSubagentCompletionMessage(messages[i])) continue
+    if (isHiddenSupersededSteer(messages, i)) continue
     if (GROUPABLE.has(messages[i].role)) {
       if (!group.length) groupStart = i
       group.push(messages[i])
@@ -311,6 +430,15 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
   // ANSWER, which `settlePendingSynthesisAnswer` below splits off before any
   // later fold can reach it.
   let pendingSynthesisAnswer = false
+  // The first row of each turn the agent started for a background task, and
+  // the batch such a turn opens. That turn writes no prompt row, so without the
+  // split its rows would join the turn above and fold with it.
+  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
+  let nextWake = 0
+  let lastEnd = -1
+  let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null
+  const firstIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx)
+  const lastIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx + it.msgs.length - 1)
   const hasWorkingSteps = (items: TurnItem[]) =>
     items.some(t =>
       (t.kind === 'single' && (t.msg.role === 'tool' || t.msg.role === 'assistant' || t.msg.role === 'streaming')) ||
@@ -341,6 +469,16 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
   // "1 tool call" fold a two-tool turn gets. Assistant-only batches keep the
   // length rule: a lone answer has no step to fold and must stay loose.
   const flushTurn = (items: TurnItem[], complete: boolean) => {
+    // A turn the agent started for a background task is always its own turn
+    // object, however short, so its divider has one place to be drawn.
+    if (wakeBatch && items[0] === wakeBatch.first) {
+      const origin = wakeBatch.origin
+      wakeBatch = null
+      if (origin) {
+        turns.push({ kind: 'turn', items, complete, wake: origin })
+        return
+      }
+    }
     if (hasToolStep(items) || (hasWorkingSteps(items) && items.length > 2) || contentThinkingCount(items) >= 2) {
       turns.push({ kind: 'turn', items, complete })
     } else {
@@ -388,6 +526,22 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
     pendingSynthesisAnswer = false
   }
   for (const item of raw) {
+    // A wake turn starts at or before this row (a row phase 1 skipped, such as
+    // its approval, can be its first): close the open batch and open its own.
+    let split = false
+    let wakeHere: WakeOrigin | null = null
+    while (nextWake < wakeStarts.length && wakeStarts[nextWake].at <= firstIdx(item)) {
+      if (wakeStarts[nextWake].at > lastEnd) { split = true; wakeHere = wakeStarts[nextWake].origin ?? wakeHere }
+      nextWake++
+    }
+    lastEnd = lastIdx(item)
+    if (split && !(item.kind === 'single' && opensDisplayTurn(item.msg))) {
+      settlePendingSynthesisAnswer()
+      if (turnItems.length > 0) { flushTurn(turnItems, true); turnItems = [] }
+      wakeBatch = { first: item, origin: wakeHere }
+      // Not the fan-out's own work: a later synthesis must not fold it away.
+      regionHasForeign = true
+    }
     // The synthesis injection closes a fan-out: flush what is open, then fold
     // everything since the user's prompt into ONE interim turn. Checked BEFORE
     // the opener test because an `inject` row is not an opener — without this it
@@ -494,6 +648,8 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
     // list (the presence of a synthesis row), so it must be compared or the
     // substitution below would freeze a turn at a stale fold state.
     if (!!a.interim !== !!b.interim) return false
+    // Derived from the message list too: a later reply segment's origin.
+    if (a.wake?.reason !== b.wake?.reason || a.wake?.taskId !== b.wake?.taskId || a.wake?.credits !== b.wake?.credits) return false
     for (let i = 0; i < a.items.length; i++) if (!sameTurnItem(a.items[i], b.items[i])) return false
     return true
   }
@@ -525,13 +681,13 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
  * and untouched: it already applies the running flag in O(1) on top of
  * whatever this returns.
  */
-export function createTurnGrouper(): (messages: ChatMessage[]) => GroupedTurns {
+export function createTurnGrouper(opts: GroupOptions = {}): (messages: ChatMessage[]) => GroupedTurns {
   const reconcile = createDisplayItemReconciler()
   let prevMessages: ChatMessage[] | null = null
   let prevResult: GroupedTurns | null = null
   return (messages: ChatMessage[]): GroupedTurns => {
     if (prevMessages === messages && prevResult) return prevResult
-    const next = groupDisplayItems(messages)
+    const next = groupDisplayItems(messages, opts)
     reconcile(next.turns)
     if (prevResult) {
       const prevTurns = prevResult.turns
@@ -601,4 +757,29 @@ export function stripAppEnvelope(content: string): string {
   return content
     .replace(/^\[MCP app message from ".*"\]\n/, '')
     .replace(/\n\[End of MCP app message\]$/, '')
+}
+
+/** The sender's own message out of a webhook connection's row: the frame
+ *  `webhook_connections.frame_message` puts around it is not the sender's. Its header (the
+ *  name, the lines addressed to the agent, the connection's own instruction) holds no blank
+ *  line, so the first one ends it. Display only, like {@link stripAppEnvelope}: what kind of
+ *  row it is comes from `injectKind`. */
+export function stripWebhookFrame(content: string): string {
+  const framed = /^\[Webhook message from "[^\n]*"\]\n(?:[^\n]+\n)+\n([\s\S]*)\n\[End of webhook message\]$/.exec(content)
+  return framed ? framed[1] : content
+}
+
+/** Map message index → displayItems index, for scroll-to-match and the turn minimap. */
+export function buildMessageToDisplayIdx(items: DisplayItem[]): Map<number, number> {
+  const map = new Map<number, number>()
+  items.forEach((item, di) => {
+    if (item.kind === 'turn') {
+      for (const ti of item.items) {
+        if (ti.kind === 'single') map.set(ti.idx, di)
+        else if (ti.kind === 'group') ti.msgs.forEach((_, mi) => map.set(ti.startIdx + mi, di))
+      }
+    } else if (item.kind === 'single') map.set(item.idx, di)
+    else if (item.kind === 'group') item.msgs.forEach((_, mi) => map.set(item.startIdx + mi, di))
+  })
+  return map
 }

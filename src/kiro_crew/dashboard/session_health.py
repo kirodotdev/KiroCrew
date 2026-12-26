@@ -53,6 +53,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.deferred_approvals import is_deferred
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_FIRST_EVENT_WAIT,
+    GATEWAY_NOTICE_META_KEY,
+)
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.metrics.events import (
     TASKQ_DEPTH,
@@ -159,7 +164,7 @@ _TASK_WAIT_STATES: dict[str, str] = {
 #: than restated there -- two lists that happen to match are how one surface
 #: starts counting a state the other does not. Spelled in literals, because
 #: this module duck-types the store and never imports ``kiro_crew.taskq``
-#: (``test_dashboard_handlers_lazy_tasks.py`` pins that import graph);
+#: (``test_import_floor_claims.py`` pins that import graph);
 #: ``test_api_tasks.py`` pins the spelling against the ``taskq.model``
 #: constants. ``waiting_infra`` is here and not in ``_TASK_WAIT_STATES``: infra
 #: capacity is exactly what the row waits for.
@@ -180,6 +185,11 @@ _PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("prompt_stuck", re.compile(r"ACP error in slot (\S+):.*Prompt already in progress")),
 ]
 _TS_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2}) ")
+
+#: The label that opens the chat turn's raw-frame record
+#: (``ACP error frame in slot <key>: <frame>``). Text after it is the harness's
+#: own error frame, so a stall signature there is not this gateway's stall line.
+RAW_FRAME_LOG_LABEL = "ACP error frame in slot"
 
 
 def _read_tail(path: Path, nbytes: int) -> str:
@@ -223,9 +233,11 @@ def _is_internal(slot_key: str) -> bool:
 def scan_log_for_stalls(log_path: Path | None = None, now: float | None = None) -> Dict[str, dict]:
     """SECONDARY diagnostic: ``{slot_key: {reason, since_ts}}`` from the log tail.
 
-    The pre-structured detector, unchanged in what it matches. It is consulted
-    only to add evidence to a slot the structured view already shows as
-    running, and as the sole source when no state objects are reachable.
+    The pre-structured detector. It is consulted only to add evidence to a slot
+    the structured view already shows as running, and as the sole source when no
+    state objects are reachable. A signature that follows the raw-frame label
+    (``RAW_FRAME_LOG_LABEL``) is provider text echoed into that record and is
+    not read as a stall.
     """
     if log_path is None:
         log_path = config_dir() / "gateway.log"
@@ -249,6 +261,11 @@ def scan_log_for_stalls(log_path: Path | None = None, now: float | None = None) 
         for reason, pat in _PATTERNS:
             m = pat.search(line)
             if not m:
+                continue
+            # Provider text logged inside a raw-frame record can spell a stall
+            # signature; a match that follows that record's label is the
+            # harness's words, not this gateway's stall line.
+            if RAW_FRAME_LOG_LABEL in line[: m.start()]:
                 continue
             slot = _normalize_slot(m.group(1))
             if _is_internal(slot):
@@ -276,6 +293,8 @@ class SlotSnapshot:
     children_running: int = 0
     deliveries_inflight: bool = False
     recovery_kinds: list[str] = field(default_factory=list)
+    #: ``time.monotonic()`` when the latest scheduled retry wait ends, or 0.
+    retry_wait_until: float = 0.0
     # ACP handle liveness
     handle_present: bool = False
     turn_active: bool = False
@@ -362,6 +381,21 @@ def _summary_rows_soft(slot: Any) -> Any:
         return []
 
 
+#: Rows the gateway writes to say a turn is silent. Counting one as progress
+#: would restart the stall window on the very silence it reports.
+_SILENCE_NOTICES = (GATEWAY_NOTICE_FIRST_EVENT_WAIT, "stuck_turn")
+
+
+def _progress_rows(messages: Any) -> tuple[int, str]:
+    """Row count and last timestamp, skipping trailing silence notices."""
+    n = len(messages)
+    while (
+        n and (messages[n - 1].get("meta") or {}).get(GATEWAY_NOTICE_META_KEY) in _SILENCE_NOTICES
+    ):
+        n -= 1
+    return n, str(messages[n - 1].get("ts") or "") if n else ""
+
+
 def snapshot_slot(
     slot: Any, *, children_running: int = 0, mono_now: float | None = None
 ) -> SlotSnapshot:
@@ -374,7 +408,9 @@ def snapshot_slot(
     )
     futures = _getattr_soft(slot, "_approval_futures", None) or {}
     try:
-        snap.pending_approval = any(not f.done() for f in futures.values())
+        snap.pending_approval = any(
+            not f.done() and not is_deferred(slot, rid, f) for rid, f in futures.items()
+        )
     except Exception:
         snap.pending_approval = False
     snap.question_pending = bool(_getattr_soft(slot, "_question_pending", False))
@@ -385,16 +421,22 @@ def snapshot_slot(
         val = _getattr_soft(slot, attr, 0)
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             snap.recovery_kinds.append(f"{label}x{val}")
+    until = _getattr_soft(slot, "_retry_wait_until", 0.0)
+    snap.retry_wait_until = until if isinstance(until, float) else 0.0
     # The summary rows: a restored sidebar row answers from its bounded tail,
     # stable across polls while it stays unopened, instead of loading its whole
     # transcript on the loop for one count and one timestamp.
     messages = _summary_rows_soft(slot)
     try:
-        n_messages = len(messages)
-        snap.last_message_ts = str(messages[-1].get("ts") or "") if n_messages else ""
+        n_messages, snap.last_message_ts = _progress_rows(messages)
     except Exception:
         n_messages = 0
-    handle = _getattr_soft(slot, "_acp_client", None)
+    client = _getattr_soft(slot, "_acp_client", None)
+    # On the runtime path (kiro-cli, KAS, codex) the slot holds the turn's
+    # AcpSessionProvider; the turn's facts live on the AcpSessionHandle behind it.
+    handle = _getattr_soft(client, "_handle", None)
+    if handle is None:
+        handle = client
     ingress = None
     text_chunks = None
     dispatch_ts = None
@@ -615,6 +657,9 @@ class SessionHealthMonitor:
             self._progress.pop(snap.key, None)
             return None
         age = self._progress_age(snap, mono_now)
+        if snap.retry_wait_until:
+            # A scheduled wait is not silence: the stall window starts when it ends.
+            age = min(age, max(0.0, mono_now - snap.retry_wait_until))
         evidence: list[str] = []
         if snap.pending_approval or snap.awaiting_permission:
             evidence.append(
@@ -632,7 +677,7 @@ class SessionHealthMonitor:
             return SlotHealth(snap.key, HEALTH_WAITING_CHILDREN, evidence, age)
         if snap.wait_state:
             return SlotHealth(snap.key, HEALTH_WAITING_DEPENDENCY, ["wait tool parked"], age)
-        if snap.recovery_kinds:
+        if snap.recovery_kinds and age < self.stall_after_secs:
             return SlotHealth(
                 snap.key,
                 HEALTH_RECOVERING,

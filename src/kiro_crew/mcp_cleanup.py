@@ -12,17 +12,20 @@ top level without circular dependencies (agent.py imports cli.py).
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import re
 import stat
-from collections.abc import Collection, Iterable, Sized
+from collections.abc import Collection, Iterable, Mapping, Sized
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, open_access_control_source
 from kiro_crew.config.paths import kiro_home
+from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
 
 #: kiro-cli's enterprise-governance discriminator. The spec WRITER owns the
@@ -52,6 +55,139 @@ def mcp_entry_is_registry_governed(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
     return entry.get("type") == MCP_REGISTRY_TYPE
+
+
+def mcp_entry_names_launch(entry: Any) -> bool:
+    """Whether one ``mcpServers`` entry launches its server: a non-empty ``command`` or ``url``.
+
+    The MCP page writes a placeholder (``{}``, ``{"disabled": true}``,
+    ``{"disabledTools": [...]}``) into a scope file for a server that file does not
+    name. It holds that server's mute and per-tool disables and starts nothing. A
+    registry pointer launches nothing here either: the admin's catalog does
+    (:func:`mcp_entry_is_registry_governed`).
+    """
+    if not isinstance(entry, Mapping):
+        return False
+    return any(isinstance(entry.get(key), str) and entry.get(key) for key in ("command", "url"))
+
+
+def mcp_entry_installs_server(entry: Any) -> bool:
+    """Whether one ``mcpServers`` entry is the user installing its server, not a placeholder.
+
+    An entry that launches the server (:func:`mcp_entry_names_launch`) or points at
+    the admin's catalog for it (a registry pointer) installs it, and earns the
+    grant an installed server gets. The MCP page's placeholder does neither.
+    """
+    return mcp_entry_names_launch(entry) or mcp_entry_is_registry_governed(entry)
+
+
+#: A server's whole launch: the stdio unit, and the remote one with the OAuth client
+#: that belongs to its ``url`` (the wire ``oauth``/``oauthScopes`` and ``mcp_utils``'
+#: internal ``scopes``/``clientId``).
+_LAUNCH_KEYS = (
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "type",
+    "oauth",
+    "oauthScopes",
+    "scopes",
+    "clientId",
+)
+
+
+def adopt_copied_launch(entry: dict, spec: dict) -> bool:
+    """Give a copy of a global's server the launch *spec* declares, and say whether it did.
+
+    A rebuild copies a Kiro-global server into the agent spec stamped
+    :data:`~kiro_crew.mcp_provenance.COPIED_KEY` and merges the next rebuild onto that
+    copy. ``mcp_sources._merge_command_unit`` follows a stdio source on a stdio copy;
+    when either side is remote (:func:`mcp_entry_is_remote`), the copy takes its whole
+    launch here, as a fresh copy would, so an old ``command`` never runs beside a new
+    ``url``, and ``headers`` and an OAuth client never outlive their ``url``. The
+    rebuild's own withheld mute (:data:`~kiro_crew.mcp_provenance.WITHHELD_KEY`) judged
+    the launch replaced, so it goes too and the pass decides afresh. False, with *entry*
+    untouched, for an unstamped entry (the user's own), a *spec* that starts nothing,
+    and stdio on both sides.
+    """
+    if entry.get(COPIED_KEY) is not True or not mcp_entry_names_launch(spec):
+        return False
+    if not (mcp_entry_is_remote(spec) or mcp_entry_is_remote(entry)):
+        return False
+    for key in (*_LAUNCH_KEYS, WITHHELD_KEY):
+        entry.pop(key, None)
+    # Copies: later passes mutate the entry, which must never alias the source.
+    entry.update(copy.deepcopy({k: spec[k] for k in _LAUNCH_KEYS if k in spec}))
+    return True
+
+
+#: ``type`` values that name a remote transport, as the agent spec schema and the
+#: session projections spell them.
+MCP_REMOTE_TRANSPORT_TYPES = frozenset({"http", "sse"})
+
+
+def mcp_transport_is_remote(*, url: Any, command: Any, declared_type: Any) -> bool:
+    """Whether a server with these transport fields is reached at its ``url``.
+
+    The field-level form of :func:`mcp_entry_is_remote`, for a caller that holds
+    the fields rather than the entry (``McpServerInfo``).
+
+    A ``url`` is required: without one there is nothing remote to reach. Given one,
+    the server is remote when its ``type`` is ``http`` or ``sse``, whatever
+    ``command`` holds, or when ``command`` is absent or blank. A command is not
+    evidence of a process on its own because the agent spec schema requires the
+    key on every server and defaults it to ``""``, so a schema-valid remote entry
+    carries one: a placeholder such as ``"http"``, or the empty default. A ``type``
+    that is not a string reads as no type, so a hand-edited list or object never
+    raises here.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return False
+    if isinstance(declared_type, str) and declared_type in MCP_REMOTE_TRANSPORT_TYPES:
+        return True
+    return not (isinstance(command, str) and command.strip())
+
+
+def mcp_entry_is_remote(entry: Any) -> bool:
+    """Whether one ``mcpServers`` entry is a remote server rather than a local process.
+
+    Every site that decides whether an entry has a process behind it -- the
+    sharing rows, the gateway rewriter, the probe, the KAS projection -- asks this,
+    so they agree with each other. For every entry this reads as remote, the session
+    projections connect to the ``url`` instead of running the ``command``; the KAS
+    one drops the ``command``, since KAS runs any entry that carries one. Reading the
+    mere presence of ``command`` as "stdio" would offer a remote server for
+    sharing, and sharing it fails because no launch resolves for the placeholder.
+    """
+    if not isinstance(entry, dict):
+        return False
+    return mcp_transport_is_remote(
+        url=entry.get("url"), command=entry.get("command"), declared_type=entry.get("type")
+    )
+
+
+#: ``mcpServers`` entry keys that never change which process a server launches or
+#: which endpoint it reaches: tool switches, approval lists, a start budget
+#: (``timeout`` and its ``timeoutMs`` alias), the pooling hint ``poolable``, and the
+#: mute, which decides WHETHER an entry starts (:func:`mcp_entry_is_muted`), not what,
+#: and the app-source stamp (:data:`~kiro_crew.mcp_provenance.SOURCE_KEY`), which
+#: records which app declared the entry. Every other key counts as launch input, so a
+#: key not named here is never ignored by a site that compares launches
+#: (``acp.kas_subagent_targets``,
+#: ``project_mcp_approvals.fingerprint``).
+NOT_LAUNCH_KEYS = frozenset(
+    {
+        "autoApprove",
+        "disabled",
+        "disabledTools",
+        "poolable",
+        "timeout",
+        "timeoutMs",
+        SOURCE_KEY,
+    }
+)
 
 
 def mcp_entry_is_muted(entry: Any) -> bool:
@@ -107,7 +243,9 @@ def mcp_entries_muted(entries: Iterable[Any]) -> bool:
     return any(mcp_entry_is_muted(entry) for entry in entries)
 
 
-def mcp_server_muted_in_any_store(name: str, agent_entry: Any = None) -> bool:
+def mcp_server_muted_in_any_store(
+    name: str, agent_entry: Any = None, *, scope_muted: frozenset[str] | None = None
+) -> bool:
     """Whether *agent_entry* or any MCP config scope mutes the server *name*.
 
     :func:`mcp_entries_muted` reads the entries a caller already holds. This is the
@@ -139,12 +277,18 @@ def mcp_server_muted_in_any_store(name: str, agent_entry: Any = None) -> bool:
     Never raises. A scope that cannot be read or parsed mutes nothing, the contract
     every reader on a launch path keeps: an unreadable config must not cost a session
     the servers the readable ones declare.
+
+    *scope_muted* is :func:`mcp_scope_muted_aliases` read once by a caller that
+    decides many servers in one pass (the KAS projection): the same files and the
+    same answer, without re-reading every scope for each server. ``None`` reads it.
     """
     if mcp_entry_is_muted(agent_entry):
         return True
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    return mcp_server_alias(name) in mcp_scope_muted_aliases()
+    if scope_muted is None:
+        scope_muted = mcp_scope_muted_aliases()
+    return mcp_server_alias(name) in scope_muted
 
 
 def mcp_scope_muted_aliases() -> frozenset[str]:
@@ -171,6 +315,25 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
         for key, entry in servers.items()
         if isinstance(key, str) and mcp_entry_is_muted(entry)
     )
+
+
+# The reader of an agent spec's mcp.json opt-in that the gateway rewriter and the
+# KAS projection share, here because both import this module: the rewriter may
+# not import ``kiro_crew.acp`` (``scripts/check_agent_sdk_boundary.py``), and
+# ``kiro_crew.acp.kas_settings_mcp`` re-exports it. Two readers of one flag would
+# hand the same agent different servers on the two sides.
+def include_mcp_json(spec: Mapping[str, Any]) -> bool | None:
+    """The spec's mcp.json opt-in under either spelling, ``None`` when unstated.
+
+    ``includeMcpJson`` wins when both are set; kiro-cli refuses such a spec as a
+    duplicate field, so either answer is a guess and the canonical one is kept.
+    A non-bool is unstated: the wire's ``z.boolean()`` would drop the whole agent.
+    """
+    for key in ("includeMcpJson", "useLegacyMcpJson"):
+        value = spec.get(key)
+        if isinstance(value, bool):
+            return value
+    return None
 
 
 logger = logging.getLogger(__name__)
@@ -542,6 +705,11 @@ def _replace_mcp_json(content: str) -> None:
     this process -- so a file another user owns is refused with ``OSError``
     rather than silently taken over; the caller already treats that as "could
     not clean", the same outcome as an unwritable file.
+
+    On Windows there are no mode bits to carry, and the file holds projected
+    MCP secrets, so the replacement gets an owner-only DACL instead of its
+    folder's inherited one: an owner-only file stays owner-only and a broadly
+    inherited one is narrowed. kiro-cli runs as the same user.
     """
     target = _kiro_mcp_json().resolve()
     src_fd = open_access_control_source(target)
@@ -550,11 +718,13 @@ def _replace_mcp_json(content: str) -> None:
         geteuid = getattr(os, "geteuid", None)  # absent on Windows
         if geteuid is not None and info.st_uid != geteuid():
             raise PermissionError(f"{target} is owned by uid {info.st_uid}; not replacing it")
+        windows = not platform_compat.IS_POSIX
         atomic_write(
             target,
             content,
-            mode=stat.S_IMODE(info.st_mode),
+            mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
+            restrict_to_owner=windows,
         )
     finally:
         if src_fd is not None:

@@ -15,11 +15,14 @@ dashboard reading the work board on a timer pays it on every cold cell. The valu
 wants is a function of entries this process has just written, so it can be folded then
 -- and the read becomes a memo lookup.
 
-WHAT IS ON THE APPEND PATH. One :meth:`queue.Queue.put_nowait`. Not the slot lookup,
+WHAT IS ON THE APPEND PATH. One :meth:`queue.Queue.put_nowait`, and one
+:func:`~kiro_crew.config.paths.data_home` call to stamp the wake with the committing
+thread's home (a memo hit after the append that resolved it). Not the slot lookup,
 not the fold, not the frame: those are the worker's, because each of them reads a file
 or builds a value and the thread that just committed an entry is either the event loop
-or the one writer thread every session's appends are serialized through. A full queue
-DROPS and counts (:func:`eager_dropped`) rather than waiting, for the reason the
+or the one writer thread every session's appends are serialized through. A wake whose key
+is already queued is merged into that entry (the newest seq wins) and takes no slot. A
+full queue of DISTINCT keys DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
 emitter gives about its own buffer: a slow consumer must cost currency, never turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
@@ -75,25 +78,32 @@ about the same cell.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import queue
 import sys
 import threading
 import time
+import traceback
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from kiro_crew.config import paths as _paths
 from kiro_crew.crew_log.errors import CrewLogError
 
 logger = logging.getLogger(__name__)
 
-#: Wakes held between the append path and the worker. Sized for a burst, not for a
-#: backlog: the worker's whole job per wake is one warm continuation, so a queue this
-#: deep means the consumer has stopped rather than that it is behind, and the answer to
-#: a stopped consumer is to drop and say so rather than to grow.
-QUEUE_LIMIT: Final[int] = 1024
+#: DISTINCT wakes held between the append path and the worker: one per (home, unit, board,
+#: type), because a wake for a key that is already queued is merged into it at enqueue time
+#: (:func:`_enqueue`) and takes no slot. So a burst of appends to one unit costs one slot
+#: however long the worker stands still; what fills the queue is the number of different
+#: keys, and the busiest 30 minutes measured on a real gateway held under 1,000 of them.
+#: Still a bound and not a promise: a worker that has STOPPED must not grow memory with the
+#: number of units, so a new key past this drops and counts (:func:`dropped_wakes`).
+QUEUE_LIMIT: Final[int] = 4096
 
 
 #: Entry type that ends a unit, and with it the reason to hold its slot warm.
@@ -111,13 +121,14 @@ _WAKE_TYPES: Final[frozenset[str]] = frozenset(
         "work/charged",
         "panel/published",
         "ledger/recorded",
-        "radar/recorded",
         "dashboard/agentic_value",
         "dashboard/agentic_refused",
         "dashboard/goal_recorded",
         "dashboard/waiting_changed",
         "dashboard/custom_value",
         "dashboard/custom_failed",
+        # The ``objects`` fold: what gateway code last read about an outside object.
+        "object/observed",
         # The ``workers`` fold: a crewmate's creates, and each worker's own turns,
         # replies and end, which it reads from the worker's log and routes to the
         # crewmate's cell (:func:`_creator_slot`).
@@ -166,12 +177,23 @@ class _Wake(NamedTuple):
 
     ``seq`` is carried so a wake is self-describing in a log line and so the worker can
     tell a wake it has already folded past from one it has not, without opening the file.
+
+    ``home`` is the data home the committing thread resolved. The worker folds the wake
+    with that home pinned (:func:`~kiro_crew.config.paths.run_with_data_home`), so nothing
+    the fold calls reads ``KIROCREW_HOME`` on the worker's thread. It travels with each
+    wake rather than once per thread because the worker outlives any one caller.
     """
 
     unit_id: str
     entry_type: str
     seq: int
     board: str = ""
+    home: "Path | None" = None
+
+
+#: A coalesced wake's key, ``(home, unit, board, type)``, and a closer's, ``(home, unit)``.
+_WakeKey = tuple["Path | None", str, str, str]
+_CloserKey = tuple["Path | None", str]
 
 
 #: Put on the queue by :func:`stop_for_tests` to wake a worker parked in ``get``. A
@@ -203,6 +225,18 @@ _dropped = 0
 _queued = 0
 _settled = 0
 _progress = threading.Condition()
+#: The newest wake per key that is on the queue right now, and how many later wakes merged
+#: into it. Written under ``_progress``; the worker pops a key as it takes that key's queue
+#: entry, so the table never holds a key the queue does not.
+_pending: "dict[_WakeKey, list[Any]]" = {}
+#: When the worker took the batch it is folding, or ``None`` between batches. Read by the
+#: drop warning, so the next stall says how long the worker has stood in one batch.
+_batch_since: "float | None" = None
+#: The ``_batch_since`` a stall was last reported for, so one stuck batch logs once.
+_stall_reported: "float | None" = None
+#: How long one batch may run before the next append logs the worker's stack. A batch over a
+#: real board takes milliseconds; one that has run this long is stuck in a call worth naming.
+_STALL_SECONDS: Final[float] = 60.0
 
 #: Held by the worker across each batch, and by a removal across its unlinks.
 #:
@@ -273,10 +307,13 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
     every type that has no board field and wrong for a worker's report, so the emitter
     passes it wherever the entry carries it.
 
-    The ONE call the append path makes, and it is one ``put_nowait`` plus a membership
-    test against a frozen set. It never blocks, never opens a file and never raises: a
-    caller that has just committed an entry has already done the thing that mattered,
-    and a failure to tell a cache about it must not reach that caller.
+    The ONE call the append path makes, and it is one ``put_nowait`` and one
+    ``data_home()`` call for the wake's home. That call is a memo hit after the append
+    that just resolved the home; on a miss it resolves the home as the append did, and
+    if it raises the wake carries no home and the worker folds it under the home its
+    own thread resolves. It never blocks and never raises: a caller that has just
+    committed an entry has already done the thing that mattered, and a failure to tell
+    a cache about it must not reach that caller.
 
     EVERY TYPE WAKES. Two session folds consume the whole vocabulary -- ``status`` counts
     every entry and keeps the newest time, ``class`` records each seq so a gap reads as
@@ -292,9 +329,18 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
             # against is going away; a wake arriving now is a leak, not a request
             # (:func:`retire_for_tests`).
             return
-        _enqueue(_Wake(unit_id, entry_type, int(seq), board))
-    except queue.Full:
-        _count_drop(unit_id, entry_type)
+        home: "Path | None"
+        try:
+            home = _paths.data_home()
+        except Exception:  # an unresolvable home must not lose the wake
+            home = None
+        try:
+            _enqueue(_Wake(unit_id, entry_type, int(seq), board, home))
+        except queue.Full:
+            _count_drop(unit_id, entry_type)
+        # On the drop path too: a worker stuck long enough to fill the queue is the case
+        # whose stack matters most.
+        _report_stalled_batch()
     except Exception:  # pragma: no cover - the append path must not see this
         _log_exc(logging.DEBUG, "crew log eager wake for %s/%s was lost", unit_id, entry_type)
 
@@ -330,11 +376,55 @@ def _enqueue(wake: _Wake) -> None:
     """
     global _queued
     pending = _ensure_worker()
+    key = (wake.home, wake.unit_id, wake.board, wake.entry_type)
     with _progress:
         if _retired.is_set() or pending is not _queue:
             return
-        pending.put_nowait(wake)
+        held = _pending.get(key)
+        if held is not None:
+            # This key is already queued: keep the newest seq and take no slot. Counted as a
+            # wake all the same, so :func:`drain` settles the merged ones too.
+            if wake.seq >= held[0].seq:
+                held[0] = wake
+            held[1] += 1
+            _queued += 1
+            return
+        # Recorded BEFORE the put: the worker takes entries without this lock, and an
+        # entry it took before its key was recorded would leave a merge target no queue
+        # entry points at.
+        _pending[key] = [wake, 0]
+        try:
+            pending.put_nowait(wake)
+        except queue.Full:
+            del _pending[key]
+            raise
         _queued += 1
+
+
+def _report_stalled_batch() -> None:
+    """Log the worker thread's stack once per batch that has run past :data:`_STALL_SECONDS`.
+
+    Called from the append path, so it is two reads and a comparison until a batch is stuck.
+    It runs here and not on a timer because a stuck worker is only a problem while appends
+    keep arriving, and each one is a free chance to look. The stack is rendered to text and
+    the frame dropped, for the reason :func:`_log_exc` gives.
+    """
+    global _stall_reported
+    since, worker = _batch_since, _worker
+    if since is None or since == _stall_reported or worker is None:
+        return
+    age = time.monotonic() - since
+    if age < _STALL_SECONDS:
+        return
+    _stall_reported = since
+    frame = sys._current_frames().get(worker.ident or 0)
+    try:
+        stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no frame)"
+    finally:
+        del frame
+    logger.warning(
+        "crew log eager fold worker has been in one batch for %.0fs; it is in:\n%s", age, stack
+    )
 
 
 def dropped_wakes() -> int:
@@ -366,18 +456,21 @@ def _count_drop(unit_id: str, entry_type: str) -> None:
         _dropped += 1
         total = _dropped
     if total == 1 or total % 256 == 0:
+        since = _batch_since
         logger.warning(
-            "crew log eager fold queue is full; %d wake(s) dropped so far (latest %s/%s). "
-            "The folds stay correct -- the next read carries them forward -- but a "
-            "dashboard sees its value later than the entry landed",
+            "crew log eager fold queue is full; %d wake(s) dropped so far (latest %s/%s); "
+            "the fold worker has been in its current batch for %s. The folds stay correct -- "
+            "the next read carries them forward -- but a dashboard sees its value later than "
+            "the entry landed",
             total,
             unit_id,
             entry_type,
+            "no batch (idle)" if since is None else f"{time.monotonic() - since:.0f}s",
         )
 
 
 def queue_depth() -> "int | None":
-    """How many wakes are waiting to be folded right now, or ``None``.
+    """How many DISTINCT wakes (keys) are waiting to be folded right now, or ``None``.
 
     ``None`` when no queue exists in this process -- nothing has committed an eager
     entry, so there is no fold thread and no queue -- which is a DIFFERENT fact from an
@@ -534,11 +627,14 @@ def _run() -> None:
     reaches. So a batch is COALESCED -- the newest seq per (unit, board, type) wins -- and
     each affected (slot, fold) is folded once.
     """
+    global _batch_since
     _claim_thread_for_metrics()
     while not _stopping.is_set():
         first = _await_wake()
         if first is None:
             continue
+        # Before the coalesce: taking a full queue's wakes is part of the batch's age.
+        _batch_since = time.monotonic()
         batch, closers, taken = _coalesce(first)
         try:
             # Under the gate: resolving a writer's slot reads its unit header, so a
@@ -548,11 +644,33 @@ def _run() -> None:
             # :func:`_publish_fold`'s fan-out, so this loop names none of them.
             with _fold_gate:
                 try:
-                    _fold_batch(batch, closers)
+                    _fold_coalesced(batch, closers)
                 except Exception:  # pragma: no cover - the loop outlives one bad batch
                     _log_exc(logging.WARNING, "crew log eager fold batch failed")
         finally:
+            _batch_since = None
             _settle(taken)
+
+
+def _fold_coalesced(batch: "dict[_WakeKey, _Wake]", closers: "dict[_CloserKey, int]") -> None:
+    """Fold what :func:`_coalesce` returned: one :func:`_fold_batch` per home, pinned to it.
+
+    The home is stripped from every key, so :func:`_fold_batch` sees the batch keyed by
+    (unit, board, type) and the closers by unit. Each home's share runs inside
+    :func:`~kiro_crew.config.paths.run_with_data_home`, so the fold never reads
+    ``KIROCREW_HOME`` on this thread. A real gateway has one home, so this is one call.
+    A share that raises is logged and the next home's share still folds.
+    """
+    for home in dict.fromkeys(key[0] for key in batch):
+        share = {key[1:]: wake for key, wake in batch.items() if key[0] == home}
+        shut = {key[1]: seq for key, seq in closers.items() if key[0] == home}
+        try:
+            if home is None:  # the committing thread could not resolve one
+                _fold_batch(share, shut)
+            else:
+                _paths.run_with_data_home(home, _fold_batch, share, shut)
+        except Exception:  # pragma: no cover - one home's failure must not skip the next
+            _log_exc(logging.WARNING, "crew log eager fold batch failed")
 
 
 @contextmanager
@@ -613,8 +731,11 @@ def _await_wake() -> "_Wake | None":
 
 def _coalesce(
     first: _Wake,
-) -> "tuple[dict[tuple[str, str, str], _Wake], dict[str, int], int]":
-    """*first* plus everything queued: the newest wake per (unit, board, type), the closers, the count.
+) -> "tuple[dict[_WakeKey, _Wake], dict[_CloserKey, int], int]":
+    """*first* plus everything queued: the newest wake per (home, unit, board, type), the closers, the count.
+
+    Every key leads with the wake's HOME, so wakes committed under two homes never merge;
+    :func:`_fold_coalesced` strips it and folds each home's share pinned to it.
 
     Keyed by TYPE too, because the type is what decides which slot folds a wake moves
     (``touched_by_type``). One wake per (unit, board) would let a ``panel/published``
@@ -624,8 +745,8 @@ def _coalesce(
 
     The CLOSERS ride separately because a closer and a later entry mean opposite things
     about one memo, and an append after a closer is accepted, so the batch has to carry
-    both and let :func:`_fold_batch` apply them in commit order. They are keyed by UNIT
-    alone: closing is a fact about a unit, and the closer's own wake carries no board
+    both and let :func:`_fold_batch` apply them in commit order. They are keyed by
+    (home, unit), never by board: closing is a fact about a unit, and the closer's own wake carries no board
     because its entry type has no board field -- so a closer keyed like the other wakes
     would never be found for the entries it outranks.
 
@@ -633,16 +754,23 @@ def _coalesce(
     into one entry: settling by the batch's length would leave :func:`drain` waiting
     forever for the ones it merged away.
     """
-    # Keyed by (unit, board, type) rather than by unit: one unit can append to more than one
-    # board -- a worker bound to two conductors reports to both -- and collapsing those
-    # onto the unit would fold one board and silently drop the other.
-    batch: dict[tuple[str, str, str], _Wake] = {}
-    closers: dict[str, int] = {}
+    # Keyed by (home, unit, board, type) rather than by unit: one unit can append to more
+    # than one board -- a worker bound to two conductors reports to both -- and collapsing
+    # those onto the unit would fold one board and silently drop the other.
+    batch: dict[_WakeKey, _Wake] = {}
+    closers: dict[_CloserKey, int] = {}
     taken = 1
     pending = _queue
-    wake: "_Wake | None" = first
-    while wake is not None:
-        slot_key = (wake.unit_id, wake.board, wake.entry_type)
+    taken_wake: "_Wake | None" = first
+    while taken_wake is not None:
+        slot_key = (taken_wake.home, taken_wake.unit_id, taken_wake.board, taken_wake.entry_type)
+        wake = taken_wake
+        with _progress:
+            merged = _pending.pop(slot_key, None)
+        if merged is not None:
+            # The queue holds the FIRST wake of a key; later ones merged into the table.
+            wake = merged[0]
+            taken += merged[1]
         held = batch.get(slot_key)
         if held is None or wake.seq >= held.seq:
             batch[slot_key] = wake
@@ -651,13 +779,14 @@ def _coalesce(
         # closer is accepted, so which applies is decided by commit order in
         # :func:`_fold_batch` and not by which wake won the key here.
         if wake.entry_type == _CLOSED_TYPE:
-            closers[wake.unit_id] = max(closers.get(wake.unit_id, 0), wake.seq)
+            unit_key = (wake.home, wake.unit_id)
+            closers[unit_key] = max(closers.get(unit_key, 0), wake.seq)
         if pending is None:
             break
         try:
-            wake = pending.get_nowait()
+            taken_wake = pending.get_nowait()
         except queue.Empty:
-            wake = None
+            taken_wake = None
         else:
             taken += 1
     return batch, closers, taken
@@ -757,9 +886,9 @@ def _fold_batch(
     for slot, name in work:
         if projection.slot_fold_over_ceiling(slot, name):
             # The last pass could not keep this cell -- its charge is above the whole
-            # ceiling (``radar`` at its caps is) -- so advancing it now would fold every
-            # unit the slot ran under and throw the result away. Left to the read path,
-            # which folds it when a reader asks.
+            # ceiling (a ``work`` board holding its full parked set is) -- so advancing it
+            # now would fold every unit the slot ran under and throw the result away. Left
+            # to the read path, which folds it when a reader asks.
             continue
         if not _slot_fold_wanted(slot, name):
             # Nobody subscribes to this cell (the dashboard exporter holds keyed
@@ -773,7 +902,11 @@ def _fold_batch(
     for unit_id, seq in newest.items():
         _advance_session(unit_id)
         if closed.get(unit_id, 0) >= seq > 0:
+            # Sealed first, as the slot cells above are: the unit will not append
+            # again, so its savepoint is brought to the closer before the cell goes.
+            projection.seal_session_folds(unit_id)
             projection.forget_session_folds(unit_id)
+            _session_published.pop((str(_paths.data_home()), unit_id), None)
 
 
 def _slot_fold_wanted(slot: str, name: str) -> bool:
@@ -807,11 +940,16 @@ def _creator_slot(slot: str) -> str:
 def _advance_session(unit_id: str) -> None:
     """Continue *unit_id*'s session folds, then publish each one that moved.
 
-    The pass is TIMED and each fold it moved is counted
+    "Moved" means its revision is above the last one this worker published for the unit,
+    whoever minted it. A reader (``read_projection``, a bus baseline, the panel route)
+    continues the same cell and mints too, and a fold it moved first is not in this
+    pass's ``changed``; publishing only ``changed`` would never send that value.
+
+    The pass is TIMED and each fold in its own ``changed`` is counted
     (``kirocrew.crew_log.fold.apply``). One pass covers every session fold of the
     unit in one walk of its file, so the duration is the pass's and is attributed
-    to each fold that moved -- there is no per-fold duration to attribute,
-    because there is no per-fold pass. A pass that moved nothing counts nothing:
+    to each fold it changed -- there is no per-fold duration to attribute,
+    because there is no per-fold pass. A pass that changed nothing counts nothing:
     it applied nothing.
     """
     projection = _projection()
@@ -830,15 +968,21 @@ def _advance_session(unit_id: str) -> None:
         # it chose, with no apply. That difference IS the failing-fold signal, and
         # it would be invisible if the start were recorded only on success.
         _close_pass(slot=False, folds=getattr(warm, "changed", ()) or (), started=started)
-    if not warm.changed:
+    key = (str(_paths.data_home()), unit_id)
+    sent = _session_published.pop(key, {})
+    # Re-inserted at the end, so the table drops the unit advanced longest ago first.
+    _session_published[key] = sent
+    while len(_session_published) > _SESSION_PUBLISHED_CAP:
+        _session_published.popitem(last=False)
+    due = [name for name, revision in warm.revisions.items() if revision > sent.get(name, 0)]
+    if not due:
         return
     # boot-path import gate: see this module's docstring and ``_projection``.
     from kiro_crew.crew_log import bus
 
-    for name in warm.changed:
+    for name in due:
         rendered = warm.projection(name)
-        if rendered.revision <= 0:  # pragma: no cover - ``changed`` only names minted ones
-            continue
+        sent[name] = rendered.revision
         bus.publish(
             bus.FOLD_ADVANCED,
             bus.FoldAdvanced(
@@ -959,7 +1103,7 @@ def _publish_fold(slot: str, name: str, folded: Any) -> None:
         if not bus.delta_wanted(slot):
             # No open tab that applies deltas watches this board, so nothing reads a
             # delta the carried value does not already replace. Hold no base (a whole
-            # board render) and publish the plain value, exactly as before deltas.
+            # board render) and publish the plain value.
             # When a watcher arrives, the first publish has no base and is
             # ``snapshot_needed``, which is what that tab starts from anyway.
             _published.pop((slot, name), None)
@@ -980,6 +1124,11 @@ _PUBLISHED_CAP = 64
 _published: "OrderedDict[tuple[str, str], tuple[int, dict[str, Any]]]" = OrderedDict()
 # Re-entrant: a subscriber that publishes the same cell on this thread must not deadlock.
 _published_lock = threading.RLock()
+
+#: The last revision :func:`_advance_session` published per session fold, keyed by
+#: ``(data home, unit)``. Fold worker thread only. Bounded LRU, dropped when the unit closes.
+_SESSION_PUBLISHED_CAP = 1024
+_session_published: "OrderedDict[tuple[str, str], dict[str, int]]" = OrderedDict()
 
 
 def _delta_event(slot: str, name: str, revision: int, value: dict[str, Any], seq: int) -> Any:
@@ -1134,9 +1283,10 @@ def _forget_published(slot: str) -> None:
 
 
 def reset_published_for_tests() -> None:
-    """Forget every recorded base."""
+    """Forget every recorded base and every published session revision."""
     with _published_lock:
         _published.clear()
+    _session_published.clear()
 
 
 def _slot_of(unit_id: str) -> str:
@@ -1156,14 +1306,16 @@ def _slot_of(unit_id: str) -> str:
 def drain(timeout: float = 5.0) -> bool:
     """Wait until every wake queued so far has been FOLDED. ``True`` when it has.
 
-    Two callers. A test that has just committed an entry and needs the fold to have
-    happened before it reads. And the shutdown barrier (``emit.drain_for_shutdown``),
-    which waits here so nothing is still folding into the data home once it returns. No
-    READ waits for this -- an eager fold is currency, and a reader that arrives first is
-    served by the lazy path. The wait
-    is on the counters rather than on the queue being empty: an empty queue means the
-    worker has TAKEN the last wake, which is not the same as having folded it, and a
-    waiter that stopped there would read a value the fold had not reached yet.
+    Three callers. A test that has just committed an entry and needs the fold to have
+    happened before it reads. The shutdown barrier (``emit.drain_for_shutdown``), which
+    waits here so nothing is still folding into the data home once it returns. And the
+    history-delete funnel, which waits here so the seal a ``session/closed`` woke has let
+    go of the unit's lease before the removal claims it sole. No READ waits for this --
+    an eager fold is currency, and a reader that arrives first is served by the lazy
+    path. The wait is on the counters rather than on the queue being empty: an empty
+    queue means the worker has TAKEN the last wake, which is not the same as having
+    folded it, and a waiter that stopped there would read a value the fold had not
+    reached yet.
     """
     deadline = time.monotonic() + max(timeout, 0.0)
     if _queue is not None:
@@ -1175,8 +1327,11 @@ def drain(timeout: float = 5.0) -> bool:
                 _progress.wait(min(remaining, _POLL_SECONDS))
     # A wake whose cell was cold handed its fold to a background prime, which also writes
     # into the data home: the barrier covers it too. Looked up rather than imported, so a
-    # process that never primed loads nothing here.
-    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    # process that never primed loads nothing here. Through ``import_module`` once it is
+    # listed: the worker that loads it may still be running its body, and only the import
+    # machinery waits for that.
+    name = "kiro_crew.crew_log.slot_prime"
+    primes = importlib.import_module(name) if name in sys.modules else None
     if primes is not None:
         return bool(primes.drain(max(deadline - time.monotonic(), 0.0)))
     return True
@@ -1276,7 +1431,7 @@ def stop_for_tests() -> None:
     them, and the caller either retries or reports. Resetting under a live worker, or
     dropping its handle, is how a stop becomes the thing that strands a thread.
     """
-    global _queue, _worker, _dropped, _queued, _settled
+    global _queue, _worker, _dropped, _queued, _settled, _stall_reported, _batch_since
     _stopping.set()
     with _lock:
         worker = _worker
@@ -1302,5 +1457,8 @@ def stop_for_tests() -> None:
     with _progress:
         _queued = 0
         _settled = 0
+        _pending.clear()
         _progress.notify_all()
+    _stall_reported = None
+    _batch_since = None
     reset_published_for_tests()

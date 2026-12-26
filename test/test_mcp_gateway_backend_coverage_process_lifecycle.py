@@ -1,6 +1,7 @@
 """How a pooled backend process is spawned, probed for liveness and torn down.
 
 These tests pin ``spawn_backend`` with the subprocess seam faked: the spawn env markers and pipes,
+the PATHEXT match a Windows extension-less path starts,
 the start id read before any await, no stderr drain without a stderr pipe, and a child killed when
 its pipes are missing. The contained temp dir it injects puts ``TMPDIR``, ``TMP`` and ``TEMP`` under
 the managed root and overrides ambient keys; an unsealed declaration is honored and a partial one
@@ -15,8 +16,12 @@ raises on an error, a non-object result or EOF. The rest is liveness and teardow
 (a refused pid reported not recycled, a failed tree kill falling back to a pid kill, an already-dead
 backend left alone, a signal neither kill delivered audited as failed), ``_cancel_background_tasks``
 clears both pumps, ``shutdown`` closes stdin and escalates to a tree kill and then a process kill,
-and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id and
-treats a failed ping write as a liveness failure. A topic of the
+and on Windows drains the tree a root that already exited left behind, again after a failed pass,
+while on POSIX a real launcher's surviving process group gets the EOF and then, where Linux can
+vouch for its members, the kill,
+and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id only
+while a request is in flight and treats a failed ping write, or a closed stdin with nothing in
+flight, as a liveness failure. A topic of the
 ``test_mcp_gateway_backend_coverage`` family: ``test_mcp_gateway_backend_coverage.py`` keeps the
 first-handshake deadline and ``prime_initialize``, the other siblings are
 ``test_mcp_gateway_backend_coverage_route_backend_line.py``,
@@ -31,13 +36,21 @@ first-handshake deadline and ``prime_initialize``, the other siblings are
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ctypes
+import errno
+import itertools
 import logging
+import os
+import shutil
+import signal
 import sys
 import threading
 import time
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, Optional, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
@@ -57,7 +70,22 @@ from kiro_crew.mcp_gateway.backend import (
     send_initialize,
     spawn_backend,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
+
+
+def _pidfds_work() -> bool:
+    """Asked of the kernel, never of product code: a broken kill must fail its tests."""
+    try:
+        fd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError):  # no Linux, or a kernel or seccomp profile without them
+        return False
+    return True
+
 
 # --- Cancellation / recycle / shutdown -------------------------------------
 
@@ -154,6 +182,8 @@ class TestRecycleIfIdle:
         backend = _make_backend()
         assert await backend.recycle_if_idle() is False
         assert backend.dead_reason is None
+        # No signal was sent, so a later death of its own is still named.
+        assert backend._gateway_ending is False
 
     @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_pid_kill(
@@ -248,12 +278,95 @@ class TestBackgroundTasksAndShutdown:
         assert backend._stdout_task is None and backend._stderr_task is None
 
     @pytest.mark.asyncio
-    async def test_shutdown_of_exited_process_is_a_fast_noop(self) -> None:
+    @pytest.mark.parametrize("windows", [False, True])
+    @pytest.mark.parametrize("drop", ["shutdown", "recycle"])
+    async def test_an_exited_root_that_left_no_group_still_gets_the_eof_on_posix(
+        self, monkeypatch: pytest.MonkeyPatch, drop: str, windows: bool
+    ) -> None:
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(backend_mod.platform_compat, "pgroup_exists", lambda _pgid: False)
+        backend = _make_backend(returncode=0)
+        await (backend.recycle_if_idle() if drop == "recycle" else backend.shutdown())
+        assert cast(Any, backend.stdin).close.called is not windows
+
+    @pytest.mark.asyncio
+    async def test_shutdown_of_exited_process_records_its_exit(self) -> None:
         backend = _make_backend(returncode=0)
         await backend.shutdown()
-        cast(Any, backend.stdin).close.assert_not_called()
-        # The early return records no shutdown reason of its own.
-        assert backend.dead_reason is None
+        # Nothing saw the process go before this, so the early return records
+        # its own exit, never a shutdown reason.
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "drain_error",
+        [None, OSError("tree unconfirmed"), ValueError("root handle identity mismatch")],
+    )
+    async def test_windows_shutdown_of_exited_root_ends_the_tree_it_left(
+        self, monkeypatch: pytest.MonkeyPatch, drain_error: Optional[Exception]
+    ) -> None:
+        # The root exited while npx's cmd.exe and node still ran. No group
+        # outlives a Windows root, so the stop drains from its pinned identity; a
+        # drain that fails does not stop the rest of the teardown. A zero budget
+        # leaves no time to retry, so a failing drain is tried once.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        drain = MagicMock(return_value=True, side_effect=drain_error)
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=0)
+        drain.assert_called_once_with(
+            backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL
+        )
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    async def test_windows_shutdown_of_exited_root_retries_a_drain_a_vanished_helper_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A helper vanished between the scan and its handle open while its child
+        # was still listed, so the first pass raised with every pinned handle
+        # kept. The stop drains again on the same pinned identity.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        vanished = OSError("Windows descendant ancestry incomplete: vanished unopened parents")
+        drain = MagicMock(side_effect=[vanished, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned, pinned]
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin_pending", "passes"), [(True, 2), (False, 1)])
+    async def test_windows_shutdown_of_exited_root_retries_while_its_retirement_is_pending(
+        self, monkeypatch: pytest.MonkeyPatch, pin_pending: bool, passes: int
+    ) -> None:
+        # A sharing violation kept the drained tree's PID file from being
+        # rewritten, so the pass returned False with every pinned handle kept: the
+        # stop drains again on the same identity. A False with no pin pending is a
+        # root that could not be verified, left untouched.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        drain = MagicMock(side_effect=[False, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        pending = MagicMock(return_value=pin_pending)
+        monkeypatch.setattr(backend_mod.platform_compat, "windows_tree_cleanup_pending", pending)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned] * passes
+        pending.assert_called_once_with(backend.process.pid, "133797")
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
 
     @pytest.mark.asyncio
     async def test_graceful_shutdown_closes_stdin_and_records_reason(self) -> None:
@@ -263,6 +376,35 @@ class TestBackgroundTasksAndShutdown:
         cast(Any, backend.stdin).close.assert_called_once()
         assert backend.dead_reason is not None
         assert backend.dead_reason.startswith("shutdown rc=")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("exits_on", "limit"), [("eof", 2 * FALLBACK_TIMEOUT_SECS), ("kill", 0)]
+    )
+    async def test_a_root_whose_pipes_stay_open_counts_as_exited_by_its_return_code(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        exits_on: str,
+        limit: float,
+    ) -> None:
+        backend = _make_backend()
+        process = cast(Any, backend.process)
+
+        def _exit(*_args: Any) -> None:  # recorded only once shutdown is waiting
+            asyncio.get_running_loop().call_soon(setattr, process, "returncode", 0)
+
+        kill = AsyncMock(side_effect=_exit)
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(backend_mod.platform_compat, "pgroup_exists", lambda _pgid: False)
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_async", kill)
+        process.wait = _parked_until_cancelled
+        if exits_on == "eof":
+            cast(Any, backend.stdin).close = _exit
+        await asyncio.wait_for(backend.shutdown(timeout=limit), FALLBACK_TIMEOUT_SECS)
+        assert kill.called is (exits_on == "kill")
+        assert ("forced_exit" in caplog.text) is (exits_on == "kill")
+        assert "survived SIGKILL" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_shutdown_preserves_an_existing_dead_reason(self) -> None:
@@ -318,6 +460,269 @@ class TestBackgroundTasksAndShutdown:
         assert backend.dead_reason is not None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.xdist_group("mcp_gateway_exited_root_group")
+class TestExitedRootGroup:
+    """A root that exited while its process group runs on: the drop ends the group.
+
+    Each case ends the tree it starts, so none can be shared: each is a small ``sh``
+    launcher, never an interpreter, and the group keeps them on one worker. The scripts
+    use shell builtins alone and run with an empty PATH, so no host tool is asked for.
+    A survivor that ignores EOF is a subshell blocked on the FIFO ``hold``. Off Linux
+    nothing vouches for it, so there it is left running; a live root is killed everywhere.
+    """
+
+    HELPER = "exec 3<>hold; (read _ <&3)"
+
+    @pytest.fixture
+    def audit(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        sel = MagicMock()
+        monkeypatch.setattr(backend_mod, "SecurityEventLog", sel)
+        return cast(MagicMock, sel.return_value.log_api_access)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _adopting_orphans() -> Iterator[None]:
+        """On Linux, this process adopts the orphans of its subtree, so it can reap them."""
+        if sys.platform != "linux":  # init reaps them
+            yield
+            return
+        set_subreaper, get_subreaper = 36, 37  # PR_{SET,GET}_CHILD_SUBREAPER
+        libc = ctypes.CDLL(None, use_errno=True)
+        before = ctypes.c_int()
+        if libc.prctl(get_subreaper, ctypes.byref(before), 0, 0, 0) or libc.prctl(
+            set_subreaper, 1, 0, 0, 0
+        ):
+            raise OSError(ctypes.get_errno(), "prctl(PR_*_CHILD_SUBREAPER)")
+        try:
+            yield
+        finally:
+            libc.prctl(set_subreaper, before.value, 0, 0, 0)
+
+    @staticmethod
+    def _group_reaped(pgid: int) -> bool:
+        """Reap the exited children of this process in *pgid*; True once it has none there."""
+        try:
+            while os.waitpid(-pgid, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return True
+        return False
+
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def _launched(cls, work_dir: Path, script: str) -> AsyncIterator[backend_mod.Backend]:
+        """A real backend whose root is ``sh`` running *script*.
+
+        On every path its group is ended, and the orphans the root left are reaped here,
+        so none stays a zombie under an init that reaps nothing.
+        """
+        os.mkfifo(work_dir / "hold")
+        hold = os.open(work_dir / "hold", os.O_RDWR)
+        try:
+            with cls._adopting_orphans():
+                env = {"PATH": str(work_dir / "no-tools")}
+                backend = await spawn_backend(
+                    _pool_key(), "/bin/sh", ["-c", script], env, str(work_dir)
+                )
+                try:
+                    yield backend
+                finally:
+                    os.write(hold, b"\n")  # lets a helper still blocked on it leave
+                    try:
+                        await backend.shutdown()
+                    finally:
+                        await async_wait_until(
+                            lambda: cls._group_reaped(backend.process.pid),
+                            describe=lambda: "an orphan of the exited root was not reaped",
+                        )
+        finally:
+            os.close(hold)
+
+    @staticmethod
+    def _group_runs(backend: backend_mod.Backend) -> bool:
+        # Running members only: a container whose init reaps nothing keeps zombies.
+        members = backend_mod.platform_compat.linux_pgroup_members(backend.process.pid)
+        if members is not None:
+            return bool(members)
+        return backend_mod.platform_compat.pgroup_exists(backend.process.pid)
+
+    async def _group_gone(self, backend: backend_mod.Backend) -> None:
+        await async_wait_until(
+            lambda: not self._group_runs(backend),
+            describe=lambda: "the exited root's group still runs",
+        )
+
+    @pytest.mark.skipif(not _pidfds_work(), reason="the kill needs Linux with pidfds")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drop", "missed"),
+        # The scan that misses the survivor: the first probe's, or the kill's own.
+        [("shutdown", 0), ("recycle", 0), ("shutdown", 1), ("shutdown", 3)],
+    )
+    async def test_a_survivor_that_ignores_eof_is_killed_and_audited(
+        self,
+        tmp_path: Path,
+        audit: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        drop: str,
+        missed: int,
+    ) -> None:
+        async with self._launched(tmp_path, f"{self.HELPER} & exit 0") as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            assert self._group_runs(backend)
+            scan, scans = backend_mod.platform_compat.linux_pgroup_members, itertools.count(1)
+            monkeypatch.setattr(
+                backend_mod.platform_compat,
+                "linux_pgroup_members",
+                lambda *args, **kw: {} if next(scans) == missed else scan(*args, **kw),
+            )
+            if drop == "recycle":
+                assert await backend.recycle_if_idle() is True
+                assert backend.dead_reason is None
+            else:
+                await backend.shutdown(timeout=0)
+            assert backend.stdin.is_closing()
+            await self._group_gone(backend)
+            assert audit.call_args.kwargs["outcome"] == "killed"
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    async def test_a_wrapped_server_that_reads_eof_leaves_without_a_kill(
+        self, tmp_path: Path, audit: MagicMock
+    ) -> None:
+        # fd 3 hands the server the launcher's stdin, which sh would swap for /dev/null.
+        script = "exec 3<&0; (while read -r _ <&3; do :; done) & exit 0"
+        async with self._launched(tmp_path, script) as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            assert self._group_runs(backend)
+            await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+            await self._group_gone(backend)
+            audit.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_live_root_that_ignores_eof_is_killed(
+        self, tmp_path: Path, audit: MagicMock
+    ) -> None:
+        async with self._launched(tmp_path, "exec 3<>hold; read -r _ <&3") as backend:
+            await backend.shutdown(timeout=1.0)  # flake-ok: a grace the root always outlasts
+            assert backend.process.returncode == -backend_mod.platform_compat.SIGKILL
+            await self._group_gone(backend)
+            audit.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform == "linux", reason="Linux vouches for the survivor")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop", ["shutdown", "recycle"])
+    async def test_a_survivor_nothing_vouches_for_is_left_running_and_audited(
+        self, tmp_path: Path, audit: MagicMock, drop: str
+    ) -> None:
+        script = "exec 3<>hold; (read -r _ <&3; : >left) & exit 0"
+        async with self._launched(tmp_path, script) as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            if drop == "recycle":
+                assert await backend.recycle_if_idle() is False
+            else:
+                await backend.shutdown(timeout=0)
+            assert self._group_runs(backend)
+            assert [c.kwargs["outcome"] for c in audit.call_args_list] == ["failed"]
+        # Only a survivor that no signal reached gets past the read once ``hold`` has a line.
+        await self._group_gone(backend)
+        assert (tmp_path / "left").exists()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="members are vouched from /proc")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed", ["group", "member", "pidfd_open", "pidfd_send_signal"])
+    async def test_a_survivor_whose_identity_changed_before_the_signal_is_spared(
+        self, tmp_path: Path, audit: MagicMock, monkeypatch: pytest.MonkeyPatch, changed: str
+    ) -> None:
+        from kiro_crew.mcp_gateway import resolve_once
+
+        monkeypatch.setattr(resolve_once, "_GROUP_REAP_SECS", 0)
+        async with self._launched(tmp_path, f"{self.HELPER} & exit 0") as backend:
+            await async_wait_until(lambda: backend.process.returncode is not None)
+            if changed == "group":  # the number now names another spawn's group
+                backend.backend_generation_id = "another-spawn"
+            elif changed != "member":  # seccomp refuses the pin: a change cannot be ruled out
+                refused = MagicMock(side_effect=PermissionError(errno.EPERM, changed))
+                owner = os if changed == "pidfd_open" else signal
+                monkeypatch.setattr(owner, changed, refused, raising=False)
+            else:  # vouched for, then its pid was reissued before the signal
+                monkeypatch.setattr(
+                    backend_mod.platform_compat, "get_process_start_id", lambda _pid: "reissued"
+                )
+            assert await backend.recycle_if_idle() is False
+            assert self._group_runs(backend)
+            assert [c.kwargs["outcome"] for c in audit.call_args_list] == ["failed"]
+
+    @pytest.mark.skipif(not _pidfds_work(), reason="the kill needs Linux with pidfds")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pipes", [">/dev/null 2>&1", ""], ids=["closed", "held"])
+    async def test_a_helper_left_by_a_root_that_exits_on_eof_is_killed(
+        self, tmp_path: Path, audit: MagicMock, pipes: str
+    ) -> None:
+        async with self._launched(tmp_path, f"{self.HELPER} {pipes} & read _") as backend:
+            await backend.shutdown(timeout=1.0)  # flake-ok: a grace the helper always outlasts
+            await self._group_gone(backend)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop", ["shutdown", "shutdown-exit-past-deadline", "recycle"])
+    @pytest.mark.parametrize(
+        ("pid_reused", "members", "killed", "left", "outcome"),
+        [
+            # A launcher reaped before the spawn read its start id is still ended.
+            (False, {7: 1}, {7: "1"}, {}, "killed"),
+            (True, {7: 1}, {}, {7: 1}, None),
+            (False, {}, {}, {}, None),
+            (False, {7: 1}, {}, {}, None),
+            (False, {7: 1}, {}, {7: 1}, "failed"),
+        ],
+        ids=["no-start-id", "pid-reused", "zombies-only", "emptied", "refused"],
+    )
+    async def test_only_the_roots_own_group_is_signalled_and_a_failure_is_audited(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        audit: MagicMock,
+        drop: str,
+        pid_reused: bool,
+        members: dict[int, int],
+        killed: dict[int, str],
+        left: dict[int, int],
+        outcome: Optional[str],
+    ) -> None:
+        from kiro_crew.mcp_gateway import resolve_once
+
+        compat = backend_mod.platform_compat
+        kill = MagicMock(return_value=({}, killed))
+        loop_thread = threading.get_ident()
+
+        def _members(_pgid: int) -> dict[int, int]:
+            assert threading.get_ident() != loop_thread, "/proc is walked on the event loop"
+            return left if kill.called else members
+
+        gone = AsyncMock(side_effect=ProcessLookupError)
+        monkeypatch.setattr(compat, "kill_process_tree_async", gone)
+        monkeypatch.setattr(compat, "pid_exists", lambda _pid: pid_reused)
+        monkeypatch.setattr(compat, "pgroup_exists", lambda _pgid: True)
+        monkeypatch.setattr(compat, "linux_pgroup_members", _members)
+        monkeypatch.setattr(resolve_once, "_kill_group_until_empty", kill)
+        backend = _make_backend(returncode=0)
+        assert backend.start_id is None
+        if drop == "recycle":
+            assert await backend.recycle_if_idle() is (outcome == "killed")
+        else:
+            if drop == "shutdown-exit-past-deadline":  # seen only by the last wait
+
+                async def _exit() -> None:
+                    cast(Any, backend.process).returncode = 0
+
+                cast(Any, backend.process).returncode = None
+                cast(Any, backend.process).wait = _exit
+            await backend.shutdown(timeout=0)
+        assert kill.called is (bool(members) and not pid_reused)
+        outcomes = [c.kwargs["outcome"] for c in audit.call_args_list]
+        assert outcomes == ([outcome] if outcome else [])
+
+
 # --- Heartbeat edges not covered by the wedge suite ------------------------
 
 
@@ -357,9 +762,31 @@ class TestHeartbeatEdges:
     async def test_alive_backend_is_pinged_under_the_reserved_id(self) -> None:
         backend = _make_backend()
         await backend.attach_stub("s1")
+        backend._pending_requests["gw-1"] = _PendingRequest(
+            "s1", 1, "tools/call", t_start_ms=time.monotonic() * 1000.0
+        )
         assert await backend._heartbeat_once(time.monotonic()) == "alive"
         (frame,) = _frames(backend)
         assert frame == {"jsonrpc": "2.0", "id": HEARTBEAT_PING_ID, "method": "ping"}
+
+    @pytest.mark.asyncio
+    async def test_attached_backend_with_nothing_in_flight_is_not_pinged(self) -> None:
+        backend = _make_backend()
+        await backend.attach_stub("s1")
+        assert await backend._heartbeat_once(time.monotonic()) == "alive"
+        assert _frames(backend) == []
+
+    @pytest.mark.asyncio
+    async def test_idle_attached_backend_with_a_closed_stdin_is_gone_unpinged(self) -> None:
+        backend = _make_backend()
+        inbox = await backend.attach_stub("s1")
+        cast(Any, backend.stdin).is_closing.return_value = True
+        assert await backend._heartbeat_once(time.monotonic()) == "gone"
+        assert _frames(backend) == []
+        assert backend.dead_reason == "heartbeat found stdin closed"
+        # Gone is broadcast; with no request in flight no stub id is owed an error.
+        assert backend._gone_broadcast is True
+        assert inbox.empty()
 
     @pytest.mark.asyncio
     async def test_ping_write_failure_is_a_liveness_failure(self) -> None:
@@ -395,8 +822,7 @@ class _FakeProcess:
         with_stderr: bool = True,
         stderr_lines: bytes = b"",
     ) -> None:
-        # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing mock pid moved verbatim; the process double is never signalled
-        self.pid = 5150
+        self.pid = UNALLOCATABLE_PID
         self.returncode: Optional[int] = None
         self.stdin = MagicMock() if with_pipes else None
         if self.stdin is not None:
@@ -453,10 +879,53 @@ class TestSpawnBackend:
         assert env[backend_mod.POOLED_BACKEND_ENV] == backend_mod.POOLED_BACKEND_VALUE
         assert env[backend_mod.POOLED_RESPAWN_COMMAND_ENV] == "/usr/bin/example-mcp"
         assert fake_spawn["kwargs"]["start_new_session"] is True
-        assert backend.pid == 5150
+        assert backend.pid == UNALLOCATABLE_PID
         assert backend._last_ping_response_mono > 0
         assert backend._stderr_task is not None
         await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("beside", "managed"),
+        [(True, False), (False, False), (True, True)],
+        ids=["exe-beside", "no-match", "managed-control-plane"],
+    )
+    async def test_windows_starts_the_pathext_match_of_an_extensionless_path(
+        self,
+        fake_spawn: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        beside: bool,
+        managed: bool,
+    ) -> None:
+        """CreateProcess adds no extension to a path, so a POSIX launcher ``srv``
+        with ``srv.exe`` beside it would fail with WinError 193: the spawn starts
+        the PATHEXT match, as cmd.exe does, and the path as given when none exists.
+        A managed control plane starts the binary the daemon attested, as given."""
+        fake_spawn["with_stderr"] = False
+        (tmp_path / "srv").write_text("#!/bin/sh\n")
+        if beside:
+            (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+
+        def _windows_which(cmd: str, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
+            # Windows' answer for a path: the PATHEXT match, extension spelled as PATHEXT has it.
+            return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        command = str(tmp_path / "srv")
+        await spawn_backend(
+            _pool_key(),
+            command,
+            ["--stdio"],
+            {},
+            "/nonexistent-work-dir",
+            managed_control_plane=managed,
+        )
+        started = str(tmp_path / "srv.exe") if beside and not managed else command
+        assert fake_spawn["program"] == started
+        assert fake_spawn["args"] == ["--stdio"]
+        assert fake_spawn["kwargs"]["env"][backend_mod.POOLED_RESPAWN_COMMAND_ENV] == command
 
     @pytest.mark.asyncio
     async def test_spawn_captures_the_start_id_before_any_await(
@@ -472,8 +941,8 @@ class TestSpawnBackend:
 
         monkeypatch.setattr(backend_mod.platform_compat, "get_process_start_id", _start_id)
         backend = await spawn_backend(_pool_key(), "cmd", [], {}, "/nonexistent-work-dir")
-        assert backend.start_id == "spawn-5150"
-        assert seen == [5150]
+        assert backend.start_id == f"spawn-{UNALLOCATABLE_PID}"
+        assert seen == [UNALLOCATABLE_PID]
         if backend._stderr_task is not None:
             await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
 
@@ -502,6 +971,19 @@ class TestSpawnBackend:
             _pool_key(), "cmd", [], {}, "/nonexistent-work-dir", initialize_timeout_secs=higher
         )
         assert backend.initialize_timeout_secs == higher
+
+    @pytest.mark.asyncio
+    async def test_the_launch_hash_is_the_command_the_spawn_ran(
+        self, fake_spawn: dict[str, Any]
+    ) -> None:
+        """A name-only target mapping serves a stub's requested launch with another;
+        the backend's launch identity is what the spawn ran, not the pool key's hash."""
+        from kiro_crew.mcp_gateway.hashing import hash_command
+
+        fake_spawn["with_stderr"] = False
+        backend = await spawn_backend(_pool_key(), "srv", ["--stdio"], {}, "/nonexistent-work-dir")
+        assert backend.launch_hash == hash_command("srv", ["--stdio"])
+        assert backend.launch_hash != backend.pool_key.command_args_hash
 
     @pytest.mark.asyncio
     async def test_no_stderr_pipe_means_no_drain_task(self, fake_spawn: dict[str, Any]) -> None:
@@ -859,10 +1341,10 @@ class TestBackendTmpContainment:
     async def test_ambient_temp_does_not_suppress_containment(
         self, fake_spawn, monkeypatch, tmp_path
     ) -> None:
-        # Regression: the resolver folds the daemon's own inherited environ
-        # into the spawn env, and macOS always exports TMPDIR (Windows: TMP /
-        # TEMP). An env-membership gate read that ambient value as an operator
-        # declaration and disabled containment on those platforms entirely.
+        # The resolver folds the daemon's own inherited environ into the spawn
+        # env, and macOS always exports TMPDIR (Windows: TMP / TEMP). An
+        # env-membership gate would read that ambient value as an operator
+        # declaration and disable containment on those platforms entirely.
         # Ambient keys must be OVERRIDDEN by the managed triple.
         from pathlib import Path
 

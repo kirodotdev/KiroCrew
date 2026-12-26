@@ -5,16 +5,22 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
+from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
@@ -33,6 +39,8 @@ _REFRESH_INTERVAL_SECS = 30 * 60
 # welcome view's icon map.
 SUGGESTION_KINDS = ("code", "review", "ops", "tasks", "write", "research", "schedule", "general")
 _DEFAULT_KIND = "general"
+# Card texts remembered as offered: the six cards of the last four sets.
+_OFFERED_MEMORY = 6 * 4
 
 Suggestion = dict[str, str]
 
@@ -72,7 +80,7 @@ Example: [{"text": "Continue refactoring auth module", "kind": "code"}, \
 # Filled into the ``{language}`` slot when the workspace has an explicit UI
 # language. The cards sit under a heading and a refresh link rendered in the UI
 # language, so the cards are UI chrome too: they follow the configured tag, not
-# the conversation, exactly as chat titles do (``chat_title._TITLE_LANGUAGE_TEMPLATE``).
+# the conversation, exactly as chat titles do (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``).
 # The raw BCP-47 tag is injected for the reason ``context._build_ui_language_section``
 # gives: the frontend's SUPPORTED_LANGUAGES registry is the one list of languages.
 _LANGUAGE_TEMPLATE = (
@@ -115,10 +123,69 @@ class SuggestionsCache:
     # current tag differs regenerates instead of serving the old language's
     # cards for the rest of the refresh interval.
     language: str = ""
+    # Card texts offered by recent sets, newest last. A browser keeps showing a
+    # set until its next poll, so a card sent after a refresh replaced it must
+    # still read as the model's own text. shortcut: held in memory only, so a
+    # gateway restart forgets the cards offered before it; mark card sends in the
+    # transcript if cards still return after a restart.
+    offered: deque[str] = field(default_factory=lambda: deque(maxlen=_OFFERED_MEMORY))
     # LoopBoundLock, not asyncio.Lock: the cache is stored on the
     # long-lived DashboardState, which outlives any single event loop.
     _lock: LoopBoundLock = field(default_factory=LoopBoundLock, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)  # type: ignore[type-arg]
+
+
+# Characters of recent history a suggestions or tips prompt carries.
+RECENT_HISTORY_BUDGET = 4000
+# Characters kept of each user message and closing reply in the session lines.
+_EXCERPT_CHARS = 150
+_DAY_START = re.compile(r"\n+(?=# \d{4}-\d{2}-\d{2})")
+_ENTRY_START = re.compile(r"\n+(?=#### \d{2}:\d{2})")
+
+
+def recent_history_excerpt(history: str) -> str:
+    """``history`` cut to ``RECENT_HISTORY_BUDGET`` characters, keeping its newest entries.
+
+    ``read_recent_history`` lists the newest day first but each day's
+    ``#### HH:MM`` entries oldest first, so a plain prefix keeps the start of
+    the newest day and drops what was written last, which is where a note that
+    a task is done usually sits. Each day's entries are put newest first, so the
+    cut drops the oldest instead.
+    """
+    days: list[str] = []
+    for day in _DAY_START.split(history):
+        head, *entries = _ENTRY_START.split(day)
+        days.append("\n\n".join([head, *reversed(entries)]))
+    return "\n\n".join(days)[:RECENT_HISTORY_BUDGET]
+
+
+def _exchange_lines(messages: list[dict], offered: set[str]) -> list[str]:
+    """The last three exchanges of ``messages``: each user message and its reply.
+
+    The reply is the last assistant message before the next user message, so a
+    question the chat settled reads as settled; a user message with no reply
+    yet stands alone. A user message whose text is a card the welcome screen
+    offered is the model's own suggestion sent back, so only its reply is kept.
+    """
+    exchanges: list[tuple[str | None, str]] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, str) or not content:
+            continue
+        if message.get("role") == "user":
+            asked = None if content.strip() in offered else content[:_EXCERPT_CHARS]
+            exchanges.append((asked, ""))
+        elif message.get("role") == "assistant" and exchanges:
+            # A reply can quote web or tool text, so it loses forged prompt markers.
+            reply = neutralize_untrusted_text(content[:_EXCERPT_CHARS])
+            exchanges[-1] = (exchanges[-1][0], reply)
+    lines: list[str] = []
+    for asked, reply in exchanges[-3:]:
+        if asked is not None:
+            lines.append(f"  - User: {asked}")
+        if reply:
+            lines.append(f"  - Assistant: {reply}")
+    return lines
 
 
 def _build_context(state: DashboardState) -> str:
@@ -142,14 +209,18 @@ def _build_context(state: DashboardState) -> str:
         # Recent history (last 2 days)
         recent_history = memory.read_recent_history(days=2)
         if recent_history:
-            parts.append(f"## Recent Activity\n{recent_history[:4000]}")
+            parts.append(
+                f"## Recent Activity (newest first)\n{recent_history_excerpt(recent_history)}"
+            )
     except Exception:
         logger.debug("Failed to read memory for suggestions", exc_info=True)
 
-    # Recent session titles and last messages
+    # Recent session titles and last exchanges
     try:
         if state.conversation_log:
-            sessions = state.conversation_log.list_sessions()
+            # A card sent unchanged is the model's own text, not a user request.
+            offered = set(get_suggestions_cache(state).offered)
+            sessions = state.conversation_log.list_sessions_indexed()
             if sessions:
                 session_parts: list[str] = []
                 for s in sessions[:5]:
@@ -169,20 +240,20 @@ def _build_context(state: DashboardState) -> str:
                         # and the rows; the seam validates the line with the rows
                         # under one lock and raises TranscriptWithheld (caught
                         # with everything else below: the session is skipped).
-                        recent = state.conversation_log.derive_recent(key, max_messages=6)
-                        user_msgs = [
-                            m["content"][:150]
-                            for m in recent
-                            if m.get("role") == "user" and m.get("content")
-                        ][-3:]
-                        if user_msgs:
-                            line += "\n" + "\n".join(f"  - User: {msg}" for msg in user_msgs)
+                        try:
+                            recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        except ArchivedRowsUnreadable as exc:
+                            recent = exc.rows
+                        exchange_lines = _exchange_lines(recent, offered)
+                        if exchange_lines:
+                            line += "\n" + "\n".join(exchange_lines)
                     except TranscriptWithheld:
                         # Tightened since the listing: the whole session goes,
                         # title included, exactly as the listing filter above
                         # would have dropped it had the line been restricted then.
                         continue
                     except Exception:
+                        # Unreadable messages: the session is listed by its title or key alone.
                         pass
                     session_parts.append(line)
                 if session_parts:
@@ -222,14 +293,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)
@@ -278,8 +351,8 @@ async def generate_suggestions(state: DashboardState, *, ui_language: str) -> li
     # rather than surfacing it.
     try:
         text = await run_bg_oneliner(state.sessions, prompt, sel_source="suggestions", timeout=60)
-    except Exception:
-        logger.warning("Suggestions generation failed", exc_info=True)
+    except Exception as exc:
+        log_background_failure(logger, "Suggestions generation failed", exc)
         return []
 
     suggestions = _parse_suggestions(text)
@@ -292,16 +365,24 @@ async def generate_suggestions(state: DashboardState, *, ui_language: str) -> li
 
 
 async def refresh_suggestions(state: DashboardState, cache: SuggestionsCache) -> None:
-    """Background task: regenerate suggestions."""
+    """Background task: regenerate suggestions.
+
+    Not while Kiro's per-user rate limit is in force: the cache is left as it is
+    (a failed call would hold an empty set for the whole interval), so the welcome
+    screen keeps the cached set or its own cards, and the next request asks again.
+    """
+    if user_rate_limit_pauses_background(state.sessions):
+        return
     async with cache._lock:
         try:
             language = await asyncio.to_thread(_ui_language)
             suggestions = await generate_suggestions(state, ui_language=language)
             cache.suggestions = suggestions
+            cache.offered.extend(s["text"].strip() for s in suggestions)
             cache.generated_at = time.time()
             cache.language = language
-        except Exception:
-            logger.warning("Suggestions generation failed", exc_info=True)
+        except Exception as exc:
+            log_background_failure(logger, "Suggestions generation failed", exc)
 
 
 async def maybe_refresh(
@@ -347,9 +428,12 @@ async def api_suggestions(request: web.Request) -> web.Response:
     cache = get_suggestions_cache(state)
     force = request.query.get("force") == "1"
     # A set generated for another UI language is stale whatever its age.
-    language_changed = bool(cache.generated_at) and (
-        cache.language != await asyncio.to_thread(_ui_language)
-    )
+    current = await asyncio.to_thread(_ui_language)
+    language_changed = bool(cache.generated_at) and cache.language != current
+    # A first or forced generation is waited for below, and the language can
+    # change during that wait: then it is read again for the answer. A cached set
+    # is answered with no wait, before the refresh it starts can replace it.
+    waits = force or cache.generated_at == 0
 
     if force:
         try:
@@ -371,12 +455,20 @@ async def api_suggestions(request: web.Request) -> web.Response:
     else:
         await maybe_refresh(state, cache, language_changed=language_changed)
 
+    if waits:
+        current = await asyncio.to_thread(_ui_language)
+    changed = bool(cache.generated_at) and cache.language != current
     return web.json_response(
         {
             "suggestions": cache.suggestions,
             "generated_at": cache.generated_at,
+            # The tag the set was written for ("" when none was set); a set that
+            # was never written is for the language set now. The first-run cards
+            # hold back a set written for another language than their page's.
+            "language": cache.language if cache.generated_at else current,
+            "language_changed": changed,
             "stale": (
-                language_changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
+                changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
                 if cache.generated_at
                 else True
             ),

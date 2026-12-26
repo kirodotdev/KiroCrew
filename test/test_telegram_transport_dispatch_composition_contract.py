@@ -87,9 +87,11 @@ BASE_NAMES = frozenset(
         "ConversationState",
         "DENY_CAUSE_APPROVAL_TIMEOUT",
         "DM_SCOPE_UNIFIED",
+        "EmbedAdmissionTimeout",
         "InboundMessage",
         "InboundRoute",
         "IngestLimits",
+        "LiveDefaultAgent",
         "NamedTuple",
         "ReceiptQueue",
         "ReceiptSurface",
@@ -117,7 +119,6 @@ BASE_NAMES = frozenset(
         "_AUDIO_MIMES",
         "_BUSY_OPTIONS_REFUSAL",
         "_CHANNEL",
-        "_DEFAULT_KIROCREW_AGENT",
         "_DETACH_EXEMPT_COMMANDS",
         "_FAILURE_REASON_MAX_CHARS",
         "_HELP_TEXT",
@@ -164,6 +165,7 @@ BASE_NAMES = frozenset(
         "channel_inbound_permitted",
         "channel_namespace_of",
         "charge_turn_failure",
+        "clean_compact_focus",
         "cleanup_attachments",
         "compact_unsupported_backend",
         "compact_unsupported_reply",
@@ -297,6 +299,8 @@ MOVED_MEMBERS = {
         "_apply_model",
         "_consume_picker",
         "_handle_agent",
+        "_handle_bot",
+        "_apply_pick",
         "_handle_model",
         "_installed_agent_names",
         "_model_choices",
@@ -349,6 +353,7 @@ BASE_MEMBERS = {
         "*, store_route_preference: 'bool | None' = None) -> 'str'",
     ),
     "_authorized": ("function", "(self, user_id: 'int') -> 'bool'"),
+    "_is_owner": ("function", "(self, user_id: 'int') -> 'bool'"),
     "_bind_origin_mirror": (
         "function",
         "(self, session_key: 'str', route: 'tuple[str, str]', chat_id: 'int') -> 'None'",
@@ -359,7 +364,10 @@ BASE_MEMBERS = {
         "(self, route: 'tuple[str, str]', chat_id: 'int', thread_id: 'int | None', "
         "user_id: 'int', chat_type: 'str') -> 'str'",
     ),
-    "_configured_agent": ("function", "(self) -> 'str'"),
+    "_configured_agent": (
+        "function",
+        "(self, route: 'tuple[str, str] | None' = None) -> 'str'",
+    ),
     "_consume_picker": (
         "function",
         "(self, cb: \"'TelegramCallback'\", data: 'str', table: 'dict[str, _Picker]', *, "
@@ -386,7 +394,8 @@ BASE_MEMBERS = {
     "_handle_compact": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', *, "
-        "session_key: 'str | None' = None) -> 'None'",
+        "session_key: 'str | None' = None, focus: 'str' = '', "
+        "target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_cron": (
         "function",
@@ -411,7 +420,8 @@ BASE_MEMBERS = {
     "_handle_spawn": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', arg: 'str', *, "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_stop": (
         "function",
@@ -421,7 +431,8 @@ BASE_MEMBERS = {
     "_handle_task": (
         "function",
         "(self, chat_id: 'int', arg: 'str', *, route: 'tuple[str, str]', "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_title": (
         "function",
@@ -445,7 +456,7 @@ BASE_MEMBERS = {
     "_maybe_notice": (
         "function",
         "(self, chat_id: 'int', route: 'tuple[str, str]', session_key: 'str', "
-        "provider: 'Any') -> 'None'",
+        "provider: 'Any', *, gen: 'int') -> 'None'",
     ),
     "_model_choices": (
         "function",
@@ -463,7 +474,8 @@ BASE_MEMBERS = {
         "function",
         "(self, session_key: 'str', user_text: 'str', reply_text: 'str', is_new: 'bool', "
         "agent: 'str | None' = None, mirror_mids: 'tuple[str, str] | None' = None, "
-        "auto_title_pending: 'bool' = False) -> 'None'",
+        "auto_title_pending: 'bool' = False, "
+        "extra_row: 'tuple[str, str, str, str | None] | None' = None) -> 'None'",
     ),
     "_prune_pickers": (
         "staticmethod",
@@ -535,7 +547,8 @@ BASE_MEMBERS = {
     "deliver_spawn_approval": (
         "function",
         "(self, request_id: 'str', description: 'str', "
-        "parent_session_key: 'str') -> 'bool | None'",
+        "parent_session_key: 'str', *, header: 'str' = '', "
+        "one_time_only: 'bool' = False) -> 'bool | HostSpawnDecision | None'",
     ),
     "handle_message": (
         "function",
@@ -549,8 +562,21 @@ BASE_MEMBERS = {
 
 #: Members the composition added: the turn engine ``handle_message`` hands an admitted
 #: message to, and the midturn owner's hand-off of a message into a busy RESUMED
-#: dashboard session. Anything else new on the class is unexplained surface.
-ADDED_MEMBERS = frozenset({"_run_turn", "_handle_resumed_busy"})
+#: dashboard session. The three key-composition helpers keep a ``/bots`` Bot's
+#: conversation off the cross-channel ``unified`` key, for ``_session_key``,
+#: ``_seed_gen`` and the generation bucket alike. Anything else new on the class is
+#: unexplained surface.
+ADDED_MEMBERS = frozenset(
+    {
+        "_run_turn",
+        "_handle_resumed_busy",
+        "_handle_bot",
+        "_apply_pick",
+        "_route_runs_bot",
+        "_key_dm_scope",
+        "_conv_bucket",
+    }
+)
 
 
 def _owner(stem: str) -> ModuleType:
@@ -742,7 +768,8 @@ def _patched_names_in(source: str) -> set[str]:
 def _facade_patched_names() -> set[str]:
     """Every name any test rebinds on ``kiro_crew.telegram.transport_dispatch``."""
     found: set[str] = set()
-    roots = [REPO / "test", REPO / "src" / "kiro_crew" / "apps" / "builtins"]
+    src = REPO / "src" / "kiro_crew"
+    roots = [REPO / "test", src / "apps" / "builtins", src / "crew_image"]
     for root in roots:
         for path in root.rglob("test_*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -883,7 +910,9 @@ async def test_a_facade_patch_reaches_each_moved_reader(monkeypatch: pytest.Monk
     monkeypatch.setattr(td, "channel_inbound_permitted", AsyncMock(return_value=True))
 
     granted: list[Any] = []
-    monkeypatch.setattr(td, "add_trusted_session", lambda key, sessions=None: granted.append(key))
+    monkeypatch.setattr(
+        td, "add_trusted_session", lambda key, sessions=None, strict=False: granted.append(key)
+    )
 
     class _Decider:
         @staticmethod
@@ -1015,6 +1044,7 @@ def test_the_package_initializer_imports_nothing() -> None:
 #: test_close_guard_parity scans the owners for it.
 _FACADE_PINNED = {
     "a redactor call": "test_security_posture: the 'Telegram failure reason' sink",
+    "a row redactor call": "test_autonudge_row_scrub: the _persist_turn user-row scrub",
     "begin_turn": "test_turn_ceiling: GATED composes the ceiling around begin_turn",
     "the turn ceiling": "test_turn_ceiling: GATED (turn_ceiling.gate, TurnCeilingExceeded)",
     "the muted renderer": "test_turn_ceiling: MUTE_AWARE (SilentRenderer, render_refusal)",
@@ -1039,6 +1069,7 @@ _FORBIDDEN_IN_THE_FACADE_TOO = frozenset(
 #: package, so this table is what fixes the file each construct lives in.
 _PINNED_HOME = {
     "a redactor call": "transport_dispatch",
+    "a row redactor call": "turn_engine",
     "begin_turn": "turn_engine",
     "the turn ceiling": "turn_engine",
     "the muted renderer": "turn_engine",
@@ -1072,7 +1103,8 @@ def _facade_pinned_shapes(source: str) -> list[str]:
         [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
     )
     held = {
-        "a redactor call": bool(_REDACTOR_CALL_RE.search(source)),
+        "a redactor call": bool(_REDACTOR_CALL_RE.search(_without_row_scrubs(source))),
+        "a row redactor call": any(scrub in source for scrub in _ROW_SCRUBS),
         "begin_turn": "begin_turn" in called,
         "the turn ceiling": "turn_ceiling.gate" in dotted or "TurnCeilingExceeded" in named,
         "the muted renderer": bool({"SilentRenderer", "render_refusal"} & named),
@@ -1118,8 +1150,18 @@ def test_each_guarded_construct_lives_in_the_file_its_guard_reads() -> None:
 
 
 #: One planted construct per ``_FACADE_PINNED`` label, for the scan's self-test.
+_ROW_SCRUBS = ('_redact_at_write_boundary("user", ', '_redact_at_write_boundary("assistant", ')
+
+
+def _without_row_scrubs(source: str) -> str:
+    for scrub in _ROW_SCRUBS:
+        source = source.replace(scrub, "")
+    return source
+
+
 _PLANTED = {
     "a redactor call": "def f(text):\n    return redact(text)\n",
+    "a row redactor call": 'def f(t):\n    return _redact_at_write_boundary("user", t)\n',
     "begin_turn": "def f(self, key):\n    self.sessions.begin_turn(key)\n",
     "the turn ceiling": (
         "def f(turn_ceiling, key):\n    with turn_ceiling.gate(key):\n        pass\n"

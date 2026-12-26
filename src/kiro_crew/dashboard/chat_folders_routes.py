@@ -6,6 +6,7 @@ New folder-tree routes go here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -20,6 +21,7 @@ from kiro_crew.dashboard.chat_folders_icons import (
     _bump_icon_epoch,
     _is_single_emoji,
     _is_valid_folder_color,
+    _prune_icon_tasks_from_other_loops,
     _spawn_chat_folder_icon_task,
     generate_emoji_for_name,
     icon_preview_avoid,
@@ -41,27 +43,31 @@ from kiro_crew.dashboard.chat_folders_records import (
     FolderOwnershipError,
     _audit_origin,
     _caller_reaches_a_channel,
-    _folder_history_counts,
     _folders_with_history_counts,
     _refuse_unattributable_caller,
     _slot_home_folder_id,
     _validate_folder_tags,
     agent_creator_key,
+    archived_folder_counts,
     caller_home_slot,
+    clean_folder_chat_expiry_hours,
     clean_folder_default_prompt,
     create_folder_record,
     refuse_channel_reachable_agent,
 )
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_tags import tags_write_lock
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils import run_to_completion, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import FOLDER_CREATE, allow_create
 from kiro_crew.dashboard.folder_ownership import (
     _folder_owner_app,
     _is_descendant,
     _subtree_holds_foreign_folder,
 )
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.mate_folders import (
     MateFolderError,
     home_create_target,
@@ -71,11 +77,16 @@ from kiro_crew.dashboard.mate_folders import (
     mate_home_id,
     refuses_write_into,
 )
+from kiro_crew.dashboard.mate_subfolder_delete import delete_empty_bot_subfolder, is_person_browser
+from kiro_crew.dashboard.snapshot_commit import (
+    VocabularyDeleteCancellations,
+    slots_with_a_close_in_flight,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.dashboard.token_auth import effective_request_app as _effective_request_app
 from kiro_crew.dashboard.token_auth import folder_principal
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.sel import sel
 
@@ -104,14 +115,22 @@ async def api_chat_folders(request: web.Request) -> web.Response:
     organisation.
     """
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_folders_authoritative", True):
+        # A failed boot load left the tree empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the tree stands.
+        async with state._folders_lock:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_folders_if_unknown)
     # _folders_with_history_counts walks the on-disk session list (a synchronous
     # filesystem scan) that is user-triggered (every GET) and scales with the
-    # archived-session count. Offload it to keep the event loop responsive, using
-    # subprocess_executor (the pool for potentially-slow work) rather than
-    # maintenance_executor, whose fast periodic sweeps — the orphan reaper — must
-    # stay responsive and could otherwise be starved by frequent polling.
+    # archived-session count. Offload it to keep the event loop responsive, on
+    # discovery_executor, the pool for the dashboard's read-only filesystem scans:
+    # process-tree walks can hold every subprocess_executor worker past their
+    # callers' timeouts, and maintenance_executor's sweeps (the orphan reaper)
+    # must stay responsive.
     loop = asyncio.get_running_loop()
-    folders = await loop.run_in_executor(subprocess_executor(), _folders_with_history_counts, state)
+    folders = await loop.run_in_executor(discovery_executor(), _folders_with_history_counts, state)
     member_principal = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member_principal.startswith("member:"):
         # The member also sees the folder its own session is filed in, and that
@@ -166,7 +185,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
         # ``[]``, ``"s"``, ``5``, ``true`` and ``null`` are all valid JSON, so
         # the parse above succeeds and the ``body.get()`` below would raise
@@ -175,6 +194,21 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=False):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # Explicit emoji icon. An absent key and an explicit "" both mean the
     # default glyph — create never generates an icon, so there is no
@@ -228,6 +262,13 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
     )
     if refused is not None:
         return refused
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty principal as the person, so the check above admits
+    # it. Steering is a host-file read: only the owner or a teammate declares it.
+    if steering_dirs:
+        refused = await require_owner_for_dashboard_caller(request, "chat.folder_create")
+        if refused is not None:
+            return refused
     parent_id = str(body.get("parent_id") or "")
     project_dir = str(body.get("project_dir") or "")
     if refuses_write_into(state._folders, parent_id, request_app):
@@ -251,9 +292,12 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             name=str(body.get("name") or ""),
             parent_id=parent_id,
             project_dir=project_dir,
+            # A project a mate's folder inherits was resolved when it was saved.
+            project_dir_resolved=project_dir != str(body.get("project_dir") or ""),
             default_agent=str(body.get("default_agent") or "").strip(),
             default_destination_crew=clean_crew_ref(body.get("default_destination_crew")),
             default_prompt=body.get("default_prompt"),
+            chat_expiry_hours=body.get("chat_expiry_hours"),
             color=str(body.get("color") or ""),
             icon=icon_val,
             request_app=request_app,
@@ -333,7 +377,7 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
         # ``[]``, ``"s"``, ``5``, ``true`` and ``null`` are all valid JSON, so
         # the parse above succeeds and the ``body.get()`` below would raise
@@ -342,6 +386,21 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=True):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # A mate's home folder is managed by the gateway: it can be collapsed and
     # reordered, never renamed, moved or reconfigured. Nothing outside the
@@ -365,7 +424,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     # stamped once at create from the authenticated caller and is not a field a
     # request can hand over, take, or clear.
     changes: dict[str, object] = {}
-    if "name" in body:
+    # Test the VALUE, like the MCP twin: ``str(None)`` would rename the folder
+    # to "None", so an explicit null leaves the name as it is.
+    if body.get("name") is not None:
         new_name = str(body["name"]).strip()[:100]
         if not new_name:
             return web.json_response({"error": "name required"}, status=400)
@@ -430,6 +491,11 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     if "default_prompt" in body:
         try:
             changes["default_prompt"] = clean_folder_default_prompt(body["default_prompt"])
+        except FolderCreateError as exc:
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+    if "chat_expiry_hours" in body:
+        try:
+            changes["chat_expiry_hours"] = clean_folder_chat_expiry_hours(body["chat_expiry_hours"])
         except FolderCreateError as exc:
             return web.json_response({"error": str(exc), "code": exc.code}, status=400)
     reparenting = "parent_id" in body
@@ -549,6 +615,11 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             folder_id=fid,
             agent=request.get("internal_auth") is True,
         )
+        if refused is not None:
+            return refused
+        # Clearing included: the folder is the owner's, so a non-owner
+        # dashboard session (see the create route) changes no part of the list.
+        refused = await require_owner_for_dashboard_caller(request, "chat.folder_steering_dirs")
         if refused is not None:
             return refused
         resolved_steering, steering_err = await asyncio.to_thread(
@@ -686,6 +757,8 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             target.pop("icon", None)
         if not target.get("default_prompt"):
             target.pop("default_prompt", None)
+        if not target.get("chat_expiry_hours"):
+            target.pop("chat_expiry_hours", None)
         if not target.get("steering_dirs"):
             # Empty list clears the key entirely, so "absent means none" stays
             # the single on-disk representation (mirrors color/tags). PATCH with
@@ -906,6 +979,7 @@ async def api_chat_folder_icon_preview(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    _prune_icon_tasks_from_other_loops(asyncio.get_running_loop())
     pending = _CHAT_FOLDER_PENDING_ICON_TASKS.get(fid)
     if fid in _CHAT_FOLDER_ICON_PREVIEWS or (pending is not None and not pending.done()):
         return web.json_response(
@@ -1191,19 +1265,84 @@ async def api_chat_folder_reorder(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def api_chat_folders_collapse_all(request: web.Request) -> web.Response:
+    """POST /api/chat/folders/collapse-all -- collapse every folder in one write.
+
+    The sidebar's one-click reset of a tall tree. One ``mutate_folders`` pass
+    sets ``collapsed`` on every folder, so the tree is never left half closed,
+    and nothing else on any folder changes. ``collapsed`` is a layout field, so
+    it never claims an agent-created folder for the person.
+
+    An app or crew member is refused: through ``PATCH`` it may collapse only
+    the folders it owns, and this route checks no ownership per folder.
+    """
+    state: DashboardState = request.app["state"]
+    if (refusal := _refuse_unattributable_caller(state, request)) is not None:
+        return refusal
+    principal = folder_principal(state, request)
+    if principal:
+        sel().log_api_access(
+            caller=principal,
+            operation="chat.folder_collapse_all",
+            outcome="denied",
+            source="app_isolation",
+            error="only the person can collapse every folder",
+        )
+        return web.json_response(
+            {
+                "error": "only the person can collapse every folder",
+                "code": "folder_collapse_all_forbidden",
+            },
+            status=403,
+        )
+
+    def _apply(folders: list[dict[str, Any]]) -> tuple[bool, int]:
+        opened = [f for f in folders if not f.get("collapsed")]
+        for f in opened:
+            f["collapsed"] = True
+        return bool(opened), len(opened)
+
+    count = await state.mutate_folders(_apply)
+    if count:
+        state.push_slots_update()
+    source, caller = _audit_origin(request)
+    sel().log_api_access(
+        caller=caller,
+        operation="chat.folder_collapse_all",
+        outcome="allowed",
+        source=source,
+        resources=f"count={count}",
+    )
+    return web.json_response({"ok": True, "count": count})
+
+
 async def api_chat_folder_delete(request: web.Request) -> web.Response:
     """DELETE /api/chat/folders/{id} — delete a folder, ungroup its slots."""
 
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the person, so no check below stops
+    # it. The folders are the owner's: it deletes none, in a Bot's home or out
+    # of it, and it is answered before the lookup says whether the id exists.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
+    if denied is not None:
+        return denied
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:
         return web.json_response({"error": "not found"}, status=404)
     principal = folder_principal(state, request)
-    if is_mate_home(target) or refuses_write_into(state._folders, fid, principal):
+    if is_mate_home(target):
         return _mate_home_locked()
+    if refuses_write_into(state._folders, fid, principal):
+        # Inside a Bot's home: only the person's browser may delete it, and
+        # only empty. An internal request is an agent tool call, even one
+        # running in the person's own session.
+        if not is_person_browser(principal, request):
+            return _mate_home_locked()
+        return await delete_empty_bot_subfolder(state, request, fid)
     request_app = _effective_request_app(state, request)
     # Answered before a single slot is unfiled, so the common refusal costs no
     # rollback. Sound pre-lock because ``owner_app`` is stamped at create and no
@@ -1268,7 +1407,8 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     # (both refuse a folder that is absent from the live list). Archived
     # sessions are counted first, off the loop, because that is a disk scan; a
     # session that is filed AND closed inside that one scan is the residue, and
-    # its transcript keeps a folder id that every reader renders as unfiled.
+    # its transcript keeps a folder id that every reader renders as unfiled. A
+    # scan that could not list the whole store deletes nothing.
     if_empty = (request.query.get("if_empty") or "").strip().lower() in ("1", "true", "yes")
     if if_empty:
         # Only a folder the CALLER's own session created, and the person has not
@@ -1280,10 +1420,10 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         caller_key = agent_creator_key(state, request)
         not_yours = not caller_key or str(target.get(CREATED_BY_SESSION) or "") != caller_key
         loop = asyncio.get_running_loop()
-        archived = (
-            {}
+        archived, listed = (
+            ({}, True)
             if not_yours
-            else await loop.run_in_executor(subprocess_executor(), _folder_history_counts, state)
+            else await loop.run_in_executor(discovery_executor(), archived_folder_counts, state)
         )
         if archived.get(fid, 0):
             return web.json_response(
@@ -1292,6 +1432,15 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
                     "code": "folder_not_empty",
                 },
                 status=409,
+            )
+        if not listed:
+            logger.warning("if_empty folder delete: session store not listed in full")
+            return web.json_response(
+                {
+                    "error": "archived sessions could not be read, so the folder was not deleted",
+                    "code": "history_unreadable",
+                },
+                status=503,
             )
 
         def _remove_if_empty(folders: list[dict[str, Any]]) -> tuple[bool, str]:
@@ -1332,6 +1481,7 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         if refused:
             return web.json_response({"error": refused, "code": "folder_not_empty"}, status=409)
         _CHAT_FOLDER_ICON_EPOCHS.pop(fid, None)
+        _prune_icon_tasks_from_other_loops(asyncio.get_running_loop())
         pending_icon = _CHAT_FOLDER_PENDING_ICON_TASKS.pop(fid, None)
         if pending_icon is not None and not pending_icon.done():
             pending_icon.cancel()
@@ -1345,84 +1495,17 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
             resources=fid,
         )
         return web.json_response({"ok": True})
-    # Unfile the folder's slots first, then commit the folder removal. If that
-    # commit fails, put the slots back: otherwise the delete half-lands —
-    # conversations persistently unfiled while the folder they came from is
-    # still there. Restoring is order-neutral, which matters because either
-    # ordering leaves a partial-commit window on its own (folder-first strands a
-    # dangling folder_id; slots-first strands unfiled conversations), and only
-    # undoing the half that did land closes both.
-    unfiled: list[tuple[Any, str]] = []
-    for slot in state._slots.values():
-        if slot.folder_id == fid:
-            unfiled.append((slot, slot.folder_id))
-            # Pin the write to the transcript this iteration's membership
-            # check covered: the save awaits inside the loop, so a rebind can
-            # land mid-persist and the save would otherwise resolve its
-            # target from the moved routing at write time. No await between
-            # this capture and the unfile below.
-            authorized_history_key = slot_history_key(slot)
-            slot.folder_id = ""
-            if not await save_slot_off_loop(
-                state, slot, force=True, expected_history_key=authorized_history_key
-            ):
-                # Refused without writing (session permanently deleted or
-                # rebound mid-persist). The in-memory unfile stands — the
-                # folder is being removed — so mark dirty and let the
-                # periodic flush persist wherever the slot now routes; a
-                # dangling folder_id left on the old transcript is ignored
-                # on the next load.
-                slot._dirty = True
-                logger.warning(
-                    "folder delete: unfile save refused for %s "
-                    "(session deleted or rebound); marked dirty for "
-                    "periodic-flush retry",
-                    getattr(slot, "key", "?"),
-                )
+    # Unfiling before the commit leaves a conversation durably unfiled on a failed
+    # write: the close's rollback is withheld by the same test that withheld its persist.
 
-    async def _restore_unfiled() -> None:
-        for slot, previous in unfiled:
-            # Only put back a slot that is STILL unfiled. Between the unfile
-            # above and this rollback the user can move that conversation
-            # somewhere else, and their move is the newer intent — restoring
-            # `previous` unconditionally would discard it and, worse, file the
-            # slot back into the folder this request was trying to delete.
-            if slot.folder_id:
-                continue
-            # Same pin as the unfile: no await between this capture and the
-            # restore below, so the rollback write cannot land on a
-            # transcript this slot was rebound to mid-restore.
-            authorized_history_key = slot_history_key(slot)
-            slot.folder_id = previous
-            try:
-                applied = await save_slot_off_loop(
-                    state,
-                    slot,
-                    force=True,
-                    expected_history_key=authorized_history_key,
-                )
-            except Exception:
-                # Best-effort restore; a slot left unfiled renders at the top
-                # level, which the sidebar handles, so keep restoring the rest.
-                logger.warning(
-                    "folder delete rollback: could not restore slot %s to folder %s",
-                    slot.key,
-                    previous,
-                    exc_info=True,
-                )
-            else:
-                if not applied:
-                    # Refused without writing (session deleted or rebound).
-                    # Keep the restored live field and mark dirty so the
-                    # periodic flush persists it wherever the slot now routes.
-                    slot._dirty = True
-                    logger.warning(
-                        "folder delete rollback: restore save refused for %s "
-                        "(session deleted or rebound); marked dirty for "
-                        "periodic-flush retry",
-                        getattr(slot, "key", "?"),
-                    )
-        state.push_slots_update()
+    # Reaches the two slots the post-commit sweep cannot see: one a concurrent close pops
+    # DURING this delete, one it popped BEFORE this line. Either way a failed save puts it
+    # back still naming fid. Read-only, so safe pre-commit.
+    closing: list[tuple[Any, str, str]] = [
+        (s, slot_history_key(s), name)
+        for name, s in [*state._slots.items(), *slots_with_a_close_in_flight(state)]
+        if s.folder_id == fid
+    ]
 
     def _remove(folders: list[dict[str, Any]]) -> tuple[bool, None]:
         for f in folders:
@@ -1433,11 +1516,79 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         folders[:] = [f for f in folders if f["id"] != fid]
         return True, None
 
-    try:
-        await state.mutate_folders(_remove)
-    except Exception:
-        await _restore_unfiled()
-        raise
+    # CAPTURED, NOT PROPAGATED, then CONFIRMED. A cancellation here does not prove the
+    # removal landed: it can arrive while awaiting the store lock, before any write.
+    cancels = VocabularyDeleteCancellations()
+    committed = False
+
+    def _confirm_committed() -> None:
+        nonlocal committed
+        committed = True
+
+    with cancels.capturing_commit():
+        await state.mutate_folders(_remove, on_committed=_confirm_committed)
+    if cancels.commit is not None and not committed:
+        # ``state._folders`` reads deleted either way, so the hook firing is what proves
+        # the write landed. It runs under the store lock after the persist confirms, and
+        # is skipped for a no-op or rolled-back transaction, so an unfired hook refuses
+        # rather than unfile against an unprovable removal.
+        raise cancels.commit
+    # Two passes: pass one clears with no yield point, pass two awaits. Awaiting while
+    # iterating ``_slots`` raises RuntimeError the moment a tab closes concurrently.
+    cleared: list[tuple[Any, str, str]] = []
+    # A slot in both lists is visited twice harmlessly: the first visit blanks folder_id,
+    # so the second takes the ``continue``.
+    for slot, key_at_capture, slot_name in [
+        *closing,
+        *((s, None, name) for name, s in list(state._slots.items())),
+    ]:
+        if slot.folder_id != fid:
+            continue
+        # Cleared unconditionally but persisted only on an identity match: an in-memory
+        # clear writes nothing, so it cannot erase a persisted ``closed=True``.
+        slot.folder_id = ""
+        # Read after the blank, in this await-free pass, so the baseline is atomic with it.
+        live_key = slot_history_key(slot)
+        # The pre-commit key wins when we have one: it names the transcript the id is on.
+        cleared.append((slot, key_at_capture or live_key, slot_name))
+
+    async def _persist_cleared_and_publish() -> None:
+        for slot, pinned_key, slot_name in cleared:
+            try:
+                applied = await save_slot_off_loop(
+                    state,
+                    slot,
+                    force=True,
+                    expected_history_key=pinned_key,
+                    expected_slot_name=slot_name,
+                )
+            except Exception:
+                slot._dirty = True
+                logger.warning(
+                    "folder delete: unfile persist failed for %s; "
+                    "marked dirty for periodic-flush retry",
+                    getattr(slot, "key", "?"),
+                    exc_info=True,
+                )
+            else:
+                if not applied:
+                    # Refused without writing (session deleted or rebound mid-persist).
+                    # The folder is gone, so the in-memory unfile stands; flush retries it.
+                    slot._dirty = True
+                    logger.warning(
+                        "folder delete: unfile save refused for %s "
+                        "(session deleted or rebound); marked dirty for "
+                        "periodic-flush retry",
+                        getattr(slot, "key", "?"),
+                    )
+        # Inside the shielded unit so other clients still learn of the delete even when
+        # this handler is going away.
+        state.push_slots_update()
+
+    # CAPTURED, not propagated, for the same reason as the tag side: the helper drains the
+    # sweep and then RE-RAISES, which would skip the only audit emission below.
+    with cancels.capturing_sweep():
+        await run_to_completion(_persist_cleared_and_publish())
     # Pop the epoch only after the removal is confirmed persisted. Popping
     # inside the callback would be a module-level side effect that survives a
     # failed store write: the folder would still exist while its epoch read 0
@@ -1453,10 +1604,12 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     # is safe after a confirmed delete: a write already started finishes under
     # the shield, and its write-back re-finds the folder by id, which no
     # longer exists, so nothing lands.
+    _prune_icon_tasks_from_other_loops(asyncio.get_running_loop())
     pending = _CHAT_FOLDER_PENDING_ICON_TASKS.pop(fid, None)
     if pending is not None and not pending.done():
         pending.cancel()
-    state.push_slots_update()
+    # AUDIT BEFORE THE RE-RAISE: this is the only SEL emission for the operation and the
+    # removal is already durable by here, so re-raising first loses the record entirely.
     source, caller = _audit_origin(request)
     sel().log_api_access(
         caller=caller,
@@ -1465,4 +1618,5 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         source=source,
         resources=fid,
     )
+    cancels.reraise_in_order()
     return web.json_response({"ok": True})

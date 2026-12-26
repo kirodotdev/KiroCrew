@@ -1,6 +1,7 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Compass, Link2, RefreshCw } from 'lucide-react'
+import { Cloud, Compass, Link2, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import { store } from '../../store'
 import { Card, Btn, SearchInput, EmptyState } from '../../components/ui'
@@ -20,6 +21,7 @@ import type { SteeringFile, SteeringList } from '../../types'
 import { parseErrorCode } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
+import { useLatestMutationError } from '../../utils/latestMutationError'
 /**
  * Catalog KEY for each steering scope's chip label.
  *
@@ -31,6 +33,9 @@ import { i18nT } from '../../i18n/t'
 const SOURCE_LABEL_KEY: Record<string, string> = {
   user: 'pages.overview.steeringTab.global',
   workspace: 'pages.overview.steeringTab.workspace',
+  // Kiro cloud's documents take the Skills page's labels for the same sources.
+  'kiro-org': 'pages.overview.skillsTab.organization',
+  'kiro-cloud': 'pages.overview.skillsTab.your_account',
 }
 
 /**
@@ -150,12 +155,25 @@ function InclusionChip({ file, showDefault = false }: { file: SteeringFile; show
  *  `=== false` keeps a listing that predates the field readable. */
 const notShown = (file: SteeringFile | null | undefined) => file?.linked === true && file.readable === false
 
+/** An entry the server serves no body for: a not-shown link, or a document Kiro
+ *  cloud syncs, which is listed by name and declaration only. */
+const noBody = (file: SteeringFile | null | undefined) => file?.readable === false
+
+/** A document Kiro cloud syncs for the organization or the user's own account:
+ *  KAS loads it, and the server refuses every write to it. */
+const isCloud = (file: SteeringFile) => file.source === 'kiro-org' || file.source === 'kiro-cloud'
+
 /** Why a linked entry is read-only, as one sentence: the target to edit when
  *  the dashboard can read it, or that it is not shown when it cannot. */
 function linkedReason(file: SteeringFile): string {
   return notShown(file)
     ? i18nT('pages.overview.steeringTab.linked_not_shown')
     : i18nT('pages.overview.steeringTab.linked_read_only', { target: file.target })
+}
+
+/** Why a read-only entry is read-only, as one sentence. */
+function readOnlyReason(file: SteeringFile): string {
+  return isCloud(file) ? i18nT('pages.overview.steeringTab.cloud_read_only') : linkedReason(file)
 }
 
 /** Icon-only marker on a linked row.
@@ -217,6 +235,11 @@ const FIELD_SCOPED_ERROR_CODES = new Set([
   'steering_field_too_long',
 ])
 
+/** A user file is one file in every project; a workspace file is its own project's. */
+function sameFile(key: string, project: string | null | undefined, other: string | null | undefined): boolean {
+  return key.startsWith('user/') || (project ?? null) === (other ?? null)
+}
+
 /** Translated copy for a declaration refusal, or `null` to fall back.
  *
  *  The backend owns these strings and has no catalog path, so it answers with a
@@ -234,20 +257,28 @@ function declarationErrorText(code: string | undefined): string | null {
       return i18nT('pages.overview.steeringTab.pattern_unrepresentable')
     case 'steering_field_too_long':
       return i18nT('pages.overview.steeringTab.declaration_too_long')
+    case 'steering_edit_changes_other_field':
+      return i18nT('pages.overview.steeringTab.declaration_changes_other_field')
     case 'steering_unknown_inclusion':
       return i18nT('pages.overview.steeringTab.inclusion_unknown_rejected')
+    case 'content_conflict':
+      return i18nT('pages.overview.steeringTab.content_conflict_hint')
+    case 'file_too_large':
+      return i18nT('pages.overview.steeringTab.file_too_large_hint')
     default:
       return null
   }
 }
 
 function DeclarationEditor({
-  mode, pattern, onMode, onPattern, fieldError,
+  mode, pattern, onMode, onPattern, readOnly, fieldError,
 }: {
   mode: string
   pattern: string
   onMode: (next: string) => void
   onPattern: (next: string) => void
+  /** Held while this draft's save is pending. */
+  readOnly?: boolean
   /** A refusal the SERVER raised about this field, shown where it was typed. */
   fieldError?: string | null
 }) {
@@ -264,8 +295,9 @@ function DeclarationEditor({
               type="button"
               role="radio"
               aria-checked={mode === option}
+              disabled={readOnly}
               onClick={() => onMode(option)}
-              className={`text-[12px] font-mono px-2 py-[3px] rounded-md border transition-colors focus-ring ${
+              className={`text-[12px] font-mono px-2 py-[3px] rounded-md border transition-colors focus-ring disabled:opacity-60 disabled:cursor-not-allowed ${
                 mode === option
                   ? 'bg-accent-subtle border-accent text-text-strong'
                   : 'bg-bg border-border text-muted hover:bg-bg-hover'
@@ -285,10 +317,11 @@ function DeclarationEditor({
             <input
               id="steering-file-pattern"
               value={pattern}
+              readOnly={readOnly}
               onChange={e => onPattern(e.target.value)}
               aria-label={i18nT('pages.overview.steeringTab.file_pattern')}
               aria-describedby={normalizePattern(pattern) ? undefined : 'steering-file-pattern-required'}
-              className="flex-1 min-w-[180px] bg-bg border border-border rounded-md px-2 py-1 text-[12px] font-mono text-text outline-hidden focus-ring"
+              className="flex-1 min-w-[180px] bg-bg border border-border rounded-md px-2 py-1 text-[12px] font-mono text-text outline-hidden focus-ring read-only:text-muted"
             />
           </label>
           {/* Stated where and when it applies. Save is disabled the moment
@@ -353,7 +386,7 @@ function isProjectConflict(err: unknown): boolean {
 
 /** Textarea styling matches SkillForm's raw-markdown editor. */
 const EDITOR_CLASS =
-  'w-full h-full min-h-[320px] bg-bg-elevated border border-border rounded-md p-3 text-text font-mono text-[13px] outline-hidden resize-none focus-ring'
+  'w-full h-full min-h-[320px] bg-bg-elevated border border-border rounded-md p-3 text-text font-mono text-[13px] outline-hidden resize-none focus-ring read-only:text-muted'
 
 /**
  * The list-detail shell's height.
@@ -377,8 +410,15 @@ export default function SteeringTab() {
   // by which point the user may have opened, or started editing, another file.
   const selectedKeyRef = useRef(selectedKey)
   useEffect(() => { selectedKeyRef.current = selectedKey }, [selectedKey])
+  // Which Edit the open draft came from: a save that lands later closes only its own.
+  const editSessionRef = useRef(0)
   const [editing, setEditing] = useState(false)
+  // Live, for a create that lands after its dialog was cancelled.
+  const editingRef = useRef(editing)
+  useEffect(() => { editingRef.current = editing }, [editing])
   const [draft, setDraft] = useState('')
+  // The text Edit opened with, so an untouched editor closes without asking.
+  const draftSeedRef = useRef('')
   /** The project key in force when the draft was loaded.
    *
    *  Save must be judged against the project the CONTENT came from, not
@@ -390,6 +430,10 @@ export default function SteeringTab() {
    *  which is why the editor is not simply torn down on a project change:
    *  discarding what the user typed is its own kind of loss. */
   const [draftProjectKey, setDraftProjectKey] = useState<string | undefined>(undefined)
+  /** The seeding read's `hash`, the save's edit base: a file changed since is not overwritten. */
+  const [draftBase, setDraftBase] = useState<string | undefined>(undefined)
+  // The row Edit opened: a refetch that drops it (the file moved after a 409) keeps the draft on screen.
+  const [editRow, setEditRow] = useState<SteeringFile | null>(null)
   // The declaration being edited, captured when the draft loads. Held apart
   // from `draft` because the server owns the front-matter rewrite: sending the
   // mode as its own field is what keeps the editor from having to splice YAML
@@ -426,7 +470,7 @@ export default function SteeringTab() {
     return slot ? `dashboard:${slot}` : undefined
   })
 
-  const { data, isLoading, isFetching, refetch } = useQuery<SteeringList>({
+  const { data, isLoading, isFetching, refetch, error: listError } = useQuery<SteeringList>({
     queryKey: ['steering', slotKey ?? null],
     queryFn: () => api.steeringFiles(slotKey),
   })
@@ -453,7 +497,7 @@ export default function SteeringTab() {
    *  project when the chat slot has been re-pointed since the list was drawn. */
   const projectKey = data?.project_key
 
-  const { data: detail, error: detailError } = useQuery({
+  const { data: detail, error: detailError, isFetching: detailFetching } = useQuery({
     // projectKey is part of the identity, not decoration: `workspace/api.md`
     // names a DIFFERENT file in a different project, so a key without it serves
     // project A's cached body as project B's file.
@@ -461,7 +505,7 @@ export default function SteeringTab() {
     queryFn: () => api.steeringFile(selectedKey!, slotKey),
     // A not-shown link has no body the server will serve; asking would only
     // manufacture a 404.
-    enabled: !!selectedKey && !notShown(files.find(f => f.key === selectedKey)),
+    enabled: !!selectedKey && !noBody(files.find(f => f.key === selectedKey)),
   })
 
   const createFile = useMutation({
@@ -472,8 +516,11 @@ export default function SteeringTab() {
       setNewName('')
       setNewBody(newTemplate())
       if (res?.key) {
-        userPickedRef.current = true
-        setSelectedKey(res.key)
+        // An open draft keeps its own file: selecting the new one would aim its Save there.
+        if (!editingRef.current) {
+          userPickedRef.current = true
+          setSelectedKey(res.key)
+        }
         // Drop any cached detail for this key: a file deleted and recreated
         // under the same name would otherwise populate the editor from the
         // OLD file's retained cache entry (gcTime keeps it, and it is served
@@ -485,30 +532,40 @@ export default function SteeringTab() {
   })
 
   const updateFile = useMutation({
-    mutationFn: ({ key, content, declaration }: {
+    // The save carries its own slot, project and base: a save paused offline resumes
+    // with the draft it was sent from, and a refusal names the file that sent it.
+    mutationFn: ({ key, content, declaration, slot, project, base }: {
       key: string
       content: string
       declaration?: { inclusion?: string; file_match_pattern?: string }
+      slot?: string
+      project?: string
+      base?: string
+      session: number
     }) =>
-      api.updateSteering(key, content, slotKey, draftProjectKey ?? projectKey, declaration),
+      api.updateSteering(key, content, slot, project, declaration, base),
     onSuccess: (
       res: {
         content?: string
+        hash?: string
         inclusion?: string
         inclusion_declared?: string
         file_match_pattern?: string
       } | undefined,
       vars,
     ) => {
-      setEditing(false)
+      if (editSessionRef.current === vars.session) setEditing(false)
       // Seed the cache from the WRITE's own response before invalidating. A
       // refetch can fail or lag, and a second Edit would then re-seed from the
       // pre-save body and mode and write them back over what was just saved.
-      // The server echoes the stored text for exactly this.
+      // The server echoes the stored text for exactly this. Every cached read of
+      // the written file takes it: a user file is cached once per project.
       if (typeof res?.content === 'string') {
-        queryClient.setQueryData(
-          ['steering-file', vars.key, slotKey, draftProjectKey ?? projectKey],
-          (old: unknown) => (old && typeof old === 'object' ? { ...old, content: res.content } : old),
+        queryClient.setQueriesData(
+          { queryKey: ['steering-file', vars.key], predicate: query => sameFile(vars.key, query.queryKey[3] as string | null, vars.project) },
+          (old: unknown) => (old && typeof old === 'object'
+            ? { ...old, content: res.content, ...(typeof res.hash === 'string' ? { hash: res.hash } : {}) }
+            : old),
         )
       }
       // Same reasoning for the LIST row: Edit re-seeds its draft mode from
@@ -517,11 +574,13 @@ export default function SteeringTab() {
       // stale, so reopening Edit before it resolved showed the mode the user
       // just replaced — as if the save had not happened.
       if (res && (res.inclusion !== undefined || res.file_match_pattern !== undefined)) {
-        queryClient.setQueryData(['steering', slotKey ?? null], (old: unknown) => {
+        queryClient.setQueriesData({ queryKey: ['steering'] }, (old: unknown) => {
           if (!old || typeof old !== 'object' || !Array.isArray((old as SteeringList).files)) {
             return old
           }
           const list = old as SteeringList
+          // A listing of another project holds that project's file of the same name.
+          if (!sameFile(vars.key, list.project_key, vars.project)) return old
           return {
             ...list,
             files: list.files.map(f =>
@@ -540,8 +599,24 @@ export default function SteeringTab() {
       queryClient.invalidateQueries({ queryKey: ['steering'] })
       queryClient.invalidateQueries({ queryKey: ['steering-file'] })
     },
+    // Refused, nothing written: the draft stays, and the read and list row are
+    // refetched so Edit again seeds text, mode and base from the file as it is now.
+    // A file grown past the cap: its older read is dropped, so Edit cannot reopen it.
+    onError: (e: unknown, { key, project }) => {
+      const code = parseErrorCode((e as { body?: unknown } | null)?.body as string | undefined)
+      if (code === 'content_conflict') {
+        queryClient.invalidateQueries({ queryKey: ['steering'] })
+        queryClient.invalidateQueries({ queryKey: ['steering-file'] })
+      } else if (code === 'file_too_large') {
+        queryClient.removeQueries({
+          queryKey: ['steering-file', key],
+          predicate: query => sameFile(key, query.queryKey[3] as string | null, project),
+        })
+      }
+    },
   })
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deleteFile = useMutation({
     mutationFn: ({ key, slotKey, projectKey }: { key: string; slotKey?: string; projectKey?: string }) =>
       api.deleteSteering(key, slotKey, projectKey),
@@ -554,13 +629,13 @@ export default function SteeringTab() {
       // not survive to seed a later file created under the same key.
       queryClient.removeQueries({
         queryKey: ['steering-file', key],
-        predicate: query => key.startsWith('user/') || query.queryKey[3] === (projectKey ?? null),
+        predicate: query => sameFile(key, query.queryKey[3] as string | null, projectKey),
       })
       queryClient.invalidateQueries({ queryKey: ['steering'] })
     },
   })
 
-  const mutError = (createFile.error || updateFile.error || deleteFile.error) as Error | null
+  const mutError = useLatestMutationError(createFile, updateFile, deleteFile) as Error | null
   const mutErrorCode = parseErrorCode((mutError as { body?: unknown } | null)?.body as string | undefined)
   // Split once, here: a field-scoped refusal renders under the input it is
   // about and is withheld from the tab-level banner, so the two never say the
@@ -568,12 +643,17 @@ export default function SteeringTab() {
   const fieldErrorText = mutErrorCode && FIELD_SCOPED_ERROR_CODES.has(mutErrorCode)
     ? declarationErrorText(mutErrorCode)
     : null
+  const sentSave = updateFile.variables
+  const saveFailed = mutError !== null && mutError === updateFile.error
+  // A failed save belongs to the draft that sent it: one landing over any other open draft is
+  // dropped, so it never tells the person to fix, copy or cancel a draft it is not about.
+  const otherDraft = saveFailed && editing && sentSave?.session !== editSessionRef.current
   // Suppress the banner only while that copy is actually ON SCREEN. The
   // pattern input renders solely while editing AND on `fileMatch`, so keying
   // the banner off the error CODE alone hid both of them the moment the user
   // switched mode or left the editor — the save stayed refused with nothing
   // on screen saying so.
-  const fieldErrorShown = Boolean(fieldErrorText) && editing && draftMode === 'fileMatch'
+  const fieldErrorShown = Boolean(fieldErrorText) && editing && !otherDraft && draftMode === 'fileMatch'
 
   // A 409 means the project moved under this listing, so the rows on screen are
   // the stale input that produced it — refetch instead of leaving the user to
@@ -584,12 +664,27 @@ export default function SteeringTab() {
   // attached to — hiding the draft the 409 exists to preserve. A conflict on a
   // create or a delete has no draft to lose, so those still refresh.
   const conflictError = isProjectConflict(mutError)
-  const savingConflict = conflictError && !!updateFile.error && editing
+  const savingConflict = conflictError && saveFailed && editing && !otherDraft
   useEffect(() => {
     if (!conflictError) return
     if (savingConflict) return
     queryClient.invalidateQueries({ queryKey: ['steering'] })
   }, [conflictError, savingConflict, queryClient])
+  // Once its draft closed, a refused save's notice belongs to its file.
+  const refusedSave = saveFailed && (mutErrorCode === 'content_conflict' || mutErrorCode === 'file_too_large')
+  const refusedElsewhere = otherDraft || (refusedSave && !editing
+    && (!sentSave || sentSave.key !== selectedKey || !sameFile(sentSave.key, sentSave.project, projectKey)))
+  // The open draft's own save is on its way: its success closes the editor, so the draft takes no
+  // typing until it lands. A draft opened after another's save was sent stays editable.
+  const savingDraft = editing && updateFile.isPending && sentSave?.session === editSessionRef.current
+  // A refused save's notice stays while its draft is open, then until the refetched read lands.
+  const staleSave = refusedSave && !refusedElsewhere && mutErrorCode === 'content_conflict'
+  const resetUpdate = updateFile.reset
+  // The too-large notice is about the open draft; the read's own refusal takes over once it closes.
+  const tooLargeSave = refusedSave && !refusedElsewhere && mutErrorCode === 'file_too_large'
+  useEffect(() => {
+    if (refusedElsewhere || (staleSave && !editing && !detailFetching && !isFetching) || (tooLargeSave && !editing)) resetUpdate()
+  }, [refusedElsewhere, staleSave, tooLargeSave, editing, detailFetching, isFetching, resetUpdate])
 
   const filtered = useMemo(() => {
     const q = filter.toLowerCase()
@@ -597,7 +692,9 @@ export default function SteeringTab() {
     return files.filter(f => (f.key + ' ' + (f.description || '')).toLowerCase().includes(q))
   }, [files, filter])
 
-  const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? null, [files, selectedKey])
+  const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? (editing && editRow?.key === selectedKey ? editRow : null), [files, selectedKey, editing, editRow])
+  // An open draft keeps its row, even once its file leaves the list or the filter, so Back on a phone can return to it.
+  const listed = useMemo(() => (selected && editing && !filtered.includes(selected) ? [...filtered, selected] : filtered), [filtered, selected, editing])
 
   /** Linked entries are read-only: the backend never resolves their key for
    *  write, so offering Edit/Save or Delete would only manufacture a 404.
@@ -662,7 +759,31 @@ export default function SteeringTab() {
     return Object.keys(out).length ? out : undefined
   }
 
-  const select = (f: SteeringFile) => { userPickedRef.current = true; setSelectedKey(f.key); setEditing(false); openDetail() }
+  const editorDirty = editing && (draft !== draftSeedRef.current || changedDeclaration() !== undefined)
+  // A reload or a tab close destroys the same edit; beforeunload is all the platform offers.
+  useEffect(() => {
+    if (!editorDirty) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [editorDirty])
+
+  /** Run `leave` at once when the editor holds nothing new; otherwise ask
+   *  first, and keep the edit when the user says no. */
+  const leaveEditor = (leave: () => void) => {
+    if (!editorDirty) { leave(); return }
+    void confirm({
+      title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.overview.mcpTab.discard'),
+    }).then(ok => { if (ok) leave() })
+  }
+
+  const select = (f: SteeringFile) => {
+    // The open file's own row returns to its editor: on a narrow screen it is
+    // the only way back from the list, so it must not close the edit.
+    if (editing && f.key === selectedKey) { openDetail(); return }
+    leaveEditor(() => { userPickedRef.current = true; setSelectedKey(f.key); setEditing(false); openDetail() })
+  }
 
   const renderRow = (f: SteeringFile) => {
     const isSel = f.key === selectedKey
@@ -822,16 +943,30 @@ export default function SteeringTab() {
           )}
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {/* Disabled while a refresh runs, so the name carries the reason: a
-              disabled "Refresh steering files" reads as unavailable, not busy. */}
-          <Btn onClick={() => refetch()} disabled={isFetching} aria-label={isFetching ? i18nT('pages.overview.steeringTab.refreshing_steering_files') : i18nT('pages.overview.steeringTab.refresh_steering_files')}>
+          {/* Inert while a refresh runs, so the name carries the reason: an inert
+              "Refresh steering files" reads as unavailable, not busy. `aria-disabled`
+              plus the guard, NOT `disabled`: `disabled` leaves the tab order and
+              drops a keyboard user's focus to the page for the whole refresh.
+              A refused read of the open file is retried with the list. */}
+          <Btn onClick={() => {
+            if (isFetching) return
+            void refetch()
+            if (detailError && detail === undefined) void queryClient.invalidateQueries({ queryKey: ['steering-file', selectedKey] })
+          }} aria-disabled={isFetching || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-label={isFetching ? i18nT('pages.overview.steeringTab.refreshing_steering_files') : i18nT('pages.overview.steeringTab.refresh_steering_files')}>
             <RefreshCw size={14} className={isFetching ? 'animate-spin' : ''} />
           </Btn>
         </div>
       </div>
 
+      {/* A failed list read, first load or Refresh. The list below is the last good
+          read, so without this a failed refresh looks like one with no changes.
+          No hand-off: an open file's unsaved edits may still be in the editor. */}
+      {listError && (
+        <ErrorNotice className="mb-3" message={(listError as Error).message} testId="steering-list-failure" />
+      )}
+
       {/* No hand-off: a failed save leaves the open file's unsaved edits in the editor. */}
-      {mutError && !fieldErrorShown && (
+      {mutError && !fieldErrorShown && !refusedElsewhere && (
         <ErrorNotice
           className="mb-3"
           message={conflictError
@@ -842,6 +977,11 @@ export default function SteeringTab() {
         />
       )}
 
+      {data?.cloud_truncated && (
+        <p className="mb-2 text-[12px] text-muted" data-testid="steering-cloud-truncated">
+          {i18nT('pages.overview.steeringTab.cloud_truncated')}
+        </p>
+      )}
       {isLoading ? (
         <div className={PANE_SHELL_CLASS}>
           <div className="w-[240px] shrink-0 space-y-1">{Array.from({ length: 5 }).map((_, i) => (
@@ -849,7 +989,7 @@ export default function SteeringTab() {
           ))}</div>
           <div className="flex-1 rounded-md animate-pulse" style={{ background: 'var(--border)', opacity: 0.3 }} />
         </div>
-      ) : files.length === 0 ? (
+      ) : files.length === 0 && !selected ? (
         <EmptyState
           icon={<Compass className="lucide-inline" />}
           title={i18nT('pages.overview.steeringTab.no_steering_files_yet')}
@@ -860,9 +1000,9 @@ export default function SteeringTab() {
           {/* The rows scroll in an inner box: a mask clips everything outside
               the masked element, so on the pane it would also fade the border. */}
           {showList && <div className={`${isMobile ? 'w-full' : 'w-[240px]'} shrink-0 flex flex-col border border-border rounded-md`}>
-            <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="listbox" aria-label={i18nT('pages.overview.steeringTab.steering_files')}>
-              {filtered.map(renderRow)}
-              {filtered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
+            <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="group" aria-label={i18nT('pages.overview.steeringTab.steering_files')}>
+              {listed.map(renderRow)}
+              {listed.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
             </div>
           </div>}
 
@@ -900,16 +1040,19 @@ export default function SteeringTab() {
                   </div>
                   <div className="flex gap-2 shrink-0">
                     {editing ? (<>
-                      <Btn onClick={() => setEditing(false)}>{i18nT('pages.overview.steeringTab.cancel')}</Btn>
-                      <Btn primary disabled={!draft.trim() || updateFile.isPending || (draftMode === 'fileMatch' && !normalizePattern(draftPattern))} onClick={() => updateFile.mutate({ key: selected.key, content: draft, declaration: changedDeclaration() })}>{i18nT('pages.overview.steeringTab.save')}</Btn>
+                      <Btn onClick={() => leaveEditor(() => setEditing(false))}>{i18nT('pages.overview.steeringTab.cancel')}</Btn>
+                      <Btn primary busy={savingDraft} disabled={!draft.trim() || (updateFile.isPending && !savingDraft) || (draftMode === 'fileMatch' && !normalizePattern(draftPattern))} onClick={() => updateFile.mutate({ key: selected.key, content: draft, declaration: changedDeclaration(), slot: slotKey, project: draftProjectKey ?? projectKey, base: draftBase, session: editSessionRef.current })}>{savingDraft ? i18nT('pages.overview.steeringTab.saving') : i18nT('pages.overview.steeringTab.save')}</Btn>
                     </>) : (<>
                       {/* Disabled rather than hidden for a linked entry, so the
                         * controls' absence does not read as a rendering bug; the
                         * title says why, naming the target file to edit instead. */}
                       <Btn
-                        disabled={detail === undefined || selectedReadOnly}
-                        title={selectedReadOnly ? linkedReason(selected) : undefined}
-                        onClick={() => { setDraft(detail?.content ?? ''); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
+                        // After a refused save, Edit waits for both refetches so it never seeds the rejected read again.
+                        // Busy, not disabled: it takes Cancel's place, so native disabled would drop the focus Cancel had.
+                        disabled={(detail === undefined && !staleSave) || selectedReadOnly}
+                        busy={staleSave}
+                        title={selectedReadOnly ? readOnlyReason(selected) : undefined}
+                        onClick={() => { draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftBase(detail?.hash); setEditRow(selected); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
    side from it is wrong, and the two failures are opposite. Seeding the
    BASE from it makes picking `always` a no-op, leaving the warning chip
    in place — a silent retry loop on the very failure this tab ends.
@@ -917,11 +1060,11 @@ export default function SteeringTab() {
    the user touches anything, so a body-only save silently REWRITES the
    author's declaration to `always`. Both start unset: nothing is sent
    until a mode is actually picked, and any pick is a real change. */
-                        setBaseMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setBasePattern(selected.file_match_pattern || ''); setEditing(true) }}>{i18nT('pages.overview.steeringTab.edit')}</Btn>
+                        setBaseMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setBasePattern(selected.file_match_pattern || ''); editSessionRef.current += 1; setEditing(true) }}>{staleSave ? i18nT('pages.overview.steeringTab.edit_loading') : i18nT('pages.overview.steeringTab.edit')}</Btn>
                       <Btn
                         danger
-                        disabled={selectedReadOnly}
-                        title={selectedReadOnly ? linkedReason(selected) : undefined}
+                        disabled={selectedReadOnly || deleteHeld}
+                        title={selectedReadOnly ? readOnlyReason(selected) : deleteHeld ? i18nT('sharedCrew.owner_only') : undefined}
                         onClick={async () => {
                           if (selectedReadOnly || deleteFile.isPending) return
                           const { key, rel } = selected
@@ -946,8 +1089,10 @@ export default function SteeringTab() {
                        resolved target is actually rendered. */
                     <div className="mb-3 rounded-md border border-border bg-bg-elevated p-3">
                       <p className="text-[12px] leading-relaxed text-muted">
-                        <Link2 className="lucide-inline" aria-hidden />{' '}
-                        {linkedReason(selected)}
+                        {isCloud(selected)
+                          ? <Cloud className="lucide-inline" aria-hidden />
+                          : <Link2 className="lucide-inline" aria-hidden />}{' '}
+                        {readOnlyReason(selected)}
                       </p>
                     </div>
                   )}
@@ -977,13 +1122,14 @@ export default function SteeringTab() {
                       pattern={draftPattern}
                       onMode={setDraftMode}
                       onPattern={setDraftPattern}
+                      readOnly={savingDraft}
                       fieldError={fieldErrorShown ? fieldErrorText : null}
                     />
                   )}
                   <div className="flex-1 min-h-0">
                     {editing
-                      ? <textarea className={EDITOR_CLASS} aria-label={i18nT('pages.overview.steeringTab.edit_2', { path: selected.rel })} value={draft} onChange={e => setDraft(e.target.value)} />
-                      : notShown(selected)
+                      ? <textarea className={EDITOR_CLASS} aria-label={i18nT('pages.overview.steeringTab.edit_2', { path: selected.rel })} value={draft} readOnly={savingDraft} onChange={e => setDraft(e.target.value)} />
+                      : noBody(selected)
                         ? null
                         // A refused read (413 too large, 404 gone) is said, not
                         // left as an endless "Loading…". View mode only, so

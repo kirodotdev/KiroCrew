@@ -28,7 +28,8 @@ def _merge_plan(count: int) -> tuple[int, int]:
 
     Neighbours merge so a document up to MAX_CHUNKS_PER_FILE x MAX_MERGE_WIDTH
     pieces is stored whole within the cap. shortcut: past that the rest is dropped,
-    with a warning; raise the cap once the per-file bounds that read it allow more.
+    with a warning and a mark on each kept chunk (``_mark_partial``); raise the cap
+    once the per-file bounds that read it allow more.
     """
     width = min(MAX_MERGE_WIDTH, max(1, -(-count // MAX_CHUNKS_PER_FILE)))
     kept = min(count, width * MAX_CHUNKS_PER_FILE)
@@ -44,11 +45,23 @@ def _merge_plan(count: int) -> tuple[int, int]:
     return width, kept
 
 
+def _mark_partial(chunks: list[dict], cut_start: int, document_lines: int) -> None:
+    """Set ``partial`` on every chunk of a document whose tail was dropped.
+
+    It is ``(whole lines kept, the document's last line)``. A cut inside a line
+    does not count that line, so a one-line document reads 0 of 1.
+    """
+    partial = (min(chunks[-1]["line_end"], cut_start - 1), document_lines)
+    for chunk in chunks:
+        chunk["partial"] = partial
+
+
 def _fit_cap(chunks: list[dict]) -> list[dict]:
     """Merge neighbouring chunks so at most MAX_CHUNKS_PER_FILE remain."""
     per, kept = _merge_plan(len(chunks))
     if per == 1:
-        return chunks[:kept]
+        return chunks
+    dropped = chunks[kept:]
     chunks = chunks[:kept]
     merged: list[dict] = []
     for g in range(0, len(chunks), per):
@@ -64,6 +77,8 @@ def _fit_cap(chunks: list[dict]) -> list[dict]:
                 "line_end": group[-1]["line_end"],
             }
         )
+    if dropped:
+        _mark_partial(merged, dropped[0]["line_start"], dropped[-1]["line_end"])
     return merged
 
 
@@ -153,6 +168,21 @@ def _span(text: str, piece: str, cursor: int) -> tuple[int, int]:
     return found.start(), found.end()
 
 
+def _heading_at(line: str) -> tuple[int, str | None] | None:
+    """``(level, title)`` when *line* is an ATX heading, else None.
+
+    A heading is 1-6 ``#`` followed by a space, a tab or the end of the line;
+    an empty title is None, and ``#tag`` is body text.
+    """
+    rest = line.lstrip("#")
+    level = len(line) - len(rest)
+    if not 1 <= level <= 6:
+        return None
+    if rest and rest[0] not in " \t":
+        return None
+    return level, rest.strip() or None
+
+
 class HeadingAwareChunker:
     """Token-based text chunker with recursive separator splitting."""
 
@@ -182,6 +212,7 @@ class HeadingAwareChunker:
         # (see _merge_plan for the bound). A merged chunk is the source text it
         # spans, when every piece in it was located.
         per, kept = _merge_plan(len(located))
+        dropped = located[kept:]
         located = located[:kept]
         raw_chunks: list[str] = []
         lines: list[tuple[int, int]] = []
@@ -222,6 +253,8 @@ class HeadingAwareChunker:
                     "line_end": line_end,
                 }
             )
+        if dropped:
+            _mark_partial(result, dropped[0][3], dropped[-1][4])
         return result
 
     def _recursive_split(self, text: str, separators: list[str]) -> list[str]:
@@ -311,6 +344,8 @@ class HeadingAwareChunker:
         Anything the regex misses is not dropped -- the block merely falls into the
         preceding block and is split on word count.
         """
+        if not text.strip():
+            return []
         lines = text.split("\n")
         boundaries = re.compile(
             r"^\s*(?:def |class |function |fn |fun |func |pub fn |object |interface |"
@@ -372,34 +407,42 @@ class HeadingAwareChunker:
         # pulls in the whole channel stack.
         from kiro_crew.messaging.split import iter_fence_spans
 
-        heading_re = re.compile(r"^(#{1,6})\s+(.+)", re.MULTILINE)
+        # An empty heading ("#", "# ", or an empty Word Heading paragraph) still
+        # starts a section, with no title. Plain string checks rather than a
+        # pattern: a heading is 1-6 "#" then a space, a tab or the line end.
         spans = list(iter_fence_spans(text))
-        splits = []
+        splits: list[tuple[int, str | None, int]] = []
         k = 0
-        for m in heading_re.finditer(text):
-            while k < len(spans) and spans[k][1] <= m.start():
+        offset = 0
+        for lineno, line in enumerate(text.split("\n"), 1):
+            start, offset = offset, offset + len(line) + 1
+            heading = _heading_at(line)
+            if heading is None:
+                continue
+            while k < len(spans) and spans[k][1] <= start:
                 k += 1
-            if k == len(spans) or m.start() < spans[k][0]:
-                splits.append(m)
+            if k == len(spans) or start < spans[k][0]:
+                splits.append((start, heading[1], lineno))
 
         if not splits:
             # No headings — fall back to generic chunking
             return self.chunk(text)
 
-        sections: list[tuple[str | None, int, str]] = []
-        for i, match in enumerate(splits):
-            title = match.group(2).strip()
-            start_pos = match.start()
-            end_pos = splits[i + 1].start() if i + 1 < len(splits) else len(text)
+        sections: list[tuple[str | None, int, str, int]] = []
+        for i, (start_pos, title, line_start) in enumerate(splits):
+            end_pos = splits[i + 1][0] if i + 1 < len(splits) else len(text)
             body = text[start_pos:end_pos]
-            line_start = text[:start_pos].count("\n") + 1
-            sections.append((title, line_start, body))
+            sections.append((title, line_start, body, start_pos))
 
         # Include any text before the first heading
-        if splits[0].start() > 0:
-            preamble = text[: splits[0].start()].strip()
+        if splits[0][0] > 0:
+            lead = text[: splits[0][0]]
+            preamble = lead.strip()
             if preamble:
-                sections.insert(0, (None, 1, preamble))
+                # The stored text starts at its first non-blank character, so
+                # that is the line the citation names.
+                blank = len(lead) - len(lead.lstrip())
+                sections.insert(0, (None, 1 + text.count("\n", 0, blank), preamble, blank))
 
         # Merge small sections, split oversized ones
         results: list[dict] = []
@@ -408,6 +451,7 @@ class HeadingAwareChunker:
         current_body = ""
         current_start = 1
         current_end = 1
+        current_offset = 0
 
         def _section_end_line(line_start: int, body: str) -> int:
             """Last source line the section body's own text occupies.
@@ -427,9 +471,7 @@ class HeadingAwareChunker:
             if _word_count(current_body) > self.target_size:
                 # An oversized body is a single unmerged section, so each sub
                 # piece is located in the source from the section's first line.
-                cursor, line = 0, current_start
-                if current_start > 1:
-                    cursor = len(text) - len(text.split("\n", current_start - 1)[-1])
+                cursor, line = current_offset, current_start
                 for sub in self._recursive_split(current_body, _SEPARATORS):
                     at, end = _span(text, sub, cursor)
                     sub_line_start = line + text.count("\n", cursor, at)
@@ -461,11 +503,12 @@ class HeadingAwareChunker:
                 )
                 idx += 1
 
-        for title, line_start, body in sections:
+        for title, line_start, body, body_offset in sections:
             if not current_body:
                 current_title = title
                 current_body = body
                 current_start = line_start
+                current_offset = body_offset
                 current_end = _section_end_line(line_start, body)
             elif _word_count(current_body + body) <= self.target_size:
                 current_body += "\n" + body
@@ -477,6 +520,7 @@ class HeadingAwareChunker:
                 current_title = title
                 current_body = body
                 current_start = line_start
+                current_offset = body_offset
                 current_end = _section_end_line(line_start, body)
 
         if current_body.strip():
@@ -486,6 +530,8 @@ class HeadingAwareChunker:
 
     def chunk_slides(self, text: str) -> list[dict]:
         """Split presentation text by slide markers."""
+        if not text.strip():
+            return []
         lines = text.split("\n")
         slides: list[tuple[str | None, int, list[str]]] = []
         current_title: str | None = None
@@ -503,14 +549,22 @@ class HeadingAwareChunker:
         if current or current_title is not None:
             slides.append((current_title, current_start, current))
 
-        results = [
-            {
-                "content": "\n".join(body).strip(),
-                "section_title": title,
-                "chunk_index": i,
-                "line_start": start,
-                "line_end": start + len(body) - 1,
-            }
-            for i, (title, start, body) in enumerate(slides)
-        ]
+        results = []
+        for i, (title, start, body) in enumerate(slides):
+            # A marker line is not part of its body, so a marked slide's text
+            # starts on the line below it. The reported end is the last line
+            # holding text, or the marker itself when the slide has none.
+            line_end = start
+            for lineno, line in enumerate(body, start if title is None else start + 1):
+                if line.strip():
+                    line_end = lineno
+            results.append(
+                {
+                    "content": "\n".join(body).strip(),
+                    "section_title": title,
+                    "chunk_index": i,
+                    "line_start": start,
+                    "line_end": line_end,
+                }
+            )
         return _fit_cap(results)

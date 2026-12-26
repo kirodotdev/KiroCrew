@@ -64,7 +64,7 @@ _BASE_MODULE_NAMES = frozenset("""
     linger_warning_for_service_account log logging os remove_apparmor_profile
     remove_launcher_profile render_unit restart selinux selinux_refusal
     selinux_start_failure_hint service_environment shlex shutil status stop subprocess sys
-    system_restart_command_hint systemctl_user_env systemd_quote tempfile time
+    system_restart_command_hint systemctl_user_env systemd_quote time
     trusted_system_bin uninstall unit_file_carries_managed_marker user_restart_command_hint
     user_unit_active user_unit_file_path user_unit_installed user_unit_path
     """.split())
@@ -81,6 +81,7 @@ _PATCHED_THROUGH_THE_FACADE = (
     "_sudo_run",
     "_systemctl",
     "_unit_state",
+    "_SYSTEMD_BOOTED_DIR",
     "kirocrew_bin",
     "time",
 )
@@ -163,9 +164,7 @@ def test_the_install_error_keeps_the_facade_module() -> None:
     assert getattr(importlib.import_module(error.__module__), error.__qualname__) is error
 
 
-# --------------------------------------------------------------------------- #
 # What the type checkers see
-# --------------------------------------------------------------------------- #
 
 
 def _served_imports(index: _facade_mirror.MirrorIndex) -> set[str]:
@@ -218,9 +217,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "kirocrew_bin" not in _typing_names(pruned, index.owners)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:

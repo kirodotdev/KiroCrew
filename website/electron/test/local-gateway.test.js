@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -127,7 +128,7 @@ test("classifyStartFailure: client-only outranks an incomplete bundle", () => {
 });
 
 test("classifyStartFailure: a launch refused its own port is client-only too", () => {
-  // The setting is ON in these states and nothing was launched anyway, because
+  // The setting is ON in these states and no gateway runs anyway, because
   // the port this launch targets is not one a new gateway may bind. The dialog
   // reads this same answer to decide whether to offer "Start Local Gateway", and
   // both messages name that button -- so a kind of "failed" here would print a
@@ -183,13 +184,19 @@ test("classifyStartFailure: a plain spawn failure and a timeout stay distinct", 
 
 // #6138: the client-only dialog must not dress an expected state as a crash.
 test("client-only: the failure dialog derives its log pane from that one bit", () => {
-  // Source-level pin. The log pane is exactly the client-only condition, so a
-  // second flag for it would be a duplicate spelling that can drift.
+  // Source-level pin. The log pane follows the client-only condition, so a
+  // second spelling of that condition could drift. The one exception is the
+  // foreign-holder refusal: that launch did probe the port and logged the
+  // holder's pid and command, so its log is evidence, not an earlier run's.
   const source = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n"))
     .join("\n");
-  assert.match(source, /const showLog = !localGatewayOff;/);
-  assert.doesNotMatch(source, /showLog:/);
+  assert.match(source, /const showLog = configuredShowLog \?\? !localGatewayOff;/);
+  assert.deepStrictEqual(
+    (source.match(/[^\n]*showLog: true[^\n]*/g) || []).map((line) => line.trim()),
+    ['...(failureRecord?.localStartBlocked === "foreign-holder" ? { showLog: true } : {}),'],
+    "only the foreign-holder state overrides the log pane",
+  );
 });
 
 test("client-only: the local-start offer routes through a re-exec on a crew's port", () => {
@@ -201,7 +208,7 @@ test("client-only: the local-start offer routes through a re-exec on a crew's po
   // in place; client-only on a crew's port -> offer while a re-exec is
   // possible; noRetry -> no offer.
   const source = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n"))
     .join("\n");
   assert.match(source, /const enableButton = offerLocalStart && !noRetry/);
   assert.match(source, /offerLocalStart: canOfferLocalStart\(localGatewayOff, remoteTarget\)/);
@@ -377,7 +384,7 @@ test("launch port: an unusable KIROCREW_PORT takes the normal decision, not the 
   // collision selectLaunchPort is there to avoid. Every launch with no usable
   // port of its own therefore reaches the same selection. The warning stays: the
   // value was given and ignored.
-  const source = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
+  const source = readSource(path.join(__dirname, "..", "main.js"), "utf8");
   // The env value is resolved ABOVE the migration, because both readers need it:
   // an override is the port this launch binds, so it is also the port a legacy
   // crew must be keyed under.

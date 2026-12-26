@@ -28,7 +28,7 @@ import kiro_crew
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home
-from kiro_crew.dashboard import system_windows_probes
+from kiro_crew.dashboard import entry_gate, system_windows_probes
 from kiro_crew.dashboard.state import (
     DashboardState,
 )
@@ -38,9 +38,11 @@ from kiro_crew.embeddings import (
     _platform_libs_dirname,
     get_shared_embedder,
     model_file_present,
+    ollama_backend_selected,
 )
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -55,16 +57,21 @@ logger = logging.getLogger(__name__)
 def _resolve_tool(name: str, fallback: str) -> str:
     """The absolute path to run the system command *name* with.
 
-    ``shutil.which`` may fail when PATH is minimal (e.g. launched as a background
-    service), so the command's known location stands in when it finds nothing.
+    Looked up in the fixed system directories only, never on ``PATH``: the
+    gateway's ``PATH`` can lead with a directory the agent can write
+    (``~/.local/bin``), and these commands run in the gateway, outside the
+    sandbox, on every metrics poll. The command's known location stands in when
+    no system directory has it, so a missing tool fails the same way it did.
     """
-    return shutil.which(name) or fallback
+    return platform_compat.trusted_system_bin_quiet(name) or fallback
 
 
-# Absolute paths for macOS system commands, resolved once at import.
+# Absolute paths for the system commands the metrics read, resolved once at import.
 _SYSCTL = _resolve_tool("sysctl", "/usr/sbin/sysctl")
-_VM_STAT = _resolve_tool("vm_stat", "/usr/bin/vm_stat")
 _NETSTAT = _resolve_tool("netstat", "/usr/sbin/netstat")
+_PS = _resolve_tool("ps", "/bin/ps")
+# No fixed fallback: with no system ``pgrep`` the darwin child count reads 0.
+_PGREP = platform_compat.trusted_system_bin_quiet("pgrep")
 
 # Server-side network speed tracking (survives page refresh)
 _prev_net: dict[str, float] = {"rx": 0.0, "tx": 0.0, "ts": 0.0}
@@ -163,10 +170,9 @@ def _get_telemetry_salt() -> bytes:
             os.write(tmp_fd, salt)
             os.close(tmp_fd)
             tmp_fd = -1
-            platform_compat.chmod_safe(tmp_path, 0o600)
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data
@@ -231,6 +237,34 @@ def _gateway_memory_fields() -> tuple[int, int]:
     return rss_mb, max(0, ceiling)
 
 
+def _slack_v2_at_start() -> bool:
+    from kiro_crew.channel_host.boot import preview_at_start
+
+    return preview_at_start()
+
+
+def _mcp_events_at_start() -> bool:
+    from kiro_crew.channel_host.auto_boot import preview_at_start
+
+    return preview_at_start()
+
+
+def _bot_messaging_at_start() -> bool:
+    """The bot_messaging switch as this gateway read it at start, policy aside."""
+    from kiro_crew.channel_host import bot_messaging_boot
+
+    return bot_messaging_boot.started_with_preview
+
+
+def _slack_v2_configured() -> bool:
+    """Whether ``channel_servers.servers`` names at least one server (a config read)."""
+    try:
+        return bool(KiroCrewConfig.load().channel_servers.servers)
+    except Exception:
+        logger.debug("could not read channel_servers.servers for status", exc_info=True)
+        return False
+
+
 async def api_status(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     uptime = time.time() - state.start_time
@@ -256,15 +290,17 @@ async def api_status(request: web.Request) -> web.Response:
     # Off-loop for the same reason: the RSS read is procfs I/O on Linux and the
     # ceiling is a config read.
     gateway_rss_mb, watchdog_rss_max_mb = await asyncio.to_thread(_gateway_memory_fields)
+    slack_v2_configured = await asyncio.to_thread(_slack_v2_configured)
     # Off-loop: a few stat calls under the data home. The Settings page and the
     # New Bot dialog read it to say when another account owns the files.
     from kiro_crew.data_home_owner import check_data_home
 
     data_home_access = (await asyncio.to_thread(check_data_home, data_home())).to_json()
+    map_writes_refused = bool(state.sessions._session_map.writes_refused())
     data.update(
         {
             "uptime_secs": int(uptime),
-            "messages_received": state.messages_received,
+            "messages_received": data["messages"],
             "cron": state.crons.status(),
             "stats": Stats().snapshot(),
             "stats_summary": Stats().summary(),
@@ -278,6 +314,26 @@ async def api_status(request: web.Request) -> web.Response:
             "gateway_rss_mb": gateway_rss_mb,
             "watchdog_rss_max_mb": watchdog_rss_max_mb,
             "data_home_access": data_home_access,
+            # The slack_v2 switch as this gateway read it at start (off while
+            # mcp_events, which it requires, was off).
+            "slack_v2_at_start": _slack_v2_at_start(),
+            # The mcp_events switch as this gateway read it at start.
+            "mcp_events_at_start": _mcp_events_at_start(),
+            # Whether this gateway runs bot messaging, which it starts at start only.
+            "bot_messaging_at_start": _bot_messaging_at_start(),
+            # Whether config names a Slack v2 server: until it does, a restart starts none.
+            "slack_v2_configured": slack_v2_configured,
+            # Why the entry port was closed while the gateway runs; "" when it was not.
+            "entry_port_closed": entry_gate.closed_reason(request.app),
+            # Why session-map writes fail after an unreadable startup read, and the fix.
+            "session_map_writes_refused": map_writes_refused,
+            "session_map_remedy": (
+                "session_map.json could not be read at startup, so its chat and channel"
+                " bindings are not loaded and no change to the map is saved; restart the"
+                " gateway once the file is readable"
+                if map_writes_refused
+                else ""
+            ),
             **yolo_grant_fields(),
             # The configured ad-hoc duration, and whether policy allows the
             # no-timed-expiry option — the Settings card lock-badges it when not.
@@ -329,7 +385,13 @@ def _get_static_system_info() -> dict[str, object]:
             if real_arch == "1":
                 arch = "arm64 (Apple Silicon)"
         except Exception:
+            # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),
@@ -359,8 +421,15 @@ def _get_static_system_info() -> dict[str, object]:
             with open("/proc/meminfo") as f:
                 for line in f:
                     if line.startswith("MemTotal:"):
-                        kb = int(line.split()[1])
-                        info["mem_total_gb"] = round(kb / (1024**2), 1)
+                        total_bytes = int(line.split()[1]) * 1024
+                        from kiro_crew.dashboard import session_transfer
+
+                        limit, _headroom = session_transfer._cgroup_memory_bounds(
+                            measured_only=True, agents=True
+                        )
+                        if limit is not None:
+                            total_bytes = min(total_bytes, limit)
+                        info["mem_total_gb"] = round(total_bytes / (1024**3), 1)
                         break
                 else:
                     logger.warning("/proc/meminfo has no MemTotal line; mem_total_gb unavailable")
@@ -393,64 +462,18 @@ def _get_owner_hash(state: DashboardState) -> str:
     return h
 
 
-def _parse_vm_stat(vm_stat_output: str) -> tuple[int, dict[str, int]]:
-    """Parse `vm_stat` output into ``(page_size, {stat_name: pages})``.
+def _macos_memory_gb(total_bytes: int, available_gb: float) -> tuple[float, float]:
+    """Return ``(used_gb, free_gb)`` with free as the spawn floor's available figure.
 
-    Page size defaults to 16 KiB (Apple Silicon) if the header is absent.
+    *available_gb* is ``subagent._macos_available_memory_gb()``, the Mach
+    reading the spawn floor and ``resource_status`` throttle on and the one
+    ``memory_pressure`` prints as its free percentage. Reading that one probe
+    keeps the header's MEM gauge and the scheduler on a single number. Used is
+    the rest of physical memory.
     """
-    page_size = 16384
-    counts: dict[str, int] = {}
-    for line in vm_stat_output.splitlines():
-        if "page size of" in line:
-            with contextlib.suppress(ValueError, IndexError):
-                page_size = int(line.split()[-2])
-            continue
-        key, sep, val = line.partition(":")
-        if not sep:
-            continue
-        val = val.strip().rstrip(".")
-        if val.isdigit():
-            counts[key.strip()] = int(val)
-    return page_size, counts
-
-
-def _macos_memory_gb(total_bytes: int, vm_stat_output: str) -> tuple[float, float]:
-    """Return ``(used_gb, free_gb)`` matching macOS Activity Monitor's numbers.
-
-    Activity Monitor's "Memory Used" is ``App Memory + Wired + Compressed``:
-
-        App Memory = anonymous pages - purgeable pages   (dirty app allocations)
-        Wired      = wired-down pages                     (kernel/non-pageable)
-        Compressed = pages occupied by the compressor
-
-    Everything else — free pages plus the reclaimable file-backed cache
-    ("Cached Files") — is reported as free/available, so ``used + free`` equals
-    total.
-
-    The previous implementation counted *every* inactive page as free and
-    ignored compressed memory entirely, which under-reported "used" by several
-    GB versus Activity Monitor and `memory_pressure` (e.g. it showed 28 GB used
-    where Activity Monitor reported ~33 GB on a 48 GB machine). "Pages inactive"
-    includes dirty anonymous pages that are genuinely in use, not just
-    reclaimable cache, so it must not be treated as free.
-    """
-    page_size, counts = _parse_vm_stat(vm_stat_output)
-
-    anonymous = counts.get("Anonymous pages", 0)
-    purgeable = counts.get("Pages purgeable", 0)
-    wired = counts.get("Pages wired down", 0)
-    compressed = counts.get("Pages occupied by compressor", 0)
-
-    if anonymous:
-        app_pages = max(0, anonymous - purgeable)
-    else:
-        # Legacy vm_stat without the "Anonymous pages" line: fall back to the
-        # active-page count as an approximation of app memory.
-        app_pages = counts.get("Pages active", 0)
-
-    used_bytes = (app_pages + wired + compressed) * page_size
-    # Never exceed physical memory (guards against a parse/field mismatch).
-    used_bytes = max(0, min(used_bytes, total_bytes))
+    # Never exceed physical memory (the probe's page size is not sysctl's total).
+    available_bytes = max(0, min(int(available_gb * (1024**3)), total_bytes))
+    used_bytes = total_bytes - available_bytes
 
     used_gb = round(used_bytes / (1024**3), 1)
     free_gb = round((total_bytes - used_bytes) / (1024**3), 1)
@@ -489,8 +512,9 @@ def _scan_mcp_processes() -> dict[str, object]:
               image. The final cmdline becomes "kiro-cli ..." and the
               "kirocrew_sandbox" string (only in the -f path arg) is lost.
               Sandbox count will be 0 even when sandboxes are running.
-      Windows: Win32_Process command lines from one PowerShell CIM query
-              (``system_windows_probes``), since there is no ``ps`` or ``/proc``.
+      Windows: process command lines read in this process, a Toolhelp snapshot
+              plus NtQueryInformationProcess (``system_windows_probes``), since
+              there is no ``ps`` or ``/proc``.
     """
     try:
         _my = os.getpid()
@@ -520,7 +544,7 @@ def _scan_mcp_processes() -> dict[str, object]:
                 if pid == _my:
                     continue
                 matched = False
-                # WQL LIKE matches case-insensitively, so this check does too.
+                # The reader matches case-insensitively, so this check does too.
                 folded = cmd.lower()
                 for sig, key in _win_sigs.items():
                     if sig in folded:
@@ -535,7 +559,7 @@ def _scan_mcp_processes() -> dict[str, object]:
             }
             try:
                 out = subprocess.check_output(
-                    ["ps", "-eo", "pid,command"],
+                    [_PS, "-eo", "pid,command"],
                     timeout=5,
                     text=True,
                     encoding="utf-8",
@@ -555,6 +579,7 @@ def _scan_mcp_processes() -> dict[str, object]:
                     if matched:
                         _seen.add(pid_s.strip())
             except Exception:
+                # A host where ``ps`` fails reports zero processes rather than an error.
                 pass
         return {"mcp_processes": _counts, "mcp_total": len(_seen)}
     except Exception:
@@ -626,14 +651,19 @@ def _collect_system_metrics() -> dict[str, object]:
         if sys.platform == "darwin":
             out = subprocess.check_output([_SYSCTL, "-n", "hw.memsize"], timeout=2).decode().strip()
             total_bytes = int(out)
-            vm = subprocess.check_output([_VM_STAT], timeout=2).decode()
-            mem_used, mem_free = _macos_memory_gb(total_bytes, vm)
+            from kiro_crew import subagent
+
+            available_gb = subagent._macos_available_memory_gb()
             # Published only once BOTH reads succeeded: a sysctl that answers
-            # and a vm_stat that then fails must not leave a live total beside
-            # a log line saying the live figures are unavailable.
-            data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
-            data["mem_used_gb"] = mem_used
-            data["mem_free_gb"] = mem_free
+            # and an available probe that then fails must not leave a live
+            # total beside a log line saying the live figures are unavailable.
+            if available_gb > 0:
+                mem_used, mem_free = _macos_memory_gb(total_bytes, available_gb)
+                data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
+                data["mem_used_gb"] = mem_used
+                data["mem_free_gb"] = mem_free
+            else:
+                _live_mem_probe_unavailable("the Mach available-memory probe returned nothing")
         elif sys.platform == "win32":
             mem = platform_compat.system_memory()
             if mem:
@@ -661,17 +691,13 @@ def _collect_system_metrics() -> dict[str, object]:
                 # with large dentry/inode caches). Fall back to the estimate
                 # (now including SReclaimable) on kernels without MemAvailable.
                 if "MemAvailable" in meminfo:
-                    mem_free = round(meminfo["MemAvailable"] / (1024**2), 1)
+                    free_kb = meminfo["MemAvailable"]
                 else:
-                    mem_free = round(
-                        (
-                            meminfo.get("MemFree", 0)
-                            + meminfo.get("Buffers", 0)
-                            + meminfo.get("Cached", 0)
-                            + meminfo.get("SReclaimable", 0)
-                        )
-                        / (1024**2),
-                        1,
+                    free_kb = (
+                        meminfo.get("MemFree", 0)
+                        + meminfo.get("Buffers", 0)
+                        + meminfo.get("Cached", 0)
+                        + meminfo.get("SReclaimable", 0)
                     )
                 # A /proc/meminfo with no MemTotal line is a probe that read
                 # nothing usable, not a 0 GB host, and a total defaulted to 0
@@ -680,7 +706,19 @@ def _collect_system_metrics() -> dict[str, object]:
                 # tolerates the absent shape) and say so.
                 total_kb = meminfo.get("MemTotal", 0)
                 if total_kb > 0:
-                    mem_total = round(total_kb / (1024**2), 1)
+                    total_bytes, free_bytes = total_kb * 1024, free_kb * 1024
+                    from kiro_crew.dashboard import session_transfer
+
+                    limit, headroom = session_transfer._cgroup_memory_bounds(
+                        measured_only=True, agents=True
+                    )
+                    if limit is not None:
+                        total_bytes = min(total_bytes, limit)
+                        if headroom is not None:
+                            free_bytes = min(free_bytes, headroom)
+                        free_bytes = min(free_bytes, total_bytes)
+                    mem_total = round(total_bytes / (1024**3), 1)
+                    mem_free = round(free_bytes / (1024**3), 1)
                     data["mem_total_gb"] = mem_total
                     data["mem_free_gb"] = mem_free
                     data["mem_used_gb"] = round(mem_total - mem_free, 1)
@@ -697,6 +735,7 @@ def _collect_system_metrics() -> dict[str, object]:
         data["load_5m"] = round(load5, 2)
         data["load_15m"] = round(load15, 2)
     except Exception:
+        # No load average on this OS (Windows): the fields are left out.
         pass
     # Prefer the /proc/stat interval delta (no subprocess, counts iowait+steal);
     # fall back to the ps lifetime-average on non-Linux or the first sample.
@@ -712,7 +751,7 @@ def _collect_system_metrics() -> dict[str, object]:
         if cpu_pct is None:
             try:
                 ps_cpu = subprocess.check_output(
-                    ["ps", "-A", "-o", "%cpu"], timeout=2, stderr=subprocess.DEVNULL
+                    [_PS, "-A", "-o", "%cpu"], timeout=2, stderr=subprocess.DEVNULL
                 ).decode()
                 total_cpu = sum(float(x) for x in ps_cpu.strip().splitlines()[1:] if x.strip())
                 cpu_pct = min(100.0, round(total_cpu / cores, 1))
@@ -757,22 +796,29 @@ def _collect_system_metrics() -> dict[str, object]:
         if _prev_net["ts"] > 0:
             dt = now - _prev_net["ts"]
             if dt > 0.1:
-                _net_speed["rx_kbs"] = round(((rx_mb - _prev_net["rx"]) * 1024) / dt, 1)
-                _net_speed["tx_kbs"] = round(((tx_mb - _prev_net["tx"]) * 1024) / dt, 1)
-        _prev_net["rx"] = rx_mb
-        _prev_net["tx"] = tx_mb
+                # Raw byte counts, not the rounded MB totals: a 0.1 MB step
+                # would hide any rate below 0.1 MB per poll interval.
+                _net_speed["rx_kbs"] = round((rx_total - _prev_net["rx"]) / 1024 / dt, 1)
+                _net_speed["tx_kbs"] = round((tx_total - _prev_net["tx"]) / 1024 / dt, 1)
+        _prev_net["rx"] = rx_total
+        _prev_net["tx"] = tx_total
         _prev_net["ts"] = now
         data["net_rx_kbs"] = max(0, _net_speed["rx_kbs"])
         data["net_tx_kbs"] = max(0, _net_speed["tx_kbs"])
     except Exception:
+        # No readable interface counters: the network fields are left out.
         pass
 
     # Disk — cross-platform (shutil.disk_usage works on all platforms)
     try:
         disk_total_v, _used, disk_free_v = shutil.disk_usage("/")
+        disk_free_v = min(
+            disk_total_v, max(disk_free_v, platform_compat.macos_volume_available_bytes("/") or 0)
+        )
         data["disk_total_gb"] = round(disk_total_v / (1024**3), 1)
         data["disk_free_gb"] = round(disk_free_v / (1024**3), 1)
     except Exception:
+        # A failed disk read leaves its fields out; the other metrics still report.
         pass
 
     # Process monitoring
@@ -797,9 +843,13 @@ def _collect_system_metrics() -> dict[str, object]:
     try:
         my_pid = os.getpid()
         if sys.platform == "darwin":
-            ps_out = subprocess.check_output(
-                ["pgrep", "-P", str(my_pid)], timeout=2, stderr=subprocess.DEVNULL
-            ).decode()
+            ps_out = (
+                subprocess.check_output(
+                    [_PGREP, "-P", str(my_pid)], timeout=2, stderr=subprocess.DEVNULL
+                ).decode()
+                if _PGREP
+                else ""
+            )
             child_pids = [p.strip() for p in ps_out.splitlines() if p.strip()]
         else:
             task_dir = Path(f"/proc/{my_pid}/task")
@@ -809,6 +859,17 @@ def _collect_system_metrics() -> dict[str, object]:
         data["child_processes"] = 0
 
     _apply_mcp_process_counts(data)
+
+    # Host battery: left out with no system battery or no readable power
+    # source, so a desktop's or a server's frame gains nothing. Imported here:
+    # test_perf_boot_path pins the battery reader off the gateway's boot.
+    from kiro_crew.platform_compat_battery import battery_percent
+
+    source = platform_compat.power_source()
+    percent = battery_percent() if source != platform_compat.POWER_UNKNOWN else None
+    if percent is not None:
+        data["battery_pct"] = percent
+        data["on_battery"] = source == platform_compat.POWER_BATTERY
 
     # In-process embedder monitoring — the model runs inside the gateway process
     # now (no external server), so report functional availability instead of a
@@ -820,8 +881,13 @@ def _collect_system_metrics() -> dict[str, object]:
     # loads; the check is api_memory_embedding_status's, so both surfaces agree.
     try:
         embedder = get_shared_embedder()
-        runtime_failed = _load_llama_class() is None and _platform_libs_dirname() is not None
-        usable = model_file_present() or embedder.is_ready()
+        if ollama_backend_selected():
+            # An Ollama server makes the vectors; the vendored runtime and the
+            # GGUF file are not in use, so only the server probe counts.
+            runtime_failed, usable = False, embedder.is_ready()
+        else:
+            runtime_failed = _load_llama_class() is None and _platform_libs_dirname() is not None
+            usable = model_file_present() or embedder.is_ready()
         data["ollama_running"] = usable and not runtime_failed
         data["ollama_remote"] = False
         data["embedding_model_loaded"] = embedder.is_ready()
@@ -890,21 +956,10 @@ async def api_system(request: web.Request) -> web.Response:
         if now - _metrics_cache_ts < _METRICS_CACHE_TTL and _metrics_cache:
             return web.json_response(_metrics_cache)
         loop = asyncio.get_running_loop()
-        # subprocess_executor (mc-subproc), NOT the default pool: this is
-        # browser-triggered on a 2s poll and spawns up to six subprocesses on a
-        # host without /proc, so leaving it in the default pool let it contend
-        # with the getaddrinfo calls the event loop files there.
-        data = await loop.run_in_executor(subprocess_executor(), _collect_system_metrics)
+        data = await loop.run_in_executor(system_metrics_executor(), _collect_system_metrics)
         _metrics_cache = data
         _metrics_cache_ts = time.monotonic()
     return web.json_response(data)
-
-
-async def _require_owner(request: web.Request, operation: str) -> web.Response | None:
-    """The shared owner gate, imported late: ``handlers`` imports this module."""
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-
-    return await require_owner_dashboard_request(request, operation)
 
 
 def _reconciler(request: web.Request) -> Any:
@@ -912,8 +967,30 @@ def _reconciler(request: web.Request) -> Any:
     return sessions.runtime_reconciler() if sessions is not None else None
 
 
+def _leaked_runtime_running(pid: int) -> bool:
+    """Whether *pid* still runs, by a read-only probe that sends no signal.
+
+    An exited pid and a zombie (exited, not yet reaped) read False; an unknown
+    answer reads True, so a runtime is left out only once it is known gone.
+    shortcut: a pid reused since the reading reads as running until the next tick's
+    reading; compare the start identity once the reading records one.
+    """
+    if platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD:
+        return False
+    return platform_compat.pid_is_zombie(pid) is not True
+
+
+def _running_leaked(leaked: tuple[tuple[int, int], ...]) -> list[tuple[int, int]]:
+    return [(pid, rss) for pid, rss in leaked if _leaked_runtime_running(pid)]
+
+
 async def api_leaked_runtimes(request: web.Request) -> web.Response:
-    """Leaked agent runtimes from the reconciler's last reading: count and total RSS."""
+    """Leaked agent runtimes from the reconciler's last reading: count and total RSS.
+
+    The reading is the cleanup tick's, minutes apart, so the route leaves out each
+    runtime that has stopped: one a Reclaim ended is gone from every client's
+    next read, not listed until the next tick.
+    """
     reconciler = _reconciler(request)
     reading = reconciler.last_reading if reconciler is not None else None
     from kiro_crew.runtime_reconcile import RECLAIM_PLATFORM
@@ -921,19 +998,23 @@ async def api_leaked_runtimes(request: web.Request) -> web.Response:
     # Off Linux the report cannot look at all, which must not read as "none leaked".
     if reading is None or not reading.supported or not RECLAIM_PLATFORM:
         return web.json_response({"supported": False, "count": 0, "rss_bytes": 0, "runtimes": []})
+    running = await asyncio.to_thread(_running_leaked, reading.leaked)
     return web.json_response(
         {
             "supported": True,
-            "count": reading.leaked_untracked,
-            "rss_bytes": reading.leaked_rss_bytes,
-            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in reading.leaked],
+            "count": len(running),
+            "rss_bytes": sum(rss for _pid, rss in running),
+            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in running],
         }
     )
 
 
 async def api_leaked_runtimes_reclaim(request: web.Request) -> web.Response:
     """Owner-only, confirm-required: end the leaked runtimes once through the gated kill path."""
-    denied = await _require_owner(request, "leaked_runtimes.reclaim")
+    # Imported late: ``handlers`` imports this module.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, "leaked_runtimes.reclaim")
     if denied is not None:
         return denied
     try:
@@ -1012,11 +1093,15 @@ def _collect_channel_governance() -> dict[str, object]:
     from kiro_crew.platform.governance_profiles import (
         GOVERNANCE_ERROR_REASON,
         HOST_SESSION_KEY,
-        governance_permits,
+        governance_permits_each,
     )
 
+    # One call for every channel: the profiles folder is read once per page read.
+    decisions = governance_permits_each(
+        "channels", _channel_members(), session_key=HOST_SESSION_KEY, fail_closed=True
+    )
     result: dict[str, object] = {}
-    for member in _channel_members():
+    for member, decision in decisions.items():
         # fail_closed=True so a genuine governance-evaluation ERROR denies (agrees
         # with the connect-time startup gate). But for the read-only DISPLAY we
         # must distinguish a real POLICY deny (``false`` → "Off by admin") from a
@@ -1029,9 +1114,6 @@ def _collect_channel_governance() -> dict[str, object]:
         # constant (not a hand-copied string) keeps this in lockstep with the reason
         # the evaluator emits. Byte-identical on the no-policy default build: every
         # member is a permitting Decision → ``true``.
-        decision = governance_permits(
-            "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
-        )
         permitted = bool(getattr(decision, "permitted", False))
         reason = str(getattr(decision, "reason", "") or "")
         if not permitted and GOVERNANCE_ERROR_REASON in reason:

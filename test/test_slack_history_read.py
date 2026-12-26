@@ -225,7 +225,9 @@ def test_the_tool_refuses_a_caller_whose_channels_scope_leaves_out_slack(monkeyp
 
 
 def test_the_tool_forwards_its_arguments_and_redacts_the_text(monkeypatch):
-    secret = "AKIA" + "M" * 16
+    from redaction_structured_cases import github_classic
+
+    secret = github_classic(seed=123)
     seen = []
 
     def post(path, body, *, session_key):
@@ -237,3 +239,28 @@ def test_the_tool_forwards_its_arguments_and_redacts_the_text(monkeypatch):
     out = json.loads(_call_tool("read_slack_history", {"channel": CHANNEL, "limit": 3}))
     assert seen == [("/api/slack-history", {"channel": CHANNEL, "limit": 3}, "cron:job")]
     assert secret not in out[0]["text"]
+
+
+def test_the_tool_reads_after_an_oldest_given_in_whole_seconds(monkeypatch):
+    seen = []
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda *a: ("cron:job", ""))
+    monkeypatch.setattr(mcp_core, "_post", lambda path, body, **k: seen.append(body) or {})
+    _call_tool("read_slack_history", {"channel": CHANNEL, "oldest": "1796941500"})
+    _call_tool("read_slack_history", {"channel": CHANNEL, "oldest": "1796941500.000123"})
+    assert [body["oldest"] for body in seen] == ["1796941500.000000", "1796941500.000123"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "form"),
+    [
+        ("oldest", "yesterday", "whole Unix seconds"),
+        ("oldest", "1796941500.5", "whole Unix seconds"),
+        ("thread_ts", "1796941500", "1712793600.000123"),
+    ],
+)
+def test_a_refused_timestamp_names_the_form_to_send(monkeypatch, field, value, form):
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda *a: ("cron:job", ""))
+    monkeypatch.setattr(mcp_core, "_post", lambda *a, **k: pytest.fail("read a refused ts"))
+    out = _call_tool("read_slack_history", {"channel": CHANNEL, field: value})
+    assert f"{field}: invalid format" in out
+    assert form in out

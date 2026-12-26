@@ -600,9 +600,10 @@ class TestRestart:
         assert "reason=service_installed_not_running" in audit["resources"]
 
     def test_stopped_system_alias_is_not_mistaken_for_our_stopped_unit(self, tmp_path, capsys):
-        # The system unit file is a symlink to another, inactive unit: the
-        # manager's canonical Id is not ours, so restart keeps today's path
-        # instead of printing a start command that would start that other unit.
+        # The system unit file is a symlink to another, inactive unit and no
+        # per-user unit of ours is installed: the manager's canonical Id is not
+        # ours, so restart keeps today's path instead of printing a start
+        # command that would start that other unit.
         from kiro_crew import cli_server
         from kiro_crew.service import linux as svc_linux
 
@@ -620,6 +621,7 @@ class TestRestart:
                 return_value=system_unit,
             ),
             patch("kiro_crew.service.linux.system_unit_is_ours", return_value=False, create=True),
+            patch("kiro_crew.service.linux.user_unit_path", return_value=None),
             patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=[]),
             patch(
                 "kiro_crew.cli_server.lock_holder",
@@ -635,6 +637,49 @@ class TestRestart:
         out = capsys.readouterr().out
         assert "start it with your service manager" not in out
         assert "systemctl start" not in out
+
+    def test_system_alias_does_not_hide_our_stopped_user_unit(self, tmp_path, capsys):
+        # A stopped system alias of another unit sits beside our canonical
+        # per-user unit, also stopped: restart refuses and names the user unit
+        # instead of starting a gateway outside it.
+        from service_helpers import _DEAD, _fake_systemctl
+
+        from kiro_crew import cli_server
+        from kiro_crew.service import linux as svc_linux
+
+        system_unit = tmp_path / "kirocrew.service"
+        user_unit = tmp_path / "user.service"
+        user_unit.write_text("[Service]\n")
+        run = _fake_systemctl(
+            system=_DEAD, system_id="other.service", user=_DEAD, user_fragment=str(user_unit)
+        )
+        mock_sel = MagicMock()
+        with (
+            patch("kiro_crew.cli_server.sel", return_value=mock_sel),
+            patch.object(svc_linux, "UNIT_PATH", system_unit),
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
+            patch(
+                "kiro_crew.cli_server.service_controller.restart_service",
+                return_value=RestartReport(),
+            ),
+            patch(
+                "kiro_crew.cli_server.service_controller.installed_unit_path",
+                return_value=system_unit,
+            ),
+            patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=[]),
+            patch(
+                "kiro_crew.cli_server.lock_holder",
+                return_value=LockHolder(pid=None, alive=False, source="none"),
+            ),
+            patch("kiro_crew.cli_server._spawn_detached_gateway") as mock_spawn,
+        ):
+            with pytest.raises(SystemExit) as exc:
+                cli_server._restart(None)
+        assert exc.value.code == 1
+        mock_spawn.assert_not_called()
+        assert f"kirocrew user service is installed ({user_unit})" in capsys.readouterr().out
+        audit = mock_sel.log_api_access.call_args.kwargs
+        assert "reason=service_installed_not_running" in audit["resources"]
 
     def test_unloadable_system_unit_keeps_todays_path(self, tmp_path, capsys):
         # A unit whose file fails to load cannot be started, so restart must not
@@ -748,6 +793,34 @@ class TestRestart:
         ):
             cli_server._restart(5999)
         mock_spawn.assert_called_once()
+        assert "Started detached gateway (pid 4321)" in capsys.readouterr().out
+
+    def test_explicit_port_restart_names_that_port_in_the_resume_hint(
+        self, capsys, tmp_path, monkeypatch
+    ):
+        """Following the hint must reach the gateway this restart named, not the default port."""
+        from kiro_crew import cli_server, cli_server_restart
+        from kiro_crew.dashboard import restart_resume
+
+        record = tmp_path / "resume-after-stop.json"
+        monkeypatch.setattr(restart_resume, "last_stop_path", lambda: record)
+        monkeypatch.setattr(cli_server_restart, "_now", lambda: 1_000_000.0)
+
+        def spawn(*_a, **_kw):
+            restart_resume.write_last_stop(["cut-a"])
+            os.utime(record, (1_000_000.0, 1_000_000.0))
+            return self._fake_proc(4321)
+
+        with (
+            self._mock_sel(),
+            patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=[]),
+            patch("kiro_crew.cli_server._spawn_detached_gateway", side_effect=spawn),
+        ):
+            cli_server._restart(5999)
+        assert (
+            "1 chat(s) were cut by the stop. To resume them, run: kirocrew resume --port 5999\n"
+            in capsys.readouterr().out
+        )
 
     @contextlib.contextmanager
     def _probe_missed_gateway(self, holder_pid: int, *, kirocrew: bool):
@@ -897,6 +970,14 @@ class TestRestart:
                 return_value=acknowledged,
             ),
             patch("kiro_crew.cli_server.lock_holder", **holder_kwargs),
+            # The restart's mode read binds its own ``lock_holder``; it sees the
+            # same holder, and that holder's argv is an ordinary gateway start.
+            patch("kiro_crew.cli_restart_headless.lock_holder", **holder_kwargs),
+            patch(
+                "kiro_crew.cli_restart_headless.platform_compat.process_argv",
+                return_value=["kirocrew", "gateway"],
+            ),
+            patch("kiro_crew.cli_restart_headless._recorded_gateway_pid", return_value=None),
             patch("kiro_crew.cli_server._is_kirocrew_process", return_value=kirocrew),
         ):
             yield
@@ -1059,6 +1140,8 @@ class TestRestart:
         out = capsys.readouterr().out
         assert "Gateway (pid 4242) did not exit within" in out
         assert "Not starting a replacement" in out
+        # The fixture runs the POSIX path: the hint is main's text, byte for byte.
+        assert "   If the process is wedged, force it: kill -9 4242\n" in out
         audit = mock_sel.log_api_access.call_args.kwargs
         assert audit["outcome"] == "denied"
         assert "reason=incumbent_still_running" in audit["resources"]
@@ -1366,6 +1449,11 @@ class TestRestart:
         from kiro_crew.cli_server import _spawn_detached_gateway
 
         monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        # The Windows flag values, pinned on every OS so the choice of flags is
+        # checked on POSIX runners too (there the real names resolve to 0).
+        monkeypatch.setattr("kiro_crew.platform_compat.DETACHED_PROCESS", 0x8)
+        monkeypatch.setattr("kiro_crew.platform_compat.CREATE_NEW_PROCESS_GROUP", 0x200)
+        monkeypatch.setattr("kiro_crew.platform_compat._SUBPROCESS_NO_WINDOW", 0x08000000)
         proc = MagicMock(pid=UNALLOCATABLE_PID)
         with (
             patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
@@ -1381,12 +1469,12 @@ class TestRestart:
         assert argv == ["/usr/local/bin/kirocrew", "gateway"]
         # Must detach from the controlling terminal — otherwise the detached
         # process would die when the calling shell exits. POSIX: start_new_session;
-        # Windows: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP creationflags.
+        # Windows: CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP creationflags, and
+        # never DETACHED_PROCESS: a console-less gateway makes every console
+        # child it starts open a visible window.
         kw = mock_popen.call_args.kwargs
+        assert kw["creationflags"] == 0x08000200
         if sys.platform == "win32":
-            flags = kw["creationflags"]
-            assert flags & subprocess.DETACHED_PROCESS
-            assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
             # Passed explicitly as False (mypy-safe explicit flags, not **dict
             # unpack); Windows ignores it, the creationflags do the detaching.
             assert kw.get("start_new_session") is False
@@ -1395,6 +1483,29 @@ class TestRestart:
         # Must not inherit stdin from the parent — otherwise reading from
         # a detached terminal would block the new gateway.
         assert kw["stdin"] == subprocess.DEVNULL
+
+    def test_spawn_detached_gateway_drops_an_inherited_workspace_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        # A restart run in a shell the fallen-back gateway started carries its
+        # exported fallback root; the new gateway must not read it as a choice.
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.config.loader import fallback_workspace_root
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
+        fallback = fallback_workspace_root()
+        fallback.mkdir()
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(fallback))
+        monkeypatch.setenv("KIROCREW_WORKSPACE_IS_FALLBACK", "1")
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway()
+        env = mock_popen.call_args.kwargs["env"]
+        assert "KIROCREW_WORKSPACE" not in env
+        assert env.get("PATH") == os.environ.get("PATH")
 
     def test_spawn_detached_gateway_prefers_own_console_script(self, tmp_path, monkeypatch):
         # Two `kirocrew` scripts can exist at once — an edition composes this
@@ -1457,7 +1568,7 @@ class TestRestart:
         assert mock_popen.call_args.args[0] == ["/usr/local/bin/kirocrew", "gateway"]
 
     def test_spawn_detached_gateway_absolutizes_relative_argv0(self, tmp_path, monkeypatch):
-        # Regression: `cd ~/checkout && .venv/bin/kirocrew restart`. shutil.which()
+        # `cd ~/checkout && .venv/bin/kirocrew restart`: shutil.which()
         # returns an argument that already has a directory component *unchanged*,
         # so it stays relative — and Popen gets cwd=$HOME, which chdirs the child
         # before exec, so a relative program path resolves under $HOME and raises
@@ -1563,6 +1674,10 @@ class TestRestart:
             patch(
                 "kiro_crew.cli_server.platform_compat.process_command_line",
                 return_value=app_argv,
+            ),
+            patch(
+                "kiro_crew.cli_server.platform_compat.process_argv",
+                return_value=app_argv.split(),
             ),
             patch(
                 "kiro_crew.cli_server._verified_loopback_gateway_pids",

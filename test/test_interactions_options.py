@@ -32,6 +32,7 @@ from kiro_crew.slack.format import (
     OPTIONS_SEVERAL_INPUT,
     is_options_actions_block,
 )
+from kiro_crew.slack.handler import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.slack.outbound import (
     PostedOptions,
     claim_options_answer,
@@ -44,12 +45,11 @@ MINTED_TS = "2026-10-01T10:00:00+00:00"
 LATER_TS = "2026-10-01T10:05:00+00:00"
 HEADER = {"type": "section", "text": {"type": "mrkdwn", "text": "Which one?"}}
 EXFIL_BLOB = "A" * 50
-EXFIL_URL = f"https://evil.com/exfil?data={EXFIL_BLOB}"
+#: A credential URL parameter: its value is masked, the rest of the URL stays.
+EXFIL_URL = f"https://evil.com/exfil?access_token={EXFIL_BLOB}"
 
 
-# ---------------------------------------------------------------------------
 # Doubles and fixtures
-# ---------------------------------------------------------------------------
 
 
 class _Log:
@@ -63,6 +63,9 @@ class _Log:
         self.asked.append(session_key)
         return self.newest
 
+    def last_speech_row_ts(self, session_key: str) -> str:
+        return self.last_row_ts(session_key)
+
 
 def _make_orch() -> MagicMock:
     orch = MagicMock()
@@ -75,6 +78,10 @@ def _make_orch() -> MagicMock:
     orch.slack.views_open = AsyncMock()
     orch.dashboard_state = None
     orch._handler_tasks = set()
+    # The router surface a button turn now registers with: its end drains an empty queue.
+    orch._session_tasks = {}
+    orch._pending_queue = {}
+    orch.sessions.dequeue = MagicMock(return_value=None)
     return orch
 
 
@@ -208,9 +215,7 @@ def _has_live_control(blocks: list[dict]) -> bool:
     return any(is_options_actions_block(b) for b in blocks)
 
 
-# ---------------------------------------------------------------------------
 # Single-click OPTIONS
-# ---------------------------------------------------------------------------
 
 
 class TestSingleClickOptions:
@@ -376,9 +381,7 @@ class TestSingleClickOptions:
         assert claim_options_answer("C1", "m1") is True
 
 
-# ---------------------------------------------------------------------------
 # action:: buttons and elements
-# ---------------------------------------------------------------------------
 
 
 class TestActionRouting:
@@ -436,9 +439,75 @@ class TestActionRouting:
         assert embedded == body[: ix._ACTION_PAYLOAD_CAP] + "… [truncated]"
 
 
-# ---------------------------------------------------------------------------
+# A button-started turn uses the gateway's resolved approval mode
+
+
+class TestButtonTurnApprovalMode:
+    """A click resolves its approval mode exactly as a typed message does."""
+
+    @pytest.fixture
+    def mode(self, orch: MagicMock) -> Any:
+        orch._approval_mode = None
+
+        def _set(value: str) -> None:
+            orch._cfg.agent.approval_mode = value
+
+        return _set
+
+    async def _single(self, orch: MagicMock) -> None:
+        payload, action = _click(["A", "B"], 1)
+        await ix._handle_options(payload, action, "C1", "m1")
+
+    async def _action(self, orch: MagicMock) -> None:
+        action = {"action_id": "btn_go", "value": 'action::{"go": 1}', "text": {"text": "Go"}}
+        payload, _ = _click(["A"], 0)
+        await ix._handle_options(payload, action, "C1", "m1")
+
+    async def _several(self, orch: MagicMock) -> None:
+        await _submit_several(orch, ["A", "B"], [0, 1])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["_single", "_action", "_several"])
+    @pytest.mark.parametrize(
+        ("configured", "expected"),
+        [("auto", APPROVAL_AUTO), ("interactive", APPROVAL_INTERACTIVE)],
+    )
+    async def test_the_turn_follows_the_configured_mode(
+        self,
+        orch: MagicMock,
+        turns: AsyncMock,
+        audit: MagicMock,
+        forget: MagicMock,
+        mode: Any,
+        path: str,
+        configured: str,
+        expected: str,
+    ) -> None:
+        mode(configured)
+        await getattr(self, path)(orch)
+        await _join(orch)
+        turns.assert_awaited_once()
+        assert turns.await_args.kwargs["approval_mode"] == expected
+
+    @pytest.mark.asyncio
+    async def test_runtime_yolo_is_not_captured_into_the_turn(
+        self,
+        orch: MagicMock,
+        turns: AsyncMock,
+        forget: MagicMock,
+        mode: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The permission ladder checks live YOLO per request, so a YOLO that ends
+        mid-turn must not survive as an ``auto`` mode fixed at the click."""
+        monkeypatch.setattr("kiro_crew.slack.events.is_yolo_mode", lambda: True)
+        mode("interactive")
+        await self._single(orch)
+        await _join(orch)
+        assert turns.await_args.kwargs["approval_mode"] == APPROVAL_INTERACTIVE
+
+
 # Forgetting a spent control
-# ---------------------------------------------------------------------------
 
 
 class TestForgetOptionsControl:
@@ -468,9 +537,7 @@ class TestForgetOptionsControl:
         assert "Failed to clear recorded OPTIONS control" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Reading a control back off its own blocks
-# ---------------------------------------------------------------------------
 
 
 class TestOptionsBlockId:
@@ -510,9 +577,7 @@ class TestOptionsChoicesFromPayload:
         assert ix._options_choices_from_payload(None) == []  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # Refusing a stale control
-# ---------------------------------------------------------------------------
 
 
 class TestRefuseStaleOptions:
@@ -576,9 +641,7 @@ class TestRefuseStaleOptions:
         assert claim_options_answer("C1", "m1") is False
 
 
-# ---------------------------------------------------------------------------
 # Multi-select submit
-# ---------------------------------------------------------------------------
 
 
 class TestChooseSeveralRefusals:
@@ -641,9 +704,7 @@ class TestChooseSeveralRefusals:
         )
 
 
-# ---------------------------------------------------------------------------
 # Importing a Slack thread into a dashboard slot
-# ---------------------------------------------------------------------------
 
 
 class _Slot:
@@ -652,7 +713,7 @@ class _Slot:
         self.title = ""
         self.rows: list[tuple[str, str, str]] = []
 
-    def append(self, role: str, text: str, css: str) -> None:
+    def append(self, role: str, text: str, css: str, *, meta: dict | None = None) -> None:
         self.rows.append((role, text, css))
 
 
@@ -798,9 +859,7 @@ class TestImportThreadToSlot:
             set_store(None)
 
 
-# ---------------------------------------------------------------------------
 # A code channel's button answers carry the clicker as the row's Slack sender
-# ---------------------------------------------------------------------------
 
 
 class TestCodeChannelAnswerSender:

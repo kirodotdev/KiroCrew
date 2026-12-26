@@ -16,6 +16,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.acp.runtime import (
     _MCP_PROGRESS_NAME_CAP,
@@ -240,6 +241,20 @@ async def test_an_empty_session_id_is_one_failed_start_sample(monkeypatch):
     assert samples == [{"ok": True, "attributable_timeout": False}]
 
 
+@pytest.mark.asyncio
+async def test_a_timed_out_start_carries_its_sample_id(monkeypatch):
+    """The run that owned the start keeps this id, so the adaptive controller can
+    count the run's failure while starting once with the start."""
+    monkeypatch.setattr("kiro_crew.acp.runtime._record_session_start", lambda t0, **kw: 7)
+    rt = _runtime()
+    _timeout(rt)
+
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await rt.create_session(mcp_servers=_roster("alpha"))
+
+    assert caught.value.start_sample == 7
+
+
 def test_request_timeout_is_still_catchable_as_a_runtime_error():
     """Callers keying on AcpRuntimeError must keep catching timeouts."""
     assert issubclass(AcpRequestTimeout, AcpRuntimeError)
@@ -292,16 +307,15 @@ async def test_a_credential_shaped_server_name_is_scrubbed():
     """Uses the failed bucket: a name only in `ready` is never printed at all,
     so asserting on it would pass whether or not the scrub runs."""
     rt = _runtime()
-    _stage(
-        rt, METHOD_MCP_SERVER_INIT_FAILURE, "svc-AKIAIOSFODNN7EXAMPLE", error="nope"
-    )
+    secret = github_classic(seed=49)
+    _stage(rt, METHOD_MCP_SERVER_INIT_FAILURE, f"svc-{secret}", error="nope")
     _timeout(rt)
 
     with pytest.raises(AcpRequestTimeout) as caught:
         await rt.create_session(mcp_servers=_roster("alpha"))
 
     text = str(caught.value)
-    assert "AKIAIOSFODNN7EXAMPLE" not in text
+    assert secret not in text
     assert "svc-" in text  # scrubbed, not dropped -- the name stays identifiable
 
 

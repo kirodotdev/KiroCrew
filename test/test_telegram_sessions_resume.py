@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from channel_turn_fakes import record_spec_reads_and_reclaim
 from chat_test_helpers import _make_state
 from telegram_sessions_helpers import _reset_shared_trust  # noqa: F401
 from telegram_sessions_helpers import (
@@ -52,6 +53,7 @@ from kiro_crew.telegram.renderer import TelegramApprovalDecider
 from kiro_crew.telegram.session_resume import TelegramSessionResume
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES, TelegramInboundMessage
 from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until
 
 
@@ -86,7 +88,7 @@ class TestTelegramInboundResumeRouting:
         await dispatcher.handle_message(_dm("must stay private"))
 
         assert sessions.last_key == ""
-        assert any("exactly one" in text for text, _ in client.sent)
+        assert any("owner's own private DM" in text for text, _ in client.sent)
         assert any("NOT processed" in text for text, _ in client.sent)
 
     @pytest.mark.parametrize(
@@ -628,6 +630,51 @@ class TestTelegramColdResume:
 
         assert sessions.last_agent == "kirocrew"
 
+    @pytest.mark.parametrize(
+        ("agent_kind", "started"),
+        [
+            pytest.param("", ("bot-template", "drivebot"), id="bot-chat"),
+            pytest.param("template", ("drivebot", None), id="template-pick"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_crew_bot_chat_starts_on_the_bot_template(
+        self, tmp_path: Any, monkeypatch: Any, agent_kind: str, started: tuple
+    ) -> None:
+        from kiro_crew import execution_context
+        from kiro_crew.config import live, loader
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+
+        loader._invalidate_config_cache()
+        cfg = loader.KiroCrewConfig.load()
+        cfg.agents["drivebot"] = KiroCrewAgentConfig(kiro_agent="bot-template")
+        monkeypatch.setattr(live, "snapshot", lambda: cfg)
+        monkeypatch.setattr(execution_context, "read_session_execution", lambda key: None)
+        log = _log(tmp_path, agent="drivebot")
+        if agent_kind:
+            await asyncio.to_thread(
+                log.update_metadata, "dashboard:chat-1", {"agent_kind": agent_kind}
+            )
+        dispatcher, _, sessions, _ = _dispatcher(tmp_path, log=log)
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        asked = record_spec_reads_and_reclaim(monkeypatch)
+        claims: list[tuple] = []
+        real_claim = sessions.get_or_create
+
+        async def _claim(key: str, **kwargs: Any) -> Any:
+            claims.append((kwargs.get("agent"), kwargs.get("crew_agent")))
+            return await real_claim(key, **kwargs)
+
+        sessions.get_or_create = _claim  # type: ignore[method-assign]
+        await dispatcher.handle_message(_dm("continue"))
+
+        # The claim and the staleness check's re-claim start the same agent; every read asks it.
+        assert claims == [started] * 2
+        assert asked == [started[0]] * 2
+        assert dispatcher.ctx_builder.build_calls[-1]["agent"] == "drivebot"
+
     @pytest.mark.asyncio
     async def test_cold_resume_suppresses_every_native_only_side_effect(
         self, tmp_path: Any, monkeypatch: Any
@@ -674,6 +721,39 @@ class TestTelegramColdResume:
         await dispatcher.handle_message(_dm("continue"))
 
         assert broadcasts == [True]
+
+    @pytest.mark.asyncio
+    async def test_the_live_projection_receives_scrubbed_text_not_raw(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        """GPT 5.6 (BLOCKING): Telegram redacted AFTER the live dashboard egress.
+
+        The scrub sat inside ``_persist_turn``, but ``project_channel_turn_live`` runs
+        first, broadcasts the row and marks the slot dirty -- so a credential in a
+        Telegram message reached a connected, non-restricted dashboard raw, and the
+        dirty-slot flush persisted it. Discord already fed both sinks the scrubbed body.
+        """
+        secret = github_classic(seed=41)
+        dispatcher, _, _, _ = _dispatcher(tmp_path)
+        from kiro_crew.dashboard import channel_slots
+
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        projected: list[str] = []
+
+        def _project(*args: Any, **kwargs: Any) -> None:
+            projected.append(str(args[2]) if len(args) > 2 else "")
+
+        monkeypatch.setattr(channel_slots, "project_channel_turn_live", _project)
+
+        await dispatcher.handle_message(_dm(f"my key is {secret} ok"))
+
+        assert projected, "the projection never ran, so this test proved nothing"
+        assert secret not in projected[0], (
+            "the live projection received the RAW body, so a credential reached the "
+            f"dashboard before the persist-side scrub: {projected[0]!r}"
+        )
 
 
 class TestTelegramResumeIntegration:
@@ -795,10 +875,10 @@ class TestTelegramRestrictedResumedSession:
         """An ambiguous or corrupt transcript is where an incognito session hides.
 
         ``_probe_persisted_session`` reports ``(True, None)`` when one stem matches
-        several transcripts, so taking the write would risk persisting a session
-        that promised to leave nothing. A legacy header with no ``memory_mode``
-        does NOT land here — it reads ``persistent`` — so denying costs no ordinary
-        history.
+        several transcripts that disagree on the mode, so taking the write would
+        risk persisting a session that promised to leave nothing. A legacy header
+        with no ``memory_mode`` does NOT land here — it reads ``persistent`` — so
+        denying costs no ordinary history.
         """
         from kiro_crew.messaging import upload_gate
 

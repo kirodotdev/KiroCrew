@@ -8,24 +8,42 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
-import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
+import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeRemoveSessionItem, safeSetItem } from '../../utils/safeStorage'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
-import { SIDE_PANEL_MIN_W } from '../chat/SidePanel'
+import { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
+import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
 import { type MembersPageTeamsRead } from './useMembersPageTeams'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
-/** Whether the DOCKED side panel is shown. Same `mc-` family and the same one
- *  key per origin as the roster filters (MembersPageRoster.tsx): the panel is
- *  the page's furniture, not a per-member state, so the choice follows the user
- *  across members and reloads exactly as the chat page's own panel flag does. */
+/** Whether the DOCKED side panel is shown, for a crewmate with no choice of its
+ *  own (`MEMBER_PANEL_OPEN_PREFIX`). Read, live-synced across tabs, never
+ *  written by a toggle: it holds the default, or a page-wide choice already
+ *  saved under it. */
 const PANEL_OPEN_KEY = 'mc-members-panel-open'
+
+/** One crewmate's own docked-panel choice, `mc-members-panel-open:<name>`, so
+ *  switching crewmates shows each one's panel as it was left there, the way the
+ *  chat page keeps one flag per chat (`mc-activity-open:<slot>`). Keyed by the
+ *  member NAME, not the slot key: the slot is unknown until the thread POST
+ *  confirms it, and the name is what the route carries. Not swept by
+ *  `utils/storageGc.ts`, whose prefixes are keyed by session id.
+ *  shortcut: a removed crewmate's key stays in localStorage; add a sweep if
+ *  rosters ever churn. */
+const MEMBER_PANEL_OPEN_PREFIX = 'mc-members-panel-open:'
+
+function readMemberPanelOpen(name: string): boolean | null {
+  if (!name) return null
+  const v = safeGetItem(MEMBER_PANEL_OPEN_PREFIX + name)
+  return v === null ? null : v === '1'
+}
 
 /** The Assistant's docked panel choice, hidden until the user opens it. The
  *  Assistant is the landing chat for a first-time user, so its page opens on
@@ -43,10 +61,31 @@ const ASSISTANT_PANEL_OPEN_KEY = 'mc-members-assistant-panel-open'
 const OVERLAY_OPEN_KEY = 'mc-members-overlay-open'
 const ASSISTANT_OVERLAY_OPEN_KEY = 'mc-members-assistant-overlay-open'
 
-/** Whether "Show the full roster" pinned the roster beside the thread. Per tab
- *  (sessionStorage), so it survives leaving the page and coming back, not a
- *  new window. */
-const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
+/** Whether the roster column is open beside the thread. Kept per browser
+ *  (localStorage), so a reload and a new tab open it the way it was left. */
+export const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
+
+/** The removed "Keep the roster open on the Bots page" switch. A browser that
+ *  had it on starts with the roster open; the key is read once, then dropped.
+ *  The pin itself used to live in this tab's sessionStorage under
+ *  `ROSTER_PINNED_KEY`; a tab that had it pinned keeps it the same way.
+ *  shortcut: delete this migration once old installs have had a release to run it. */
+const LEGACY_ROSTER_KEEP_OPEN_KEY = 'mc-members-roster-keep-open'
+
+function readRosterPinned(): boolean {
+  const saved = safeGetItem(ROSTER_PINNED_KEY)
+  const keepOpen = safeGetItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+  const tabPin = safeGetSessionItem(ROSTER_PINNED_KEY)
+  if (keepOpen === null && tabPin === null) return saved === '1'
+  const pinned = saved !== null ? saved === '1' : keepOpen === '1' || tabPin === '1'
+  // The old keys go only once the new one holds the answer, so a full
+  // localStorage keeps them for a later mount instead of losing the pin.
+  if (saved !== null || safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')) {
+    if (keepOpen !== null) safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+    if (tabPin !== null) safeRemoveSessionItem(ROSTER_PINNED_KEY)
+  }
+  return pinned
+}
 
 interface MembersPageLayoutOptions {
   rosterRead: MembersPageRosterRead
@@ -58,6 +97,7 @@ interface MembersPageLayoutOptions {
 export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: MembersPageLayoutOptions) {
   const { loaded, loadError, members } = rosterRead
   const { teamsQ, urlTeam, activeTeam } = teamsRead
+  const channelOpen = useOpenChannel() !== null
   // Roster width is user-adjustable on md+ (drag handle on the right edge),
   // mirroring the chat sidebar. Below md the roster is full-width single-pane
   // and the stored width is simply unused. Clamp + persist live in the shared
@@ -82,15 +122,16 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // full roster" action. The switcher lists crewmates only; team headers, New
   // team, the star, the filters and the sort live on the roster column, and on
   // desktop (where the thread's back control is hidden and a bare /members
-  // reopens a crewmate) this pin is the one way to reach them. It lives in
-  // sessionStorage (ROSTER_PINNED_KEY): leaving the page and coming back keeps
-  // it (issue #19464), but a new tab or window starts folded, the desktop norm,
-  // and it is not a saved setting. Picking a row keeps the pin; the roster header's close
-  // control or the switcher action (now "Hide the roster") lifts it. A TEAM
-  // view is not folded: it draws no switcher and its Back is `md:hidden`, so on
-  // desktop the roster column is the only way out of `/members?team=<id>` and
-  // stays beside the pane there, pinned or not.
-  const [rosterPinned, setRosterPinned] = useState(() => safeGetSessionItem(ROSTER_PINNED_KEY) === '1')
+  // reopens a crewmate) this pin is the one way to reach them. It is kept per
+  // browser (ROSTER_PINNED_KEY), so the roster opens as it was last left, after
+  // a reload and in a new tab. A phone mount ignores it: its roster is a drawer
+  // with no pinned column, and a pin there would draw the roster as the whole
+  // page on the landing's first frame. Picking a row keeps the pin; the roster
+  // header's close control lifts it, and clicking the switcher chip sets it. A
+  // TEAM view is not folded: it draws no switcher and its Back is `md:hidden`,
+  // so on desktop the roster column is the only way out of
+  // `/members?team=<id>` and stays beside the pane there, pinned or not.
+  const [rosterPinned, setRosterPinned] = useState(() => !isMobile && readRosterPinned())
   // A desktop landing that has not opened its crewmate YET. The URL sync
   // effect (useMembersPageNavigation.ts) opens one on every desktop visit that names no team (the
   // URL's member, else the remembered or last-chatted one), but an effect runs
@@ -116,7 +157,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // error boundary does not keep the navigation hidden.
   const reportRosterBar = useMobileRosterBar()
   const teamPending = !!urlTeam && !activeTeam && teamsQ.data === undefined && !teamsQ.isError
-  const rosterBar: MobileRosterBarState = activeName || activeTeam
+  const rosterBar: MobileRosterBarState = activeName || activeTeam || channelOpen
     ? 'open'
     : landingPending || teamPending ? 'pending' : 'roster'
   useLayoutEffect(() => {
@@ -135,7 +176,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   const pinFocusRef = useRef<'roster' | 'chip' | null>(null)
   const setRosterPin = useCallback((pinned: boolean) => {
     pinFocusRef.current = pinned ? 'roster' : 'chip'
-    safeSetSessionItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')
+    safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')
     setRosterPinned(pinned)
   }, [])
   useEffect(() => {
@@ -144,7 +185,8 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
     if (target === 'roster' && rosterPinned) rosterAsideRef.current?.querySelector('input')?.focus()
     if (target === 'chip' && !rosterPinned) switcherSlotRef.current?.querySelector('button')?.focus()
   }, [rosterPinned])
-  const beside = panelSitsBeside({ winW, rosterW: rosterShown ? roster.width : 0, isMobile })
+  const insetX = useSafeAreaSideX()
+  const beside = panelSitsBeside({ winW: winW - insetX, rosterW: rosterShown ? roster.width : 0, isMobile })
   // On a phone the overlay must FILL its scrim. SidePanel's own mobile
   // fallback is `width: 100%`, which cannot resolve here: the overlay's inner
   // wrapper is a shrink-to-fit flex item, so a percentage child falls back to
@@ -154,7 +196,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // (sidePanelFillWidth's mobile branch); this is that branch. `undefined` off
   // the phone, where the panel keeps its own resizable width in both
   // placements — the docked/overlay split is panelSitsBeside's, not this.
-  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) : undefined
+  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) - insetX : undefined
   const onAssistant = useMemo(() => {
     const open = members.find((m) => m.name === activeName)
     return !!open && isAssistantMember(open)
@@ -181,7 +223,43 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // permanent column is wanted at all, and whether the drawer is up right now
   // — so dismissing the drawer must not also hide the column the next time the
   // window widens.
-  const [memberDockedOpen, setMemberDockedOpen] = usePersistedBool(PANEL_OPEN_KEY, true)
+  // Per crewmate: its own saved choice, else the bare key (shown by default).
+  // A toggle writes the crewmate's own key only, so closing the panel on one
+  // crewmate leaves every other crewmate's panel as it was. A `Map`, not an
+  // object, so a crewmate named after an `Object.prototype` key (`constructor`)
+  // never reads an inherited value in place of its saved choice.
+  const [lastDockedOpen] = usePersistedBool(PANEL_OPEN_KEY, true)
+  const [ownDockedOpen, setOwnDockedOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  // Cross-window sync, as the bare key has through usePersistedBool: another
+  // window's toggle (the DOM `storage` event) replaces this window's cached
+  // choice for that crewmate, a removed key drops it, and a cleared store
+  // drops them all. Nothing received is written back.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null) { setOwnDockedOpen(new Map()); return }
+      if (!e.key.startsWith(MEMBER_PANEL_OPEN_PREFIX)) return
+      const name = e.key.slice(MEMBER_PANEL_OPEN_PREFIX.length)
+      setOwnDockedOpen((m) => {
+        const next = new Map(m)
+        if (e.newValue === null) next.delete(name)
+        else next.set(name, e.newValue === '1')
+        return next
+      })
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+  const memberOwnDocked = useMemo(
+    () => ownDockedOpen.get(activeName) ?? readMemberPanelOpen(activeName),
+    [ownDockedOpen, activeName],
+  )
+  const memberDockedOpen = memberOwnDocked ?? lastDockedOpen
+  const setMemberDockedOpen = useCallback((next: SetStateAction<boolean>) => {
+    const value = typeof next === 'function' ? next(memberDockedOpen) : next
+    if (!activeName) return
+    safeSetItem(MEMBER_PANEL_OPEN_PREFIX + activeName, value ? '1' : '0')
+    setOwnDockedOpen((m) => (m.get(activeName) === value ? m : new Map(m).set(activeName, value)))
+  }, [activeName, memberDockedOpen])
   const [assistantDockedOpen, setAssistantDockedOpen] = usePersistedBool(ASSISTANT_PANEL_OPEN_KEY, false)
   const dockedOpen = onAssistant ? assistantDockedOpen : memberDockedOpen
   const setDockedOpen = onAssistant ? setAssistantDockedOpen : setMemberDockedOpen
@@ -189,8 +267,8 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
 
   return {
     roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterAsideRef,
-    switcherSlotRef, setRosterPin, beside, panelFillWidth, overlayOpen, setOverlayOpen, dockedOpen,
-    setDockedOpen, panelVisible, showOpener,
+    switcherSlotRef, setRosterPin, beside, panelFillWidth, overlayOpen,
+    setOverlayOpen, dockedOpen, setDockedOpen, panelVisible, showOpener,
   }
 }
 

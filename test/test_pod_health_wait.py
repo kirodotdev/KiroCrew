@@ -8,6 +8,8 @@ tells a slow but live first boot apart from a dead gateway.
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,8 +19,10 @@ from _clock_isolation import assert_clock_is_private
 from kiro_crew.instances import run_marker
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import teardown_notice
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -345,6 +349,64 @@ class TestUpThreadsTheBudget:
         pod_cli._up(c, _ns())
         assert seen == [23]
 
+    def test_up_mints_once_the_gateway_has_written_its_pid_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The gateway can write the pid record the mint proves ownership from after
+        its credential. Minting on the credential alone printed an empty token and
+        exited 0."""
+        c = self._prep(tmp_path, monkeypatch)
+        _pin_clock(monkeypatch)
+        secret = c.home_dir("demo") / run_marker.RUN_DIR_NAME / run_marker.secret_file_name(7811)
+        checks: list[int] = []
+
+        def _health(_cfg: object, _n: object, _p: object) -> int:
+            secret.parent.mkdir(parents=True, exist_ok=True)
+            secret.write_text("published")
+            return 200
+
+        def _owner(_cfg: object, _n: object, _p: object) -> str:
+            # The record lands by the third check; nothing attests before it.
+            checks.append(1)
+            return rt.OWNER_POD if len(checks) >= 3 else rt.OWNER_UNPROVEN
+
+        def _mint(cfg: object, n: object, _ttl: object) -> str:
+            if _owner(cfg, n, 7811) != rt.OWNER_POD:
+                raise rt.PodOwnershipUnproven("could not prove ownership of :7811")
+            return "tok-9"
+
+        monkeypatch.setattr(rt, "health", _health)
+        monkeypatch.setattr(rt, "unit_state", lambda cfg, n: ("active", 0))
+        monkeypatch.setattr(rt, "port_owner", _owner)
+        monkeypatch.setattr(rt, "mint_token", _mint)
+        pod_cli._up(c, _ns(json=True))
+        assert '"token": "tok-9"' in capsys.readouterr().out
+
+    def test_a_no_token_boot_also_waits_for_the_pid_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The gateway's own pod start boots with --no-token and mints as soon as
+        `up` exits, so that boot must not return before ownership is provable."""
+        c = self._prep(tmp_path, monkeypatch)
+        _pin_clock(monkeypatch)
+        secret = c.home_dir("demo") / run_marker.RUN_DIR_NAME / run_marker.secret_file_name(7811)
+        checks: list[str] = []
+
+        def _health(_cfg: object, _n: object, _p: object) -> int:
+            secret.parent.mkdir(parents=True, exist_ok=True)
+            secret.write_text("published")
+            return 200
+
+        def _owner(_cfg: object, _n: object, _p: object) -> str:
+            checks.append(rt.OWNER_POD if len(checks) >= 2 else rt.OWNER_UNPROVEN)
+            return checks[-1]
+
+        monkeypatch.setattr(rt, "health", _health)
+        monkeypatch.setattr(rt, "unit_state", lambda cfg, n: ("active", 0))
+        monkeypatch.setattr(rt, "port_owner", _owner)
+        pod_cli._up(c, _ns(no_token=True))
+        assert checks == [rt.OWNER_UNPROVEN, rt.OWNER_UNPROVEN, rt.OWNER_POD]
+
     def _fail_up(
         self,
         tmp_path: Path,
@@ -356,9 +418,32 @@ class TestUpThreadsTheBudget:
         home_populated: bool = False,
         stop_rc: int = 0,
         stop_stderr: str = "",
+        stop_stdout: str = "",
+        home_left: str = "",
     ) -> tuple[list[tuple], list[str]]:
-        """Drive `_up` into the exhausted-budget branch; return (audits, stops)."""
+        """Drive `_up` into the exhausted-budget branch; return (audits, stops).
+
+        The faked `stop_pod` removes the home entry, as a clean teardown does,
+        unless *home_left* names what it leaves there: "dir" or a dangling "link".
+        """
         c = self._prep(tmp_path, monkeypatch)
+        home = c.home_dir("demo")
+
+        def _teardown() -> None:
+            if home.exists():
+                shutil.rmtree(home)
+            home.parent.mkdir(parents=True, exist_ok=True)
+            if home_left == "dir":
+                home.mkdir()
+            elif home_left == "link":
+                # A junction on Windows, so the case runs unprivileged; the target
+                # is then moved away, leaving the entry dangling.
+                moved = tmp_path / "moved-away"
+                moved.mkdir()
+                make_dir_link(home, moved)
+                moved.rmdir()
+                assert os.path.lexists(home) and not home.exists()
+
         audits: list[tuple] = []
         stops: list[str] = []
         halts: list[str] = []
@@ -381,7 +466,11 @@ class TestUpThreadsTheBudget:
         monkeypatch.setattr(
             rt,
             "stop_pod",
-            lambda cfg, n: (stops.append(n), _cp(returncode=stop_rc, stderr=stop_stderr))[1],
+            lambda cfg, n: (
+                stops.append(n),
+                _teardown(),
+                _cp(stdout=stop_stdout, returncode=stop_rc, stderr=stop_stderr),
+            )[2],
         )
         monkeypatch.setattr(rt, "halt_pod", lambda cfg, n: (halts.append(n), _cp())[1])
         with pytest.raises(SystemExit):
@@ -821,10 +910,10 @@ class TestUpThreadsTheBudget:
     ) -> None:
         """A `stop_pod` that failed leaves a live gateway, so it must be said.
 
-        This is the branch that DID create the pod, so silence is right when the
-        teardown succeeds. When it does not, the gateway may still hold the port and
-        the isolated home may survive -- and an operator who reads only the readiness
-        verdict reruns against a port they believe is free.
+        This is the branch that DID create the pod. When its teardown fails, the
+        gateway may still hold the port and the isolated home may survive -- and an
+        operator who reads only the readiness verdict reruns against a port they
+        believe is free.
         """
         audits, stops = self._fail_up(
             tmp_path,
@@ -840,18 +929,160 @@ class TestUpThreadsTheBudget:
         assert "kirocrew pod down demo" in err
         assert audits
 
-    def test_a_clean_teardown_says_nothing_about_the_pod_surviving(
+    def test_a_clean_teardown_says_the_pod_was_removed(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """The inverse pin: a pod that WAS removed must not be described as kept."""
-        self._fail_up(tmp_path, monkeypatch, unit_state=("activating", 0))
+        """A pod that WAS removed must be described as removed, not as kept.
+
+        The slow-boot verdict says the process was alive when the wait ran out, so
+        without the removal sentence it reads as a pod still coming up, and `pod
+        status` then says down.
+        """
+        _audits, stops = self._fail_up(tmp_path, monkeypatch, unit_state=("activating", 0))
         err = capsys.readouterr().err
+        assert stops == ["demo"]
+        assert "gateway still starting after 17s" in err
+        assert "--wait-secs 34" in err
+        assert "This command then removed the pod it created, and no isolated home remains." in err
+        # The per-pod env file (checkout, port, overrides) survives the teardown,
+        # so the rerun is not promised a clean start.
+        assert "from scratch" not in err
         assert "FAILED" not in err
         assert "NOT stopped" not in err
         assert "may still be running" not in err
+
+    @pytest.mark.parametrize("left", ["dir", "link"])
+    def test_a_teardown_that_left_the_home_entry_does_not_claim_it_removed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        left: str,
+    ) -> None:
+        """`stop_pod` rc 0 is not proof the home is gone: on macOS a dangling home
+        link survives a teardown that still returns 0, so the entry is read without
+        following links before the notice claims removal."""
+        _audits, stops = self._fail_up(
+            tmp_path, monkeypatch, unit_state=("activating", 0), home_left=left
+        )
+        err = capsys.readouterr().err
+        assert stops == ["demo"]
+        assert "removed the pod" not in err
+        assert "the teardown left its isolated home in place" in err
+
+    def test_a_boot_refused_before_any_home_existed_claims_no_home_deleted(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A boot that refuses before it creates the home leaves no home to delete,
+        so the notice says only that none remains, not that one was removed."""
+        home = tmp_path / "pods" / "demo"
+        monkeypatch.setattr(rt, "refusal_reason", lambda cfg, n: "unknown seed scenario")
+        _audits, stops = self._fail_up(
+            tmp_path, monkeypatch, unit_state=("active", 0), code=pod_cli.HEALTH_BOOT_REFUSED
+        )
+        err = capsys.readouterr().err
+        assert stops == ["demo"]
+        assert not os.path.lexists(home)
+        assert "isolated home included" not in err
+        assert "This command then removed the pod it created, and no isolated home remains." in err
+
+    def test_an_unreadable_home_entry_is_not_claimed_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only "no such entry" proves removal; a lookup the OS refuses does not."""
+        home = tmp_path / "pods" / "demo"
+        real_lstat = os.lstat
+
+        def _lstat(path: object, *a: object, **k: object) -> os.stat_result:
+            if Path(str(path)) == home:
+                raise PermissionError(13, "Permission denied")
+            return real_lstat(path, *a, **k)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "lstat", _lstat)
+        notice = teardown_notice.removed_pod_notice(home)
+        assert "removed the pod" not in notice
+        assert f"could not confirm that its isolated home at {home} is gone" in notice
+        assert "Permission denied" in notice
+
+    @pytest.mark.parametrize(
+        "code",
+        [0, -1, 404, "foreign", "nocred", "refused", "brief"],
+        ids=[
+            "silent",
+            "crash-loop",
+            "broken-health-route",
+            "foreign-port",
+            "no-credential",
+            "boot-refused",
+            "serving-too-briefly",
+        ],
+    )
+    def test_every_verdict_says_a_clean_teardown_removed_the_pod(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        code: object,
+    ) -> None:
+        """The removal is verdict-independent, so every verdict says it."""
+        verdict = {
+            "foreign": rt.HEALTH_FOREIGN,
+            "nocred": pod_cli.HEALTH_NO_CREDENTIAL,
+            "refused": pod_cli.HEALTH_BOOT_REFUSED,
+            "brief": pod_cli.HEALTH_SERVING_TOO_BRIEFLY,
+        }.get(code, code)
+        monkeypatch.setattr(rt, "refusal_reason", lambda cfg, n: "refused for a test")
+        _audits, stops = self._fail_up(
+            tmp_path, monkeypatch, unit_state=("activating", 0), code=verdict
+        )
+        err = capsys.readouterr().err
+        assert stops == ["demo"]
+        assert "This command then removed the pod it created, and no isolated home remains." in err
+
+    def test_a_name_reclaimed_mid_teardown_is_reported_as_handed_over(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """rc 0 with the reclaimed marker leaves a new pod's home in place, so the
+        notice says the name was taken over, as `pod down` does."""
+        _audits, stops = self._fail_up(
+            tmp_path, monkeypatch, unit_state=("activating", 0), stop_stdout=rt.RECLAIMED_MARKER
+        )
+        err = capsys.readouterr().err
+        assert stops == ["demo"]
+        assert "immediately reclaimed by a new pod, whose state was left untouched" in err
+        assert "FAILED" not in err
+
+    @pytest.mark.parametrize(
+        "case",
+        ["stop-failed", "handed-over", "home-kept", "not-started"],
+    )
+    def test_no_other_exit_claims_the_pod_was_removed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        case: str,
+    ) -> None:
+        """Only a teardown that returned 0 on a pod this command created, with no new
+        pod claiming the name, is a removal."""
+        kwargs: dict = {
+            "stop-failed": {"stop_rc": 1, "stop_stderr": "Job for pod.service failed"},
+            "handed-over": {"stop_stdout": rt.RECLAIMED_MARKER},
+            "home-kept": {"home_populated": True},
+            "not-started": {"was_active": True, "home_populated": True},
+        }[case]
+        self._fail_up(tmp_path, monkeypatch, unit_state=("activating", 0), **kwargs)
+        err = capsys.readouterr().err
+        assert "removed the pod" not in err
 
     @pytest.mark.parametrize(
         "dead", [("failed", 0), ("inactive", 0), ("unknown", 0), ("active", 2)]
@@ -1037,6 +1268,24 @@ class TestWaitHealthyRequiresTheCredential:
         monkeypatch.setattr(rt, "health", lambda cfg, n, p: 200)
         monkeypatch.setattr(rt, "unit_state", lambda cfg, n: ("active", 0))
         assert pod_cli._wait_healthy(cfg, "x", 7999, tries=3) == pod_cli.HEALTH_NO_CREDENTIAL
+
+    def test_ownership_that_stays_unproven_does_not_fail_a_serving_pod(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The ownership wait ends with the budget and only delays a ready pod: a
+        probe that stops answering meanwhile cannot turn it into a failure verdict
+        (the caller tears a failed pod down). The mint says why ownership is
+        unproven."""
+        self._pin_clock(monkeypatch)
+        cfg = PodConfig.load()
+        secret = self._secret_path(cfg, "x", 7999)
+        secret.parent.mkdir(parents=True, exist_ok=True)
+        secret.write_text("published")
+        codes = iter([200])
+        monkeypatch.setattr(rt, "health", lambda cfg, n, p: next(codes, 0))
+        monkeypatch.setattr(rt, "unit_state", lambda cfg, n: ("active", 0))
+        monkeypatch.setattr(rt, "port_owner", lambda cfg, n, p: rt.OWNER_UNPROVEN)
+        assert pod_cli._wait_healthy(cfg, "x", 7999, tries=3, owner_proof=True) == 200
 
     def test_the_shared_local_secret_satisfies_readiness(
         self, monkeypatch: pytest.MonkeyPatch

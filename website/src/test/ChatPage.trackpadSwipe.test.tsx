@@ -18,7 +18,8 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
 import { setSidePanelDock } from '../hooks/useSidePanelDock'
 import { switchSlot, openActivityPanel } from '../store/chatSlice'
-import { swipeTiming, SWIPE_GESTURE_IDLE_MS } from '../hooks/useTrackpadSwipe'
+import FollowUpBar from '../components/FollowUpBar'
+import { swipeTiming, SWIPE_GESTURE_IDLE_MS, SWIPE_THRESHOLD_PX } from '../hooks/useTrackpadSwipe'
 import { MotionGlobalConfig, frame, frameData } from 'framer-motion'
 
 // --- Stub child components (the ChatPage.responsivePanel scaffold) ---
@@ -38,9 +39,14 @@ vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
-vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '800px', input: '816px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
+// `sidePanelSwipe` is the real loader's, so a case can turn the swipe off
+// through `mc-chat-config` the way Settings does.
+vi.mock('../pages/chat/ChatSettings', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../pages/chat/ChatSettings')>()
+  return { loadChatConfig: () => ({ contentWidth: 'compact', sidePanelSwipe: real.loadChatConfig().sidePanelSwipe }), CONTENT_WIDTH: { compact: { messages: '800px', input: '816px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }
+})
 vi.mock('../pages/chat/SidePanel', () => ({
-  default: () => <div data-testid="side-panel" />,
+  default: () => <div data-testid="side-panel-root" />,
   SIDE_PANEL_MIN_W: 320,
   SIDE_PANEL_RESERVED_W: 560,
   CHAT_PANE_MIN_W: 320,
@@ -75,6 +81,9 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 import ChatPage from '../pages/ChatPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../pages/chat/SidePanel'
 
 /** The panel's own width, stood in for (this test DOM has no layout). */
 const PANEL = 400
@@ -122,7 +131,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
       configurable: true,
-      get(this: HTMLElement) { return this.dataset.testid === 'side-panel' ? PANEL : real.get!.call(this) },
+      get(this: HTMLElement) { return this.dataset.testid === 'side-panel-root' || this.dataset.testid === 'side-panel-loading' ? PANEL : real.get!.call(this) },
     })
     onTestFinished(() => { Object.defineProperty(HTMLElement.prototype, 'offsetWidth', real) })
     // A test that waits on the screen between two halves of one swipe must not
@@ -162,6 +171,15 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
   })
   const steps = (dx: number, n: number, t0: number, gap = 16): Array<[number, number]> =>
     Array.from({ length: n }, (_, i) => [dx, t0 + i * gap])
+  /** A closed panel moves only once a leftward run has gone SWIPE_THRESHOLD_PX:
+   *  exactly that far in steps of `dx` (the first takes the remainder), ending
+   *  just before `t0`, so the steps from `t0` move it from its closed edge. */
+  const leadIn = (dx: number, t0: number, gap = 16) => {
+    const n = Math.ceil(SWIPE_THRESHOLD_PX / dx)
+    const lead = steps(dx, n, t0 - n * gap, gap)
+    lead[0][0] = SWIPE_THRESHOLD_PX - (n - 1) * dx
+    return lead
+  }
   const tailSteps = (dx: number, n: number, t0: number, ratio = 0.85): Array<[number, number]> =>
     Array.from({ length: n }, (_, i) => [dx * ratio ** (i + 1), t0 + (i + 1) * 16])
 
@@ -185,10 +203,13 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
   it('a leftward run pulls the closed panel in under the fingers, the column as wide as its visible part, then settles open', async () => {
     const { store, container } = renderChat()
     expect(column()).toBeNull()
-    // Fingers moving left: a trackpad reports a positive deltaX.
+    // Fingers moving left: a trackpad reports a positive deltaX. The first
+    // 80px take the run past the start distance.
+    swipe(chat(container), 20, 4)
     expect(swipe(chat(container), 20, 5)).toBe(5)
     expect(sliding()).toBe(true)
-    expect(slot.contains(screen.getByTestId('side-panel'))).toBe(true)
+    // Waits across LazySidePanel's lazyRetry import of SidePanel (first mount in this file).
+    expect(slot.contains(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 }))).toBe(true)
     await waitFor(() => expect(spacerW()).toBeCloseTo(100, 0))
     swipe(chat(container), 20, 5)
     await waitFor(() => expect(spacerW()).toBeCloseTo(200, 0))
@@ -197,7 +218,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     await waitFor(() => expect(sliding()).toBe(false), { timeout: 3000 })
     expect(store.getState().chat.activityOpen).toBe(true)
     expect(spacerW()).toBeNull()
-    expect(screen.getByTestId('side-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
   })
 
   it("a rightward run on the open panel: the column starts at the docked width and gives the chat the panel's width back as it goes", async () => {
@@ -217,7 +238,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const { store, container } = renderChat()
     const n = Math.round((PANEL * 0.15) / 3)
     const t0 = performance.now()
-    wheelSeq(chat(container), steps(3, n, t0))
+    wheelSeq(chat(container), [...leadIn(3, t0), ...steps(3, n, t0)])
     await waitFor(() => expect(spacerW()).toBeCloseTo(3 * n, 0))
     await waitFor(() => expect(column()).toBeNull(), { timeout: 3000 })
     expect(store.getState().chat.activityOpen).toBe(false)
@@ -262,17 +283,17 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
   it('a short rightward run on the open panel falls back open, the same panel throughout', async () => {
     const { store, container } = renderChat()
     await openPanel(store)
-    const panel = screen.getByTestId('side-panel')
+    const panel = screen.getByTestId('side-panel-root')
     swipe(chat(container), -4, 5)
     expect(sliding()).toBe(true)
     // The drag never remounts the panel: its tabs (terminals, frames) live on.
-    expect(screen.getByTestId('side-panel')).toBe(panel)
+    expect(screen.getByTestId('side-panel-root')).toBe(panel)
     // A native Browser view cannot follow a position-only move: the column is
     // marked as covering it for the whole drag and settle (useNativeBrowser).
     expect(column()).toHaveAttribute('data-native-overlay')
     await waitFor(() => expect(sliding()).toBe(false), { timeout: 3000 })
     expect(store.getState().chat.activityOpen).toBe(true)
-    expect(screen.getByTestId('side-panel')).toBe(panel)
+    expect(screen.getByTestId('side-panel-root')).toBe(panel)
     // Docked: the mark is gone, so the view shows again at the docked rect.
     expect(column()).not.toHaveAttribute('data-native-overlay')
   })
@@ -300,7 +321,8 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     })
     act(() => { emit!('begin') })
     // 30% in (120px of 400), slowly, then the fingers rest on the pad.
-    wheelSeq(chat(container), steps(4, 30, performance.now()))
+    const t0 = performance.now()
+    wheelSeq(chat(container), [...leadIn(4, t0), ...steps(4, 30, t0)])
     act(() => { vi.advanceTimersByTime(30 * 16) })
     // 600ms: past the gap that ends a drag in a browser, still the same drag.
     act(() => {
@@ -378,11 +400,12 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     })
   }
 
-  it('rule C: a fast drag commits before any lift-off and settles open within 150ms', async () => {
+  it('rule C: a fast drag past the start distance commits before any lift-off and settles open within 150ms', async () => {
     const { store, container } = renderChat()
     const paint = manualClocks()
     // 10px per 16ms (0.6 px/ms): past the commit speed after three steps.
-    wheelSeq(chat(container), steps(10, 4, performance.now()))
+    const t0 = performance.now()
+    wheelSeq(chat(container), [...leadIn(10, t0), ...steps(10, 4, t0)])
     // No gap has passed and no lift came: it is already settling.
     let frames = 0
     while (column()?.getAttribute('data-sliding') === 'true' && frames < 60) { await paint(1000 / 60); frames += 1 }
@@ -412,8 +435,10 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const paint = manualClocks()
     const t0 = performance.now()
     // A fast open (commits mid-drag), its momentum decaying, then the fingers
-    // come straight back the other way: no gap anywhere.
+    // come straight back the other way: no gap anywhere. The lead-in is slow,
+    // so the commit comes with the panel partly in.
     wheelSeq(chat(container), [
+      ...leadIn(10, t0, 80),
       ...steps(10, 4, t0),
       ...tailSteps(10, 4, t0 + 3 * 16),
       ...steps(-10, 4, t0 + 8 * 16),
@@ -427,7 +452,8 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const { store, container } = renderChat()
     const paint = manualClocks()
     const t0 = performance.now()
-    wheelSeq(chat(container), [...steps(10, 6, t0), ...steps(-10, 4, t0 + 6 * 16)])
+    // A slow lead-in, so the fast open commits with the panel partly in.
+    wheelSeq(chat(container), [...leadIn(10, t0, 80), ...steps(10, 6, t0), ...steps(-10, 4, t0 + 6 * 16)])
     for (let i = 0; i < 60 && column(); i++) await paint(1000 / 60)
     expect(column()).toBeNull()
     expect(store.getState().chat.activityOpen).toBe(false)
@@ -438,7 +464,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const paint = manualClocks()
     const t0 = performance.now()
     // 120px in (30%) at 0.19 px/ms: past the share, and still following.
-    wheelSeq(chat(container), steps(3, 40, t0))
+    wheelSeq(chat(container), [...leadIn(3, t0), ...steps(3, 40, t0)])
     await paint()
     expect(sliding()).toBe(true)
     expect(spacerW()).toBeCloseTo(120, 0)
@@ -456,11 +482,21 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
-  it('a fast 10% flick with a momentum tail opens the panel', async () => {
+  it('a fast 10% flick past the start distance, with a momentum tail, opens the panel', async () => {
     const { store, container } = renderChat()
     const per = Math.round((PANEL * 0.1) / 4)
     const t0 = performance.now()
-    wheelSeq(chat(container), [...steps(per, 4, t0), ...tailSteps(per, 12, t0 + 3 * 16)])
+    wheelSeq(chat(container), [...leadIn(per, t0), ...steps(per, 4, t0), ...tailSteps(per, 12, t0 + 3 * 16)])
+    await waitFor(() => expect(sliding()).toBe(false), { timeout: 3000 })
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('a quick flick that only just passes the start distance opens the panel: its speed before 80px counts', async () => {
+    const { store, container } = renderChat()
+    const t0 = performance.now()
+    // About 2px/ms, crossing 80px on its last step (90px), then momentum.
+    wheelSeq(chat(container), [[5, t0], [15, t0 + 16], [30, t0 + 32], [40, t0 + 48], ...tailSteps(40, 12, t0 + 48)])
+    expect(sliding()).toBe(true)
     await waitFor(() => expect(sliding()).toBe(false), { timeout: 3000 })
     expect(store.getState().chat.activityOpen).toBe(true)
   })
@@ -494,7 +530,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     })
     let t = performance.now()
     // 240px in (60%), slowly, lifted with no speed: it settles open.
-    wheelSeq(chat(container), steps(20, 12, t, 80))
+    wheelSeq(chat(container), [...leadIn(20, t, 80), ...steps(20, 12, t, 80)])
     t += 12 * 80
     await paint()
     expect(spacerW()).toBeCloseTo(240, 0)
@@ -528,16 +564,30 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
+  /** Pick a session the way the sidebar does: the page stays mounted. */
+  const pickSlot = (store: ReturnType<typeof renderChat>['store'], key: string) => act(() => {
+    store.dispatch(switchSlot.pending(`req-${key}`, key))
+    store.dispatch(switchSlot.fulfilled({
+      key, messages: [{ role: 'assistant', content: 'hi', cls: '' }],
+      running: false, hasMore: false, total: 1, queue: [],
+    }, `req-${key}`, key))
+  })
+
+  it('a session switch while an opening run is still short of its start distance drops the run', () => {
+    const { store, container } = renderChat()
+    const t0 = performance.now()
+    // 60px in, still short of the start distance; then session B, and the
+    // same run goes on past 80px there.
+    wheelSeq(chat(container), steps(20, 3, t0))
+    pickSlot(store, 'slot-b')
+    wheelSeq(chat(container), steps(20, 6, t0 + 3 * 16))
+    expect(column()).toBeNull()
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
   it("a session switch mid-settle retires the settle: it never closes the next session's panel", async () => {
     const { store, container } = renderChat()
-    /** Pick a session the way the sidebar does: the page stays mounted. */
-    const pick = (key: string) => act(() => {
-      store.dispatch(switchSlot.pending(`req-${key}`, key))
-      store.dispatch(switchSlot.fulfilled({
-        key, messages: [{ role: 'assistant', content: 'hi', cls: '' }],
-        running: false, hasMore: false, total: 1, queue: [],
-      }, `req-${key}`, key))
-    })
+    const pick = (key: string) => pickSlot(store, key)
     // Both sessions have the panel open.
     await openPanel(store)
     pick('slot-b')
@@ -699,12 +749,111 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     expect(column()).toBeNull()
   })
 
+  /** The follow-up options row (scroll layout) mounted in the chat, its
+   *  scroller sized to `scrollWidth` x 300 at `scrollLeft`. */
+  const optionsRow = (container: HTMLElement, scrollWidth: number, scrollLeft: number) => {
+    const host = document.createElement('div')
+    chat(container).appendChild(host)
+    render(<FollowUpBar layout="scroll" options={['Alpha', 'Beta', 'Gamma', 'Delta']} picked={new Set()} onSelect={() => {}} />, { container: host })
+    const row = host.querySelector<HTMLElement>('.overflow-x-auto')!
+    Object.defineProperty(row, 'scrollWidth', { value: scrollWidth, configurable: true })
+    Object.defineProperty(row, 'clientWidth', { value: 300, configurable: true })
+    Object.defineProperty(row, 'scrollLeft', { value: scrollLeft, configurable: true, writable: true })
+    act(() => { row.dispatchEvent(new Event('scroll')); window.dispatchEvent(new Event('resize')) })
+    return { host, row }
+  }
+
+  it('sets no overscroll rule on the options row, so with the swipe off the browser keeps its back/forward gesture', () => {
+    const { container } = renderChat()
+    const { row } = optionsRow(container, 900, 600)
+    expect(row.style.overscrollBehaviorX).toBe('')
+    expect(row.style.overscrollBehavior).toBe('')
+  })
+
+  it('keeps a sideways run over the options row scrolled to its end off the panel and the browser', () => {
+    const { store, container } = renderChat()
+    const { row } = optionsRow(container, 900, 600)
+    expect(swipe(row.querySelector('button')!, 20, 30)).toBe(30)
+    expect(column()).toBeNull()
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('leaves a pinch over an options row whose chips all fit to the browser', () => {
+    const { store, container } = renderChat()
+    const { row } = optionsRow(container, 300, 0)
+    let taken = 0
+    act(() => {
+      for (let i = 0; i < 12; i++) {
+        const ev = new WheelEvent('wheel', { deltaX: 1, deltaY: 60, bubbles: true, cancelable: true })
+        // The constructor drops `ctrlKey` (see usePinchZoom.trackpad.test.tsx).
+        Object.defineProperty(ev, 'ctrlKey', { value: true })
+        Object.defineProperty(ev, 'timeStamp', { value: SWIPE_AT })
+        row.querySelector('button')!.dispatchEvent(ev)
+        if (ev.defaultPrevented) taken++
+      }
+    })
+    expect(taken).toBe(0)
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('leaves a mostly vertical scroll over an options row whose chips all fit to the page', () => {
+    const { store, container } = renderChat()
+    const { row } = optionsRow(container, 300, 0)
+    expect(swipe(row.querySelector('button')!, 1, 12, 40)).toBe(0)
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('keeps a sideways run that starts on an options row arrow button off the panel and the browser', async () => {
+    const { store, container } = renderChat()
+    const { host } = optionsRow(container, 900, 600)
+    const arrow = await waitFor(() => {
+      const b = host.querySelector<HTMLElement>('button[aria-label]:not(.overflow-x-auto button)')
+      expect(b).not.toBeNull()
+      return b!
+    })
+    expect(swipe(arrow, 20, 30)).toBe(30)
+    expect(column()).toBeNull()
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('keeps a sideways run over an options row whose chips all fit off the panel and the browser', () => {
+    const { store, container } = renderChat()
+    const { row } = optionsRow(container, 300, 0)
+    expect(swipe(row.querySelector('button')!, 20, 30)).toBe(30)
+    expect(column()).toBeNull()
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
   it('reads a right-to-left scroller at its start (scrollLeft 0) as having room for a negative deltaX', async () => {
     const { store, container } = renderChat()
     await openPanel(store)
     expect(swipe(scroller(container, 'rtl', 0), -20, 5)).toBe(0)
     expect(sliding()).toBe(false)
     expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('is not bound while the swipe is turned off in Settings, the toggle still works, and turning it back on binds it live', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sidePanelSwipe: false }))
+    const { store, container } = renderChat()
+    expect(swipe(chat(container), 20, 12)).toBe(0)
+    expect(sliding()).toBe(false)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    // The panel-toggle shortcut still opens and closes it.
+    act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    await screen.findByTestId('side-panel-column')
+    // An open panel is not swiped shut either.
+    expect(swipe(chat(container), -20, 12)).toBe(0)
+    expect(store.getState().chat.activityOpen).toBe(true)
+    act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    // Settings saves and broadcasts; the mounted page binds the swipe again.
+    act(() => {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ sidePanelSwipe: true }))
+      window.dispatchEvent(new Event('mc-config-changed'))
+    })
+    expect(swipe(chat(container), 20, 30)).toBe(30)
+    await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true), { timeout: 3000 })
   })
 
   it('is not bound while the panel docks at the bottom', () => {
@@ -779,10 +928,10 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
       Object.defineProperty(ev, 'source', { value: f.contentWindow })
       window.dispatchEvent(ev)
     })
-    expect(said.at(-1)).toEqual({ type: 'mc-frame-wheel-armed', on: true })
+    expect(said.at(-1)).toEqual({ type: 'mc-frame-wheel-armed', on: true, natural: null })
     // A bottom dock turns the swipe off: the frame is told to stop.
     act(() => { setSidePanelDock('bottom') })
-    await waitFor(() => expect(said.at(-1)).toEqual({ type: 'mc-frame-wheel-armed', on: false }))
+    await waitFor(() => expect(said.at(-1)).toEqual({ type: 'mc-frame-wheel-armed', on: false, natural: null }))
   })
 
   it.each([
@@ -806,6 +955,15 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const { container } = renderChat()
     expect(swipe(chat(container), -20, 12)).toBe(0)
     expect(column()).toBeNull()
+  })
+
+  it("a mouse thumb wheel's stray creep never slides the closed panel out", () => {
+    const { store, container } = renderChat()
+    // The reporter's capture: 1-2px leftward steps, about 28px in all.
+    const creep = [1.67, 0.83, 1.67, 6.67, 1.67, 1.67, 1.67, ...Array<number>(15).fill(0.83)]
+    wheelSeq(chat(container), creep.map((dx, i): [number, number] => [dx, performance.now() + i * 45]))
+    expect(column()).toBeNull()
+    expect(store.getState().chat.activityOpen).toBe(false)
   })
 
   it('under reduced motion there is no live drag: a clear swipe switches once at the end', async () => {

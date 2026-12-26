@@ -21,6 +21,7 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
+import threading
 import types
 import wave
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -32,9 +33,17 @@ from transcribe_helpers import (
     _write_wav,
 )
 
-from kiro_crew import stt, transcribe
+from kiro_crew import stt, transcribe, transcribe_local
 from kiro_crew.config.loader import SttConfig
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.transcribe import availability_detail, find_brew, is_available, transcribe_audio
+
+#: A GitHub token with a valid checksum; a bare 40-character run stays visible.
+_TOKEN = github_classic(seed=321)
+
+#: The slice budget the WAV read tests run under, small enough that crossing a
+#: slice boundary costs kilobytes rather than tens of MiB.
+_SLICE_BYTES = 4096
 
 
 def _stub_recogniser_importable(monkeypatch) -> None:
@@ -86,10 +95,36 @@ class TestFindBrew:
             monkeypatch.setattr("kiro_crew.transcribe._BREW_CANDIDATE_PATHS", ["/nonexistent/brew"])
             assert find_brew() is None
 
+    def test_macos_does_not_probe_the_automounted_linuxbrew_prefix(self, monkeypatch):
+        # macOS automounts /home, so each probe under it is a directory-service query.
+        # The candidate that must be probed sits outside /home: tmp_path can be under it.
+        missing = "/nonexistent/brew"
+        probed: list[str] = []
+        real_isfile = os.path.isfile
+        test_thread = threading.get_ident()
 
-# ---------------------------------------------------------------------------
+        def recording_isfile(path):
+            # Only find_brew's own probes count, not another caller in the worker.
+            if threading.get_ident() != test_thread:
+                return real_isfile(path)
+            probed.append(path)
+            # Every candidate misses, whatever the host has at that path.
+            return False
+
+        monkeypatch.setattr(transcribe.platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(
+            "kiro_crew.transcribe._BREW_CANDIDATE_PATHS",
+            [missing, "/home/linuxbrew/.linuxbrew/bin/brew"],
+        )
+        with (
+            patch("kiro_crew.transcribe.shutil.which", return_value=None),
+            patch("kiro_crew.transcribe.os.path.isfile", side_effect=recording_isfile),
+        ):
+            assert find_brew() is None
+        assert probed == [missing]
+
+
 # availability_detail / is_available
-# ---------------------------------------------------------------------------
 class TestIsAvailable:
     def test_disabled(self):
         cfg = SttConfig(enabled=False)
@@ -288,9 +323,7 @@ class TestAvailabilityDetail:
         assert detail.code == stt.CODE_EXTRA_MISSING
 
 
-# ---------------------------------------------------------------------------
 # _whisper_language
-# ---------------------------------------------------------------------------
 
 
 class TestWhisperLanguage:
@@ -339,9 +372,7 @@ class TestWhisperLanguage:
         assert transcribe._whisper_language(configured) == ""
 
 
-# ---------------------------------------------------------------------------
 # _pcm_from_wav
-# ---------------------------------------------------------------------------
 
 
 class TestPcmFromWav:
@@ -380,17 +411,24 @@ class TestPcmFromWav:
         assert pcm.size == frames
         np.testing.assert_allclose(pcm, np.full(frames, 2_000 / 32768.0, dtype=np.float32))
 
-    def test_multichannel_folding_is_sliced_and_exact_across_the_slice_boundary(self, tmp_path):
+    def test_multichannel_folding_is_sliced_and_exact_across_the_slice_boundary(
+        self, tmp_path, monkeypatch
+    ):
         """A whole-file multichannel read holds the interleaved int16 buffer
         AND its float32 conversion at once — ~1.5 GiB for a four-channel hour,
         an OOM on an input the import byte cap admits (GPT review r23). The
         fold therefore runs in byte-bounded slices (8 MiB of raw int16 per
         slice — GPT review r34: bounding by SECONDS let the channel count
         scale the transient without limit); this file spans the slice boundary
-        and must fold to exactly the same per-frame mean as a whole-file fold."""
+        and must fold to exactly the same per-frame mean as a whole-file fold.
+
+        The budget is shrunk to 4 KiB so the boundary is crossed with kilobytes
+        of audio: under the real 8 MiB budget, crossing it needs about 49 MiB
+        of buffers (tracemalloc peak) on the xdist worker."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
         channels = 4
-        # One slice is (8 MiB // (channels * 2)) frames; cross it by a second.
-        frames = (8 * 1024 * 1024) // (channels * 2) + transcribe.stt.SAMPLE_RATE_HZ
+        # One slice is (budget // (channels * 2)) frames; cross it by a few hundred.
+        frames = _SLICE_BYTES // (channels * 2) * 2 + 300
         rng = np.random.default_rng(23)
         interleaved = rng.integers(-30_000, 30_000, frames * channels, dtype=np.int16)
         audio = tmp_path / "quad.wav"
@@ -402,17 +440,34 @@ class TestPcmFromWav:
         expected = (interleaved.astype(np.float32) / 32768.0).reshape(-1, channels).mean(axis=1)
         np.testing.assert_allclose(pcm, expected, rtol=0, atol=1e-7)
 
-    def test_slice_byte_budget_is_channel_count_independent(self, tmp_path):
+    def test_slice_byte_budget_is_channel_count_independent(self, tmp_path, monkeypatch):
         """GPT review r34: a valid 256-channel WAV under the import size cap
         must not make one slice allocate hundreds of MiB. The slice frame
         count shrinks with the channel count, so the raw bytes read per
-        ``readframes`` call stay bounded — pinned here by folding a
-        256-channel file whose whole-file read would be ~50 MiB while each
-        slice stays at 8 MiB, and checking exactness end to end."""
+        ``readframes`` call stay within the byte budget — pinned here by
+        recording every read of a 256-channel file that spans three slices,
+        and checking exactness end to end. The budget is shrunk to 4 KiB for
+        the same reason as the four-channel test: under 8 MiB it needs about
+        83 MiB of buffers (tracemalloc peak)."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
         channels = 256
-        # One slice for 256 channels is (8 MiB // 512) = 16384 frames; span
+        reads: list[int] = []
+        real_readframes = wave.Wave_read.readframes
+        test_thread = threading.get_ident()
+
+        def recording_readframes(wav, nframes):
+            raw = real_readframes(wav, nframes)
+            # Only this test's own 256-channel read counts, not another
+            # reader the worker happens to run meanwhile.
+            if threading.get_ident() == test_thread and wav.getnchannels() == channels:
+                reads.append(len(raw))
+            return raw
+
+        monkeypatch.setattr(wave.Wave_read, "readframes", recording_readframes)
+        # One slice for 256 channels is (4 KiB // 512) = 8 frames; span
         # three slices so the loop and the boundary are both exercised.
-        frames = 16384 * 2 + 1000
+        slice_frames = _SLICE_BYTES // (channels * 2)
+        frames = slice_frames * 2 + 3
         rng = np.random.default_rng(34)
         interleaved = rng.integers(-30_000, 30_000, frames * channels, dtype=np.int16)
         audio = tmp_path / "many.wav"
@@ -420,9 +475,74 @@ class TestPcmFromWav:
 
         pcm = transcribe._pcm_from_wav(str(audio))
 
+        assert len(reads) == 3
+        assert all(size <= _SLICE_BYTES for size in reads)
+        assert reads[0] == _SLICE_BYTES
         assert pcm is not None and pcm.size == frames
         expected = (interleaved.astype(np.float32) / 32768.0).reshape(-1, channels).mean(axis=1)
         np.testing.assert_allclose(pcm, expected, rtol=0, atol=1e-7)
+
+    @pytest.mark.parametrize(
+        ("frames", "cut_bytes", "cap_secs"),
+        [
+            pytest.param(_SLICE_BYTES // 2 - 1, 0, 60, id="under-one-slice"),
+            pytest.param(_SLICE_BYTES // 2 * 3 + 1, 0, 60, id="ends-mid-slice"),
+            pytest.param(_SLICE_BYTES // 2 * 3, _SLICE_BYTES + 1, 60, id="cut-mid-sample"),
+            pytest.param(stt.SAMPLE_RATE_HZ, 0, 1, id="at-the-cap"),
+            pytest.param(stt.SAMPLE_RATE_HZ + 4_001, 0, 1, id="over-the-cap"),
+        ],
+    )
+    def test_a_mono_read_in_slices_is_the_whole_file_conversion(
+        self, tmp_path, monkeypatch, frames, cut_bytes, cap_secs
+    ):
+        """Each slice is converted on its own, so the samples must equal one
+        conversion of everything the header, the file and the cap admit, bit for
+        bit: a file cut off mid-sample keeps every whole sample, and a file over
+        the cap keeps exactly the cap."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
+        samples = np.random.default_rng(frames).integers(-32_768, 32_768, frames, dtype=np.int16)
+        audio = tmp_path / "mono.wav"
+        _write_wav(audio, samples)
+        if cut_bytes:
+            audio.write_bytes(audio.read_bytes()[:-cut_bytes])
+        kept = min(frames - (cut_bytes + 1) // 2, cap_secs * stt.SAMPLE_RATE_HZ)
+
+        pcm = transcribe._pcm_from_wav(str(audio), max_audio_secs=cap_secs)
+
+        assert pcm is not None and pcm.dtype == np.float32
+        assert pcm.tobytes() == (samples[:kept].astype(np.float32) / 32768.0).tobytes()
+
+    def test_a_riff_size_ending_mid_sample_keeps_the_samples_before_it(self, tmp_path, monkeypatch):
+        """`wave` ends the data where the RIFF chunk ends, even when the data size
+        and the file run on, so the result is every whole sample before that end."""
+        monkeypatch.setattr(transcribe_local, "_WAV_SLICE_BYTES", _SLICE_BYTES)
+        frames = _SLICE_BYTES // 2 * 3
+        samples = np.random.default_rng(3).integers(-32_768, 32_768, frames, dtype=np.int16)
+        audio = tmp_path / "mono.wav"
+        _write_wav(audio, samples)
+        wav = bytearray(audio.read_bytes())
+        data_start = wav.index(b"data") + 8
+        wav[4:8] = (data_start + _SLICE_BYTES + 3 - 8).to_bytes(4, "little")
+        audio.write_bytes(bytes(wav))
+
+        pcm = transcribe._pcm_from_wav(str(audio))
+
+        assert pcm is not None and pcm.dtype == np.float32
+        kept = (_SLICE_BYTES + 3) // 2
+        assert pcm.tobytes() == (samples[:kept].astype(np.float32) / 32768.0).tobytes()
+
+    def test_an_empty_data_chunk_is_empty_for_mono_and_none_for_multichannel(self, tmp_path):
+        """An empty mono file is an empty result, which the caller reports as no
+        audio. A multichannel file with no whole frame returns None, so the caller
+        tries the transcode."""
+        mono, stereo = tmp_path / "mono.wav", tmp_path / "stereo.wav"
+        _write_wav(mono, np.zeros(0, dtype=np.int16))
+        _write_wav(stereo, np.zeros(0, dtype=np.int16), channels=2)
+
+        pcm = transcribe._pcm_from_wav(str(mono))
+
+        assert pcm is not None and pcm.dtype == np.float32 and pcm.size == 0
+        assert transcribe._pcm_from_wav(str(stereo)) is None
 
     @pytest.mark.parametrize("rate", [8_000, 44_100, 48_000])
     def test_other_sample_rates_defer_to_ffmpeg(self, tmp_path, rate):
@@ -480,9 +600,7 @@ class TestPcmFromWav:
         assert transcribe._pcm_from_wav(str(tmp_path / "absent.wav")) is None
 
 
-# ---------------------------------------------------------------------------
 # Slack voice-memo adapter
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeFiles:
@@ -595,9 +713,7 @@ class TestTranscribeFiles:
         assert result == []
 
 
-# ---------------------------------------------------------------------------
 # client.py: download_file
-# ---------------------------------------------------------------------------
 
 
 class TestSlackClientDownloadFile:
@@ -647,9 +763,7 @@ class TestSlackClientDownloadFile:
             await client.download_file("https://example.com/f", "/tmp/out")
 
 
-# ---------------------------------------------------------------------------
 # SttConfig
-# ---------------------------------------------------------------------------
 
 
 class TestSttConfig:
@@ -721,9 +835,7 @@ class TestSttConfig:
         assert not hasattr(SttConfig(), retired_field)
 
 
-# ---------------------------------------------------------------------------
 # The two provider-independent guards
-# ---------------------------------------------------------------------------
 
 
 class TestSensitivePathGuard:
@@ -810,14 +922,14 @@ class TestTranscriptRedaction:
         monkeypatch.setattr(stt, "availability", lambda: stt.Availability(True))
 
         async def fake_transcribe_pcm(pcm, **kwargs):
-            return "the key is AKIAIOSFODNN7EXAMPLE ok", stt.Availability(True)
+            return f"the key is {_TOKEN} ok", stt.Availability(True)
 
         monkeypatch.setattr(stt, "transcribe_pcm", fake_transcribe_pcm)
 
         result = await transcribe_audio(str(audio), cfg)
 
         assert result is not None
-        assert "AKIAIOSFODNN7EXAMPLE" not in result
+        assert _TOKEN not in result
         assert "[REDACTED: credential]" in result
         # The surrounding speech survives: redaction replaces the secret, it does
         # not discard the utterance.

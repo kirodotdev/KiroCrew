@@ -1,7 +1,8 @@
 """Whether this runtime is alive, busy, dead or due to recycle.
 
 The exit watch, the stderr drain and its latches, death attribution and its summary, reap
-tracking, the session occupancy checks and the age and RSS staleness checks.
+tracking, the session occupancy checks and the age, handle-count and RSS staleness
+checks.
 
 Each function here whose first parameter is ``self`` is an ``AcpRuntime`` method: the class
 binds it by name, so it reads and writes the runtime's own state on the instance, and a patch
@@ -9,14 +10,17 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
-``_pending_requests``, ``_routed_requests``, ``_saw_auth_failure``,
-``_saw_delegate_launch_failure``, ``_saw_sandbox_init_failure``,
+``_delegate_launch_failure_message``, ``_kas_extract_server_path``,
+``_launcher_transient_refusal``, ``_pending_requests``,
+``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
+``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
-Instance fields read: ``_first_session_ready``, ``_last_activity``, ``_max_age_secs``,
-``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
-``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_stderr_task``,
+Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_held_logs``, ``_last_activity``,
+``_max_age_secs``, ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
+``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_start_collectors``,
+``_stderr_task``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``, ``recording_allowed``.
 """
 
@@ -28,16 +32,18 @@ import signal
 import time
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat, runtime_death
-from kiro_crew.acp import runtime_process_tree
+from kiro_crew import diagnostics_kiro_home_logs, platform_compat, runtime_death
+from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
+from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.transport_errors import (
+    delegate_launch_failure_message,
     is_auth_failure_output,
-    is_delegate_launch_failure_output,
     is_sandbox_init_failure_output,
     registration_throttle_line,
 )
 from kiro_crew.acp.transport_framing import settle_drain
+from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import outstanding_leases
 from kiro_crew.session_pid import (
@@ -149,6 +155,11 @@ _DEFAULT_MAX_RSS_MB = 500.0  # 500 MiB
 # runtime has lived long enough to plausibly have ballooned.
 _RSS_PROBE_MIN_AGE_SECS = 300.0  # 5 minutes
 
+# Windows HANDLE ceiling for a runtime's root process (see _is_stale()). A healthy
+# kiro-cli holds about 600; its per-directory handle leak reaches 900,000 with a
+# working set small enough for the RSS probe to miss it.
+_MAX_HANDLES = 50_000
+
 
 def is_alive(self: AcpRuntime) -> bool:
     """True if the underlying process exists and has not exited."""
@@ -210,7 +221,7 @@ def _stale_by_age(self: AcpRuntime) -> bool:
 
 
 async def _is_stale(self: AcpRuntime) -> str | None:
-    """Return the recycle reason ('age' or 'rss'), or None if not stale.
+    """Return the recycle reason ('age', 'handles' or 'rss'), or None if not stale.
 
     Distinct from is_alive(): a runtime can be perfectly healthy (process
     running, protocol responsive) yet still be "stale" — e.g. the
@@ -236,6 +247,10 @@ async def _is_stale(self: AcpRuntime) -> str | None:
     young runtimes. The lock IS deliberately held across the probe for older
     runtimes, busy or idle; the age gate bounds how often that happens, and a
     runtime that answers "stale" is displaced rather than re-probed.
+
+    'handles' is Windows only: the root's kernel HANDLE count past _MAX_HANDLES.
+    One query-only syscall, so it runs on the loop; elsewhere the probe answers
+    None and the check is skipped.
     """
     if self._pid is None:
         return None
@@ -247,6 +262,12 @@ async def _is_stale(self: AcpRuntime) -> str | None:
         if age < _RSS_PROBE_MIN_AGE_SECS:
             # Too young to have grown — skip the offloaded RSS probe.
             return None
+
+    handles = platform_compat.proc_handle_count_for_pid(
+        self._pid  # pid-owner-ok: the runtime reads its own root
+    )
+    if handles is not None and handles > _MAX_HANDLES:
+        return "handles"
 
     rss_mb = await asyncio.get_running_loop().run_in_executor(
         subprocess_executor(),
@@ -272,6 +293,28 @@ async def _is_stale(self: AcpRuntime) -> str | None:
         return "rss"
 
     return None
+
+
+def session_tenancy(self: AcpRuntime, session_id: str) -> int | None:
+    """Registered-session count only when *session_id* is a proven tenant.
+
+    Process cleanup needs a positive exclusivity statement. A session whose
+    ``session/new`` or ``session/load`` is still running may already have
+    spawned children before its queue is registered. A timed-out start collector
+    represents the same window after its caller left. A native backend subagent
+    runs in the harness's own process tree with no queue here, so an announced
+    roster entry, or a roster longer than the cap, is a tenant the count cannot
+    see. A session unregistered before the host answered its teardown may still
+    own processes there too. Each makes the answer unreadable, as does a handle
+    whose session is absent from the registry.
+    """
+    if self._session_inits_in_flight or self._start_collectors or self._unconfirmed_teardowns:
+        return None
+    if self._subagent_sessions or self._subagent_roster_overflow:
+        return None
+    if session_id not in self._session_queues:
+        return None
+    return len(self._session_queues)
 
 
 def has_active_sessions(self: AcpRuntime) -> bool:
@@ -300,9 +343,21 @@ def has_active_or_initializing_sessions(self: AcpRuntime) -> bool:
     than killed, so no caller has to absorb that window with a respawn.
     The init scope opens before ``create_session``'s admission gate, so a
     claim still queued behind the gate already counts.
+
+    The scope closes when ``session/new`` answers, and the queue is registered
+    only after the harness's ``after_session_start`` round trip (codex's helper
+    ``/rename``, claude's mode pin). A session the host has created but no caller
+    holds a handle for yet (``_unclaimed_new_sessions``) is counted too, so that
+    gap does not read idle either. Such an id stays counted until
+    ``create_session`` returns its handle or ``terminate_session`` tears it down,
+    which also covers the teardown round trip of a late or probe session.
     """
 
-    return bool(self._session_queues) or self._session_inits_in_flight > 0
+    return (
+        bool(self._session_queues)
+        or self._session_inits_in_flight > 0
+        or bool(self._unclaimed_new_sessions)
+    )
 
 
 def saw_not_logged_in(self: AcpRuntime) -> bool:
@@ -372,8 +427,32 @@ def saw_delegate_launch_failure(self: AcpRuntime) -> bool:
     return self._saw_delegate_launch_failure
 
 
+def saw_kas_engine_refusal(self: AcpRuntime) -> bool:
+    """True if this runtime's child died because kiro-cli refused its v3 engine here.
+
+    Lets a KAS start translate the death into the host verdict and its message
+    (``acp.kas_engine_refusal``) instead of the generic "process exited" card the
+    retry ladder then reproduces on a host that refuses identically. Parity with
+    :meth:`saw_delegate_launch_failure`, including reading the latch rather than
+    the ring buffer.
+    """
+    return self._saw_kas_engine_refusal
+
+
+def delegate_launch_failure_text(self: AcpRuntime) -> str | None:
+    """The curated message the latch recorded with :meth:`saw_delegate_launch_failure`.
+
+    ``None`` when nothing latched. Which message it is (install repair, or the
+    too-old ``--auth-method`` update remedy) was decided by the shared
+    :func:`delegate_launch_failure_message` at the moment the line was drained.
+    """
+    if not self._saw_delegate_launch_failure:
+        return None
+    return getattr(self, "_delegate_launch_failure_message", None)
+
+
 def redacted_stderr_tail(self: AcpRuntime) -> str:
-    """The retained stderr lines, newline-joined and redacted.
+    """The retained stderr lines, newline-joined and redacted, for a reader to classify.
 
     A SEPARATE reader from :meth:`death_summary`, which exists to be read by a
     person: it folds the same lines onto one line behind a ``returncode``
@@ -381,7 +460,8 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
     test -- sees nothing in that shape, so it needs the lines as lines.
 
     Redacted like every other path out of this buffer: child stderr is
-    untrusted subprocess output that can echo a credential. Empty for a
+    untrusted subprocess output that can echo a credential. A line a reader
+    publishes from it goes through :meth:`shown_stderr_line`. Empty for a
     restricted session, which retains nothing.
     """
     if not self._stderr_lines:
@@ -391,6 +471,20 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
 
     tail = redact(tail)
     return tail
+
+
+def shown_stderr_line(self: AcpRuntime, line: str) -> str:
+    """*line*, matched in :meth:`redacted_stderr_tail`, with a key wrapped across lines masked.
+
+    The tail is redacted joined with newlines, so a key the child wrapped across two
+    lines can leave a half in the line; the line is quoted from
+    ``join_redacting_wrapped`` instead (``stderr_tail.shown_line``).
+    """
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+    from kiro_crew.security import redact
+
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    return shown_line(self.redacted_stderr_tail(), shown, line)
 
 
 async def _exit_watch_loop(self: AcpRuntime) -> None:
@@ -516,11 +610,14 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     # both sinks below are real -- the reason travels to the session card and
     # the SEL, the debug line lands in the gateway log -- so redact before
     # either, and before any cut, which then cannot split a secret into a
-    # half the redactor fails to recognise.
+    # half the redactor fails to recognise. A secret the child wrapped across
+    # two lines is one such split, so what is shown is redacted rejoined first.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
     from kiro_crew.security import redact
 
     tail = redact(tail)
-    last = next((ln for ln in reversed(tail.splitlines()) if ln.strip()), "")
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    last = next((ln for ln in reversed(shown.splitlines()) if ln.strip()), "")
     if last:
         logger.debug(
             "AcpRuntime (PID %s) exit stderr tail: %s",
@@ -531,6 +628,7 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     if cause is None:
         return reason
     evidence, hint = cause
+    evidence = shown_line(tail, shown, evidence)
     # The signature was matched on the whole line, so a cause past the cap
     # still earns its slot; only the EVIDENCE is cut. The hint is appended
     # after the cut so a long line cannot push the operator's pointer out of
@@ -783,9 +881,9 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     at the moment of a probe taken under the bare file's own lock -- a live
     holder of the number keeps its line. On POSIX, the root's own lines only: a
     descendant that outlived the root is reparented and still running, and
-    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows a
-    descendant has no such line, so the confirmed exit drains the root's
-    exact-handle tree and its job instead, which also retires the root's lines.
+    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows the
+    confirmed exit drains the root's exact-handle tree and its job instead, which
+    also reaches a member no line names and retires the root's lines.
 
     Offloaded to a thread because the untrack takes the file locks the sweep
     contends for, and this runs on the event loop.
@@ -814,19 +912,24 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
             exc_info=True,
         )
         return
-    # The wait just measured the status ``_mark_dead`` could not know (it ran
-    # on EOF, before the reap): amend the retained summary the same way the
-    # kill path does, so the ``AcpProcessDied`` a turn or a cron records
+    # The wait just measured the status a mark made before the reap could not
+    # know (an EOF mid-oversize-line, an EOF wait that timed out, a reader
+    # crash the watcher then saw exit): amend the retained summary the same
+    # way the kill path does, so the ``AcpProcessDied`` a turn or a cron records
     # carries the real code instead of ``<not reaped>``. Worded as an
     # OBSERVED exit: nothing here issued a kill, and a log line that says
     # "killed" without naming who killed would defeat the attribution the
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
+    # Before the engine's next start can delete the runtime's own log folder.
+    await diagnostics_kiro_home_logs.off_loop(
+        diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+    )
     if platform_compat.IS_WINDOWS:
-        # A Windows descendant gets no registry line of its own, so the sweep
-        # cannot reap what the root left running. Drain the tree the way
-        # ``_kill_inner`` does; the drain retires the root's tracking under its
-        # pin, and a drain it cannot confirm keeps the pins for the sweep.
+        # A sweep ends only the descendants a line names, so drain the whole tree
+        # now the way ``_kill_inner`` does, its job included; the drain retires the
+        # root's tracking under its pin, and a drain it cannot confirm keeps the
+        # pins for the sweep.
         try:
             await platform_compat.terminate_windows_asyncio_tree(process)
         except platform_compat.WindowsTreeDrainPending as exc:
@@ -917,12 +1020,54 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                 # before startup completes, and a ``failed to launch kiro-cli-chat``
                 # line after a healthy start would belong to some later unrelated
                 # death, not to the agent process's own startup.
+                if not self._first_session_ready and not self._saw_delegate_launch_failure:
+                    message = delegate_launch_failure_message(text)
+                    if message is not None:
+                        self._delegate_launch_failure_message = message
+                        self._saw_delegate_launch_failure = True
+                # kiro-cli's broken-extract line, latched on a KAS runtime only, in the
+                # same window and whatever ``recording_allowed`` says, so a temporary
+                # or incognito session that keeps no stderr ring still reaches the
+                # repair (``runtime_spawn_entry._spawn_admitted_repairing_kas_extract``).
+                # ``getattr``: a runtime built without ``__init__`` (test doubles).
                 if (
-                    not self._first_session_ready
-                    and not self._saw_delegate_launch_failure
-                    and is_delegate_launch_failure_output(text)
+                    getattr(self, "_acp_backend", "") == ACP_BACKEND_KAS
+                    and not self._first_session_ready
+                    and not getattr(self, "_kas_extract_server_path", "")
                 ):
-                    self._saw_delegate_launch_failure = True
+                    found = kas_extract_repair.server_path_from_stderr(text)
+                    if found:
+                        self._kas_extract_server_path = found
+                # The Linux launcher's own refusal of this start, latched in the same
+                # window and whatever ``recording_allowed`` says, when its classification
+                # calls it ``transient``: the start retry
+                # (``runtime_spawn_entry._spawn_admitted_rederiving_once``) reads this,
+                # so a temporary or incognito session takes the same one retry.
+                if (
+                    text.startswith("sandbox:")
+                    and not self._first_session_ready
+                    and not getattr(self, "_launcher_transient_refusal", "")
+                ):
+                    from kiro_crew.sandbox import launcher_refusal
+
+                    refusal = launcher_refusal(text)
+                    if refusal is not None and refusal[0] == "transient":
+                        self._launcher_transient_refusal = refusal[1]
+                # Same sink and the same pre-initialize window again: kiro-cli
+                # prints its refusal of the v3 engine before ``initialize`` and
+                # exits, so the line names this child's startup and nothing later.
+                if (
+                    is_kas_engine_refusal_output(text)
+                    and not self._first_session_ready
+                    and not self._saw_kas_engine_refusal
+                ):
+                    self._saw_kas_engine_refusal = True
+                    if self.acp_backend == ACP_BACKEND_KAS:
+                        # The host's verdict is recorded here, at the one sink every
+                        # KAS start's stderr passes, so it lands whoever spawned this
+                        # runtime (a session, the background one-liners, a companion)
+                        # and the next start leaves KAS instead of repeating it.
+                        await kas_engine_refusal.record_refused_kas_start()
                 if self.recording_allowed and logger.isEnabledFor(logging.DEBUG):
                     # Child stderr can echo a credential (a failed login prints
                     # the header it sent); redact before the cut so a token

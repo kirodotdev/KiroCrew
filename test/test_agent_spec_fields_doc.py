@@ -6,7 +6,8 @@ them, and ``test_context_management_doc.py`` pins one file:
 ``src/kiro_crew/docs/agent-spec-fields.md`` free to say the opposite of the code with
 every symbol and path resolving and the lint green — and the claims most exposed to
 that are its skill-resource ones, because they describe a decision whose inputs are
-not visible in any symbol it names.
+not visible in any symbol it names. § Prompt's account of the ``file://`` forms
+Crew's KAS resolver accepts and kiro-cli's v3 loader refuses is pinned the same way.
 
 This module closes that gap for that file. Where a claim is about what a function
 DOES, it is asserted by calling that function, so a behaviour-preserving rewrite stays
@@ -57,26 +58,26 @@ def test_steering_is_still_the_backend_gated_half(doc_text: str) -> None:
     """The `file://` half IS backend-gated, so the page must keep saying so.
 
     The whole gate is matched as one contiguous block, ending at the
-    ``_load_steering_resources(project)`` call it guards, in the one helper session start
-    and post-compaction re-injection share; both callers are pinned to route
-    through it. A token match on ``is_cc`` anywhere would stay green with the
-    steering gate's own condition dropped.
+    ``_load_steering_resources(project, ...)`` call it guards, in the one helper session
+    start and post-compaction re-injection share; both callers are pinned to route
+    through it. A token match on ``crew_loads_spec_steering`` anywhere would stay green
+    with the steering gate's own condition dropped.
     """
     owner = Path(__file__).parent.parent / "src" / "kiro_crew" / "context_assembly"
     source = (owner / "inclusion.py").read_text(encoding="utf-8")
     gate = (
-        "    if not is_cc or essentials:\n"
+        "    if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):\n"
         '        return ""\n'
         "    if agent and not is_kirocrew_default_agent(agent):\n"
         '        return ""\n'
         "    if not _group_included(context_groups, CONTEXT_GROUP_PROJECT):\n"
         '        return ""\n'
-        "    return ctx._load_steering_resources(project)\n"
+        "    reads_agents_md = _agent_spec.harness_reads_agents_md(\n"
     )
     assert gate in source, (
-        "the steering block's gate no longer reads is_cc together with the default-agent "
-        "and project-group conditions, so the page's 'steering is the backend-gated half' "
-        "is stale"
+        "the steering block's gate no longer reads the backend set together with the "
+        "default-agent and project-group conditions, so the page's 'steering is the "
+        "backend-gated half' is stale"
     )
     for caller in ("session_start.py", "turn.py"):
         assert "_inclusion.steering_resources_part(" in (owner / caller).read_text(
@@ -136,7 +137,7 @@ def test_native_launch_view_carries_no_skill_resources(doc_text, tmp_path, monke
     monkeypatch.setattr(projection, "kiro_agents_dir", lambda: agents)
     monkeypatch.setattr(
         "kiro_crew.agent.managed_mcp_spec_entry",
-        lambda name: {"command": "test-core", "args": []},
+        lambda name, **_kw: {"command": "test-core", "args": []},
     )
     monkeypatch.setattr(
         projection,
@@ -400,3 +401,66 @@ def test_app_wildcard_selects_a_flat_row_under_a_linked_loader_root(tmp_path):
         [row], [], [pattern], {pattern: head}, {pattern: canonical}, loader_roots, real_roots
     )
     assert found == [row]
+
+
+def test_prompt_section_states_the_v3_absolute_rule_crew_keeps_looser(doc_text, tmp_path):
+    """§ Prompt names kiro-cli v3's refusal of an absolute prompt and says Crew inlines one.
+
+    kiro-cli's v3 on-disk loader refuses an absolute or ``~`` ``file://`` prompt. Crew's
+    KAS resolver inlines it, because the app bridge writes an app agent's prompt in that
+    form, and a saved Kiro CLI pick runs on KAS too, so no chat reaches a kiro-cli
+    launch. The behaviour half is executed, so a resolver that starts refusing the
+    form, or a stored ``"kiro"`` that stops reading as KAS, fails beside the sentence
+    saying otherwise.
+    """
+    from kiro_crew.acp.kas_agents import resolve_prompt
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, backend_from_stored
+
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("app prompt", encoding="utf-8")
+    spec = {"prompt": f"file://{prompt}"}
+    assert resolve_prompt(spec, agent_id="a", agents_dir=tmp_path / "agents") == "app prompt"
+
+    section = doc_text.split("### Prompt", 1)[1].split("### Tools and permissions", 1)[0]
+    flat = " ".join(section.split())
+    assert "treat the restriction as unconfirmed" not in flat
+    assert "Absolute file:// URIs are not allowed in agent prompts" in flat
+    assert "`apps/bridges_agents.py`" in flat
+    assert "as on kiro-cli;" not in flat and "as kiro-cli does;" not in flat
+    assert backend_from_stored("kiro") == ACP_BACKEND_KAS
+    assert "A Kiro CLI pick runs on KAS too." in flat
+    assert "--agent-engine v2" not in flat
+
+
+@pytest.mark.parametrize(
+    ("entry", "windows_reading", "doc_sample"),
+    [
+        (r"C:\work\**", "c:/work/**", r"(`C:\work\**`) covers what it names"),
+        (r"%USERPROFILE%\notes\**", None, r"an entry holding `%` (`%USERPROFILE%\...`)"),
+        (r"\\server\share\notes\**", None, r"a UNC or network-share entry (`\\server\share\...`)"),
+        (
+            r"$env:USERPROFILE\notes\**",
+            None,
+            "an entry with `[`, `{`, `$` or a `~user` covers nothing",
+        ),
+    ],
+)
+def test_allowed_paths_clause_agrees_with_the_windows_reader(
+    doc_text: str, entry: str, windows_reading: str | None, doc_sample: str
+) -> None:
+    """The ``toolsSettings`` row's ``allowedPaths`` clause says what ``parse`` does on Windows.
+
+    ``to_glob_path`` turns ``\\`` into ``/`` before the unread-character check, so a
+    backslashed drive-letter entry is read; ``%`` and a UNC share are refused first.
+    Each entry's reading is executed and paired with the sentence stating it.
+    """
+    from kiro_crew.platform import allowed_paths
+
+    assert allowed_paths.parse(entry, windows=True) == windows_reading
+    row = next(line for line in doc_text.splitlines() if line.startswith("| `toolsSettings` |"))
+    assert "`\\`, `$` or a `~user` covers nothing" not in row
+    assert "as does one with `\\` off Windows" in row
+    assert "on Windows `\\` is read as a path separator" in row
+    assert doc_sample in row
+    # Off Windows the backslash is still unread, as the row's scoping says.
+    assert allowed_paths.parse(entry, windows=False) is None

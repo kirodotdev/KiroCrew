@@ -26,22 +26,46 @@ import logging
 import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
+from urllib.parse import urlsplit
 
 from kiro_crew.platform.context import PlatformCompositionError, installed_context
-from kiro_crew.platform.interfaces import (
-    PROVIDER_ACTION_LOGIN,
-    ProviderAction,
-    ProviderStatus,
-)
+from kiro_crew.platform.interfaces import ProviderAction, ProviderStatus
 
 if TYPE_CHECKING:
-    from kiro_crew.platform.interfaces import SpeechProviderRegistry, SttProvider, TtsProvider
+    from kiro_crew.platform.interfaces import (
+        DuplexProvider,
+        SpeechProviderRegistry,
+        SttProvider,
+        TtsProvider,
+    )
 
 logger = logging.getLogger(__name__)
+
+# ── Built-in reply (TTS) providers ──
+# Defined here, below ``voice_reply``, so boot can validate an edition's registry against
+# them without loading the synthesis code; ``voice_reply`` serves the same names.
+PROVIDER_POLLY = "polly"
+PROVIDER_SYSTEM = "system"
+VALID_PROVIDERS = frozenset({PROVIDER_POLLY, PROVIDER_SYSTEM})
+# Removed providers a saved config may still name. Each resolves to the
+# default with one warning per process; see docs/request-for-change/
+# rfc-remove-piper-tts.md. The ``piper_*`` keys beside it are left in
+# config.json, unread, so a downgrade still finds them.
+REMOVED_PROVIDERS = frozenset({"piper"})
+# The host's built-in speech engine is the default because it is the only
+# provider that needs nothing installed and no account: macOS and Windows both
+# ship one, so auto-speak works on a fresh machine. Polly is the paid cloud
+# option, used only when explicitly selected.
+DEFAULT_PROVIDER = PROVIDER_SYSTEM
 
 #: How long one provider's ``check()`` may take before core reports it unavailable.
 #: A capability page lists every provider, so one slow hosted check must not hold it.
 CHECK_TIMEOUT_SECS = 5.0
+
+#: The longest sentence a duplex voice provider may say about itself in Settings.
+MAX_DESCRIPTION_CHARS = 200
+#: The longest address of a duplex voice provider's page about itself.
+MAX_URL_CHARS = 300
 
 
 def _installed_speech() -> "Optional[SpeechProviderRegistry]":
@@ -89,6 +113,21 @@ def registered_stt_names() -> Tuple[str, ...]:
 def registered_tts_names() -> Tuple[str, ...]:
     """Names of the edition's registered TTS providers, in registration order."""
     return _names(_read("tts_providers", ()))
+
+
+#: The edition's duplex voice providers as the full bootstrap installed them, for the life of the
+#: process: an edition can not change without a restart. Core has none.
+_duplex: "Tuple[DuplexProvider, ...]" = ()
+
+
+def duplex_providers() -> "Tuple[DuplexProvider, ...]":
+    """The edition's duplex voice providers, in registration order, as they were at boot."""
+    return _duplex
+
+
+def duplex_provider(name: str) -> "Optional[DuplexProvider]":
+    """The edition's duplex voice provider called *name*, or ``None``."""
+    return next((p for p in _duplex if p.name == name), None)
 
 
 def _default(fn_name: str) -> Optional[str]:
@@ -139,22 +178,75 @@ def _checked_names(
     return tuple(names)
 
 
-def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
+def learn_more_url(provider: Any) -> str:
+    """*provider*'s page about itself, or ``""`` for none or one Settings may not link to.
+
+    Only a plain form every browser opens: a host by name, a port it can have, no login and
+    no character that is read in more than one way.
+    """
+    url = getattr(provider, "learn_more_url", None)
+    if not isinstance(url, str) or len(url) > MAX_URL_CHARS or not url.startswith("https://"):
+        return ""
+    if not (url.isascii() and url.isprintable()) or any(ch in url for ch in ' \\<>"`{|}^'):
+        return ""
+    try:
+        parts = urlsplit(url)
+        labels, _ = (parts.hostname or "").split("."), parts.port
+    except ValueError:
+        return ""
+    named = all(label.replace("-", "").isalnum() for label in labels) and labels[-1][0].isalpha()
+    return url if named and "@" not in parts.netloc else ""
+
+
+def _checked_duplex(registry: Any) -> "Tuple[DuplexProvider, ...]":
+    """*registry*'s duplex voice providers, refused as :func:`validate_speech_registry` does."""
+    # Optional, so a registry built before it has none.
+    offer = getattr(registry, "duplex_providers", None)
+    duplex = tuple(offer() or ()) if callable(offer) else ()
+    _checked_names(duplex, "duplex voice", frozenset({"off"}), "means no provider")
+    for provider in duplex:
+        # Refused, not cut: the end of the sentence may be the part that says what is kept.
+        said = _text(getattr(provider, "description", None), MAX_DESCRIPTION_CHARS + 1)
+        if said is None or len(said) > MAX_DESCRIPTION_CHARS:
+            raise _refuse(
+                f"duplex voice provider {provider.name!r} needs a description of 1 to "
+                f"{MAX_DESCRIPTION_CHARS} characters: where the sound goes and what is kept"
+            )
+        if getattr(provider, "learn_more_url", None) is not None and not learn_more_url(provider):
+            raise _refuse(
+                f"duplex voice provider {provider.name!r} has a learn_more_url that is no "
+                f"https address of at most {MAX_URL_CHARS} characters"
+            )
+    return duplex
+
+
+def keep_duplex_providers(providers: "Tuple[DuplexProvider, ...]") -> None:
+    """The full bootstrap installs the registry that :func:`validate_speech_registry` read
+    *providers* from: :func:`duplex_providers` answers with them from now on."""
+    global _duplex
+    _duplex = providers
+
+
+def validate_speech_registry(
+    registry: "SpeechProviderRegistry",
+) -> "Tuple[DuplexProvider, ...]":
     """Refuse a registry that would shadow a built-in, at boot, fail-closed.
 
     Raises ``PlatformCompositionError`` when a registered STT name is a built-in,
     a retired name or ``off``; when a registered TTS name is a built-in; when a
     name is empty or registered twice; when a default names no known provider;
-    or when the registry cannot be read at all. The Default registry passes.
+    or when the registry cannot be read at all. Duplex voice names are
+    checked like the others, and each needs a description. The Default registry passes.
+    Answers the duplex voice providers it checked.
     """
     # Imported here: this module is imported by the config loader, and both the
     # STT section and ``voice_reply`` sit above it.
     from kiro_crew.config.sections_stt import _RETIRED_STT_PROVIDERS, _VALID_STT_PROVIDERS
-    from kiro_crew.voice_reply import REMOVED_PROVIDERS, VALID_PROVIDERS
 
     try:
         stt = tuple(registry.stt_providers() or ())
         tts = tuple(registry.tts_providers() or ())
+        duplex = _checked_duplex(registry)
         default_stt = registry.default_stt()
         default_tts = registry.default_tts()
     except PlatformCompositionError:
@@ -179,6 +271,7 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
         raise _refuse(f"default_stt() names {default_stt!r}, which is not an STT provider")
     if default_tts is not None and default_tts not in (*VALID_PROVIDERS, *tts_names):
         raise _refuse(f"default_tts() names {default_tts!r}, which is not a TTS provider")
+    return duplex
 
 
 def registry_pending() -> bool:
@@ -238,7 +331,6 @@ def stt_provider(name: object) -> "Optional[SttProvider]":
 
 def tts_provider(name: object) -> "Optional[TtsProvider]":
     """The edition's TTS provider called *name*; ``None`` for a built-in or unknown name."""
-    from kiro_crew.voice_reply import REMOVED_PROVIDERS, VALID_PROVIDERS
 
     return _registered("tts_providers", name, VALID_PROVIDERS | REMOVED_PROVIDERS)
 
@@ -282,6 +374,15 @@ def owns_session_limit(provider: Any) -> bool:
     return getattr(provider, "owns_session_limit", False) is True
 
 
+def needs_pcm_wav(provider: Any) -> bool:
+    """Whether *provider* declared ``needs_pcm_wav`` as exactly ``True``.
+
+    Such a provider reads only a 16 kHz mono 16-bit PCM WAV, so
+    ``transcribe.transcribe_audio`` converts any other clip before handing it over.
+    """
+    return getattr(provider, "needs_pcm_wav", False) is True
+
+
 def language_identifying_stt_names(builtins: "Tuple[str, ...]") -> "Tuple[str, ...]":
     """The built-in *builtins* that identify languages, then each edition provider that does.
 
@@ -299,23 +400,24 @@ def identifies_languages(provider: Any) -> bool:
     return getattr(provider, "identifies_languages", False) is True
 
 
+# What a check may return is read by the helpers every edition provider check
+# shares (``kiro_crew.provider_checks``). They are imported where a check is read,
+# not at module scope: the config loader imports this module in every process, and
+# a check is read only where a capability list is built.
+
+
 def _text(value: object, limit: int = 200) -> Optional[str]:
     """*value* as a short one-line string, or ``None`` when it is not a usable one."""
-    if not isinstance(value, str):
-        return None
-    value = " ".join(value.split())
-    return value[:limit] or None
+    from kiro_crew.provider_checks import one_line
+
+    return one_line(value, limit)
 
 
 def _coerce_action(action: object) -> Optional[ProviderAction]:
     """Keep an ``action`` only when it is a sign-in step with a label."""
-    if action is None:
-        return None
-    kind = getattr(action, "kind", None)
-    label = _text(getattr(action, "label", None), 80)
-    if kind != PROVIDER_ACTION_LOGIN or label is None:
-        return None
-    return ProviderAction(kind=PROVIDER_ACTION_LOGIN, label=label)
+    from kiro_crew.provider_checks import coerce_action
+
+    return coerce_action(action)
 
 
 def _coerce_status(status: object) -> ProviderStatus:
@@ -346,26 +448,10 @@ _SYNC_GRACE_SECS = 1.0
 
 
 async def _bounded(make: "Callable[[], Any]", timeout: float) -> Any:
-    """Await ``make()`` on this loop for at most *timeout* seconds.
+    """:func:`provider_checks.bounded`, naming a speech provider's call in its error."""
+    from kiro_crew.provider_checks import bounded
 
-    The wait is ``asyncio.wait``, not ``wait_for``: on a timeout the provider's
-    task is cancelled and the caller gets :class:`asyncio.TimeoutError` at once,
-    even when the provider ignores or delays the cancellation.
-    """
-    task: "asyncio.Future[Any]" = asyncio.ensure_future(make())
-    try:
-        done, _ = await asyncio.wait({task}, timeout=timeout)
-    except BaseException:
-        task.cancel()
-        raise
-    if not done:
-        task.cancel()
-        raise asyncio.TimeoutError
-    if task.cancelled():
-        # The provider cancelled itself; the caller was not cancelled, so this is
-        # a failure of the call, not a cancel to pass on.
-        raise RuntimeError("the speech provider's call was cancelled")
-    return task.result()
+    return await bounded(make, timeout, what="the speech provider's call")
 
 
 def _failed(name: object, timed_out: bool) -> ProviderStatus:

@@ -21,7 +21,7 @@ from kiro_crew.artifacts import (
 )
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_folders import generate_emoji_for_name
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import _is_restricted_session, string_field_error
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_text,
     _serialize,
@@ -31,6 +31,8 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _err,
     _json_response,
     _non_owner_refusal,
+    _notify_artifact_folders_changed,
+    _notify_artifact_update,
     _read_json_body,
     _resolve_folder_ref_off_loop,
     _run_off_loop,
@@ -78,15 +80,14 @@ async def api_artifact_folders(request: web.Request) -> web.Response:
     try:
         # list_with_counts walks every artifact's meta.json (O(N) filesystem
         # scan). Offload it so the dashboard event loop stays responsive —
-        # same pattern as api_chat_folders. breadcrumb() rides along in the
-        # same executor call: it takes the folder-store lock once per folder,
-        # so leaving it inline would put O(folders) lock acquisitions back on
-        # the loop and cost a round trip each.
+        # same pattern as api_chat_folders. breadcrumbs() rides along in the
+        # same executor call and builds every path from one lock hold and one
+        # folder-id map; a breadcrumb() call per folder would rebuild the map
+        # once per folder.
         def _list_serialized() -> list[dict[str, Any]]:
-            return [
-                _serialize_folder(f, path=fstore.breadcrumb(f["id"]))
-                for f in fstore.list_with_counts(store)
-            ]
+            rows = fstore.list_with_counts(store)
+            paths = fstore.breadcrumbs()
+            return [_serialize_folder(f, path=paths.get(f["id"], "")) for f in rows]
 
         loop = asyncio.get_running_loop()
         out = await loop.run_in_executor(discovery_executor(), _list_serialized)
@@ -238,15 +239,26 @@ async def api_artifact_folder_create(request: web.Request) -> web.Response:
         body = await _read_json_body(request)
     except ArtifactValidationError as exc:
         return _err(str(exc))
+    if (bad_name := string_field_error("name", body.get("name", ""))) is not None:
+        return bad_name
     name = str(body.get("name") or "").strip()
     if not name:
         return _err("name required")
+    fstore = await _run_off_loop(get_default_folder_store)
+    color = str(body.get("color") or "")
+    # mkdir -p below saves ``parent`` at once, so what the create refuses is
+    # refused first: the color here, a path too deep for a child in the resolve.
+    try:
+        fstore.clean_color(color)
+    except ArtifactValidationError as exc:
+        _audit(tool="artifact_folder_create", request=request, outcome="denied", error=str(exc))
+        return _err(str(exc))
     # ``parent`` accepts an id OR a human path (mkdir -p); ``parent_id`` is
     # id-only — resolved read-only so a path-looking value can never
     # auto-create folders through the id-only key.
     if "parent" in body:
         parent_id, ferr = await _resolve_folder_ref_off_loop(
-            body.get("parent"), create_missing=True
+            body.get("parent"), create_missing=True, as_parent=True
         )
     else:
         parent_id, ferr = await _resolve_folder_ref_off_loop(
@@ -255,8 +267,6 @@ async def api_artifact_folder_create(request: web.Request) -> web.Response:
     if ferr:
         _audit(tool="artifact_folder_create", request=request, outcome="denied", error=ferr)
         return _err(ferr)
-    fstore = get_default_folder_store()
-    color = str(body.get("color") or "")
     try:
         folder = await _run_off_loop(lambda: fstore.create(name, parent_id=parent_id, color=color))
     except ArtifactValidationError as exc:
@@ -313,6 +323,9 @@ async def api_artifact_folder_update(request: web.Request) -> web.Response:
     if folder is None:  # exists() checked above; guards against a concurrent delete
         return _err("folder not found", status=404)
 
+    # A null name asks for no rename: str(None) would rename the folder "None".
+    renaming = body.get("name") is not None
+
     # Set by _apply_updates when it renames: the icon epoch the rename's own
     # bump produced, read inside that same critical section. The handler must
     # arm background generation with THIS value and never re-read the epoch
@@ -329,14 +342,14 @@ async def api_artifact_folder_update(request: web.Request) -> web.Response:
         # before the first write. name, color and order are checked here from the
         # body alone; reparent is the one check that reads the tree, so it is the
         # first write -- once it lands, no later write can be refused as invalid.
-        if "name" in body:
+        if renaming:
             fstore.clean_name(str(body["name"]))
         if "color" in body:
             fstore.clean_color(str(body.get("color") or ""))
         order = body_int(body["order"]) if "order" in body else None
         if "parent_id" in body:
             f = fstore.reparent(fid, str(body.get("parent_id") or ""))
-        if "name" in body:
+        if renaming:
             f, armed_icon_epoch["value"] = fstore.rename(fid, str(body["name"]))
         if "icon" in body:
             f = fstore.set_icon(fid, str(body.get("icon") or ""))
@@ -376,7 +389,7 @@ async def api_artifact_folder_update(request: web.Request) -> web.Response:
     )
     # A rename re-derives the emoji icon from the new name (chat-folder
     # parity) — unless this same request set an explicit icon, which wins.
-    if "name" in body and "icon" not in body:
+    if renaming and "icon" not in body:
         # Arm with the epoch the rename itself produced, captured under the
         # rename's own lock. Re-reading it here instead would pick up a manual
         # icon set that landed in between and let the generated icon overwrite
@@ -425,7 +438,7 @@ async def _withdraw_subtree_publications(folder_id: str, fstore: Any) -> tuple[s
     )
     for slug, born in generations.items():
         try:
-            art = await _run_off_loop(lambda s=slug: store.get(s))
+            art = await _run_off_loop(lambda s=slug: store.get_meta(s))
         except ArtifactError:  # pragma: no cover -- listed, then vanished
             continue
         if art.created_at != born:
@@ -581,6 +594,15 @@ async def api_artifact_folder_delete(request: web.Request) -> web.Response:
         )
         return _err(str(exc), status=500)
     _cancel_artifact_folder_icon_tasks(summary.get("deleted_folder_ids") or [fid])
+    # Every open window drops what left: each artifact the cascade destroyed is a
+    # delete like the single-artifact route's (an open page of it says so), and the
+    # folder list is re-read for the folders, which no artifact frame names.
+    # shortcut: each deleted frame also re-reads the library list in every window, so a
+    # cascade of N artifacts costs up to N list reads per window; send one batched
+    # deleted frame if large cascades show up as load.
+    for gone in summary.get("deleted_artifact_slugs", []):
+        _notify_artifact_update(state, gone, 0, deleted=True)
+    _notify_artifact_folders_changed(state)
     kept = list(summary.get("kept_published_artifact_slugs", []))
     _audit(
         tool="artifact_folder_delete",
@@ -742,7 +764,7 @@ async def api_artifact_set_folder(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "folder_id": folder_id},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_set_pinned(request: web.Request) -> web.Response:
@@ -812,4 +834,4 @@ async def api_artifact_set_pinned(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "pinned": pinned},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))

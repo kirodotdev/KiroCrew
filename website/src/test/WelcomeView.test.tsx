@@ -4,6 +4,7 @@ import { renderWithProviders } from './helpers'
 import WelcomeView, { normalizeSuggestion, welcomeGreetingKeys, welcomeGreetings } from '../components/WelcomeView'
 import { i18nT } from '../i18n/t'
 import { MemoryModeChip } from '../components/MemoryModeChip'
+import { pressMouse } from './mousePress'
 
 const defaultProps = {
   setInput: vi.fn(),
@@ -39,6 +40,52 @@ describe('WelcomeView', () => {
     expect(last(12)).toBe('Good afternoon. Where should we start?')
     expect(last(17)).toBe('Good afternoon. Where should we start?')
     expect(last(18)).toBe('Good evening. Where should we start?')
+    expect(last(5)).toBe('Good morning. Where should we start?')
+  })
+
+  it('leaves the time-of-day greeting out before 05:00', () => {
+    const timed = [
+      'components.welcomeView.greeting_good_morning',
+      'components.welcomeView.greeting_good_afternoon',
+      'components.welcomeView.greeting_good_evening',
+    ]
+    const neutral = welcomeGreetingKeys(12).filter(k => !timed.includes(k))
+    for (const hour of [0, 2, 4]) {
+      expect(welcomeGreetingKeys(hour)).toEqual(neutral)
+    }
+  })
+
+  it('never shows good morning at 02:00, whatever Math.random picks', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 19, 2, 3))
+      vi.spyOn(Math, 'random').mockReturnValue(0.99)
+      renderWithProviders(<WelcomeView {...defaultProps} />)
+      const heading = screen.getByRole('heading', { level: 2 }).textContent
+      expect(heading).toBe(i18nT('components.welcomeView.greeting_good_to_see_you'))
+      expect(heading).not.toBe('Good morning. Where should we start?')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("draws the chat's agent greeting under the heading", () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome={'Drop a URL.\nI will draft the slides.'} />)
+    const greeting = screen.getByTestId('agent-welcome')
+    expect(greeting.textContent).toBe('Drop a URL.\nI will draft the slides.')
+    expect(greeting.previousElementSibling).toBe(screen.getByRole('heading', { level: 2 }))
+  })
+
+  it('draws the greeting as plain text, never as markup', () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome={'<b>bold</b> [link](https://x.test)'} />)
+    const greeting = screen.getByTestId('agent-welcome')
+    expect(greeting.textContent).toBe('<b>bold</b> [link](https://x.test)')
+    expect(greeting.querySelector('b, a')).toBeNull()
+  })
+
+  it('draws no greeting when the chat has none', () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome="" />)
+    expect(screen.queryByTestId('agent-welcome')).not.toBeInTheDocument()
   })
 
   it('keeps the memory chip out of the welcome body (ChatPage puts it above the composer)', () => {
@@ -67,7 +114,7 @@ describe('WelcomeView', () => {
       // fireEvent returns false when the (cancelable) event had preventDefault
       // called — i.e. focus stays in the textarea instead of moving to the pill,
       // so a follow-up Enter sends instead of re-activating this button.
-      const notCancelled = fireEvent.mouseDown(pill)
+      const notCancelled = pressMouse(pill)
       expect(notCancelled).toBe(false)
     })
 

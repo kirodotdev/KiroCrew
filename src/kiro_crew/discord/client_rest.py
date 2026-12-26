@@ -37,7 +37,6 @@ logger = logging.getLogger("kiro_crew.discord.client")
 _T = TypeVar("_T")
 
 
-# Sniffed MIME determines the canonical inline-rendering extension.
 _API_BASE = "https://discord.com/api/v10"
 
 
@@ -337,6 +336,11 @@ async def _ensure_session(self: DiscordClient) -> aiohttp.ClientSession:
     """Return the shared ClientSession, creating it once on demand
     (double-checked under a lock — REST calls run concurrently with the
     gateway loop)."""
+    if self._closed and (self._session is None or self._session.closed):
+        # close() has already closed the session (or is awaiting its close). A late caller (a typing loop,
+        # a queued drain) must not open a new one: nothing would ever close it,
+        # and the send would go out on a channel that was shut down.
+        raise aiohttp.ClientConnectionError("Discord client is closed")
     if self._session is None or self._session.closed:
         async with self._session_lock:
             if self._session is None or self._session.closed:
@@ -408,6 +412,12 @@ def _note_rate_limit(
     when both are present. A GLOBAL 429 is the app's entire allowance, not
     this route's, so it holds EVERY non-exempt route: letting the other
     routes keep firing is how one rate limit becomes an IP block.
+
+    A route-scoped 429 is served for at most ``_MAX_RETRY_AFTER_SECS`` inside
+    this call, but the route is HELD for what Discord asked, up to
+    ``_MAX_PREEMPT_SECS``. Recording only the clamped back-off would send the
+    caller that re-drives a give-up straight into another 429 on a route
+    Discord had said was still spent.
     """
     body = data if isinstance(data, dict) else {}
     retry_after = _coerce_float(body.get("retry_after"))
@@ -420,9 +430,9 @@ def _note_rate_limit(
         self._global_ready_at = max(self._global_ready_at, time.monotonic() + hold)
         logger.warning("Discord REST: GLOBAL rate limit, holding every route for %.2fs", hold)
         return hold
-    delay = min(max(retry_after, _MIN_HOLD_SECS), _MAX_RETRY_AFTER_SECS)
-    self._set_hold(self._hold_key(route), delay)
-    return delay
+    wanted = max(retry_after, _MIN_HOLD_SECS)
+    self._set_hold(self._hold_key(route), min(wanted, _MAX_PREEMPT_SECS))
+    return min(wanted, _MAX_RETRY_AFTER_SECS)
 
 
 def _breaker_allows(self: DiscordClient) -> bool:
@@ -484,6 +494,7 @@ async def _api_request(
     build: Callable[[], dict[str, Any]],
     destination: str = "",
     recheck_destination: bool = True,
+    caller_permitted: Callable[[], bool] | None = None,
 ) -> DiscordApiResult:
     """Shared REST ladder. ``build`` supplies the per-ATTEMPT body kwargs.
 
@@ -494,13 +505,12 @@ async def _api_request(
 
     Every one of those waits is also a window in which the destination can be
     withdrawn, so each is paired with a re-read of authorization before the
-    attempt that follows it (:meth:`_destination_still_permitted`). An attempt
+    attempt that follows it (:meth:`_destination_still_permitted`), with
+    ``caller_permitted`` when one person alone sees the reply. An attempt
     that waits nothing is unaffected: the caller's own pre-send check is still
     the most recent reading when no time has passed.
     """
-    session = await self._ensure_session()
     url = _API_BASE + path
-    auth = {"Authorization": f"Bot {self._token}"}
     route = _route_key(method, path)
     exempt = _is_global_limit_exempt(path)
     # ``recheck_destination=False`` is for ONE kind of caller: an admission
@@ -513,6 +523,15 @@ async def _api_request(
     recheck_hint = destination if recheck_destination else ""
     rate_limited = 0
     transient = 0
+    # A message create is applied once per copy Discord receives, and a 5xx, a
+    # timeout or a dropped response can follow a write Discord already made. So
+    # it is re-sent only when Discord certainly did not apply it: after a 429, or
+    # when the connection failed before the request went out.
+    # An interaction follow-up (`POST /webhooks/{app}/{token}`) creates a message too.
+    segments = path.split(_ROUTE_SEP)
+    sent_once = method == "POST" and (
+        path.rstrip("/").endswith("/messages") or (len(segments) == 4 and segments[1] == "webhooks")
+    )
     # The attempt that follows a 429 has already served that back-off, so it
     # sends immediately; re-checking the hold it just waited out would
     # charge it twice.
@@ -522,16 +541,26 @@ async def _api_request(
             return _failed(DISCORD_BLOCKED, detail="invalid-request breaker open")
         if not served_backoff:
             if await self._await_capacity(route, exempt=exempt) > 0:
-                permission = await self._destination_still_permitted(recheck_path, recheck_hint)
+                permission = await self._destination_still_permitted(
+                    recheck_path, recheck_hint, caller_permitted
+                )
                 if not permission.permitted:
                     return _failed(DISCORD_BLOCKED, detail=permission.detail)
         served_backoff = False
+        # The session and the token are read per attempt, after every wait
+        # above: an in-place reconnect can swap the bot token, and ``close()``
+        # can end the session, while this request waits out a rate limit or a
+        # backoff.
+        if self._closed and (self._session is None or self._session.closed):
+            return _failed(DISCORD_TRANSIENT, detail="client closed")
+        session = await self._ensure_session()
+        auth = {"Authorization": f"Bot {self._token}"}
         try:
             async with session.request(
                 method,
                 url,
                 headers=auth,
-                proxy=self._proxy,
+                proxy=self._proxy_for(url),
                 timeout=aiohttp.ClientTimeout(total=timeout),
                 **build(),
             ) as resp:
@@ -567,14 +596,16 @@ async def _api_request(
                             delay,
                         )
                         return _failed(DISCORD_TRANSIENT, status=429, detail="rate limited")
-                    permission = await self._wait_then_revalidate(recheck_path, delay, recheck_hint)
+                    permission = await self._wait_then_revalidate(
+                        recheck_path, delay, recheck_hint, caller_permitted
+                    )
                     if not permission.permitted:
                         return _failed(DISCORD_BLOCKED, detail=permission.detail)
                     served_backoff = True
                     continue
                 if resp.status >= 500:
                     transient += 1
-                    if transient > _TRANSIENT_RETRIES:
+                    if transient > _TRANSIENT_RETRIES or sent_once:
                         logger.warning(
                             "Discord API %s failed: status=%s (retries exhausted)",
                             route,
@@ -593,7 +624,7 @@ async def _api_request(
                         backoff,
                     )
                     permission = await self._wait_then_revalidate(
-                        recheck_path, backoff, recheck_hint
+                        recheck_path, backoff, recheck_hint, caller_permitted
                     )
                     if not permission.permitted:
                         return _failed(DISCORD_BLOCKED, detail=permission.detail)
@@ -623,10 +654,12 @@ async def _api_request(
                 route,
                 type(exc).__name__,
             )
-            if transient > _TRANSIENT_RETRIES:
+            if transient > _TRANSIENT_RETRIES or (
+                sent_once and not isinstance(exc, aiohttp.ClientConnectorError)
+            ):
                 return _failed(DISCORD_TRANSIENT, detail=type(exc).__name__)
             permission = await self._wait_then_revalidate(
-                recheck_path, _TRANSIENT_BACKOFF_SECS * transient, recheck_hint
+                recheck_path, _TRANSIENT_BACKOFF_SECS * transient, recheck_hint, caller_permitted
             )
             if not permission.permitted:
                 return _failed(DISCORD_BLOCKED, detail=permission.detail)

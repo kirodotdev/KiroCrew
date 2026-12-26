@@ -32,11 +32,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from redaction_structured_cases import github_classic
 
 # Reuse the channel fixtures the existing Telegram suite uses (fake client,
 # fake sessions, dispatcher factory) so this suite exercises the SAME doubles.
 from test_telegram import _cfg, _dispatcher, _prime_live  # noqa: E402
 
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew.messaging import spawn_approval_delivery as seam
 from kiro_crew.messaging.display_safety import canonicalize_display
 from kiro_crew.messaging.link import (
@@ -49,9 +51,9 @@ from kiro_crew.messaging.session_trust import (
     clear_trusted_sessions,
     is_session_trusted,
 )
-from kiro_crew.subagent import SpawnApprovalUnreachable
+from kiro_crew.subagent import HostSpawnDecision, SpawnApprovalUnreachable
 from kiro_crew.telegram.renderer import TelegramApprovalDecider
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -71,6 +73,18 @@ def _clean_seam():
 
 
 # ── (a) the delivery seam registry ──────────────────────────────────────────
+
+
+@pytest.fixture
+def guard_nonce(monkeypatch):
+    from kiro_crew import mate_held_rules
+    from kiro_crew.subagent_backend_guards import GUARD_HOOK, BackendGuardHold
+    from kiro_crew.telegram.dispatch import spawn_approval
+
+    nonce = "guard-nonce"
+    monkeypatch.setattr(spawn_approval, "new_approval_nonce", lambda: nonce)
+    with mate_held_rules.held_call([BackendGuardHold("agent", "backend", (GUARD_HOOK,))]):
+        yield lambda: spawn_approval.held_for_one_time(nonce)
 
 
 class TestDeliverySeamRegistry:
@@ -237,9 +251,9 @@ class TestWrappedSpawnApproval:
         wiring = Path(gateway_mod.__file__).with_name("gateway_runtime") / "subagent_wiring.py"
         src = wiring.read_text(encoding="utf-8")
         consult = src.index("deliver_spawn_approval(")
-        fallback = src.index("return await _approve_spawn_gate(event, parent_session_key)")
+        fallback = src.index("approved = await _approve_spawn_gate(event, parent_session_key)")
         assert consult < fallback, "the channel seam must be consulted before the fallback gate"
-        assert "return await _approve_spawn_gate(event, parent_session_key)" in src
+        assert "approved = await _approve_spawn_gate(event, parent_session_key)" in src
 
 
 # ── (c) the Telegram delivery hook ──────────────────────────────────────────
@@ -302,7 +316,7 @@ class TestTelegramDeliveryHook:
         """
         d, cli, _sess = _dispatcher({7})
         session_key = d._session_key(("direct", "7"))
-        secret = "AKIA" + "IOSFODNN7EXAMPLE"
+        secret = github_classic()
         split = secret[:6] + "​" + secret[6:]
 
         async def _go() -> str:
@@ -428,19 +442,31 @@ class TestTelegramDeliveryHook:
         # rotation between spawn and press bumps the generation, so the recomputed
         # key does not match the armed one: the press resolves nothing and the
         # prompt deny-by-defaults at the timeout. Pin that coupling here.
+        #
+        # The window runs on THIS loop's own clock, which the test moves by hand
+        # once the press has landed. A real-clock window would expire whenever the
+        # runner paused longer than it before the test first looked, and the
+        # prompt would be gone before the press it is meant to ignore.
         import kiro_crew.telegram.renderer as renderer_mod
 
-        monkeypatch.setattr(renderer_mod, "_APPROVAL_TIMEOUT_S", 0.2)
+        window_s = renderer_mod._APPROVAL_TIMEOUT_S
         d, cli, _sess = _dispatcher({7})
         route = ("direct", "7")
         session_key = d._session_key(route)  # gen0
 
-        async def _go() -> bool:
+        async def _go() -> object:
+            loop = asyncio.get_running_loop()
+            real_loop_time = loop.time
+            skipped_s = 0.0
+            monkeypatch.setattr(loop, "time", lambda: real_loop_time() + skipped_s)
             task = asyncio.ensure_future(
                 d.deliver_spawn_approval("spawn:abc", "spawn_run(build)", session_key)
             )
             key = TelegramApprovalDecider.key(session_key, "spawn:abc")
-            await async_wait_until(lambda: key in TelegramApprovalDecider._REGISTRY)
+            # The wait owns the key from the step that arms its timer, so the
+            # window is running once the key is awaited.
+            await async_wait_until(lambda: key in TelegramApprovalDecider._AWAITED)
+            armed = TelegramApprovalDecider._REGISTRY[key]
             nonce = TelegramApprovalDecider._NONCES[key]
             # Rotate the parent conversation's generation AFTER arming.
             d._conv.bump_gen(route)
@@ -458,10 +484,16 @@ class TestTelegramDeliveryHook:
             )
             await d.on_callback(cb)
             # The armed prompt is still pending — the press landed on a different
-            # key — so it deny-by-defaults when the (shortened) timeout elapses.
-            return await task
+            # key — so it deny-by-defaults when the timeout elapses, and nobody
+            # pressed it, so the deny is the host's.
+            assert not armed.done(), "the rotated press resolved the gen0 prompt"
+            assert not task.done(), "the prompt ended before its window elapsed"
+            skipped_s = window_s + 1.0
+            finished, _pending = await asyncio.wait({task}, timeout=60.0)
+            assert finished, "the prompt outlived its window on the loop clock"
+            return task.result()
 
-        assert asyncio.run(_go()) is False
+        assert asyncio.run(_go()) == HostSpawnDecision(False, DENY_CAUSE_APPROVAL_TIMEOUT)
 
     def test_a_cancelled_awaiting_decider_leaks_no_registry_or_nonce_entry(self) -> None:
         # The prompt posts and the hook awaits the press, but the awaiting task is
@@ -1014,10 +1046,10 @@ class TestTheDeliveryHookCharacterization:
     """What the Telegram hook posts, when it arms, and every path that falls through."""
 
     @pytest.fixture(autouse=True)
-    def _short_prompt_wait(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+    def _short_prompt_wait(self, _floor_monkeypatch: pytest.MonkeyPatch) -> Any:
         import kiro_crew.telegram.renderer as renderer_mod
 
-        monkeypatch.setattr(renderer_mod, "_APPROVAL_TIMEOUT_S", 0.2)
+        _floor_monkeypatch.setattr(renderer_mod, "_APPROVAL_TIMEOUT_S", 0.2)
         _clear_windows()
         yield
         _clear_windows()
@@ -1130,6 +1162,21 @@ class TestTheDeliveryHookCharacterization:
         )
         assert cli.sent[0][0] == f"🔐 Approve sub-agent spawn?\n<pre>{detail}</pre>"
 
+    @pytest.mark.parametrize(
+        ("request_id", "description", "heading"),
+        [
+            ("spawn:abc", "spawn_run(workflow_run(x))", "Approve sub-agent spawn?"),
+            ("workflow:abc", "workflow_run(tidy the notes)", "Approve workflow start?"),
+            ("workflow:abc", "workflow_rerun_subtree(wf_3 from call 2)", "Approve workflow start?"),
+        ],
+    )
+    def test_the_heading_names_what_an_approve_starts(
+        self, request_id: str, description: str, heading: str
+    ) -> None:
+        d, cli, _sess = _dispatcher({7})
+        asyncio.run(d.deliver_spawn_approval(request_id, description, "telegram:kirocrew:direct:7"))
+        assert cli.sent[0][0] == f"🔐 {heading}\n<pre>{description}</pre>"
+
     def test_the_window_is_armed_detached_before_the_send(self) -> None:
         d, _cli, _sess = _dispatcher({7})
         assert d.client is not None
@@ -1152,29 +1199,69 @@ class TestTheDeliveryHookCharacterization:
         assert seen == [(True, True, True)]
         assert _no_window_left(key)
 
-    def test_the_destination_is_checked_after_the_arm(self) -> None:
+    @pytest.mark.usefixtures("_press_lands_inside_the_window")
+    def test_ending_one_guarded_prompt_keeps_the_other_live(self) -> None:
+        from kiro_crew import mate_held_rules
+        from kiro_crew.subagent_backend_guards import GUARD_HOOK, BackendGuardHold
+        from kiro_crew.telegram.dispatch.spawn_approval import held_for_one_time
+
+        d, cli, _sess = _dispatcher({7})
+        parent = d._session_key(("direct", "7"))
+
+        async def _go() -> None:
+            with mate_held_rules.held_call([BackendGuardHold("agent", "backend", (GUARD_HOOK,))]):
+                tasks = [
+                    asyncio.create_task(d.deliver_spawn_approval(rid, "d", parent))
+                    for rid in ("first", "second")
+                ]
+            try:
+                await async_wait_until(lambda: len(cli.sent) == 2)
+                first, second = (
+                    TelegramApprovalDecider._NONCES[TelegramApprovalDecider.key(parent, rid)]
+                    for rid in ("first", "second")
+                )
+                assert held_for_one_time(first) and held_for_one_time(second)
+                await _press(d, parent, "first", "1")
+                assert await asyncio.wait_for(tasks[0], default_timeout())
+                assert not held_for_one_time(first) and held_for_one_time(second)
+                await _press(d, parent, "second", "0")
+                assert not await asyncio.wait_for(tasks[1], default_timeout())
+                assert not held_for_one_time(second)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True), default_timeout()
+                )
+
+        asyncio.run(_go())
+
+    def test_the_destination_is_checked_after_the_arm(self, guard_nonce) -> None:
         d, cli, _sess = _dispatcher({7})
         key = TelegramApprovalDecider.key("telegram:kirocrew:direct:7", "spawn:abc")
         seen: list[tuple[Any, ...]] = []
 
         def _check(chat_id: int, thread_id: Any) -> bool:
-            seen.append((chat_id, thread_id, key in TelegramApprovalDecider._NONCES))
+            seen.append((chat_id, thread_id, key in TelegramApprovalDecider._NONCES, guard_nonce()))
             return False
 
         d._spawn_prompt_destination_permitted = _check  # type: ignore[method-assign]
         result = asyncio.run(
             d.deliver_spawn_approval("spawn:abc", "d", "telegram:kirocrew:direct:7")
         )
-        assert result is None and seen == [(7, None, True)] and cli.sent == []
-        assert _no_window_left(key)
+        assert result is None and seen == [(7, None, True, True)] and cli.sent == []
+        assert _no_window_left(key) and not guard_nonce()
 
     @pytest.mark.parametrize("outcome", ["raises", "none", "zero"])
-    def test_a_failed_send_retires_the_window(self, outcome: str) -> None:
+    def test_a_failed_send_retires_the_window(self, outcome: str, guard_nonce) -> None:
         d, _cli, _sess = _dispatcher({7})
         assert d.client is not None
         key = TelegramApprovalDecider.key("telegram:kirocrew:direct:7", "spawn:abc")
 
+        held_at_send = []
+
         async def _send(chat_id: int, text: str, **kw: Any) -> Any:
+            held_at_send.append(guard_nonce())
             if outcome == "raises":
                 raise OSError("bot api down")
             return None if outcome == "none" else 0
@@ -1183,10 +1270,10 @@ class TestTheDeliveryHookCharacterization:
         result = asyncio.run(
             d.deliver_spawn_approval("spawn:abc", "d", "telegram:kirocrew:direct:7")
         )
-        assert result is None
-        assert _no_window_left(key)
+        assert result is None and held_at_send == [True]
+        assert _no_window_left(key) and not guard_nonce()
 
-    def test_a_cancel_during_the_send_retires_and_reraises(self) -> None:
+    def test_a_cancel_during_the_send_retires_and_reraises(self, guard_nonce) -> None:
         d, cli, _sess = _dispatcher({7})
         assert d.client is not None
         key = TelegramApprovalDecider.key("telegram:kirocrew:direct:7", "spawn:abc")
@@ -1203,12 +1290,13 @@ class TestTheDeliveryHookCharacterization:
                 d.deliver_spawn_approval("spawn:abc", "d", "telegram:kirocrew:direct:7")
             )
             await await_until(entered)
+            assert guard_nonce()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await task
+                await asyncio.wait_for(task, default_timeout())
 
         asyncio.run(_go())
-        assert _no_window_left(key) and cli.sent == []
+        assert _no_window_left(key) and cli.sent == [] and not guard_nonce()
 
     def test_the_decider_waits_on_the_parent_key_verbatim(
         self, monkeypatch: pytest.MonkeyPatch

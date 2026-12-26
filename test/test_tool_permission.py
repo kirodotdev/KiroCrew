@@ -646,6 +646,28 @@ async def test_grants_are_walked_in_order_and_the_first_admitted_hit_answers():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_held_bot_limit_skips_every_grant_and_asks_the_person(monkeypatch, held):
+    """A call under a moved Bot's held limit (``mate_held_rules``) is never answered by a grant."""
+    from kiro_crew import mate_held_rules
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"] if held else [])
+    log: list = []
+    policy = _policy(
+        log,
+        gate=Judges(log, Hit("hook_auto_approve", Evidence.IDENTITY)),
+        grants=(GATE_GRANT, Offers(log, "parent", Hit("parent_policy_auto", Evidence.NONE))),
+        responders=(Scripted(log, "callback", False),),
+    )
+    settled = await settle(Ask(_event(), RecordingWire(log), "k"), policy)
+    if held:
+        assert ("ask", "callback", "Run: ls -la") in log
+        assert settled.outcome != "auto_approved"
+    else:
+        assert settled == Settled("auto_approved", "hook_auto_approve", "rule")
+
+
+@pytest.mark.asyncio
 async def test_a_refused_program_name_downgrades_to_the_next_stage(names):
     names.verdicts["Run: ls -la"] = _SHADOWED
     log: list = []
@@ -931,7 +953,7 @@ class _Client:
         self.supports_refusal_steer = steer != "unsupported"
         self.parked = asyncio.Event()
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.log.append(("steer", message))
         if self._steer == "raise":
             raise RuntimeError("pipe closed")
@@ -1068,7 +1090,7 @@ async def test_spec_hooks_consult_the_gate_on_gated_and_ungated_turns():
         return "guard.sh: hook denied"
 
     event = _event(tool_input='{"command": "ls"}', mcp_server_name="srv", harness_tool_id="bash")
-    ask = Ask(event, None, "k")
+    ask = Ask(event, AcpWire(SimpleNamespace(session_id="sess_abc")), "k")
     floor = SpecHooks(
         TurnSpecHooks(["h"], "/w", False, True),
         store=lambda: "store",
@@ -1090,6 +1112,8 @@ async def test_spec_hooks_consult_the_gate_on_gated_and_ungated_turns():
                 "tool_identity": "execute_bash",
                 "mcp_server": "srv",
                 "harness_tool_id": "bash",
+                "acp_session_id": "sess_abc",
+                "raw_tool_params": {"command": "ls -la"},
                 "parent_session_key": "p",
                 "agent_role": "role",
             },
@@ -1132,8 +1156,8 @@ class _Watch:
         self.log.append(("opened", ask.event.title))
         return "token"
 
-    def closed(self, token: object, decision: str, by: str) -> None:
-        self.log.append(("closed", token, decision, by))
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
+        self.log.append(("closed", token, decision, by, cause))
 
 
 @pytest.mark.asyncio
@@ -1162,7 +1186,7 @@ async def test_the_callback_is_resolved_before_the_watch_opens_and_its_answer_cl
         ("resolve",),
         ("opened", "Run: ls -la"),
         ("approve", "Run: ls -la"),
-        ("closed", "token", decision, ""),
+        ("closed", "token", decision, "", ""),
     ]
     assert answer == Answer(approved=approved)
 
@@ -1182,7 +1206,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
         on_error=lambda: log.append(("on_error",)),
     )
     assert await tolerant.ask(Ask(_event(), None, "k")) == Answer(approved=False)
-    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host")]
+    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host", "")]
 
     log.clear()
     strict = CallbackResponder(lambda: broken, attended=lambda: True, name="cb", watch=_Watch(log))
@@ -1191,7 +1215,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
     with pytest.raises(RuntimeError):
         await settle(Ask(_event(), wire, "k"), policy)
     assert wire.answers() == [], "the request is left to the caller's teardown"
-    assert ("closed", "token", "rejected", "host") in log
+    assert ("closed", "token", "rejected", "host", "") in log
 
 
 @pytest.mark.asyncio
@@ -1214,7 +1238,7 @@ async def test_a_cancelled_wait_closes_as_a_host_decline_and_leaves_the_wire_alo
     settling.cancel()
     with pytest.raises(asyncio.CancelledError):
         await settling
-    assert log[-1] == ("closed", "token", "rejected", "host")
+    assert log[-1] == ("closed", "token", "rejected", "host", "")
     assert wire.answers() == []
 
 
@@ -1595,7 +1619,7 @@ async def test_the_subagent_ladder_asks_for_a_low_fidelity_child_under_an_unveri
     event = _low_fidelity_event(identity_verified=False)
     settled = await settle(Ask(event, RecordingWire(log), "subagent:a1"), policy)
     assert asked == [
-        "⚠️ UNVERIFIED child request (security context missing — title is "
+        "Warning: UNVERIFIED child request (security context missing — title is "
         "agent-authored): Run: ls -la"
     ]
     assert settled == Settled("rejected", "child", "person")
@@ -1713,7 +1737,7 @@ async def test_the_task_runner_ladder_honours_the_runs_trust_only_while_it_is_li
     calls: list = []
     override = SimpleNamespace(
         is_scope_active=lambda scope: calls.append(("active", scope)) or active,
-        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)),
+        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)) or MagicMock(),
         deactivate_scope=lambda scope: calls.append(("deactivate", scope)),
     )
     api: list = []
@@ -1787,6 +1811,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
             "subagent_id": "a1",
             "parent_session_key": "dashboard:chat-1",
             "agent_role": None,
+            "session_key": "subagent:a1",
         }
     else:
         policy, _run, _log = _taskrunner_ladder(spec=spec)
@@ -1795,8 +1820,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
         monkeypatch.setattr(task_executor, "get_global_hook_store", lambda: store)
         identity = {"parent_session_key": "k", "agent_role": "kirocrew"}
     event = _event(mcp_server_name="srv", harness_tool_id="h1")
-    refusal = await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k"))
-    assert refusal is None
+    assert await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k")) is None
     assert seen == [
         (
             store,
@@ -1808,6 +1832,9 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
                 "tool_identity": "execute_bash",
                 "mcp_server": "srv",
                 "harness_tool_id": "h1",
+                # The wire has no client, so no session id.
+                "acp_session_id": None,
+                "raw_tool_params": {"command": "ls -la"},
                 **identity,
             },
         )
@@ -1835,7 +1862,7 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
     fails here, so a stage added to a builder cannot slip past the enumeration.
     """
     refusals = {policy.otherwise.rung}
-    approvals: set[str] = set()
+    approvals: set[str] = {"deny_override"} if policy.deny_pass is not None else set()  # YOLO pass
     if policy.child.enforced:
         assert policy.child.unattended is not None
         refusals.add(policy.child.unattended.rung)
@@ -1862,8 +1889,8 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
         responders.append(policy.child.responder)
     for responder in responders:
         assert responder.attended, f"responder {responder.name!r} is not attached"
-        # A person's yes is approved under the responder's name, a no refused under it.
-        refusals.add(responder.name)
+        # A no is refused under its name; an unanswered prompt as expired, or as left open.
+        refusals |= {responder.name, "approval_expired", "approval_deferred"}
         approvals.add(responder.name)
     return refusals, approvals
 
@@ -1878,8 +1905,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    refusals |= set(get_args(tool_permission.BailReason))  # the run bails at its own limits
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 
@@ -1887,7 +1913,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
 @pytest.mark.asyncio
 async def test_every_rung_the_task_runner_ladder_can_settle_on_has_its_row(monkeypatch):
     override = SimpleNamespace(
-        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: None
+        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: MagicMock()
     )
     monkeypatch.setattr(task_executor, "safety_override", lambda: override)
     policy, _run, _log = _taskrunner_ladder(
@@ -1950,3 +1976,24 @@ def test_the_ladder_answers_the_wire_in_exactly_one_adapter():
         ("_refuse", "refuse"),
     ]
     assert tool_permission._steer_host_deny is llm_helpers._steer_host_deny
+
+
+@pytest.mark.asyncio
+async def test_a_held_bot_limit_asks_the_responder_as_a_persons_call(monkeypatch):
+    """The responder sees the call marked held, so an approver that would answer on its
+    own (an auto source, YOLO) asks a person instead (``mate_held_rules.held_call``)."""
+    from kiro_crew import mate_held_rules
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
+    seen: list = []
+
+    class _Sees(Scripted):
+        async def ask(self, ask: Ask) -> Answer:
+            seen.append(mate_held_rules.call_is_held())
+            return await super().ask(ask)
+
+    log: list = []
+    policy = _policy(log, responders=(_Sees(log, "callback", False),))
+    await settle(Ask(_event(), RecordingWire(log), "taskrunner:1:task1", "zxc"), policy)
+
+    assert seen == [True]

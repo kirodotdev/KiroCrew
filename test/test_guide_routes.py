@@ -278,7 +278,7 @@ def test_actions_route_lists_the_catalog_for_a_live_tab_only():
 
     assert _run(go, state) == (
         200,
-        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find"],
+        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find", "app.show"],
         403,
     )
 
@@ -835,7 +835,8 @@ def test_no_tool_takes_a_session_slot_or_tab():
     enum = tools["guide_start"]["inputSchema"]["properties"]["actions"]["items"]["properties"][
         "id"
     ]["enum"]
-    assert enum == list(guide_catalog.ACTIONS)
+    # The actions an agent is shown (``app.show`` waits for the dashboard's side).
+    assert enum == [a["id"] for a in guide_catalog.list_actions()]
     assert "autoApprove" not in json.dumps(tools)
 
 
@@ -1202,6 +1203,22 @@ def test_a_re_claim_after_a_lapsed_lease_is_not_a_second_start(guide_log):
 
     _run(go, state)
     assert [e.type for e in guide_log("guide/started")] == ["guide/started"]
+
+
+def test_each_patch_bumps_the_rows_revision_so_a_replay_outranks_the_completion(guide_log):
+    """A replay takes the row from ``completed`` back to ``offered``; only the revision orders them."""
+    from kiro_crew.dashboard import chat_cards
+
+    state = FakeState()
+    slot = _live_slot(state)
+    guide = {"guide_id": "g1", "slot_key": "chat-1", "actions": [{"id": "crewmate.create"}]}
+    chat_cards.record_guide_offered(state, guide)
+    seen = []
+    for status in ("completed", "offered"):
+        chat_cards.record_guide_status(state, {**guide, "status": status})
+        (row,) = _rows(slot)
+        seen.append((row["meta"]["card"]["status"], row["meta"]["card"].get("rev")))
+    assert seen == [("completed", 1), ("offered", 2)]
 
 
 def test_a_conversation_that_refuses_the_row_never_breaks_the_guide(guide_log):

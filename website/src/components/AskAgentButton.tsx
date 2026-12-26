@@ -8,6 +8,7 @@ import {
   type ErrorReport,
 } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
+import { getTransportOutage, hidesHandoff, subscribeTransportOutage } from '../api/transportHealth'
 
 import { i18nT } from '../i18n/t'
 
@@ -165,13 +166,17 @@ export default function AskAgentButton({
    * `warn` for a WARNING surface (the pre-approval findings box) — a
    * danger-red link inside an amber box dresses a not-yet-failed state in
    * error color; `accent` for a request on a surface that is not an alert at
-   * all. Only affects the `link` variant.
+   * all; `inherit` for a host that sets the link colour itself (ErrorNotice,
+   * whose ink follows its `impact`). Only affects the `link` variant.
    */
-  tone?: 'danger' | 'warn' | 'accent'
+  tone?: 'danger' | 'warn' | 'accent' | 'inherit'
 }) {
   // Subscribed, not read once: the button must come BACK when the gateway
   // reconnects, and disappear when it drops, without the caller re-rendering.
   const gatewayConnected = useSyncExternalStore(subscribeGatewayConnected, isGatewayConnected)
+  // The socket can stay up while every request is refused in front of the
+  // gateway (a relay or edge 429): the agent is behind that same path.
+  const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
 
   // Render only needs to know whether there is anything to offer. The report is
   // resolved at CLICK time, not here, because of an ordering hazard in the
@@ -187,7 +192,7 @@ export default function AskAgentButton({
   // not send"), and the most likely error on screen right then IS the
   // connectivity failure itself. Hide rather than disable: a disabled "Ask the
   // agent" next to "Failed to fetch" reads as one more broken thing.
-  if (!gatewayConnected) return null
+  if (!gatewayConnected || hidesHandoff(outage)) return null
 
   const onClick = () => {
     if (onStage) {
@@ -213,6 +218,8 @@ export default function AskAgentButton({
     // alert there is no tint to follow, so `accent` marks it as the action.
     : tone === 'accent'
       ? 'text-[12px] font-medium text-accent bg-transparent border-none p-0 hover:underline underline-offset-2'
+    : tone === 'inherit'
+      ? 'text-[12px] font-medium text-inherit bg-transparent border-none p-0 underline decoration-current/30 hover:decoration-current underline-offset-2'
     : tone === 'warn'
       ? 'text-[12px] font-medium text-warn/80 hover:text-warn bg-transparent border-none p-0 underline decoration-warn/30 hover:decoration-warn underline-offset-2'
       // `--danger-text`, not a faded `--danger`: the link sits on the error

@@ -29,11 +29,25 @@ function res(status: number, body: unknown, headers: Record<string, string> = {}
 }
 
 const fetchMock = vi.fn()
+// A read goes out with the transport's own abort signal, which follows the caller's, so a
+// socket reconnect can send it again (`api/readResend`). A signal never reaches the wire
+// these tests pin (URL, method, headers, body), so a read's is set aside here and kept in
+// `readSignals` for the test that checks it follows the caller.
+let readSignals: AbortSignal[] = []
+function sendOnWire(url: string, init?: RequestInit): unknown {
+  if (init?.signal && (init.method ?? 'GET').toUpperCase() === 'GET') {
+    readSignals.push(init.signal)
+    const { signal: _signal, ...rest } = init
+    return Object.keys(rest).length ? fetchMock(url, rest) : fetchMock(url)
+  }
+  return init === undefined ? fetchMock(url) : fetchMock(url, init)
+}
 
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockResolvedValue(res(200, { ok: true }))
-  vi.stubGlobal('fetch', fetchMock)
+  readSignals = []
+  vi.stubGlobal('fetch', sendOnWire)
   __resetAuthRecoveryStateForTests()
   __resetErrorJournalForTests()
   __resetArtifactWrites()
@@ -61,17 +75,46 @@ describe('dynamic dashboard facade contracts', () => {
     expect(fetchMock.mock.calls).toEqual([['/api/sessions/slot%20a%2Fb/crew-log/projection/work', { headers: { 'X-Session-Key': 'dashboard:ui' } }]])
   })
 
-  it('retains approval purpose and coordinator scope without changing legacy resolution', async () => {
+  it('retains approval purpose and coordinator scope, and offers no bare-id decide', async () => {
     const approvals = [{ id: 'request/id', tool_purpose: 'Check changes', slot: 'slack:thread/id' }]
     fetchMock.mockResolvedValue(res(200, approvals))
     await expect(api.approvals()).resolves.toEqual(approvals)
     expect(fetchMock.mock.calls[0]).toEqual(['/api/approvals'])
-    await api.resolveApproval('request/id', 'reject_once', { origin: 'coordinator', slot: 'slack:thread/id', instance: 'inst-1' })
+    await api.decideApproval({ origin: 'coordinator', id: 'request/id', slot: 'slack:thread/id', instance: 'inst-1' }, 'reject_once')
     expect(lastCall()).toEqual(['/api/approvals/request%2Fid/reject_once?origin=coordinator&slot=slack%3Athread%2Fid&instance=inst-1', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' }, body: '{}',
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' }, body: expect.stringMatching(/^\{"response_id":"r_[^"]+"\}$/),
     }])
-    await api.resolveApproval('legacy', 'reject_once')
-    expect(lastCall()[0]).toBe('/api/approvals/legacy/reject_once')
+    // The bare-id decide is gone: an id alone recurs and names no request.
+    expect(Object.hasOwn(api, 'resolveApproval')).toBe(false)
+  })
+
+  it.each([
+    { origin: 'native', id: 'ap-1', slot: 's1', mid: 'm1', scope: 'session' },
+    { origin: 'coordinator', id: 'ap-2', slot: 's1', instance: 'i1', scope: 'session' },
+  ] as const)('an approve for the session says so ($origin), and a reject says nothing of it', async (target) => {
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+    const sent = () => JSON.parse(lastCall()[1]!.body as string) as Record<string, string>
+    await api.decideApproval(target, 'approve')
+    expect(sent().scope).toBe('session')
+    await api.decideApproval(target, 'reject')
+    expect(sent()).not.toHaveProperty('scope')
+  })
+
+  it('every decide names its click: a response id is minted when the caller passes none', async () => {
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+    await api.decideApproval({ origin: 'native', id: 'ap-1', slot: 's1', mid: 'm1' }, 'approve')
+    expect(JSON.parse(lastCall()[1].body as string).response_id).toMatch(/^r_/)
+    await api.decideApproval({ origin: 'coordinator', id: 'ap-2', slot: 's1', instance: 'i1' }, 'approve')
+    expect(JSON.parse(lastCall()[1].body as string).response_id).toMatch(/^r_/)
+    // A caller's own id is sent as given, so a retry of one click replays.
+    await api.decideApproval({ origin: 'native', id: 'ap-1', slot: 's1', mid: 'm1' }, 'approve', 'r_fixed')
+    expect(JSON.parse(lastCall()[1].body as string).response_id).toBe('r_fixed')
+  })
+
+  it('decides a slotless task gate by its instance alone', async () => {
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+    await api.decideApproval({ origin: 'coordinator', id: 'task-gate-1-ab', slot: '', instance: 'inst-1' }, 'approve')
+    expect(lastCall()[0]).toBe('/api/approvals/task-gate-1-ab/approve?origin=coordinator&slot=&instance=inst-1')
   })
 })
 
@@ -245,6 +288,20 @@ describe('the endpoints and apiTransport issue identical requests', () => {
     fetchMock.mockClear()
     await viaApi()
     expect(lastCall()).toEqual(a)
+  })
+
+  it('getWithSignal is get, and the caller\'s signal reaches the request', async () => {
+    await apiTransport.get('/api/security/stats')
+    const [url, init] = lastCall()
+    fetchMock.mockClear()
+    const caller = new AbortController()
+    readSignals = []
+    await apiTransport.getWithSignal('/api/security/stats', caller.signal)
+    expect(lastCall()).toEqual([url, init])
+    expect(readSignals).toHaveLength(1)
+    expect(readSignals[0].aborted).toBe(false)
+    caller.abort()
+    expect(readSignals[0].aborted).toBe(true)
   })
 
   it('j and jNullable parse the same way through apiTransport and through the endpoints', async () => {

@@ -11,7 +11,6 @@ see :mod:`kiro_crew.cli_doctor_parts`.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,12 +23,14 @@ if TYPE_CHECKING:
         acp_id_correction,
         agent_spec_path,
         agent_state,
-        is_agent_spec_name,
         is_claude_code,
+        is_markdown_spec,
         is_registered_agent_name,
         is_sensitive_path,
+        iter_agent_spec_files_strict,
         kiro_agents_dir,
         normalize_agent_model,
+        plain_markdown_document,
         project_agent_files,
         project_agent_name,
         project_agents_dir,
@@ -171,6 +172,19 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
     # when it applies, so the list never shows a tier the resolver skipped.
     tiers: list[tuple[str, str]] = [("agent override", override)]
     if bound != "kirocrew":
+        from kiro_crew.config.loader import _model_scope_filter
+
+        # Scoped as the resolver scopes it: a pick the active harness cannot
+        # claim defers, so it is never shown as the deciding tier.
+        template_pick = _model_scope_filter(cfg)(
+            normalize_agent_model(getattr(cfg.templates.get(bound), "model", ""))
+        )
+        tiers.append(
+            (
+                f"template model pick ({render._safe_display(bound)})",
+                template_pick,
+            )
+        )
         tiers.append((f"bound agent pin ({render._safe_display(bound)})", bound_model))
     tiers.append(("global agent.model", normalize_agent_model(cfg.agent.model)))
     tiers.append(("default spec pin", default_model))
@@ -267,8 +281,10 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         managed = None
     if managed is None:
         tracking = "not recorded"
+    elif managed:
+        tracking = "shipped default"
     else:
-        tracking = "shipped default" if managed else "frozen (explicit pick)"
+        tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
 
     # kiro-cli resolves --agent against <project>/.kiro/agents FIRST, with no
@@ -319,17 +335,21 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:
-    """Enumerate real spec candidates while preserving directory-read failures."""
+    """Enumerate the live spec files while preserving directory-read failures.
+
+    The roster's own listing (:func:`iter_agent_spec_files_strict`): a ``<stem>.md``
+    beside its ``<stem>.json`` twin is never read, so it is not a candidate, and
+    neither is a skill-view alias or an AppleDouble ``._`` sidecar.
+    """
     try:
-        with os.scandir(directory) as entries:
-            return sorted(
-                (
-                    Path(entry.path)
-                    for entry in entries
-                    if is_agent_spec_name(entry.name) and not entry.name.startswith("._")
-                ),
-                key=lambda path: path.stem,
-            )
+        return sorted(
+            (
+                path
+                for path in iter_agent_spec_files_strict(directory)
+                if not path.name.startswith("._")
+            ),
+            key=lambda path: path.stem,
+        )
     except (FileNotFoundError, NotADirectoryError):
         return []
 
@@ -338,6 +358,7 @@ def _agent_spec_model_problems(
     agents_dir: Path | None = None,
     project_dir: str | Path | None = None,
     provider: str = "acp",
+    cfg: KiroCrewConfig | None = None,
 ) -> list[tuple[str, str, str]] | None:
     """Agent specs whose ``model`` names a model kiro-cli does not serve.
 
@@ -361,9 +382,16 @@ def _agent_spec_model_problems(
     regional profile, or a model newer than this build's registry) is
     legitimate, and entitlement cannot be judged offline at all — that needs a
     live session's advertised set.
+
+    With *cfg*, a spec is judged only when a harness that reads kiro-cli's ids runs
+    it (``crewmate_harness.agent_spec_backends``); claude and codex take their own
+    ids as written. A project spec is also judged on the default harness, where the
+    project's template runs. Every spec is still read, so an unreadable one is reported
+    whatever the harness.
     """
-    # The retained claude_code seam accepts its own registered wire ids. The
-    # correction below is specifically an ACP/kiro-cli spelling audit.
+    from kiro_crew.crewmate_harness import agent_spec_backends, kiro_spelling_applies
+
+    # The retained claude_code seam takes its own registered wire ids as written.
     if is_claude_code(provider):
         return []
 
@@ -389,6 +417,10 @@ def _agent_spec_model_problems(
         ):
             data = _read_agent_spec(path, operation="doctor", source="cli")
             if data is None:
+                # A markdown file with no opening fence is a plain document
+                # (a README, a prompt fragment), not a refused spec.
+                if is_markdown_spec(path) and plain_markdown_document(path):
+                    continue
                 return None
             model = normalize_agent_model(data.get("model"))
             correction = acp_id_correction(model)
@@ -399,6 +431,13 @@ def _agent_spec_model_problems(
                 name = raw_name if isinstance(raw_name, str) and raw_name else path.stem
             else:
                 name = raw_name if isinstance(raw_name, str) else path.stem
+            if cfg is not None:
+                backends = agent_spec_backends(cfg, name)
+                if project_scoped:
+                    # A Bot of this name may run the user's spec, not the project's.
+                    backends.add(cfg.agent.acp_backend)
+                if not any(kiro_spelling_applies(backend) for backend in backends):
+                    continue
             problems.append((name, model, correction))
     except Exception:
         return None

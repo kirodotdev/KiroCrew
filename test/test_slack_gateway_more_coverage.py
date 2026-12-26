@@ -5,9 +5,6 @@
 the autonudge fire paths and the happy arms of ``_deliver_result``. The
 surfaces exercised here had no test anywhere in the suite before this file:
 
-* ``_warn_if_kiro_cli_outdated`` — every arm: unspawnable binary, probe
-  timeout (kill + bounded reap), cancellation, transport error, the
-  outdated-version warning and the unparseable-output silence.
 * ``_deliver_result`` — the ``slack`` / ``slack:<chan>`` / no-``dashboard_state``
   arms, the post-failure ``except``, and the ``default_deliver`` lookup failure.
 * ``_connect_slack``'s reason extraction when the Slack error object's
@@ -19,7 +16,7 @@ surfaces exercised here had no test anywhere in the suite before this file:
 * ``_start_embeddings``' custom-model arm, ``_auto_migrate_memory``'s
   reconcile-first / audit-failure / download-error arms and
   ``_set_memory_migrated``.
-* ``_init_crew``'s failure arm, ``_init_mcp_discovery``'s populated arm,
+* ``_init_mcp_discovery``'s populated arm,
   ``_subagent_coalescer``'s broadcast closures, ``_notify_nudge_expired``'s
   runtime-budget wording, ``_persist_slot_title``'s no-log guard,
   ``_remember_options``' best-effort ``except``, ``_deliver_cron_response``'s
@@ -40,7 +37,7 @@ import asyncio
 import inspect
 import json
 import time
-from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -68,9 +65,15 @@ from kiro_crew.monitoring.models import (
     MonitorState,
 )
 from kiro_crew.slack import gateway as gw
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until, finished
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
+
+#: A GitHub token with a valid checksum, retained as a monitor target.
+_NOTICE_TOKEN = github_classic(seed=167)
+#: The English dashboard copy a gateway note names (``i18n``) must say what the note stores.
+_EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
 
 def _make_orchestrator(**kwargs: Any) -> Any:
@@ -102,6 +105,22 @@ def _mock_dashboard_state() -> MagicMock:
     ds.get_slot = MagicMock(return_value=None)
     ds.channel_transports = {}
     return ds
+
+
+def _monitor_notice(ds: MagicMock) -> tuple[str, str, dict | None, str | None]:
+    """``(title, body, meta, priority)`` of the one monitor notice *ds* received.
+
+    A merged pull request is pushed on the bus as a passive payload; every other
+    notice goes through ``notify`` at the channel's priority (``None`` here).
+    """
+    pushes = ds.notification_bus.push.call_args_list
+    notifies = ds.notify.call_args_list
+    assert len(pushes) + len(notifies) == 1, (pushes, notifies)
+    if pushes:
+        payload = pushes[0].args[0]
+        return payload.title, payload.body, payload.meta or None, payload.priority
+    call = notifies[0]
+    return call.args[1], call.args[2], call.kwargs["meta"], None
 
 
 def _mock_slack(*, dm: str | None = "D1") -> MagicMock:
@@ -137,235 +156,6 @@ class TestHeartbeatSafeToolNormalisation:
         event = AcpEvent(kind="permission_request", title=title, tool_kind="mcp")
         assert event.mcp_identity_trusted is False
         assert gw._is_heartbeat_safe_tool(event) is False
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Tests: _warn_if_kiro_cli_outdated
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-def _probe_proc(communicate: Any, *, returncode: int = 0) -> MagicMock:
-    proc = MagicMock()
-    proc.pid = 424242
-    proc.returncode = returncode
-    proc.communicate = communicate
-    proc.kill = MagicMock()
-    return proc
-
-
-class TestWarnIfKiroCliOutdated:
-    """The boot-time kiro-cli version probe never raises and never hangs."""
-
-    @pytest.fixture(autouse=True)
-    def _resolvable_kiro_cli(self):
-        """Every arm below exercises the spawn, which now needs a resolved path.
-
-        The probe resolves kiro-cli from the fixed install directories before
-        spawning, so without this the arms would take the "not installed" early
-        return on a host that has no kiro-cli and assert against a spawn that
-        never happened. The refusal path itself is covered separately by
-        :meth:`test_unresolvable_binary_never_spawns`.
-        """
-        with patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"):
-            yield
-
-    @pytest.mark.asyncio
-    async def test_unresolvable_binary_never_spawns(self, capsys):
-        """An unresolvable kiro-cli is not spawned by bare name.
-
-        This probe runs unattended at gateway boot, so falling back to a bare
-        argv0 would let a `PATH`-planted shim execute here — the `--version`
-        argument is no protection. Nothing to warn about, so nothing runs.
-        """
-        orch = _make_orchestrator()
-        with patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value=None):
-            with patch("asyncio.create_subprocess_exec") as spawn:
-                await orch._warn_if_kiro_cli_outdated()
-        spawn.assert_not_called()
-        assert "outdated" not in capsys.readouterr().out
-
-    @pytest.mark.asyncio
-    async def test_the_kas_bundle_route_skips_the_probe(self, capsys):
-        """KAS selected and ``agent.kas_bundle`` on: the engine is Crew's own
-        install, so the resolved kiro-cli -- the fixture resolves one -- decides
-        nothing about this gateway's sessions and is neither pinned nor spawned.
-        The predicate is the shared ``agent_sdk.kas_bundle.kas_bundle_route``,
-        read through ``KiroCrewConfig.load``."""
-        orch = _make_orchestrator()
-        base = KiroCrewConfig()
-        cfg = replace(base, agent=replace(base.agent, acp_backend="kas", kas_bundle=True))
-        with patch.object(KiroCrewConfig, "load", classmethod(lambda cls: cfg)):
-            with patch.object(gw, "_pinned_kiro_cli", AsyncMock()) as pinned:
-                with patch("asyncio.create_subprocess_exec") as spawn:
-                    await orch._warn_if_kiro_cli_outdated()
-        pinned.assert_not_awaited()
-        spawn.assert_not_called()
-        assert "outdated" not in capsys.readouterr().out
-
-    @pytest.mark.asyncio
-    async def test_probe_execs_resolved_absolute_path(self):
-        """The resolved absolute path is argv0, and `PATH` is out of the lookup."""
-
-        async def _communicate() -> tuple[bytes, bytes]:
-            return (b"kiro-cli 9.9.9", b"")
-
-        proc = _probe_proc(_communicate)
-        orch = _make_orchestrator()
-        with patch(
-            "kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"
-        ) as mock_resolve:
-            with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)) as spawn:
-                await orch._warn_if_kiro_cli_outdated()
-        assert spawn.await_args.args[0] == "/opt/pinned/bin/kiro-cli"
-        mock_resolve.assert_called_once_with(include_inherited_path=False)
-
-    @pytest.mark.asyncio
-    async def test_path_only_install_is_refused_but_reported(self, caplog):
-        """A PATH-only install is refused for the spawn AND named in the log.
-
-        Refusing is the point of the pin, but silence about it would leave a
-        host that never auto-updates and never warns it is outdated with nothing
-        in `gateway.log` to say why. The line has to name the override, which is
-        the operator's way out.
-        """
-        orch = _make_orchestrator()
-
-        def _resolve(**kwargs: Any) -> str | None:
-            # Pinned lookup misses; the unpinned one (PATH included) hits.
-            return None if kwargs.get("include_inherited_path") is False else "/w/venv/bin/kiro-cli"
-
-        with caplog.at_level("WARNING"):
-            with patch("kiro_crew.kiro_cli.resolve_kiro_cli", side_effect=_resolve):
-                with patch("asyncio.create_subprocess_exec") as spawn:
-                    await orch._warn_if_kiro_cli_outdated()
-        spawn.assert_not_called()
-        assert "KIROCREW_KIRO_BIN" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_absent_backend_is_refused_quietly(self, caplog):
-        """No kiro-cli anywhere is not a problem to report — the backend is optional."""
-        orch = _make_orchestrator()
-        with caplog.at_level("WARNING"):
-            with patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value=None):
-                with patch("asyncio.create_subprocess_exec") as spawn:
-                    await orch._warn_if_kiro_cli_outdated()
-        spawn.assert_not_called()
-        assert "KIROCREW_KIRO_BIN" not in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_slow_home_directory_cannot_stall_boot(self, caplog):
-        """A wedged path lookup is bounded, and the refusal keeps boot moving.
-
-        `_init_services` awaits this probe BEFORE `_init_dashboard` binds its
-        socket, so an unbounded lookup on an unresponsive network-mounted home
-        would mean the dashboard never comes up at all.
-        """
-        orch = _make_orchestrator()
-
-        def _hang(**kwargs: Any) -> str:
-            time.sleep(5)  # outlives the budget pinned below
-            return "/opt/pinned/bin/kiro-cli"
-
-        with caplog.at_level("WARNING"):
-            with patch.object(gw, "_KIRO_CLI_RESOLVE_TIMEOUT_SECS", 0.01):
-                with patch("kiro_crew.kiro_cli.resolve_kiro_cli", side_effect=_hang):
-                    with patch("asyncio.create_subprocess_exec") as spawn:
-                        await orch._warn_if_kiro_cli_outdated()
-        spawn.assert_not_called()
-        assert "exceeded" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_unspawnable_binary_is_silent(self, capsys):
-        orch = _make_orchestrator()
-        with patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError("kiro-cli")):
-            await orch._warn_if_kiro_cli_outdated()
-        assert "outdated" not in capsys.readouterr().out
-
-    @pytest.mark.asyncio
-    async def test_probe_timeout_kills_and_reaps(self, caplog):
-        calls: list[int] = []
-
-        async def _communicate() -> tuple[bytes, bytes]:
-            calls.append(1)
-            if len(calls) == 1:
-                await asyncio.sleep(0.05)  # outlives the 1ms budget below
-            return (b"kiro-cli 9.9.9", b"")
-
-        proc = _probe_proc(_communicate)
-        orch = _make_orchestrator()
-        orch._KIRO_CLI_VERSION_TIMEOUT_SECS = 0.001
-        with caplog.at_level("WARNING"):
-            with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-                with patch.object(
-                    gw.platform_compat, "kill_process_tree_async", AsyncMock()
-                ) as killer:
-                    await orch._warn_if_kiro_cli_outdated()
-        killer.assert_awaited_once()
-        assert killer.await_args.args[0] == 424242
-        # The reap re-entered communicate() rather than leaving a zombie.
-        assert len(calls) == 2
-        assert "timed out" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_cancellation_kills_child_and_propagates(self):
-        async def _communicate() -> tuple[bytes, bytes]:
-            raise asyncio.CancelledError
-
-        proc = _probe_proc(_communicate)
-        orch = _make_orchestrator()
-        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-            with patch.object(gw.platform_compat, "kill_process_tree_async", AsyncMock()) as killer:
-                with pytest.raises(asyncio.CancelledError):
-                    await orch._warn_if_kiro_cli_outdated()
-        killer.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_transport_error_falls_back_to_plain_kill(self):
-        async def _communicate() -> tuple[bytes, bytes]:
-            raise BrokenPipeError("pipe gone")
-
-        proc = _probe_proc(_communicate)
-        orch = _make_orchestrator()
-        # Tree kill refused (already-dead child) -> plain proc.kill() fallback.
-        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-            with patch.object(
-                gw.platform_compat,
-                "kill_process_tree_async",
-                AsyncMock(side_effect=ProcessLookupError),
-            ):
-                await orch._warn_if_kiro_cli_outdated()  # must not raise
-        proc.kill.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_outdated_version_warns(self, capsys):
-        async def _communicate() -> tuple[bytes, bytes]:
-            return (b"kiro-cli 1.25.0\n", b"")
-
-        proc = _probe_proc(_communicate)
-        orch = _make_orchestrator()
-        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-            await orch._warn_if_kiro_cli_outdated()
-        out = capsys.readouterr().out
-        assert "1.25 is outdated" in out
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "output",
-        [
-            pytest.param(b"kiro-cli 1.26.0\n", id="test_current_version_is_quiet"),
-            pytest.param(b"some-other-binary\n", id="test_unparseable_output_is_silent"),
-        ],
-    )
-    async def test_probe_output_without_a_warning(self, capsys, output: bytes):
-        async def _communicate() -> tuple[bytes, bytes]:
-            return (output, b"")
-
-        orch = _make_orchestrator()
-        spawn = AsyncMock(return_value=_probe_proc(_communicate))
-        with patch("asyncio.create_subprocess_exec", spawn):
-            await orch._warn_if_kiro_cli_outdated()
-        spawn.assert_awaited_once()
-        assert "outdated" not in capsys.readouterr().out
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -432,6 +222,39 @@ class TestDeliverResultRouting:
         orch.slack.open_dm.assert_awaited_once_with("U_OWNER")
         orch.slack.post_message.assert_not_awaited()
 
+    @pytest.mark.parametrize("connected", [True, False])
+    @pytest.mark.asyncio
+    async def test_slack_only_arm_waits_out_a_reconnect(self, connected: bool):
+        # A report finishing while a Reconnect has cleared the client posts with
+        # the client the attempt publishes; when the attempt fails, the
+        # Slack-only arm keeps the report as a notification instead of dropping it.
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        orch.slack = None
+        new_client = _mock_slack(dm="D9")
+
+        async def _attempt() -> dict:
+            orch._slack_reconnecting = False
+            if connected:
+                orch.slack = new_client
+            else:
+                orch._slack_client_lost = True
+            return {"connected": connected}
+
+        orch._slack_reconnecting = True
+        orch._slack_reconnect_task = asyncio.create_task(_attempt())
+        await orch._deliver_result("Title", "task", "result", "slack")
+        if connected:
+            new_client.open_dm.assert_awaited_once_with("U_OWNER")
+            assert new_client.post_message.await_args.args[0] == "D9"
+            ds.notify.assert_not_called()
+        else:
+            new_client.open_dm.assert_not_awaited()
+            ds.notify.assert_called_once_with(
+                "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+            )
+
     @pytest.mark.asyncio
     async def test_slack_channel_arm_without_ts_posts_to_the_channel(self, monkeypatch):
         # "slack:C1" names a channel and no thread: post there as a new message
@@ -449,6 +272,7 @@ class TestDeliverResultRouting:
         assert orch.slack.post_message.await_args.args[2] is None
         ds.notify.assert_called_once()
         assert ds.notify.call_args.args[0] == "heartbeat"
+        assert ds.notify.call_args.kwargs == {"i18n": {"id": "heartbeat_result"}}
 
     @pytest.mark.asyncio
     async def test_slack_channel_arm_with_empty_channel_falls_back_to_dm(self, tmp_path):
@@ -474,7 +298,9 @@ class TestDeliverResultRouting:
             await orch._deliver_result("Title", "task", "result", "")
         orch.slack.open_dm.assert_awaited_once_with("U_OWNER")
         orch.slack.post_message.assert_not_awaited()
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
     @pytest.mark.asyncio
     async def test_default_arm_notifies_after_post_failure(self):
@@ -488,7 +314,9 @@ class TestDeliverResultRouting:
         # The Slack failure is swallowed; the bell still fires.
         orch.slack.post_message.assert_awaited_once()
         assert orch.slack.post_message.await_args.args[0] == "D1"
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -665,53 +493,6 @@ class TestShutdownExtras:
         assert stopped == ["update", "teardown"]
 
     @pytest.mark.asyncio
-    async def test_a_dashboard_started_policy_apply_is_stopped_before_the_teardown(self):
-        """``POST /api/update`` with a policy provider runs the same installer shape.
-
-        Its handler is cancelled only by aiohttp's own teardown, which the
-        graceful cap exits ahead of. Shutdown stops it with the coordinator, up
-        front, and waits for its rollback before the teardown.
-        """
-        from kiro_crew.dashboard.handlers import updates
-
-        orch = _make_orchestrator()
-        orch.cron_svc = None
-        orch.heartbeat_svc = None
-        orch.subagent_mgr = None
-        orch.sessions = None
-        orch.dashboard_state = None
-        orch._dashboard_runner = None
-        stopped: list[tuple[str, bool]] = []
-        started = asyncio.Event()
-        hold = asyncio.Event()  # never set: only a cancel ends the apply
-
-        async def _installer_running() -> bool | None:
-            started.set()
-            try:
-                await hold.wait()
-            except asyncio.CancelledError:
-                await asyncio.sleep(0)  # the installer's own rollback step
-                stopped.append(("apply", True))
-                raise
-            return True
-
-        # The handler's own seam, standing in for the aiohttp request task.
-        handler = asyncio.create_task(updates._run_tracked_policy_apply(_installer_running))
-        await await_until(started, what="the apply to start")
-        apply_task = updates.policy_applies_in_flight()[0]
-        orch._stop_mcp_broker = AsyncMock(
-            side_effect=lambda: stopped.append(("teardown", apply_task.done()))
-        )
-        with patch.object(gw.registry, "shutdown_tasks", return_value=[]):
-            await await_until(asyncio.ensure_future(orch._shutdown()), what="the shutdown")
-
-        # The apply's cancel arm ran, and it had finished before the teardown.
-        assert stopped == [("apply", True), ("teardown", True)]
-        with pytest.raises(updates._PolicyApplyStopped):
-            await await_until(handler, what="the handler to unwind")
-        assert updates.policy_applies_in_flight() == []
-
-    @pytest.mark.asyncio
     async def test_an_update_task_that_will_not_stop_does_not_hold_shutdown(self, monkeypatch):
         orch = _make_orchestrator()
         orch.cron_svc = None
@@ -787,6 +568,21 @@ class TestDashboardPortSelection:
         assert ds.no_crons is True
 
     @pytest.mark.asyncio
+    async def test_ephemeral_port_is_the_reserved_one_whatever_the_runner_lists_first(self):
+        """Other listeners first on the runner: the port is still the gateway's own."""
+        orch = _prepared_orchestrator()
+        orch._port_override = "auto"
+        runner = SimpleNamespace(
+            app={"served_port": 54321},
+            addresses=[("127.0.0.1", 8443), ("::1", 8443, 0, 0), ("127.0.0.1", 54321)],
+        )
+        ds = _mock_dashboard_state()
+        with patch.object(gw, "LessonStore", MagicMock()):
+            with patch.object(gw, "start_dashboard", AsyncMock(return_value=(runner, ds))):
+                await orch._init_dashboard()
+        assert orch._dashboard_port == 54321
+
+    @pytest.mark.asyncio
     async def test_literal_port_override_is_used_verbatim(self):
         orch = _prepared_orchestrator()
         orch._port_override = "8123"
@@ -819,8 +615,18 @@ class TestDashboardPortSelection:
         await await_until(noted, what="the set-aside note")
         kind, title, body = ds.notify.call_args.args
         assert kind == "skills"
-        assert '"widgets"' in title
-        assert str(backup) in body
+        params = {"name": "widgets", "path": str(backup)}
+        assert ds.notify.call_args.kwargs == {
+            "i18n": {"id": "skill_set_aside", "params": params},
+            "waits_on_person": True,  # the copy is not loaded until they rename it
+        }
+        copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+        assert title == copy["systemNote"]["skill_set_aside_title"].replace("{{name}}", "widgets")
+        assert body == (
+            copy["systemNote"]["skill_set_aside_body"]
+            .replace("{{name}}", "widgets")
+            .replace("{{path}}", str(backup))
+        )
 
     @pytest.mark.asyncio
     async def test_api_server_ephemeral_port_is_read_back(self):
@@ -867,7 +673,8 @@ class TestStartEmbeddings:
         orch = _make_orchestrator()
         orch.vector_memory = MagicMock()
         orch.vector_memory.embed_fn = None
-        sentinel = object()
+        # A stand-in for the download task: boot adds a done-callback to whatever it gets.
+        sentinel = asyncio.get_running_loop().create_future()
         with caplog.at_level("WARNING"):
             with patch.object(gw, "model_file_present", return_value=False):
                 with patch.object(gw, "embedding_model_is_custom", return_value=True):
@@ -1065,10 +872,10 @@ class TestNotifyNudgeExpired:
             created_ts=time.time() - 600,
         )
         orch._notify_nudge_expired(loop)
-        ds.notify.assert_called_once()
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop spent its time budget"
+        # Its goal may be unmet, so it keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert (
             "60s runtime budget (awake time while the gateway runs; a restart counts "
             "the time since created_ts on the wall clock)"
@@ -1116,7 +923,7 @@ class TestNotifyNudgeExpired:
             (MonitorOutcome.BLOCKED, "pull_request_closed", "was closed without merging", "If"),
             (MonitorOutcome.BLOCKED, "provider_authentication", "credentials", "reopen"),
             (MonitorOutcome.BLOCKED, "provider_authorization", "permission", "reopen"),
-            (MonitorOutcome.BLOCKED, "provider_setup", "setup", "reopen"),
+            (MonitorOutcome.BLOCKED, "provider_setup", "`gh auth login`", "reopen"),
             (MonitorOutcome.BLOCKED, "approval_stall", "approval", "reopen"),
             (MonitorOutcome.BLOCKED, "completion_evidence_unavailable", "completion", "reopen"),
             (MonitorOutcome.BLOCKED, "session_unavailable", "conversation", "reopen"),
@@ -1151,12 +958,65 @@ class TestNotifyNudgeExpired:
 
         orch._notify_nudge_expired(loop)
 
-        ds.notify.assert_called_once()
-        body = ds.notify.call_args.args[2]
+        _title, body, meta, priority = _monitor_notice(ds)
         assert expected in body
         assert forbidden not in body
         assert loop.monitor.target in body
-        assert ds.notify.call_args.kwargs["meta"] is None
+        # What still waits on the user names its loop, whose restart ends the wait.
+        waits = outcome is not MonitorOutcome.SUCCESS
+        assert meta == ({"loop_waits": loop.slot_key} if waits else None)
+        # Only a merge needs nothing from the user; every other stop rings.
+        assert priority == ("passive" if reason == "pull_request_merged" else None)
+
+    @pytest.mark.parametrize(
+        ("kind", "target", "expected"),
+        [
+            (
+                "github_pull_request",
+                "https://github.com/acme/widgets/pull/7",
+                "Kiro Crew could not find or run the gh command-line tool on this "
+                "computer, or does not trust the copy it found. Install it or check where "
+                "it is installed, sign in with `gh auth login`, then restart the monitor.",
+            ),
+            (
+                "gitlab_merge_request",
+                "https://gitlab.com/acme/widgets/-/merge_requests/7",
+                "could not find or run the glab command-line tool",
+            ),
+            (
+                "azure_devops_pull_request",
+                "https://dev.azure.com/acme/widgets/_git/widgets/pullrequest/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+            (
+                "bitbucket_pull_request",
+                "https://bitbucket.org/acme/widgets/pull-requests/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+        ],
+    )
+    def test_a_setup_stop_names_the_provider_tool_and_its_fix(self, kind, target, expected):
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(id="monitor-1", slot_key="chat-1", message="")
+        loop.active = False
+        loop.monitor = MonitorState(
+            kind=kind,
+            target=target,
+            objective="review_ready",
+            created_ts=1.0,
+            outcome=MonitorOutcome.BLOCKED,
+            stopped_at=2.0,
+            stopped_reason="provider_setup",
+        )
+
+        orch._notify_nudge_expired(loop)
+
+        assert ds.notify.call_args.args[1] == "Pull request monitor stopped on a terminal blocker"
+        body = ds.notify.call_args.args[2]
+        assert expected in body
+        assert target in body
 
     def test_a_stalled_suppressed_red_is_not_described_as_fine(self):
         """The dominant stall is an ALREADY-ALERTED red, so the copy must not deny it.
@@ -1267,6 +1127,7 @@ class TestNotifyNudgeExpired:
         }
         never_a_blocker = {
             monitor_models.MONITOR_STOP_USER,
+            monitor_models.MONITOR_STOP_AGENT,
             monitor_models.MONITOR_STOP_SESSION_CLOSE,
         }
         reasons = (
@@ -1324,9 +1185,9 @@ class TestNotifyNudgeExpired:
     @pytest.mark.parametrize(
         "target",
         [
-            "https://github.com/acme/ghp_" + "a" * 36 + "/pull/7",
-            "https://example.com/?data=%67%68%70%5F" + "a" * 36,
-            "ghp_" + "a" * 36,
+            "https://github.com/acme/" + _NOTICE_TOKEN + "/pull/7",
+            "https://example.com/?data=%67%68%70%5F" + _NOTICE_TOKEN[4:],
+            _NOTICE_TOKEN,
         ],
     )
     def test_structured_notice_redacts_unsafe_retained_target(self, target):
@@ -1347,7 +1208,7 @@ class TestNotifyNudgeExpired:
 
         orch._notify_nudge_expired(loop)
 
-        body = ds.notify.call_args.args[2]
+        _title, body, _meta, _priority = _monitor_notice(ds)
         assert "was merged" in body
         assert target not in body
         assert "ghp_" not in body
@@ -1366,6 +1227,86 @@ class TestNotifyNudgeExpired:
         )
         assert orch._notify_nudge_expired(loop) is True
         assert ds.notify.call_args.args[1] == "Monitoring loop hit its cycle cap"
+
+    @pytest.mark.parametrize(
+        ("stop", "pending", "expected_title"),
+        [
+            (
+                {"max_runtime_secs": 60, "created_ts": 1.0, "stopped_reason": "runtime_budget"},
+                "",
+                "Monitoring loop spent its time budget",
+            ),
+            (
+                {"max_cycles": 4, "cycle_count": 4, "stopped_reason": "cycle_cap"},
+                "",
+                "Monitoring loop hit its cycle cap",
+            ),
+            (
+                {"stopped_reason": CONSECUTIVE_FAILURE_REASON},
+                "",
+                "Monitoring loop stopped — its cycles kept failing",
+            ),
+            (
+                {"max_cycles": 4, "cycle_count": 4, "stopped_reason": "cycle_cap"},
+                "success",
+                "Monitoring loop finished — what it was watching is done",
+            ),
+        ],
+    )
+    def test_a_stop_notice_names_the_pull_request_its_loop_watched(
+        self, stop, pending, expected_title
+    ):
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id="loop-named-subject",
+            slot_key="chat-5",
+            message="watch https://github.com/acme/widgets/pull/42 until green",
+            gate=True,
+            monitor=MonitorState(
+                kind="gh-pr",
+                target="acme/widgets#42",
+                objective="watch until green",
+                created_ts=0.0,
+                terminal_pending=pending,
+            ),
+            **stop,
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, body, _meta, _priority = _monitor_notice(ds)
+        assert title == expected_title
+        assert body.endswith("\n\nacme/widgets#42")
+
+    def test_a_gated_loop_notice_redacts_a_credential_in_its_subject(self):
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        subject = "acme/" + _NOTICE_TOKEN + "#7"
+        loop = NudgeLoop(
+            id="loop-credential-subject",
+            slot_key="chat-6",
+            message="watch https://github.com/acme/" + _NOTICE_TOKEN + "/pull/7",
+            max_runtime_secs=60,
+            created_ts=1.0,
+            stopped_reason="runtime_budget",
+            gate=True,
+            monitor=MonitorState(
+                kind="gh-pr",
+                target=subject,
+                objective="watch until green",
+                created_ts=0.0,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        _title, body, _meta, _priority = _monitor_notice(ds)
+        assert subject not in body
+        assert "ghp_" not in body
+        assert "REDACTED" in body
 
     def test_a_terminal_subject_outranks_the_wall_clock_budget(self):
         """Terminal outranks EVERY early-stop reading, not just the cap.
@@ -1392,9 +1333,13 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "time budget" not in title, "a finished subject is not a spent budget"
         assert title == "Monitoring loop finished — it reported done"
+        # A goal that reported done needs nothing from the user now: it keeps the
+        # channel's priority (badge, banner) but plays no sound.
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     def test_a_terminal_subject_outranks_the_cycle_cap(self):
         """A merge that lands ON the capping delivery must not read as an unmet goal.
@@ -1420,9 +1365,11 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "cycle cap" not in title, "a finished subject is terminal, cap or no cap"
         assert title == "Monitoring loop finished — it reported done"
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     @pytest.mark.parametrize(
         ("pending", "delivered", "expected_title", "expected_body"),
@@ -1470,8 +1417,112 @@ class TestNotifyNudgeExpired:
 
         assert orch._notify_nudge_expired(loop) is True
 
-        assert ds.notify.call_args.args[1] == expected_title
-        assert expected_body in ds.notify.call_args.args[2]
+        title, body, _meta, priority = _monitor_notice(ds)
+        assert title == expected_title
+        assert expected_body in body
+        # The merge lands in the feed only; closed-unmerged still rings.
+        assert priority == ("passive" if (pending or delivered) == "success" else None)
+
+    @pytest.mark.parametrize(
+        ("outcome", "expected_title"),
+        [
+            ("success", "Patrol finished — every task was accepted"),
+            ("blocked", "Patrol finished — some tasks were not accepted"),
+        ],
+    )
+    def test_a_finished_work_ledger_patrol_names_tasks_not_a_pull_request(
+        self, outcome, expected_title
+    ):
+        """Both ends of a closed board land passive: no banner, sound, badge or push.
+
+        The conductor closed every item itself and reported in its own chat, and
+        the not-accepted end counts items abandoned long before this finish.
+        """
+        from kiro_crew.autonudge import MONITOR_TERMINAL_REASON
+        from kiro_crew.monitoring.models import MonitorOutcome
+
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id=f"loop-ledger-{outcome}",
+            slot_key="chat-ledger",
+            message="patrol the work ledger",
+            cycle_count=3,
+            stopped_reason=MONITOR_TERMINAL_REASON,
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="chat-ledger",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+                outcome=MonitorOutcome(outcome),
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, body, _meta, got_priority = _monitor_notice(ds)
+        assert title == expected_title
+        assert "pull request" not in body.lower()
+        assert got_priority == "passive"
+
+    @pytest.mark.parametrize("owed", ["success", "blocked"])
+    def test_a_channel_conductors_owed_patrol_finish_lands_passive(self, owed):
+        """A Slack conductor's patrol settles through an owed turn, not an outcome."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id=f"loop-ledger-owed-{owed}",
+            slot_key="slack:C123:456.792",
+            message="patrol the work ledger",
+            max_cycles=4,
+            cycle_count=4,
+            stopped_reason="cycle_cap",
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="slack:C123:456.792",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+                terminal_pending=owed,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title.startswith("Patrol finished")
+        assert got_priority == "passive"
+
+    def test_a_work_ledger_patrol_stopped_short_keeps_the_channel_priority(self):
+        """The runaway backstop stops a patrol whose board may still be open: it rings."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id="loop-ledger-budget",
+            slot_key="chat-ledger",
+            message="patrol the work ledger",
+            cycle_count=9,
+            max_runtime_secs=60,
+            created_ts=time.time() - 600,
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="chat-ledger",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title == "Monitoring loop spent its time budget"
+        assert got_priority is None
+        ds.notify.assert_called_once()
 
     def test_a_legacy_cap_with_no_owed_turn_still_reports_the_cap(self):
         orch = _make_orchestrator()
@@ -1517,9 +1568,10 @@ class TestNotifyNudgeExpired:
             stopped_reason=APPROVAL_STALL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop stopped — it could not get tool approval"
+        # A loop that stopped short of its goal keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert "cycle cap" not in body
         assert "auto-approve" in body
         # Both causes get their own remedy. The evidence is slot-level, so this
@@ -1553,7 +1605,7 @@ class TestNotifyNudgeExpired:
         body = ds.notify.call_args.args[2]
         assert title == "Monitoring loop stopped — its cycles kept failing"
         assert "cycle cap" not in body
-        assert "restart the loop" in body
+        assert "restart the loop" in body and "wait for the limit to reset" in body
 
     def test_model_refused_names_its_own_remedy(self):
         """A refused cycle is reported as a refusal, with the refusal's remedies.

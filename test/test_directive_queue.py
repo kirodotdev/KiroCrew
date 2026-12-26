@@ -419,6 +419,58 @@ class TestEndpoint:
         assert args["message"] == "go" and "max_cycles" in args
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("wrote", [True, False])
+    async def test_the_reply_says_whether_the_session_s_turn_wrote_text(self, wrote):
+        import json
+
+        req = _request({"X-Session-Key": "dashboard_slot-a"}, self._body("nothing_to_do", {}))
+        slot = MagicMock()
+        slot._turn_wrote_text = wrote
+        state = MagicMock()
+        state.get_slot = lambda name: slot if name == "slot-a" else None
+        req.app = {"state": state}
+        resp = await api_session_directive(req)
+        assert resp.status == 200
+        assert json.loads(resp.text)["turn_wrote_text"] is wrote
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name,key",
+        [
+            ("task-review-tok", "taskrunner:task-7c2e:chat:tok"),
+            ("workflow-r1", "dashboard:chat-closed-42"),
+        ],
+        ids=["task-review", "workflow-result"],
+    )
+    async def test_the_reply_reads_text_from_an_open_result_tab(self, tmp_path, name, key):
+        import json
+
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.session_surface import set_dashboard_surfaced
+
+        state = _make_state(tmp_path)
+        try:
+            slot = state.get_or_create_slot(name, linked_session_key=key)
+            slot._turn_wrote_text = True
+            req = _request({"X-Session-Key": key}, self._body("nothing_to_do", {}))
+            req.app = {"state": state}
+            resp = await api_session_directive(req)
+            assert resp.status == 200
+            assert json.loads(resp.text)["turn_wrote_text"] is True
+        finally:
+            set_dashboard_surfaced(())
+
+    @pytest.mark.asyncio
+    async def test_a_session_with_no_dashboard_tab_reports_no_text(self):
+        import json
+
+        req = _request({"X-Session-Key": "cron:job-1"}, self._body("nothing_to_do", {}))
+        resp = await api_session_directive(req)
+        assert resp.status == 200
+        assert json.loads(resp.text)["turn_wrote_text"] is False
+
+    @pytest.mark.asyncio
     async def test_a_caller_supplied_payload_is_ignored(self):
         """The substitution attack: pair a payload of the attacker's choosing with
         the key of a call the victim will make. The body's ``args``/``kind``/

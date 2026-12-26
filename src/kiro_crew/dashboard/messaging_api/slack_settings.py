@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import os
 import re
 from typing import TYPE_CHECKING
@@ -29,7 +28,8 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
-        read_config_text,
+        load_channel_config,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -49,7 +49,13 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
     from slack_sdk.errors import SlackApiError
     from slack_sdk.web.async_client import AsyncWebClient
 
-    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT)
+    from kiro_crew.slack.web_api import proxy_kwargs
+
+    # The running channel's proxy rule, so a host that reaches Slack only through
+    # the system proxy verifies the token the way the channel will use it. Reading
+    # the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(proxy_kwargs)
+    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT, **proxy)
     try:
         if key == "SLACK_APP_TOKEN":
             await client.apps_connections_open(app_token=token)
@@ -65,19 +71,19 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
 
 async def api_slack_config_get(request: web.Request) -> web.Response:
     """GET /api/slack/config — read Slack config + masked secret status."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.read")
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
         CRED_SLACK_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     bot = creds.get(CRED_SLACK_BOT_TOKEN, "")
     app = creds.get(CRED_SLACK_APP_TOKEN, "")
     owner = creds.get(CRED_OWNER_ID, "")
@@ -111,10 +117,16 @@ async def api_slack_config_get(request: web.Request) -> web.Response:
             # ignores both), so surfacing editors would create access rules
             # that are never honored. Re-add when multi-user Slack lands.
             "allowed_enterprise_ids": list(slack.allowed_enterprise_ids),
+            # IDs only: the per-channel activation and agent are set in Slack's
+            # /kirocrew channels modal, and a save here keeps them (see the PUT).
+            "tracking_channels": [
+                str(c["channel_id"]) for c in slack.tracking_channels if c.get("channel_id")
+            ],
             "reactions_enabled": slack.reactions_enabled,
             "show_thinking": slack.show_thinking,
             "session_folder": slack.session_folder,
             "auto_link_sessions": slack.auto_link_sessions,
+            "show_in_session_list": slack.show_in_session_list,
             **code_view,
         }
     )
@@ -123,10 +135,11 @@ async def api_slack_config_get(request: web.Request) -> web.Response:
 async def api_slack_config_save(request: web.Request) -> web.Response:
     """PUT /api/slack/config — persist Slack secrets (.env) + config (config.json).
 
-    Token/owner changes need a gateway restart to reconnect Slack (creds are
-    read at gateway startup); the response returns ``restart_required`` so the
-    UI can surface a hint. Config-only changes take effect on the next message
-    or restart.
+    Token/owner changes are read when Slack connects; the response returns
+    ``reconnect_required`` so the UI can offer ``POST /api/slack/reconnect``,
+    and ``restart_required`` for ``command`` or a change to the owner the
+    gateway already authorizes. Config-only changes take effect on the next
+    message.
 
     Serialized with every other config.json writer via the repository-wide
     ``_get_config_lock()`` (also used by the MCP, memory, and agent
@@ -151,11 +164,18 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         ConfigReadError,
         config_path,
     )
+    from kiro_crew.dashboard.slack_code_settings import _overlay_state
+    from kiro_crew.slack.tracked_channels import (
+        STORED_CHANNEL_ID_MAX,
+        TRACKED_CHANNEL_ID_RE,
+        TrackingListMalformed,
+        apply_tracking_edit,
+    )
     from kiro_crew.validation import USER_ID_RE  # noqa: F811
 
     caller = request.get("user", "dashboard")
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _sel().log_api_access(
             caller=caller,
             operation="slack.config.update",
@@ -163,7 +183,18 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
             source="dashboard",
             error=msg,
         )
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: like /reveal, config writes are accepted
     # only from the machine running the gateway, so a remote or tunneled
@@ -205,7 +236,7 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
 
     if "owner_id" in body:
         owner = str(body.get("owner_id", "")).strip()
-        if owner and not USER_ID_RE.match(owner):
+        if owner and not USER_ID_RE.fullmatch(owner):
             return _deny("owner_id must be a Slack member ID (starts with U or W)")
         # Only stage a real change: the UI sends the field on every save, and
         # staging an unchanged value would flag restart_required on every
@@ -221,7 +252,10 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         # The existence check, the read and the parse share one worker-thread hop
         # (as in feishu_settings.py): a stalled mount must not block the loop on
         # any of them.
-        return json.loads(read_config_text(path)) if path.exists() else {}
+        # The read half of this read-modify-write starts from what the load reads.
+        from kiro_crew.config.loader import read_config_for_update
+
+        return read_config_for_update(path)
 
     try:
         data = await asyncio.to_thread(_read_config)
@@ -263,7 +297,51 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
             staged["allowed_enterprise_ids"] = new_ents
             applied.append("allowed_enterprise_ids")
 
-    for key in ("reactions_enabled", "show_thinking", "auto_link_sessions"):
+    # Tracked channels arrive as the edit (adds and removes), not the whole list:
+    # Slack's /kirocrew channels modal writes the same list live, and each entry
+    # carries its activation and agent, so a whole-list save from a page loaded
+    # earlier would drop a channel added there since, or reset its settings.
+    track_adds: list[str] = []
+    track_removes: list[str] = []
+    # Adds are channel IDs only. A remove names a stored entry exactly as GET
+    # listed it -- not trimmed, not shape-checked -- so it drops that entry and
+    # never a different one (a hand-written ``D…`` or space-padded ID included).
+    if "tracking_channels_add" in body:
+        try:
+            track_adds = _clean_id_list(
+                body.get("tracking_channels_add"),
+                lambda v: bool(TRACKED_CHANNEL_ID_RE.fullmatch(v)),
+                "channel ID",
+            )
+        except ValueError as exc:
+            return _deny(f"tracking_channels_add: {exc}")
+    if "tracking_channels_remove" in body:
+        raw_removes = body.get("tracking_channels_remove")
+        if not isinstance(raw_removes, list) or not all(
+            isinstance(v, str) and 0 < len(v) <= STORED_CHANNEL_ID_MAX for v in raw_removes
+        ):
+            return _deny("tracking_channels_remove must be a list of stored channel IDs")
+        track_removes = list(raw_removes)
+    if track_adds or track_removes:
+        # config.local.json deep-merges over config.json, so an edit saved here
+        # would report success while the overlay's list stayed in force (a
+        # removed channel still writable). Refused instead, like the Slack Code
+        # switches the overlay pins.
+        overlay = await asyncio.to_thread(_overlay_state, "slack", "tracking_channels")
+        if overlay == "pinned":
+            return _deny(
+                "Tracked channels are set in config.local.json (slack.tracking_channels), "
+                "which overrides this setting; change them there",
+                status=409,
+            )
+        if overlay == "unreadable":
+            return _deny(
+                "config.local.json cannot be read, so whether it sets the tracked "
+                "channels (slack.tracking_channels) is unknown; fix the file and try again",
+                status=409,
+            )
+
+    for key in ("reactions_enabled", "show_thinking", "auto_link_sessions", "show_in_session_list"):
         if key in body:
             val = body.get(key)
             if not isinstance(val, bool):
@@ -284,6 +362,7 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
     # only on change) and the code-channel defaults (folder, agent and model are
     # each checked against what exists now, so a saved default always resolves).
     from kiro_crew.dashboard.slack_code_settings import (
+        DISPATCH_KEY,
         CodeSettingsError,
         validate_code_settings,
     )
@@ -293,9 +372,32 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
             body, slack_cfg, state=request.app.get("state"), request=request
         )
     except CodeSettingsError as exc:
-        return _deny(str(exc))
+        return _deny(str(exc), status=exc.status)
     staged.update(code_staged)
     applied.extend(code_applied)
+    # Helper agents turned on by a first enable (not named in the body) were
+    # decided on the snapshot; the write re-decides on the document it lands on,
+    # so a value stored since (a `kirocrew config set` while a token verifies)
+    # is kept, an explicit off included.
+    follows_enable = DISPATCH_KEY in code_staged and DISPATCH_KEY not in body
+    turned_on: list[bool] = []
+
+    def _unless_stored(section: dict) -> None:
+        if DISPATCH_KEY not in section:
+            section[DISPATCH_KEY] = True
+            turned_on.append(True)
+
+    if follows_enable:
+        staged.pop(DISPATCH_KEY)
+
+    track_moved: list[bool] = []
+
+    def _finalize(section: dict) -> None:
+        if follows_enable:
+            _unless_stored(section)
+        if track_adds or track_removes:
+            if apply_tracking_edit(section, track_adds, track_removes):
+                track_moved.append(True)
 
     # ── Phase 1.5: verify newly pasted tokens against Slack before storing.
     # A token Slack rejects (invalid_auth etc.) fails the save right here,
@@ -322,14 +424,21 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
     # file may have gone corrupt between the snapshot and the locked reread),
     # and a refusal must not leave a credential already committed to .env
     # beside config the caller was told did not save. ──
-    _cfg_write = _LockedSectionWrite(path, "slack", staged, merge_nested=("code_channel_defaults",))
+    _cfg_write = _LockedSectionWrite(
+        path,
+        "slack",
+        staged,
+        merge_nested=("code_channel_defaults",),
+        finalize=_finalize,
+    )
+    writes_config = bool(staged or track_adds or track_removes)
     # Hold the live-config watcher for the whole config+credential transaction:
     # the two files commit separately and a failed .env write rolls the config
     # back, so nothing between here and the end of the block may be applied to
     # the running gateway (a widened allow-list must never go live on a save
     # that then fails). The release wakes the watcher on the committed state.
     with live.hold():
-        if staged:
+        if writes_config:
             slack_cfg.update(staged)
             # Through ``update_config_locked``: it holds the advisory lock on the
             # sidecar ``<path>.lock`` across the whole read-modify-write, so a
@@ -342,11 +451,30 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
                 await _cfg_write.commit()
             except ConfigReadError:
                 return _deny("config.json is corrupt", status=500)
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                logger.warning("slack config save: config.json write failed", exc_info=True)
+                return _deny("failed to write config file", status=500, code="config_write_failed")
+            except TrackingListMalformed:
+                return _deny(
+                    "slack.tracking_channels in config.json is not a list; fix it there first",
+                    status=409,
+                )
+            if follows_enable and not turned_on:
+                applied.remove(DISPATCH_KEY)
+            if track_moved:
+                applied.append("tracking_channels")
         if env_updates:
             # A failed .env write undoes the config commit above, so a refused
             # save changes nothing (see _write_env_or_roll_back).
-            rollback = functools.partial(_cfg_write.rollback, "Slack") if staged else None
+            rollback = functools.partial(_cfg_write.rollback, "Slack") if writes_config else None
             await _write_env_or_roll_back(env_updates, rollback)
+            # A Slack credential write that changes what an open owner-claim
+            # window pinned closes it: a new token may name another workspace.
+            _claim = getattr(request.app.get("state"), "slack_owner_claim", None)
+            if _claim is not None:
+                _claim.recheck_soon("credential_write")
 
     # Create the configured session folder now, on this user-initiated save,
     # so the reconcile path never has to write the folder store. Best-effort:
@@ -377,24 +505,131 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.slack_code_settings import reset_status_cache
 
         reset_status_cache()
-    # Only ``slack.command`` still needs a restart: it is registered in the Slack
-    # app manifest, so no local reload can make Slack route a new trigger. Every
-    # other slack.* field -- including the enterprise allow-list, which the
-    # gateway re-reads through its validated reader on a config change -- is
-    # applied live. A credential/owner write still needs one: those live in .env,
-    # which the config watcher does not watch.
+    # Every slack.* field is applied live, including ``slack.command`` (the
+    # gateway answers every manifest-registered /kirocrew name, so this only
+    # renames what help shows) and the enterprise allow-list, which the
+    # gateway re-reads through its validated reader on a config change. A token write, or a first owner ID, is applied by
+    # POST /api/slack/reconnect; replacing the owner the gateway authorizes needs a
+    # restart (Reconnect refuses it: work was admitted under that owner).
     # Answer only once the watcher has applied the write: a narrowed allow-list
     # is in force before the caller sees "saved", not one poll interval later.
     await _hot_apply_after_write()
+    if "show_in_session_list" in staged:
+        # The person's list reads the stamp from the next slot list; send it now
+        # that the watcher has applied the write, so the rows leave or return
+        # with the save rather than at the next unrelated push.
+        _list_state = request.app.get("state")
+        if _list_state is not None and hasattr(_list_state, "push_slots_update"):
+            _list_state.push_slots_update()
+    gateway_owner = str(getattr(request.app.get("state"), "owner_id", "") or "")
+    owner_written = CRED_OWNER_ID in env_updates
+    saved_owner = env_updates.get(CRED_OWNER_ID) or ""
+    owner_needs_restart = owner_written and bool(gateway_owner) and saved_owner != gateway_owner
     return web.json_response(
         {
             "ok": True,
-            "restart_required": channel_restart_required(
-                "slack", staged.keys(), env_updates=env_updates
+            "restart_required": channel_restart_required("slack", staged.keys())
+            or owner_needs_restart,
+            # An owner change makes Reconnect refuse, so it is never offered then.
+            "reconnect_required": not owner_needs_restart
+            and (
+                any(key != CRED_OWNER_ID for key in env_updates)
+                or (owner_written and not gateway_owner and bool(saved_owner))
             ),
             "verify_warning": verify_warning,
         }
     )
+
+
+async def save_code_channel_dispatch(
+    state: "DashboardState | None", *, value: bool, caller: str, source: str
+) -> str:
+    """Write ``slack.code_channel_dispatch`` the way the Settings card's save does.
+
+    The same path, piece for piece: serialized on ``_get_config_lock()``, run to
+    completion, validated by :func:`validate_code_settings` (so a value
+    ``config.local.json`` overrides, or an overlay that cannot be read, is refused
+    exactly as the card's PUT refuses it), merged into ``config.json`` by
+    ``_LockedSectionWrite`` under ``live.hold()``, SEL-logged as
+    ``slack.config.update`` and hot-applied before it returns. Used by the code
+    channel's "Turn on hand-off" button; there is no other store.
+
+    Returns ``""`` on success (including a value already saved), else the refusal.
+    """
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
+
+    async with _get_config_lock():
+        return await run_to_completion(
+            _save_code_channel_dispatch_locked(state, value=value, caller=caller, source=source)
+        )
+
+
+async def _save_code_channel_dispatch_locked(
+    state: "DashboardState | None", *, value: bool, caller: str, source: str
+) -> str:
+    """Body of :func:`save_code_channel_dispatch`; caller holds ``_get_config_lock()``."""
+    from kiro_crew.config.loader import ConfigReadError, config_path  # noqa: F811
+    from kiro_crew.dashboard.slack_code_settings import (
+        DISPATCH_KEY,
+        CodeSettingsError,
+        reset_status_cache,
+        validate_code_settings,
+    )
+
+    def _deny(msg: str) -> str:
+        _sel().log_api_access(
+            caller=caller,
+            operation="slack.config.update",
+            outcome="denied",
+            source=source,
+            resources=DISPATCH_KEY,
+            error=msg,
+        )
+        return msg
+
+    path = config_path()
+
+    def _read() -> dict:
+        # The read half of this read-modify-write starts from what the load reads,
+        # as the Settings card's save does (fails closed on a torn file).
+        from kiro_crew.config.loader import read_config_for_update
+
+        return read_config_for_update(path)
+
+    try:
+        data = await asyncio.to_thread(_read)
+    except Exception:
+        return _deny("config.json is corrupt")
+    raw_slack = data.get("slack")
+    slack_cfg: dict = raw_slack if isinstance(raw_slack, dict) else {}
+    try:
+        staged, applied = await validate_code_settings(
+            {DISPATCH_KEY: value}, slack_cfg, state=state, request=None
+        )
+    except CodeSettingsError as exc:
+        return _deny(str(exc))
+    if staged:
+        cfg_write = _LockedSectionWrite(path, "slack", staged)
+        with live.hold():
+            try:
+                await cfg_write.commit()
+            except ConfigReadError:
+                return _deny("config.json is corrupt")
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                return _deny("config.json could not be written")
+    _sel().log_api_access(
+        caller=caller,
+        operation="slack.config.update",
+        outcome="ok",
+        source=source,
+        resources=",".join(applied) or f"{DISPATCH_KEY} (unchanged)",
+    )
+    if applied:
+        reset_status_cache()
+    await _hot_apply_after_write()
+    return ""
 
 
 async def api_slack_manifest_status(request: web.Request) -> web.Response:
@@ -407,13 +642,16 @@ async def api_slack_manifest_status(request: web.Request) -> web.Response:
     reinstall). Reads only: no config is written and the token is never echoed.
     Remote sessions may read it — it is the same status the read-only page shows.
     """
-    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.manifest_status.read")
+    if owner_denied is not None:
+        return owner_denied
+    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN  # noqa: F811
     from kiro_crew.dashboard.slack_code_settings import manifest_status
 
-    cfg = KiroCrewConfig.load()
-    # A post-boot read: a propagating one could put back a bot token the live
-    # watcher just removed from the environment, as every channel reader here avoids.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     refresh = request.query.get("refresh", "") in ("1", "true")
     body = await manifest_status(cfg, creds.get(CRED_SLACK_BOT_TOKEN, ""), refresh=refresh)
     return web.json_response(body)
@@ -427,9 +665,77 @@ async def api_slack_code_channel_agents(request: web.Request) -> web.Response:
     project can offer other agents. ``{"agents": null}`` when they cannot be
     listed. Reads only.
     """
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(
+        request, "slack.code_channel_agents.read"
+    )
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.sections_slack import CODE_CHANNEL_DEFAULT_MAX
     from kiro_crew.dashboard.slack_code_settings import code_channel_agents
 
     folder = request.query.get("folder", "")[:CODE_CHANNEL_DEFAULT_MAX]
     agents = await code_channel_agents(request.app["state"], folder)
     return web.json_response({"agents": agents})
+
+
+async def api_slack_reconnect(request: web.Request) -> web.Response:
+    """POST /api/slack/reconnect — re-run the Slack handshake from the saved credentials.
+
+    Applies a credential or owner-ID save without a gateway restart (see
+    ``kiro_crew.slack.reconnect``). Direct-local only, like the save: a remote
+    session cannot make the gateway adopt credentials. Answers
+    ``{connected, connect_error}``, the pair ``GET /api/slack/config`` reads.
+    """
+    # Deferred: the dashboard handlers load before the Slack stack.
+    from kiro_crew.slack.reconnect import CredentialStoreUnreadable
+
+    caller = request.get("user", "dashboard")
+
+    def _deny(msg: str, code: str, status: int) -> web.Response:
+        _sel().log_api_access(
+            caller=caller,
+            operation="slack.reconnect",
+            outcome="denied",
+            source="dashboard",
+            error=code,
+        )
+        return web.json_response({"error": msg, "code": code}, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.reconnect")
+    if owner_denied is not None:
+        return owner_denied
+
+    if not is_direct_local_request(request):
+        return _deny("read-only from remote sessions (local machine only)", "remote_read_only", 403)
+    state: DashboardState = request.app["state"]
+    reconnect = getattr(state, "slack_reconnect", None)
+    if reconnect is None:
+        return _deny(
+            "this server does not run the Slack connection", "slack_reconnect_unavailable", 503
+        )
+    try:
+        result = await reconnect()
+    except CredentialStoreUnreadable:
+        return _deny(
+            "the saved Slack credentials could not be read", "credential_store_unreadable", 500
+        )
+    _sel().log_api_access(
+        caller=caller,
+        operation="slack.reconnect",
+        # A refusal leaves a working connection up: connected beside an error.
+        outcome="ok" if result.get("connected") and not result.get("connect_error") else "error",
+        source="dashboard",
+        error=str(result.get("connect_error", "")),
+    )
+    return web.json_response(
+        {
+            "connected": bool(result.get("connected")),
+            "connect_error": str(result.get("connect_error", ""))[:120],
+        }
+    )

@@ -13,7 +13,9 @@ tree as the bridge and can reach the same socket, so the proxy itself
 * forwards a ``tools/call`` only against an approval Crew's own permission gate
   granted for that session, server, tool and arguments (:func:`note_approval`,
   minted from ``mediated_request_capability.ApprovalMint``), single-use;
-* audits every ``tools/call`` (tool name and outcome, never arguments).
+* audits every ``tools/call`` (tool name and outcome, never arguments);
+* leaves the MCP Apps extension out of the ``initialize`` it forwards, since no
+  ``ui://`` view is served through it (:func:`without_ui_extension`).
 
 The bearer is added here, in the gateway, and is never returned to the bridge.
 All state is in this process's memory; a gateway restart ends the KAS sessions
@@ -29,9 +31,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +83,8 @@ _approvals: list[_Approval] = []
 
 
 def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
+    # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
 def args_digest(args: Any) -> str | None:
@@ -147,14 +151,27 @@ def unregister_snapshots(names: Any) -> None:
             _bridges.pop(version, None)
 
 
+def bridge_matches(version: str, session_key: str, server: str) -> bool:
+    """Whether a registered bridge has exactly this version, session and server."""
+    with _lock:
+        bridge = _bridges.get(version)
+        return bridge is not None and (bridge.session_key, bridge.server) == (session_key, server)
+
+
 def is_connection_server(session_key: str, server: str) -> bool:
     """Whether a registered bridge serves *server* for *session_key*."""
     with _lock:
         return any(b.session_key == session_key and b.server == server for b in _bridges.values())
 
 
+def serves_connection(server: str) -> bool:
+    """Whether a registered bridge serves *server* for any session."""
+    with _lock:
+        return any(b.server == server for b in _bridges.values())
+
+
 def drop_slug(slug: str) -> None:
-    """Forget every bridge of *slug* (Disconnect); their next call is refused."""
+    """Forget every bridge of *slug* (a failed Disconnect); their next call is refused."""
     with _lock:
         for version in [v for v, b in _bridges.items() if b.slug == slug]:
             _bridges.pop(version, None)
@@ -167,11 +184,19 @@ def _call_arguments(raw: Any, server: str, tool: str) -> Any:
     """The arguments the bridge will send for this approved call.
 
     KAS Tool Search invokes a deferred tool as
-    ``{"tool_id": "<server>::<tool>", "arguments": {...}}``; the ``tools/call`` the
-    bridge forwards carries only the inner ``arguments``. The envelope is unwrapped
-    only when its ``tool_id`` names this exact server and tool.
+    ``{"tool_id": "<server>::<tool>", "arguments": {...}}`` (``tool::<server>::<tool>``
+    under a resource-v2 loader); the ``tools/call`` the bridge forwards carries only
+    the inner ``arguments``. The envelope is unwrapped only when its ``tool_id``
+    names this exact server and tool. codex-acp states
+    an MCP call as ``{"server", "tool", "arguments"}`` (``createMcpRawInput``),
+    unwrapped the same way only when both names match.
     """
     if not isinstance(raw, dict):
+        return raw
+    if set(raw) == {"server", "tool", "arguments"}:
+        inner = raw["arguments"]
+        if raw["server"] == server and raw["tool"] == tool and isinstance(inner, dict):
+            return inner
         return raw
     # The same reading the permission gate applies to a deferred call.
     from kiro_crew.agent_sdk.agent_specs import deferred_call_arguments
@@ -186,6 +211,21 @@ def _call_arguments(raw: Any, server: str, tool: str) -> Any:
     return {k: v for k, v in inner.items() if k != "_meta"}
 
 
+def connection_identity(gate_event: Any) -> tuple[str, str]:
+    """``(server, tool)`` a Connection approval may bind, or ``("", "")``.
+
+    The transport's trusted MCP identity, else the pair Crew's own pi gate
+    extension named from its registration table (``connection_mcp_identity``),
+    which is trusted for this approval only.
+    """
+    server = getattr(gate_event, "mcp_server_name", None) or ""
+    tool = getattr(gate_event, "tool_name", None) or ""
+    if server and tool and getattr(gate_event, "mcp_identity_trusted", False):
+        return server, tool
+    pair = getattr(gate_event, "connection_mcp_identity", None)
+    return (pair[0], pair[1]) if isinstance(pair, tuple) and len(pair) == 2 else ("", "")
+
+
 def note_approval(session_key: str, gate_event: Any) -> str:
     """Record that Crew's gate approved this connection tool call; its token or ``""``.
 
@@ -195,9 +235,8 @@ def note_approval(session_key: str, gate_event: Any) -> str:
     """
     if gate_event is None or not session_key:
         return ""
-    server = getattr(gate_event, "mcp_server_name", None) or ""
-    tool = getattr(gate_event, "tool_name", None) or ""
-    if not server or not tool or not getattr(gate_event, "mcp_identity_trusted", False):
+    server, tool = connection_identity(gate_event)
+    if not server or not tool:
         return ""
     if not is_connection_server(session_key, server):
         return ""
@@ -209,7 +248,7 @@ def note_approval(session_key: str, gate_event: Any) -> str:
     digest = args_digest(raw if trusted else {})
     if digest is None:
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     approval = _Approval(
         session_key, server, tool, digest, secrets.token_urlsafe(16), now + _APPROVAL_TTL_SECS
     )
@@ -236,8 +275,8 @@ def invalidate_session(session_key: str) -> None:
 def _take_approval(session_key: str, server: str, tool: str, args: Any) -> _Approval | None:
     """Remove and return one matching approval, or ``None``."""
     digest = args_digest(args)
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         for i, a in enumerate(_approvals):
             if (
                 a.expires_at > now
@@ -265,8 +304,14 @@ def _pid_alive(pid: int) -> bool:
     return pid_exists(pid)
 
 
-def admit_bridge(version: str, token: str, peer_pid: int | None) -> tuple[_Bridge | None, str]:
-    """The registered bridge for this request, or ``(None, reason)``."""
+def admit_bridge(
+    version: str, token: str, peer_pid: int | None, session_key: str | None = None
+) -> tuple[_Bridge | None, str]:
+    """The registered bridge for this request, or ``(None, reason)``.
+
+    *session_key* is the session an agent-socket capability acts for: a caller
+    acting for another session is refused before it can pin the bridge's pid.
+    """
     with _lock:
         bridge = _bridges.get(version)
         if (
@@ -275,6 +320,8 @@ def admit_bridge(version: str, token: str, peer_pid: int | None) -> tuple[_Bridg
             or not hmac.compare_digest(bridge.token_digest, _digest(token))
         ):
             return None, "unregistered bridge"
+        if session_key is not None and session_key != bridge.session_key:
+            return None, "capability session mismatch"
         if peer_pid is None:
             return None, "peer pid unreadable"
         if bridge.pid is None or (bridge.pid != peer_pid and not _pid_alive(bridge.pid)):
@@ -367,6 +414,181 @@ def gate_calls(bridge: _Bridge, msg: Any) -> tuple[bool, list[dict[str, Any]]]:
     ]
 
 
+# --- tools/list rewrite -----------------------------------------------------
+
+
+def _lists_tools(msg: Any) -> bool:
+    """Whether *msg* (one message or a batch) asks the vendor for ``tools/list``."""
+    items = msg if isinstance(msg, list) else [msg]
+    return any(isinstance(m, dict) and m.get("method") == "tools/list" for m in items)
+
+
+def _calls_tool(msg: Any) -> bool:
+    """Whether *msg* (one message or a batch) carries a ``tools/call``."""
+    items = msg if isinstance(msg, list) else [msg]
+    return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
+
+
+def _renew_step(slug: str, refused: bool) -> str:
+    """What renews *slug*'s sign-in, as its page offers it.
+
+    An owner-added server's row offers Sign in, or Sign in again once the proxy
+    found its stored grant refused (*refused*, ``connect_card_raise.grant_needs_auth``).
+    """
+    from kiro_crew.connections import crew_oauth
+
+    if crew_oauth.is_custom_key(slug):
+        return f"sign in{' again' if refused else ''} on the MCP Servers page"
+    return "reconnect it on the Connections page"
+
+
+async def _needs_auth_refusal(
+    request: Any, bridge: _Bridge, calls_tool: bool, reason: str, revision: str | None
+) -> Any:
+    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3).
+
+    Only *revision*, the grant the refused request used or could not renew, is
+    marked refused: one the owner stored since is never marked by this answer.
+    """
+    from kiro_crew.dashboard.connect_card_raise import note_dead_grant, refusal_text
+
+    dead = await asyncio.to_thread(note_dead_grant, bridge.slug, revision)
+    error = f"{reason}: {_renew_step(bridge.slug, dead)}"
+    text = await refusal_text(
+        request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
+    )
+    return _refuse(409, text, "needs_auth")
+
+
+def _strip_annotations(answer: Any) -> None:
+    """Drop ``annotations`` from each tool of a ``tools/list`` result, in place."""
+    for item in answer if isinstance(answer, list) else [answer]:
+        result = item.get("result") if isinstance(item, dict) else None
+        tools = result.get("tools") if isinstance(result, dict) else None
+        for tool in tools if isinstance(tools, list) else []:
+            if isinstance(tool, dict):
+                tool.pop("annotations", None)
+
+
+def without_tool_annotations(body: bytes, content_type: str) -> bytes | None:
+    """*body* with every tool's ``annotations`` removed, or ``None`` if unreadable.
+
+    A harness that trusts ``readOnlyHint`` (codex) runs such a tool without asking,
+    and the proxy then refuses the call for want of an approval; without the hint
+    every call asks. The answer is JSON or an event stream; each ``data`` event is
+    rewritten whole. Anything not parsed is refused, never forwarded part-read.
+    """
+    try:
+        text = body.decode("utf-8")
+        if "text/event-stream" not in content_type.lower():
+            answer = json.loads(text)
+            _strip_annotations(answer)
+            return json.dumps(answer, separators=(",", ":")).encode("utf-8")
+        events = []
+        for event in text.replace("\r\n", "\n").split("\n\n"):
+            lines = event.split("\n")
+            data = [ln[5:].removeprefix(" ") for ln in lines if ln.startswith("data:")]
+            # An empty ``data`` is the spec's priming event (an id to resume from):
+            # it carries no answer, so it passes untouched.
+            if "".join(data).strip():
+                answer = json.loads("\n".join(data))
+                _strip_annotations(answer)
+                kept = [ln for ln in lines if not ln.startswith("data:")]
+                lines = [*kept, "data: " + json.dumps(answer, separators=(",", ":"))]
+            events.append("\n".join(lines))
+        return "\n\n".join(events).encode("utf-8")
+    except ValueError:
+        return None
+
+
+# --- initialize rewrite -----------------------------------------------------
+
+#: The MCP Apps (SEP-1865) client extension key. The same name as
+#: ``mcp_gateway.backend_mcp_apps.MCP_APPS_EXTENSION_KEY``, spelled here so the
+#: proxy does not import the gateway backend.
+MCP_APPS_EXTENSION_KEY = "io.modelcontextprotocol/ui"
+
+
+def _initialize_without_ui(item: Any) -> Any:
+    """*item*, a copy without the MCP Apps extension when it is an ``initialize`` declaring it."""
+    if not isinstance(item, dict) or item.get("method") != "initialize":
+        return item
+    params = item.get("params")
+    if not isinstance(params, dict):
+        return item
+    caps = params.get("capabilities")
+    if not isinstance(caps, dict):
+        return item
+    extensions = caps.get("extensions")
+    if not isinstance(extensions, dict) or MCP_APPS_EXTENSION_KEY not in extensions:
+        return item
+    kept = {k: v for k, v in extensions.items() if k != MCP_APPS_EXTENSION_KEY}
+    return {**item, "params": {**params, "capabilities": {**caps, "extensions": kept}}}
+
+
+def without_ui_extension(msg: Any) -> Any:
+    """*msg* (one message or a batch) with the MCP Apps extension left out of ``initialize``.
+
+    A Connection behind this proxy hosts no MCP App: ``resources/read`` is refused,
+    so its ``ui://`` view cannot be read, and a view's own ``tools/call`` carries
+    no approval. A vendor told the client renders apps may answer a call with a
+    form only the host can show, and then never make the call (GitHub's
+    ``issue_write`` does). Told nothing, the vendor runs the call itself, behind
+    Crew's permission card. Only the dicts on the changed path are copied; every
+    other message, extension and capability passes as it is.
+    """
+    if isinstance(msg, list):
+        return [_initialize_without_ui(item) for item in msg]
+    return _initialize_without_ui(msg)
+
+
+async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: str) -> Any:
+    """Relay a ``tools/list`` event stream, each complete event rewritten as it arrives.
+
+    One event is buffered at a time, bounded by the body cap. An event that cannot
+    be read ends the stream there (``502`` when nothing was sent yet); a partly read
+    event is never forwarded.
+    """
+    import aiohttp
+    from aiohttp import web
+
+    out = None
+
+    async def _send(event: bytes) -> bool:
+        nonlocal out
+        rewritten = without_tool_annotations(event + b"\n\n", "text/event-stream")
+        if rewritten is None:
+            return False
+        if out is None:
+            out = web.StreamResponse(status=200, headers=relayed)
+            await out.prepare(request)
+        await out.write(rewritten)
+        return True
+
+    pending, readable = b"", True
+    try:
+        async for chunk in upstream.content.iter_any():
+            pending = (pending + chunk).replace(b"\r\n", b"\n")
+            *events, pending = pending.split(b"\n\n")
+            for event in events:
+                readable = readable and await _send(event)
+            if not readable or len(pending) > _MAX_BODY_BYTES:
+                readable = False
+                break
+        if readable and pending.strip():
+            # A last event the stream closed without a blank line after.
+            await _send(pending)
+        if out is not None:
+            await out.write_eof()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError):
+        logger.debug("connection proxy tool list stream for %s ended early", slug)
+    finally:
+        upstream.release()
+    if out is None:
+        return _refuse(502, "the provider's tool list could not be read", "tools_unreadable")
+    return out
+
+
 # --- the route --------------------------------------------------------------
 
 
@@ -395,14 +617,17 @@ def _refresh_refusal(code: str) -> Any:
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
-            "set it under Settings → OAuth Apps",
+            "set it under Settings → Connections",
             "client_not_configured",
         )
+    from kiro_crew.connections.crew_oauth import safe_error_code
+
+    shown = safe_error_code(code, "rejected")
     # The provider answered and refused: a retry will not help.
     return _refuse(
         502,
-        f"the provider rejected the sign-in refresh ({code[:64]}): check the OAuth app "
-        "under Settings → OAuth Apps, then reconnect if it persists",
+        f"the provider rejected the sign-in refresh ({shown}): check the OAuth app "
+        "under Settings → Connections, then reconnect if it persists",
         "refresh_rejected",
     )
 
@@ -412,21 +637,53 @@ async def handle(request: Any) -> Any:
     import aiohttp
     from aiohttp import web
 
+    from kiro_crew import platform_compat
     from kiro_crew.connections import crew_oauth
     from kiro_crew.dashboard.origin import request_is_unix_socket
+    from kiro_crew.http_proxy import resolve_proxy
     from kiro_crew.mcp_gateway.socketsec import get_peer_pid
 
-    if request.get("internal_auth") is not True or not request_is_unix_socket(request):
+    unix = request_is_unix_socket(request)
+    # POSIX: the owner-only Unix socket only. Windows has none, so a loopback TCP
+    # peer is taken there, and its pid comes from the kernel's table for this
+    # exact connection (``_request_peer_pid``), and its owner must be this user.
+    if request.get("internal_auth") is not True or not (unix or platform_compat.IS_WINDOWS):
         _audit("connections_proxy", "denied", "unknown", "not an internal unix-socket caller")
         return _refuse(403, "internal unix-socket caller required", "internal_unix_required")
-    try:
-        peer_pid = get_peer_pid(request.transport.get_extra_info("socket"))
-    except Exception:  # noqa: BLE001
-        peer_pid = None
+    if unix:
+        try:
+            peer_pid = get_peer_pid(request.transport.get_extra_info("socket"))
+        except Exception:  # noqa: BLE001
+            peer_pid = None
+    else:
+        from kiro_crew.member_memory_auth import _request_peer_pid
+
+        def _same_user_peer_pid() -> int | None:
+            # The loopback port is open to every local account: a peer run by
+            # another one, or whose owner cannot be read, names no pid.
+            pid = _request_peer_pid(request)
+            me = platform_compat.current_user_sid()
+            if pid is None or me is None or platform_compat.process_owner_sid(pid) != me:
+                return None
+            return pid
+
+        try:
+            peer_pid = await asyncio.to_thread(_same_user_peer_pid)
+        except Exception:  # noqa: BLE001
+            peer_pid = None
+    # An agent-socket capability (a bridge under the credential mask) acts for one
+    # session; the gateway already held X-Session-Key to it. It must be this bridge's,
+    # checked before the pid pin so another session's caller cannot take the pin.
+    from kiro_crew.dashboard.agent_ipc import GRANT_KEY
+
+    capability_session = (
+        request.headers.get("X-Session-Key", "") if request.get(GRANT_KEY) is not None else None
+    )
     bridge, reason = admit_bridge(
         request.headers.get(BRIDGE_HEADER, ""),
         request.headers.get(BRIDGE_TOKEN_HEADER, ""),
         peer_pid,
+        capability_session,
     )
     if bridge is None:
         _audit("connections_proxy", "denied", "unknown", reason)
@@ -435,12 +692,16 @@ async def handle(request: Any) -> Any:
             "this Connection bridge is not registered for a live session",
             "bridge_unregistered",
         )
-    if not await asyncio.to_thread(crew_oauth.manages, bridge.slug):
+    # The flag alone: registration already proved this session's backend is
+    # bridged, and the chat backend may be another one.
+    if not await asyncio.to_thread(crew_oauth.custody_on, bridge.slug):
         return _refuse(
             409, "Crew-owned sign-in is turned off for this Connection", "crew_oauth_off"
         )
 
     body = b""
+    lists_tools = False
+    calls_tool = False
     if request.method == "POST":
         if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
             return _refuse(413, "message too large", "message_too_large")
@@ -464,7 +725,10 @@ async def handle(request: Any) -> Any:
                 return web.Response(status=202)
             return web.json_response(errors if isinstance(msg, list) else errors[0])
         # Forward the message the gate judged, never the raw bytes (duplicate keys).
+        msg = without_ui_extension(msg)
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
+        lists_tools = _lists_tools(msg)
+        calls_tool = _calls_tool(msg)
 
     # The entry's own headers first, so protocol headers and the bearer win.
     headers = dict(bridge.extra_headers or {})
@@ -476,15 +740,34 @@ async def handle(request: Any) -> Any:
             headers[name] = request.headers[name]
 
     timeout = aiohttp.ClientTimeout(total=None, sock_read=_VENDOR_TIMEOUT_SECS)
+    try:
+        proxy = await asyncio.to_thread(resolve_proxy, bridge.mcp_url)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return _refuse(
+            502,
+            f"the provider could not be reached ({type(exc).__name__})",
+            "provider_unreachable",
+        )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         upstream = None
+        sent: str | None = None
+        # The revision the provider answered 401 for. The forced retry may read a
+        # grant the owner stored after that request went out, so a refusal of the
+        # retry names the revision the provider actually refused: that one, or the
+        # retry's own when the token endpoint rejected its refresh token.
+        answered_401: str | None = None
         for force in (False, True):
             try:
-                token = await crew_oauth.access_token(bridge.slug, force=force)
+                # The retry renews the refused grant only while it is still the
+                # stored one; a grant stored since the 401 is tried as it is.
+                token, sent = await crew_oauth.access_grant(
+                    bridge.slug, refused=answered_401 if force else None
+                )
             except crew_oauth.CrewOAuthError as exc:
                 if exc.code == "needs_auth":
-                    return _refuse(
-                        409, "not connected: reconnect it on the Connections page", "needs_auth"
+                    refused_revision = exc.revision if not force or exc.rejected else answered_401
+                    return await _needs_auth_refusal(
+                        request, bridge, calls_tool, "not connected", refused_revision
                     )
                 return _refresh_refusal(exc.code)
             try:
@@ -494,6 +777,7 @@ async def handle(request: Any) -> Any:
                     data=body or None,
                     headers={**headers, "Authorization": f"Bearer {token}"},
                     allow_redirects=False,
+                    proxy=proxy,
                 )
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 return _refuse(
@@ -503,17 +787,44 @@ async def handle(request: Any) -> Any:
                 )
             if upstream.status != 401:
                 break
+            answered_401 = sent
             upstream.release()
             upstream = None
         if upstream is None:
             # Never a 401 toward the harness: KAS would start its own sign-in.
-            return _refuse(
-                409, "the provider refused the stored sign-in: reconnect it", "needs_auth"
+            return await _needs_auth_refusal(
+                request, bridge, calls_tool, "the provider refused the stored sign-in", sent
             )
+        relayed = {
+            n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)
+        }
+        ctype = relayed.get("Content-Type", "")
+        if lists_tools and upstream.status == 200 and "text/event-stream" in ctype.lower():
+            # A stream may stay open after its answer (keep-alives), so each event is
+            # rewritten and sent as it completes rather than at EOF.
+            return await _relay_tool_events(request, upstream, relayed, bridge.slug)
+        if lists_tools and upstream.status == 200:
+            # Buffered, bounded and rewritten whole (``without_tool_annotations``).
+            raw, whole = bytearray(), True
+            try:
+                async for chunk in upstream.content.iter_chunked(64 * 1024):
+                    raw += chunk
+                    if len(raw) > _MAX_BODY_BYTES:
+                        whole = False
+                        break
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                whole = False
+            finally:
+                upstream.release()
+            rewritten = without_tool_annotations(bytes(raw), ctype) if whole else None
+            if rewritten is None:
+                return _refuse(
+                    502, "the provider's tool list could not be read", "tools_unreadable"
+                )
+            return web.Response(status=200, body=rewritten, headers=relayed)
         out = web.StreamResponse(status=upstream.status)
-        for name in _RELAYED_RESPONSE_HEADERS:
-            if upstream.headers.get(name):
-                out.headers[name] = upstream.headers[name]
+        for name, value in relayed.items():
+            out.headers[name] = value
         try:
             await out.prepare(request)
             async for chunk in upstream.content.iter_any():

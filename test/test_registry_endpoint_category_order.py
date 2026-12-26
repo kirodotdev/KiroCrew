@@ -15,7 +15,9 @@ from kiro_crew.apps import routes
 
 
 class _FakeRequest:
-    """Minimal stand-in: handle_registry reads nothing off the request."""
+    """Minimal stand-in: handle_registry reads only ``app`` (no ``state``) off the request."""
+
+    app: dict[str, Any] = {}
 
 
 async def _call() -> tuple[int, dict[str, Any]]:
@@ -77,6 +79,27 @@ class TestCategoryOrderOnTheRegistryEndpoint:
         _, body = await _call()
         assert [a["name"] for a in body["apps"]] == ["demo"]
         assert body["serverPlatform"] == {"os": "linux", "arch": "x86_64"}
+
+
+@pytest.mark.asyncio
+class TestUsageScoresOnTheRegistryEndpoint:
+    async def test_the_published_scores_are_included(self, monkeypatch):
+        monkeypatch.setattr(routes, "load_usage_scores", lambda: {"demo": 0.4})
+        status, body = await _call()
+        assert status == 200
+        assert body["usageScores"] == {"demo": 0.4}
+
+    async def test_a_raising_loader_costs_the_scores_not_the_store(self, monkeypatch):
+        def boom():
+            raise RuntimeError("scores exploded")
+
+        monkeypatch.setattr(routes, "load_usage_scores", boom)
+        monkeypatch.setattr(routes, "load_category_order", lambda: ["other"])
+        status, body = await _call()
+        assert status == 200, "presentation must never take down the store"
+        assert body["usageScores"] == {}
+        assert body["categoryOrder"] == ["other"]
+        assert body["apps"], "the apps must still be served"
 
 
 @pytest.mark.asyncio

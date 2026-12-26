@@ -32,9 +32,12 @@ from kiro_crew.jwt_header import is_jwt_header
 from kiro_crew.security import _submodule
 
 from . import pass_compose, redaction, stream_aws_anchor
+from .redaction_switch import credential_pass_bypassed
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from .redaction_structured.compat import StreamRead
 
 
 def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
@@ -58,9 +61,60 @@ def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
     return pass_compose.compose(text)
 
 
-def redact(text: str) -> str:
-    """Apply all redaction passes (exfiltration URLs + credentials)."""
-    return redact_with_findings(text)[0]
+def redact(text: str, *, escaped_quotes: bool = False) -> str:
+    """Apply all redaction passes (exfiltration URLs + credentials).
+
+    ``escaped_quotes`` is for a cron's run text: a script or command cron's output, failure
+    reason and ``notify()`` text, which its Last Error, run history and notifications show,
+    and the job name and reason ``cron_failure._scrubbed`` reads for a failure, auto-pause or
+    interrupted-run notice (an agent turn's exception alert keeps its own redaction, job name
+    included).
+    There a quoted value after a credential label is read on past a quote its own quoting
+    escapes, so the value is masked whole
+    (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
+    caller reads a quoted value to its first quote.
+    """
+    if not escaped_quotes:
+        return redact_with_findings(text)[0]
+    # Lazy: the structured detectors load on first use, as redaction.py loads them.
+    from .redaction_structured.known_key import ESCAPED_QUOTES
+
+    reading = ESCAPED_QUOTES.set(True)
+    try:
+        return redact_with_findings(text)[0]
+    finally:
+        ESCAPED_QUOTES.reset(reading)
+
+
+#: The letters of one short plain word closing a sentence ("settled.", "they've.").
+#: The text before a tool call usually ends this way, and holding the word made
+#: every such reply show without its last word until the model wrote again, often
+#: minutes later. No credential can start in or run through such a word: a
+#: credential's run either begins with a mixed-case, digit or symbol prefix this
+#: shape excludes (``AKIA``, ``eyJ``, ``SG.``, ``ghp_``, ``?token=``), or is an
+#: unbroken base64-class run, which a ``.`` ends. The length cap keeps the
+#: Discord shape ([MNO] then 22 or more characters, then ``.``) out as well.
+_ASCII_LETTERS = frozenset(string.ascii_letters)
+_ASCII_LOWERCASE = frozenset(string.ascii_lowercase)
+
+
+def ends_plain_sentence(run: str) -> bool:
+    """Whether *run*, the raw run a :class:`StreamRedactor` withholds at a display
+    boundary (a tool call, an approval prompt), is one plain word ending a
+    sentence, which no text after the boundary can turn into part of a
+    credential, so the boundary may release it at once: an ASCII letter, at most
+    18 lowercase letters, optionally ``'`` and 1 to 3 lowercase letters, then one
+    ``.``. Shared by the dashboard cut and the Slack stream so both apply one rule."""
+    stem, apostrophe, suffix = run[:-1].partition("'")
+    return (
+        run.endswith(".")
+        and 0 < len(stem) < 20
+        and stem[0] in _ASCII_LETTERS
+        and _ASCII_LOWERCASE.issuperset(stem[1:])
+        and (not apostrophe or 0 < len(suffix) < 4)
+        and _ASCII_LOWERCASE.issuperset(suffix)
+        and redact(run) == run
+    )
 
 
 # ── Streaming redaction ──
@@ -92,6 +146,7 @@ _CRED_CLASS: frozenset[str] = frozenset(
 # bounds latency/memory for a pathologically long unbroken run (only affects a
 # single >512-char secret with no delimiter, which no supported provider issues).
 _STREAM_HOLDBACK_MAX = 512
+_SEAM = "redaction_structured.compat"  # the structured detectors' stream side
 
 # PEM header hold-back: matches an in-progress "BEGIN [type] PRIVATE KEY"
 # phrase in the tail of the commit buffer.  When found, we refuse to commit
@@ -197,32 +252,93 @@ def _complete_token_match_crossing(
     return None
 
 
+def _batch_spans(buf: str) -> list[tuple[int, int]]:
+    """The spans the batch credential plan replaces in ``buf``, in text order, read as the
+    stream reads its window (:meth:`StreamRedactor._redact_window`) at any length."""
+    redaction = _submodule("redaction")
+    suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+    try:
+        spans, _warnings, _rules = redaction._credential_redaction_plan(buf)
+    finally:
+        redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
+    return [(start, end) for start, end, _tag in spans]
+
+
 def _aws_label_cut(buf: str, key_start: int) -> tuple[int, bool]:
     """Where an AWS label's safety cut goes, and whether its key is inside a batch match.
 
-    A key name can be the tail of a longer secret-bearing token: a bare secret
-    run that ends in `AccessKeyId`, a URL carrying an encoded key, or a value
-    like `aws_session_token=...AccessKeyId`. The cut lands only at whitespace
-    or at the start of the held buffer, and never inside a batch match, so
-    every secret before the key reaches one batch call whole. The cost: a whitespace-free run that holds the key past the ceiling
-    is dropped whole behind the fail-closed tag.
+    A key name can be the tail of a longer secret-bearing token: a URL carrying an
+    encoded key, or a value like `aws_session_token=...AccessKeyId`. The cut lands
+    only at whitespace or at the start of the held buffer, and never inside a batch
+    match, so every secret before the key reaches one batch call whole. The cost: a
+    whitespace-free run that holds the key past the ceiling is dropped whole behind
+    the fail-closed tag.
     """
     cut = _token_start(buf, key_start)
     inside = False
     if key_start > 0:
         spans = []
-        for match in _submodule("redaction")._credential_matches(buf):
-            if match.start() >= key_start:
+        for start, end in _batch_spans(buf):
+            if start >= key_start:
                 break
-            inside = inside or key_start < match.end()
-            spans.append(match.span())
+            inside = inside or key_start < end
+            spans.append((start, end))
         # Latest start first, so a span that crosses an earlier move is seen too.
         # A match can start mid-token, so each move walks back to whitespace
-        # again: a bare secret glued in front of the match stays whole.
+        # again: a value glued in front of the match stays whole.
         for start, end in sorted(spans, reverse=True):
             if start < cut < end:
                 cut = _token_start(buf, start)
     return cut, inside
+
+
+def _snap_back(buf: str, cut: int) -> int:
+    """``cut`` moved back to the start of the credential-class run it falls in."""
+    while cut > 0 and buf[cut - 1] in _CRED_CLASS:
+        cut -= 1
+    return cut
+
+
+def _word_start(buf: str, cut: int) -> int:
+    """The detectors' ``cut`` moved back to the start of its word, as the natural cut ends at one.
+
+    Their hold is a fixed tail, so it can land on a non-class character inside a
+    word (``?data=!`` in a URL) and commit half of something a later pass reads
+    whole. A word longer than ``_STREAM_HOLDBACK_MAX`` keeps the class-run snap,
+    so the hold stays bounded. Where a word starts: ``compat.word_start``.
+    """
+    start = _submodule(_SEAM).word_start(buf, cut)
+    if cut - start <= _STREAM_HOLDBACK_MAX:
+        return start
+    return _snap_back(buf, cut)
+
+
+def _outside_batch_spans(buf: str, cut: int, context: str = "", kept: str = "") -> int:
+    """``cut`` moved back so no span the batch plan replaces in ``buf`` straddles it.
+
+    The detectors' hold, once snapped back to a word start, can land inside a value the
+    plan reads whole (a token glued to the word before the cut), or right at its end.
+    Each move walks back to whitespace, as :func:`_aws_label_cut` does, and is checked
+    again against every span, so the commit never splits one. The plan reads ``buf``
+    after ``context``, the raw text already sent, and after ``kept``, as the committed
+    window is read: a value whose label went out earlier is still a span.
+    """
+    # No span starts before the buffer, so a cut at its start stays without reading
+    # the plan; a held unit reports that cut on every feed until it is decided.
+    if cut <= 0:
+        return cut
+    with _submodule(_SEAM).look_behind(context, buf, kept=kept):
+        spans = [(start, end) for start, end in _batch_spans(buf) if start < cut]
+    # One walk from the last span back. A move only lowers ``cut`` to at most the start
+    # of the span that moved it, so a span that starts later cannot straddle the new
+    # cut, and every earlier one is still ahead. Restarting the scan after each move
+    # would cost quadratic time in the spans an attacker can chain.
+    # A cut inside the closer after a span, or right at its end with more text after it,
+    # would commit the span without what it was decided by (a closing quote or tag).
+    for start, end in sorted(spans, reverse=True):
+        if start < cut < _submodule(_SEAM).closer_end(buf, end) or start < cut == end < len(buf):
+            cut = _snap_back(buf, _token_start(buf, start))
+    return cut
 
 
 def _token_start(buf: str, pos: int) -> int:
@@ -242,7 +358,22 @@ class StreamRedactor:
     character, while a credential is a contiguous credential-class run.
     """
 
-    __slots__ = ("_buf", "_redact", "_discarding", "_discard_kind", "_discarded")
+    __slots__ = (
+        "_buf",
+        "_redact",
+        "_discarding",
+        "_discard_kind",
+        "_discarded",
+        "_ctx",
+        "_kept",
+        "_kept_room",
+        "_engine_tail",
+        "_engine_pad",
+        "_engine_seen",
+        "_boundary",
+        "_armour_from",
+        "_armour_blocks",
+    )
 
     def __init__(self, redactor: "Callable[[str], str] | None" = None) -> None:
         self._buf = ""
@@ -251,25 +382,101 @@ class StreamRedactor:
         self._discarding = False
         self._discard_kind: tuple[str, ...] | None = None
         self._discarded = 0
+        # The raw text already emitted (the detectors' look-behind), and the kind of
+        # a unit being dropped to its end.
+        self._ctx = ""
+        # The look-behind as the whole text is read, which the detectors read each
+        # window after as well, and its room: kept from a line drop until nothing of
+        # the dropped line is left in it (``compat.stream_left``).
+        self._kept = ""
+        self._kept_room = 0
+        self._engine_tail = ""
+        self._engine_pad = 0
+        self._engine_seen = ""  # what a line drop has read so far (``compat.line_drop_tail``)
+        self._boundary = False
+        # Where the last committed private-key block's END line ends, and the blocks
+        # the detectors' last read ended, all in offsets from the buffer's start.
+        self._armour_from = 0
+        self._armour_blocks: tuple[tuple[int, int], ...] = ()
 
-    def _redact_window(self, text: str) -> str:
-        """Redact one context-incomplete window without URL-prefix exemptions."""
+    def _engine_read(self, boundary: bool = False) -> StreamRead | None:
+        """The detectors' hold on the buffer; keeps the private-key blocks it ended."""
+        read = _submodule(_SEAM).stream_read(
+            self._ctx,
+            self._buf,
+            boundary=boundary,
+            armour_from=self._armour_from,
+            kept=self._kept,
+        )
+        if read is not None:
+            self._armour_blocks = read.armour_blocks
+        return read
+
+    def _redact_window(self, text: str, ahead: str = "") -> str:
+        """Redact one window, read before ``ahead`` (the raw text after it, held or
+        dropped), without URL-prefix exemptions."""
         redaction = _submodule("redaction")
+        seam = _submodule(_SEAM)
         suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
         try:
-            return self._redact(text)
+            with seam.look_behind(self._ctx, text, self._armour_from, ahead, self._kept):
+                return self._redact(text)
         finally:
             redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
+            self._left(text)
+
+    def _left(self, raw: str, tail: str = "") -> None:
+        """Note raw text that left the buffer (emitted, or dropped as the detectors'
+        ``tail``), for the look-behind."""
+        seam = _submodule(_SEAM)
+        keep = seam.stream_context_max()
+        self._ctx, self._kept, self._kept_room = seam.stream_left(
+            self._ctx, self._kept, self._kept_room, raw, tail
+        )
+        # A block whose BEGIN left the buffer is decided: whole text resumes its
+        # private-key scan after the block's END line, so the stream does too.
+        k = len(raw)
+        for begin, end in self._armour_blocks:
+            if begin < k:
+                self._armour_from = max(self._armour_from, end)
+        self._armour_from = max(self._armour_from - k, -keep)
+        self._armour_blocks = tuple((b - k, e - k) for b, e in self._armour_blocks if b >= k)
+
+    def _engine_discard(self) -> str | None:
+        """Drop a structured unit's continuation; None once the unit has ended."""
+        seam = _submodule(_SEAM)
+        self._engine_tail, self._engine_seen = seam.line_drop_tail(
+            self._engine_tail, self._engine_seen, self._buf
+        )
+        dropped, self._engine_pad, done = seam.discard_run(
+            self._engine_tail, self._engine_pad, self._buf
+        )
+        self._left(self._buf[:dropped], self._engine_tail)
+        self._buf = self._buf[dropped:]
+        if not done:
+            return ""
+        self._engine_tail = ""
+        self._engine_pad = 0
+        return None
 
     def feed(self, chunk: str) -> str:
         """Accept a chunk; return the redacted prefix that is safe to emit now."""
+        if credential_pass_bypassed():
+            return self._feed_bypassed(chunk)
         # Owners of the re-exported names read below, resolved through the
         # import system so the value is read from the one place it lives.
         _redaction = _submodule("redaction")
 
-        if not chunk:
+        if not chunk and not self._boundary:
             return ""
         self._buf += chunk
+
+        # A structured unit decided while still running is dropped to its own
+        # end (the end of the text, or of its base64 run).
+        if self._engine_tail:
+            held = self._engine_discard()
+            if held is not None or not self._buf:
+                return ""
 
         # Invariant: on entry while `_discarding`, `_buf` holds only the carried
         # tail of the already-tagged drop, which is never emitted unless a label
@@ -295,6 +502,7 @@ class StreamRedactor:
                 # keep it in the discard until that chunk decides.
                 waiting = stream_aws_anchor.label_awaiting_separator(self._buf, run)
                 if waiting is not None:
+                    self._left(self._buf[:waiting])
                     self._buf = self._buf[waiting:]
                     return ""
             # The carried tail was counted on the pass that first dropped it.
@@ -303,7 +511,9 @@ class StreamRedactor:
                 # Keep the tail still in the discard, so a label split across
                 # chunks is seen whole on the next pass.
                 carry = stream_aws_anchor.LABEL_CARRY if "aws-keyed" in kinds else 0
-                self._buf = self._buf[max(0, len(self._buf) - carry) :]
+                kept = max(0, len(self._buf) - carry)
+                self._left(self._buf[:kept])
+                self._buf = self._buf[kept:]
                 self._discard_kind = kinds
                 if self._discarded < _STREAM_DISCARD_MAX:
                     return ""
@@ -311,6 +521,7 @@ class StreamRedactor:
                 return _redaction._REDACTED_CREDENTIAL_TAG
             self._discarding = False
             self._discard_kind = None
+            self._left(self._buf[:run])
             self._buf = self._buf[run:]
 
         # PHASE A -- SAFETY CUT.
@@ -394,6 +605,45 @@ class StreamRedactor:
             strong_token_anchor = token_anchor.group("eq") is not None
             if not strong_token_anchor:
                 weak_token_anchor = token_anchor
+
+        # A unit the detectors have not decided yet is held whole, and one decided
+        # while still running is dropped to its end.
+        engine = self._engine_read(boundary=self._boundary)
+        # A held value's line drop stays with this pass when one of its STRONG
+        # anchors also reads the value: its own ceiling (Phase B) fails closed on it.
+        # Only that line drop: a drop that runs to the end of the text (an enclosing
+        # private-key block) is the detectors' and is never skipped.
+        anchored_value = (
+            engine is not None
+            and engine.held
+            and (
+                partial_jwt is not None
+                or bearer_anchor is not None
+                or aws_keyed_anchor is not None
+                or strong_token_anchor
+            )
+        )
+        if engine is not None and engine.tail and not anchored_value:
+            commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
+            # What follows the dropped run stays buffered, as in the drop's continuation.
+            dropped, _, done = _submodule(_SEAM).discard_run(engine.tail, 0, raw)
+            raw, self._buf = raw[:dropped], raw[dropped:]
+            out = self._redact_window(commit, raw) if commit else ""
+            self._left(raw, engine.tail)
+            self._engine_tail = "" if done else engine.tail
+            self._engine_pad, self._engine_seen = 0, engine.seen
+            return out + engine.tag
+        if engine is not None:
+            # Snapped back like the natural cut, and out of any span the plan replaces,
+            # so a commit never ends inside a value the plan reads whole. The detectors'
+            # own cut already sits outside every hit, so only a snap that moved it is read.
+            snapped = _word_start(self._buf, engine.cut)
+            engine_cut = (
+                snapped
+                if snapped == engine.cut
+                else _outside_batch_spans(self._buf, snapped, self._ctx, self._kept)
+            )
+            safety_cuts.append(engine_cut)
 
         # The PEM hold refuses any commit at this boundary.
         i = 0 if pem_hold else min(safety_cuts)
@@ -520,8 +770,10 @@ class StreamRedactor:
                         aws_keyed_anchor.start("val"),
                         len(self._buf) - stream_aws_anchor.LABEL_CARRY,
                     )
-                commit, self._buf = self._buf[:i], self._buf[drop_end:]
-                out = self._redact_window(commit) if commit else ""
+                commit, dropped, ahead = self._buf[:i], self._buf[i:drop_end], self._buf[i:]
+                self._buf = self._buf[drop_end:]
+                out = self._redact_window(commit, ahead) if commit else ""
+                self._left(dropped)
                 return out + _redaction._REDACTED_CREDENTIAL_TAG
             i = len(self._buf) - cap
             i -= self._buf.startswith("${", i - 1)  # keep a JS/TS `${` placeholder whole
@@ -533,13 +785,16 @@ class StreamRedactor:
             floor_crossing = _complete_token_match_crossing(complete_token_matches, i)
             if floor_crossing is not None:
                 i = floor_crossing.end(1)
-            # The same holds for a complete AWS key-value pair the floor would
-            # split (a PEM hold can keep one buffered after its value ended):
-            # its tail would stream with no label left to redact it.
-            if aws_label_seen:
-                for match in _redaction._credential_matches(self._buf):
-                    if match.start() < i < match.end():
-                        i = match.end()
+            # The same holds for every value the batch plan masks that the floor would split,
+            # read as the window is, with its closer (a quote or tag); a held unit wins anyway.
+            if engine is None or not engine.undecided or engine.cut > i:
+                with _submodule(_SEAM).look_behind(
+                    self._ctx, self._buf, self._armour_from, kept=self._kept
+                ):
+                    for start, end in _batch_spans(self._buf):
+                        stop = _submodule(_SEAM).closer_end(self._buf, end)
+                        if start < i < stop:
+                            i = stop
 
             # Repair the complete-match cut first, then preserve a trailing WEAK
             # prefix if that repair crossed it. An encoded separator is at most
@@ -548,32 +803,102 @@ class StreamRedactor:
             # `_STREAM_HOLDBACK_MAX = 512`.
             if weak_token_anchor is not None and weak_token_anchor.start() < i:
                 i = weak_token_anchor.start()
+            # A structured unit is bounded by its own maximum length, so its
+            # hold needs no floor: the floor never commits into it. Only a unit
+            # the detectors are still deciding lowers the floor, and only to the
+            # detectors' own cut, kept out of any span the plan replaces; a run
+            # they hold nothing in keeps the floor.
+            if engine is not None and engine.undecided:
+                i = min(i, _outside_batch_spans(self._buf, engine.cut, self._ctx, self._kept))
 
         if i <= 0:
             return ""  # whole buffer is a (possibly partial) credential run — hold
         commit, self._buf = self._buf[:i], self._buf[i:]
-        return self._redact_window(commit)
+        return self._redact_window(commit, self._buf)
+
+    def _feed_bypassed(self, chunk: str) -> str:
+        """:meth:`feed` with redaction off for this stream: nothing is held, altered or dropped."""
+        out = self._buf + chunk
+        self.reset()
+        return out
+
+    def release_at_boundary(self) -> str:
+        """At a display boundary, emit what only the detectors' fixed tail held back.
+
+        A tool call, a prompt or the turn's end is where a reader would otherwise
+        wait for the reply's last words. This commits the buffer as :meth:`feed`
+        would with the detectors' fixed tail hold skipped: every undecided unit, a
+        hit the cut would split and the passes' own holds (a credential-class run
+        at the end) stay held, and what is released goes through the same
+        redaction as any committed window. Returns ``""`` while a value is being
+        dropped or nothing is buffered.
+        """
+        if self.discarding or not self._buf:
+            return ""
+        self._boundary = True
+        try:
+            return self.feed("")
+        finally:
+            self._boundary = False
 
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
-        if self._discarding:
+        # What a dropped unit's continuation still holds is a stretch read past after it
+        # (``compat.discard_run``), which no chunk went on from, or the end of the JSON
+        # string a held value's drop drops (``model.HELD_TAILS``), which goes with it.
+        held_drops = _submodule("redaction_structured.model").HELD_TAILS
+        if self._discarding or (
+            self._engine_tail and (not self._buf or self._engine_tail in held_drops)
+        ):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None
+            self._end_engine_segment()
             return ""
         out = self._redact_window(self._buf) if self._buf else ""
         self._buf = ""
+        self._end_engine_segment()
         return out
+
+    def release_sentence_end(self) -> str:
+        """Release the withheld run when it is one plain word ending a sentence.
+
+        Returns the run, redacted like any committed text, or ``""`` when nothing
+        is released: the run is anything else (:func:`ends_plain_sentence`), a
+        value is being dropped, or the structured detectors still read a unit in
+        it. Unlike :meth:`flush` it keeps the stream going. The word is never a credential's
+        start, but text glued to it is read with nothing on its left: an exempt link or ARN
+        a ``.`` on its left would mask shows whole (as after a space) and the two-part link
+        token is masked whole; the saved reply masks both. Call this after :meth:`feed` to
+        show a sentence's last word before the next chunk; a caller that never does holds it.
+        """
+        if self.discarding or not ends_plain_sentence(self._buf):
+            return ""
+        read = self._engine_read()
+        if read is not None and (read.undecided or read.tail):
+            return ""
+        run, self._buf = self._buf, ""
+        return self._redact_window(run)
+
+    def _end_engine_segment(self) -> None:
+        """Forget the detectors' look-behind and any unit being dropped (a new segment)."""
+        self._ctx = ""
+        self._kept = ""
+        self._kept_room = 0
+        self._engine_tail = ""
+        self._engine_pad = 0
+        self._armour_from = 0
+        self._armour_blocks = ()
 
     @property
     def held(self) -> str:
         """The raw run withheld so far (``""`` while a value is being dropped)."""
-        return "" if self._discarding else self._buf
+        return "" if self.discarding else self._buf
 
     @property
     def discarding(self) -> bool:
         """True while the rest of a value is being dropped."""
-        return self._discarding
+        return self._discarding or bool(self._engine_tail)
 
     def reset(self) -> None:
         """Discard the buffer without emitting (segment abandoned/cleared)."""
@@ -581,6 +906,7 @@ class StreamRedactor:
         self._discarding = False
         self._discard_kind = None
         self._discarded = 0
+        self._end_engine_segment()
 
 
 def redact_and_truncate(text: str, max_chars: int = 4000) -> str:

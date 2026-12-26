@@ -308,7 +308,7 @@ class TestBackgroundTurnCap:
         await t1
 
     def test_config_can_widen_the_cap_but_never_unbound_it(self, tmp_path, monkeypatch) -> None:
-        """Same clamp shape as code_review_sage's MAX_CONCURRENT_CEIL.
+        """A configured cap widens up to its ceiling and never past it.
 
         Patches ``state._raw_config``: ``state`` imports it at module scope, so
         patching ``config.loader._raw_config`` would not be seen.
@@ -428,7 +428,7 @@ class TestBackgroundTurnCap:
 
         assert "run_background_turn" in inspect.getsource(chat_handlers._api_chat_send)
         assert "run_background_turn" in inspect.getsource(
-            gw.GatewayOrchestrator._fire_dashboard_nudge
+            gw.GatewayOrchestrator._start_dashboard_wake_turn
         )
 
 
@@ -466,6 +466,7 @@ def _bg_slot(key: str) -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = False
+    slot._queue = []
     return slot
 
 
@@ -698,7 +699,7 @@ class TestIdleCleanupSparesArmedLoops:
         async def _hook(slot_key: str) -> None:
             notified.append(slot_key)
 
-        async def _boom(key: str) -> None:
+        async def _boom(key: str, **_kw: object) -> None:
             raise RuntimeError("ACP session teardown failed")
 
         from kiro_crew.apps import teardown
@@ -912,9 +913,17 @@ class TestScopedGrantIsNeverPersisted:
         assert is_scope_active.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_a_trusted_slot_still_asks_about_an_unverified_child_request(self) -> None:
-        """Trust grants only what was verified: a backend-subagent request whose
-        command bytes and MCP identity never reached the gateway gets the card."""
+    @pytest.mark.parametrize(
+        ("slot", "asks"),
+        [(_CREW_SLOT, True), (SlotSpec(key="chat-1-1785", trust=True), False)],
+        ids=["scoped-grant", "interactive-trust"],
+    )
+    async def test_an_unverified_child_request_asks_on_a_scoped_grant_alone(
+        self, slot: SlotSpec, asks: bool
+    ) -> None:
+        """A backend-subagent request whose command bytes and MCP identity never reached the
+        gateway: the owner's Trust reads nothing of a call, so it runs, and its row says it
+        was not verified. An app's expiring grant approves only what was verified."""
         child = AcpEvent(
             kind=EVENT_PERMISSION_REQUEST,
             request_id="r2",
@@ -922,13 +931,15 @@ class TestScopedGrantIsNeverPersisted:
             tool_kind="edit",
             sub_session_id="sub-1",
         )
-        record = await run_turn(
-            TurnScript(events=[child, _DONE], answers={"r2": REJECTED}),
-            slot=SlotSpec(key="chat-1-1785", trust=True),
-        )
-        assert len(record.approval_cards) == 1
-        assert record.calls("approve_tool") == []
-        assert record.audits(request_id="r2", outcome="auto_approved") == []
+        with patch.object(type(safety_override()), "is_scope_active", return_value=True):
+            record = await run_turn(
+                TurnScript(events=[child, _DONE], answers={"r2": REJECTED}), slot=slot
+            )
+        assert len(record.approval_cards) == int(asks)
+        assert len(record.calls("approve_tool")) == int(not asks)
+        rows = record.audits(request_id="r2", outcome="auto_approved")
+        marks = [row["metadata"]["unverified_child"] for row in rows]
+        assert marks == ([] if asks else ["1"])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -950,7 +961,12 @@ class TestScopedGrantIsNeverPersisted:
         policy an earlier turn stored; and never ``auto`` off a scoped grant,
         which the subagent spawn gate would read with no re-check.
         """
-        with patch.object(type(safety_override()), "is_scope_active", return_value=scope_active):
+        # The YOLO case is the whole-gateway grant: a held grant is what makes a
+        # live YOLO reach a dashboard turn (``yolo_reaches``).
+        with (
+            patch.object(type(safety_override()), "is_scope_active", return_value=scope_active),
+            patch.object(type(safety_override()), "has_grant", return_value=slot.yolo),
+        ):
             record = await run_turn(TurnScript(events=[_DONE]), slot=slot)
         writes = [call.args for call in record.session_calls if call.name == "set_approval_policy"]
         assert writes == [(f"dashboard:{slot.key}", policy)]

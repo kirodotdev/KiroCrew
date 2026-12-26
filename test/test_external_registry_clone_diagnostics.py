@@ -7,9 +7,11 @@ the slug in ``code``. Shared fixtures live in ``external_registry_helpers.py``.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -25,7 +27,7 @@ class TestCloneFailureDiagnostics:
     def _fake_wrap_argv(argv, mode="standard", **_kwargs):
         return list(argv), None
 
-    class _FailProc:
+    class _FailProc(CommunicatedProc):
         returncode = 128  # git clone failure
 
         async def communicate(self):
@@ -134,7 +136,7 @@ class TestCloneFailureDiagnostics:
 # reaches the banner.
 
 
-class _FailingCloneProc:
+class _FailingCloneProc(CommunicatedProc):
     """A clone subprocess that exits nonzero with *output* on its merged
     stdout/stderr stream (the real clone runs with ``stderr=STDOUT``)."""
 
@@ -147,12 +149,17 @@ class _FailingCloneProc:
         return (self._output, None)
 
 
-async def _run_index_clone_failure(tmp_path, output: bytes, *, index_originated: bool = True):
+async def _run_index_clone_failure(
+    tmp_path,
+    output: bytes,
+    *,
+    index_originated: bool = True,
+    git_url: str = "https://github.com/acme/private-sibling.git",
+):
     """Drive ``_git_clone_or_pull`` down the fresh-clone path to a nonzero exit
     whose merged output is *output*; return the result dict. ``index_originated``
     selects the confused-deputy (credential-free) posture path (True, default)
-    vs the owner-designated path (False) whose only failure shape is the bare
-    ``git clone failed`` body."""
+    vs the owner-designated path (False)."""
     from kiro_crew.apps import registry as reg
 
     def _fake_wrap_argv(argv, mode="standard", **_kwargs):
@@ -169,7 +176,7 @@ async def _run_index_clone_failure(tmp_path, output: bytes, *, index_originated:
         patch("kiro_crew.apps.registry.create_subprocess_limited", new=_fake_create),
     ):
         result = await reg._git_clone_or_pull(
-            "https://github.com/acme/private-sibling.git",
+            git_url,
             "main",
             dest,
             [],
@@ -382,9 +389,8 @@ class TestIndexOriginatedCloneFailureHintIsGated:
     @pytest.mark.asyncio
     async def test_owner_designated_clone_failure_body_carries_code(self, tmp_path):
         # The owner-designated (index_originated=False) path never runs the
-        # credential-posture classifier — its sole failure shape is the outer
-        # bare body. It, too, must carry the machine-readable `code` (the second
-        # bare return site).
+        # credential-posture classifier: an unrecognized failure gets the bare
+        # body, which must carry the machine-readable `code` too.
         result = await _run_index_clone_failure(
             tmp_path,
             b"fatal: something weird happened\n",
@@ -422,6 +428,312 @@ class TestIndexOriginatedCloneFailureHintIsGated:
             "Git clone failed: host could not be resolved; "
             "check your network and proxy settings (HTTPS_PROXY, NO_PROXY)."
         )
+
+
+_SSH_APP_URL = "ssh://git.example.com/acme/proxy-only-app.git"
+
+# What git prints when ssh, run with no ssh config, cannot resolve a host name
+# that only a ~/.ssh/config route (ProxyCommand, ProxyJump, Host alias) reaches.
+_SSH_NAME_UNRESOLVED = (
+    b"ssh: Could not resolve hostname git.example.com: Name or service not known\n"
+    b"fatal: Could not read from remote repository.\n"
+    b"\n"
+    b"Please make sure you have the correct access rights\n"
+    b"and the repository exists.\n"
+)
+
+
+class _ScriptedGitProc(CommunicatedProc):
+    """A git subprocess that exits with *returncode* and prints *output*."""
+
+    def __init__(self, returncode: int, output: bytes = b"") -> None:
+        self.returncode = returncode
+        self._output = output
+
+    async def communicate(self):
+        return (self._output, None)
+
+
+def _assert_strict_ssh_route_refusal(result) -> None:
+    assert result is not None and result["ok"] is False
+    assert result["code"] == "git_clone_failed_strict_ssh_route"
+    banner = result["error"]
+    # It says why: the fetch ran in the strict sandbox, which hides ~/.ssh, so
+    # neither the ssh config nor the agent applied.
+    assert "strict sandbox, which hides ~/.ssh" in banner
+    assert "~/.ssh/config" in banner
+    assert "ssh-agent" in banner
+    # And what the user can do instead.
+    assert "kirocrew app install <dir>" in banner
+    # ssh never reads the HTTP(S) proxy variables, so that hint would mislead.
+    assert "HTTPS_PROXY" not in banner
+    # A constant sentence: nothing from git's output or the URL reaches it.
+    assert "git.example.com" not in banner
+    assert "Name or service not known" not in banner
+
+
+class TestStrictSshRouteRefusal:
+    """A credential-free ssh fetch whose host did not resolve says it ran strict."""
+
+    @pytest.mark.asyncio
+    async def test_index_clone_of_an_unresolved_ssh_host_explains_the_strict_tier(self, tmp_path):
+        result = await _run_index_clone_failure(
+            tmp_path, _SSH_NAME_UNRESOLVED, git_url=_SSH_APP_URL
+        )
+        _assert_strict_ssh_route_refusal(result)
+
+    @pytest.mark.asyncio
+    async def test_pinned_index_fetch_of_an_unresolved_ssh_host_explains_the_strict_tier(
+        self, tmp_path
+    ):
+        from kiro_crew.apps import registry as reg
+
+        def _fake_wrap_argv(argv, mode="standard", **_kwargs):
+            return argv, None
+
+        async def _fake_create(*args, **kwargs):
+            if "fetch" in args:
+                return _ScriptedGitProc(128, _SSH_NAME_UNRESOLVED)
+            return _ScriptedGitProc(0)
+
+        with (
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch("kiro_crew.apps.registry.wrap_argv", side_effect=_fake_wrap_argv),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda c: c),
+            patch("kiro_crew.apps.registry.create_subprocess_limited", new=_fake_create),
+        ):
+            result = await reg._git_clone_or_pull(
+                _SSH_APP_URL,
+                "main",
+                tmp_path / "pinned-dest",
+                [],
+                index_originated=True,
+                commit="a" * 40,
+            )
+        _assert_strict_ssh_route_refusal(result)
+
+    @pytest.mark.asyncio
+    async def test_index_pull_of_an_unresolved_ssh_host_explains_the_strict_tier(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "existing"
+        (dest / ".git").mkdir(parents=True)
+
+        def _fake_wrap_argv(argv, mode="standard", **_kwargs):
+            return argv, None
+
+        async def _fake_create(*args, **kwargs):
+            # The update re-clones the checked URL; fail it with the
+            # unresolved-host output.
+            assert "clone" in args and _SSH_APP_URL in args
+            return _ScriptedGitProc(1, _SSH_NAME_UNRESOLVED)
+
+        with (
+            patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
+            patch("kiro_crew.apps.registry.wrap_argv", side_effect=_fake_wrap_argv),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda c: c),
+            patch("kiro_crew.apps.registry.create_subprocess_limited", new=_fake_create),
+            patch.object(reg, "_clone_origin_url", new=AsyncMock(return_value=_SSH_APP_URL)),
+            patch.object(reg, "_read_clone_branch", return_value="main"),
+        ):
+            result = await reg._git_clone_or_pull(
+                _SSH_APP_URL, "main", dest, [], index_originated=True
+            )
+        _assert_strict_ssh_route_refusal(result)
+
+    @pytest.mark.asyncio
+    async def test_owner_designated_ssh_clone_keeps_the_plain_failure(self, tmp_path):
+        # An owner-designated clone keeps the operator's ssh config and agent,
+        # so the strict-tier explanation would be wrong there.
+        result = await _run_index_clone_failure(
+            tmp_path, _SSH_NAME_UNRESOLVED, git_url=_SSH_APP_URL, index_originated=False
+        )
+        assert result is not None and result["ok"] is False
+        assert result["code"] == "git_clone_failed"
+        assert "strict" not in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_index_ssh_auth_refusal_keeps_the_posture_hint(self, tmp_path):
+        result = await _run_index_clone_failure(
+            tmp_path,
+            b"git@git.example.com: Permission denied (publickey).\n"
+            b"fatal: Could not read from remote repository.\n",
+            git_url=_SSH_APP_URL,
+        )
+        assert result is not None and result["ok"] is False
+        assert result["code"] == "git_clone_failed_no_credentials"
+
+    def test_only_ssh_own_unresolved_name_line_is_matched(self):
+        from kiro_crew.apps.registry_pipeline.git_targets import (
+            _git_output_is_ssh_name_unresolved,
+        )
+
+        assert _git_output_is_ssh_name_unresolved(_SSH_NAME_UNRESOLVED.decode()) is True
+        # The macOS resolver's wording after the same ssh prefix.
+        assert (
+            _git_output_is_ssh_name_unresolved(
+                "ssh: Could not resolve hostname git.example.com: "
+                "nodename nor servname provided, or not known"
+            )
+            is True
+        )
+        # libcurl's HTTPS name failure is a network problem, not an ssh route.
+        assert (
+            _git_output_is_ssh_name_unresolved(
+                "fatal: unable to access 'https://github.com/acme/x.git/': "
+                "Could not resolve host: github.com"
+            )
+            is False
+        )
+        # The phrase echoed inside another line (a URL, a server message) is not
+        # ssh's own report.
+        assert (
+            _git_output_is_ssh_name_unresolved(
+                "fatal: repository 'ssh://h/ssh: could not resolve hostname' not found"
+            )
+            is False
+        )
+        assert (
+            _git_output_is_ssh_name_unresolved("remote: ssh: Could not resolve hostname x: y")
+            is False
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("marker", "state", "names_the_grant"),
+        [
+            ({"_registry": "acme-index"}, "config row", True),
+            ({"_catalog": True}, "config row", False),
+            ({"_registry": "acme-index"}, "granted", False),
+            ({"_registry": "acme-index"}, "build-pinned", False),
+        ],
+        ids=["grantable registry row", "catalog row", "granted registry", "build-pinned registry"],
+    )
+    async def test_only_a_grantable_registry_row_names_the_registry_trust_grant(
+        self, tmp_path, monkeypatch, marker, state, names_the_grant
+    ):
+        # Settings > Security > Registry trust grants only a hand-added registry
+        # that is not granted yet; every other row keeps the plain sentence.
+        from types import SimpleNamespace
+
+        from kiro_crew.apps import registry as reg
+        from kiro_crew.apps.registry_pipeline import checkout, sources
+        from kiro_crew.config.loader import _invalidate_config_cache, registry_trust_path
+
+        index_repo = "https://git.example.test/team/apps-index.git"
+        home = tmp_path / "kirocrew-home"
+        home.mkdir()
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        rows = [] if state == "build-pinned" else [{"name": "acme-index", "repo": index_repo}]
+        (home / "config.json").write_text(json.dumps({"registries": rows}), encoding="utf-8")
+        _invalidate_config_cache()
+        pinned = [SimpleNamespace(name="acme-index", repo=index_repo, branch="main", trust="index")]
+        monkeypatch.setattr(
+            sources, "_pinned_registries", lambda: pinned if state == "build-pinned" else []
+        )
+        if state == "granted":
+            registry_trust_path().write_text(
+                json.dumps({"version": 1, "owner_trusted": [index_repo.removesuffix(".git")]}),
+                encoding="utf-8",
+            )
+
+        postures: list[bool] = []
+
+        async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
+            postures.append(kwargs["index_originated"])
+            return checkout._strict_ssh_route_failure(
+                _SSH_APP_URL, _SSH_NAME_UNRESOLVED.decode(), app_name
+            )
+
+        entry = {"name": "proxy-only-app", "repo": _SSH_APP_URL, "branch": "main", **marker}
+        monkeypatch.setattr(reg, "get_registry_app", lambda n: entry)
+        monkeypatch.setattr(reg, "app_admission_denied", lambda *a, **k: None)
+        monkeypatch.setattr(reg, "git_unavailable_refusal", lambda _n: None)
+        # The fresh-index confirmation fails, as it does when the index is unreadable.
+        monkeypatch.setattr(reg, "_owner_tier_confirmed", AsyncMock(return_value=False))
+        monkeypatch.setattr(reg, "_fetch_app_manifest", AsyncMock(return_value={}))
+        monkeypatch.setattr(reg, "_clone_build_app", _fake_clone_build)
+        try:
+            result = await reg.install_from_registry("proxy-only-app")
+        finally:
+            _invalidate_config_cache()
+
+        # The posture is unchanged: every row still clones credential-free.
+        assert postures == [True]
+        _assert_strict_ssh_route_refusal(result)
+        banner = result["error"]
+        # The manual clone stays the first suggestion.
+        assert banner.startswith(checkout._STRICT_SSH_ROUTE_ERROR)
+        if names_the_grant:
+            assert "Settings > Security > Registry trust" in banner
+            assert "your own git and ssh setup" in banner
+            assert "install scripts" in banner
+            assert "acme-index" not in banner
+            assert "git.example.test" not in banner
+        else:
+            assert banner == checkout._STRICT_SSH_ROUTE_ERROR
+
+
+# The lines ssh-transport git prints after any refusal from the far end.
+_SSH_ACCESS_HELP = (
+    b"fatal: Could not read from remote repository.\n"
+    b"\n"
+    b"Please make sure you have the correct access rights\n"
+    b"and the repository exists.\n"
+)
+_SSH_READ_REFUSAL = (
+    b"You (alice) do not have sufficient permissions to read from this repository\n"
+    + _SSH_ACCESS_HELP
+)
+_NO_READ_ACCESS_ERROR = "Git clone failed: this account has no read access to the repository."
+
+
+class TestCloneReadAccessRefusal:
+    """A clone the git host refuses for want of read access says so; nearby failures do not."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("output", "index_originated", "error"),
+        [
+            pytest.param(_SSH_READ_REFUSAL, True, _NO_READ_ACCESS_ERROR, id="refusal-index-entry"),
+            pytest.param(_SSH_READ_REFUSAL, False, _NO_READ_ACCESS_ERROR, id="refusal-owner-repo"),
+            pytest.param(
+                b"remote: " + _SSH_READ_REFUSAL,
+                False,
+                "git clone failed",
+                id="refusal-on-a-remote-line",
+            ),
+            pytest.param(
+                b"ERROR: Repository does not exist or you do not have permission to access it\n"
+                + _SSH_ACCESS_HELP,
+                False,
+                "git clone failed",
+                id="missing-or-no-permission",
+            ),
+            pytest.param(
+                _SSH_NAME_UNRESOLVED,
+                False,
+                "git clone failed: could not reach the remote; "
+                "check your network and proxy settings (HTTPS_PROXY, NO_PROXY)",
+                id="host-not-found",
+            ),
+            pytest.param(
+                b"git@git.example.com: Permission denied (publickey).\n" + _SSH_ACCESS_HELP,
+                False,
+                "git clone failed",
+                id="ssh-key-refused",
+            ),
+        ],
+    )
+    async def test_only_a_read_access_refusal_is_named(
+        self, tmp_path, output, index_originated, error
+    ):
+        result = await _run_index_clone_failure(
+            tmp_path, output, git_url=_SSH_APP_URL, index_originated=index_originated
+        )
+        assert result is not None and result["ok"] is False
+        assert result["code"] == "git_clone_failed"
+        assert result["error"] == error
 
 
 class TestCloneLocaleIsPinnedForDeterministicClassifier:
@@ -549,38 +861,53 @@ class TestCloneLocaleIsPlatformValid:
         if sys.platform == "darwin":
             assert reg._GIT_CLONE_LOCALE != "C.UTF-8"
 
-    def test_locale_selection_is_platform_split_not_a_flat_literal(self, monkeypatch):
+    def test_locale_selection_is_platform_split_not_a_flat_literal(self, tmp_path):
         # Drive the selection logic on BOTH platforms without depending on the
-        # host's real platform or a real non-English git: reload the module with
-        # sys.platform monkeypatched and assert the resolved constant. Fails at
-        # 0e3001598 (the value is a flat "C.UTF-8" literal, so it stays "C.UTF-8"
-        # even under a darwin reload); passes after the platform split.
-        import importlib
+        # host's real platform or a real non-English git: reload the registry with
+        # sys.platform set and read the resolved constant. A flat "C.UTF-8" literal
+        # would stay "C.UTF-8" under the darwin reload.
+        #
+        # The reload runs in a child interpreter. A reload of the registry facade
+        # reloads every owner, so every function in the family becomes a new
+        # object, while modules outside the family (the security handlers among
+        # them) keep the old ones. In this worker that split makes a later first
+        # import of ``kiro_crew.dashboard.handlers.security`` refuse its mirror.
+        import json
+        import os
+        import subprocess
         import sys
+        from pathlib import Path
 
-        from kiro_crew.apps import registry as reg
+        from kiro_crew.subprocess_utf8 import UTF8_TEXT
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-        try:
-            monkeypatch.setattr(sys, "platform", "darwin")
-            # flake-ok: pre-existing reload of the registry facade under a patched sys.platform, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-in-process-reload -- pre-existing reload of the registry facade under a patched sys.platform, moved verbatim; tracked for a de-flake pass
-            reloaded = importlib.reload(reg)
-            assert reloaded._GIT_CLONE_LOCALE == "en_US.UTF-8"
-
-            monkeypatch.setattr(sys, "platform", "linux")
-            # flake-ok: pre-existing reload of the registry facade under a patched sys.platform, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-in-process-reload -- pre-existing reload of the registry facade under a patched sys.platform, moved verbatim; tracked for a de-flake pass
-            reloaded = importlib.reload(reg)
-            assert reloaded._GIT_CLONE_LOCALE == "C.UTF-8"
-        finally:
-            # Restore the module to the real-platform value so later tests (and
-            # the shared module object) see the genuine constant.
-            # flake-ok: pre-existing undo in the finally that restores the real platform before the last reload, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-bare-monkeypatch-undo -- pre-existing undo in the finally that restores the real platform before the last reload, moved verbatim; tracked for a de-flake pass
-            monkeypatch.undo()
-            # flake-ok: pre-existing reload in the finally, after the undo restored the real sys.platform, so the shared registry facade carries the genuine constant again, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-in-process-reload -- pre-existing reload in the finally, after the undo restored the real sys.platform, so the shared registry facade carries the genuine constant again, moved verbatim; tracked for a de-flake pass
-            importlib.reload(reg)
+        probe = (
+            "import importlib, json, sys\n"
+            "from kiro_crew.apps import registry\n"
+            "seen = {}\n"
+            "for name in ('darwin', 'linux'):\n"
+            "    sys.platform = name\n"
+            "    seen[name] = importlib.reload(registry)._GIT_CLONE_LOCALE\n"
+            "print(json.dumps(seen))\n"
+        )
+        source = Path(__file__).resolve().parents[1] / "src"
+        env = {
+            **os.environ,
+            "KIROCREW_HOME": str(tmp_path / "data"),
+            "PYTHONPATH": os.pathsep.join([str(source), os.environ.get("PYTHONPATH", "")]),
+        }
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=False,
+            **UTF8_TEXT,
+        )
+        assert completed.returncode == 0, completed.stderr
+        seen = json.loads(completed.stdout.strip().splitlines()[-1])
+        assert seen == {"darwin": "en_US.UTF-8", "linux": "C.UTF-8"}
 
     def test_anonymous_git_env_pins_the_platform_valid_value(self):
         # End of the wire: the env the index-originated clone actually runs with

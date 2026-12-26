@@ -56,6 +56,7 @@ def _client(*, resumes: bool = True, fails: BaseException | None = None) -> Simp
         model_pin_refused="stale",
         last_prompt_stats=_Stats(),
         _turn_done=asyncio.Event(),
+        _maybe_start_idle_reader=lambda: None,
         launches=[],
     )
     client._turn_done.set()
@@ -87,12 +88,14 @@ def test_strands_takes_model_and_effort_at_launch() -> None:
 
 def test_a_model_switch_relaunches_and_reloads_the_same_session() -> None:
     client = _client()
+    client.model_pin_scoped_out = "kiro/foreign-pin"
     asyncio.run(launch_tuning.switch_launch_model(client, "anthropic/claude-b"))
     # One relaunch, on the new model, marked for replacement and told to load sess-1.
     assert client.launches == [("anthropic/claude-b", "", "sess-1", True)]
     assert client._model == "anthropic/claude-b"
     assert client._session_id == "sess-1"
     assert client.model_pin_refused == ""
+    assert client.model_pin_scoped_out == ""
     assert client.last_prompt_stats.windows == [0]
 
 
@@ -111,11 +114,53 @@ def test_an_unchanged_value_starts_no_process() -> None:
     assert client.launches == []
 
 
+def test_picking_the_running_model_clears_a_dropped_foreign_pin() -> None:
+    client = _client()
+    client.model_pin_scoped_out = "kiro/foreign-pin"
+    changed = asyncio.run(launch_tuning.switch_launch_tuning(client, model="openai/gpt-a"))
+    assert changed is False
+    assert client.launches == []
+    assert client.model_pin_scoped_out == ""
+
+
+def test_an_effort_only_change_keeps_a_dropped_foreign_pin() -> None:
+    client = _client()
+    client.model_pin_scoped_out = "kiro/foreign-pin"
+    asyncio.run(launch_tuning.switch_launch_tuning(client, effort="high"))
+    assert client.launches == [("openai/gpt-a", "high", "sess-1", True)]
+    assert client.model_pin_scoped_out == "kiro/foreign-pin"
+
+
+def test_picking_the_running_model_with_effort_clears_and_restores_the_pin() -> None:
+    client = _client()
+    client.model_pin_scoped_out = "kiro/foreign-pin"
+    asyncio.run(launch_tuning.switch_launch_tuning(client, model="openai/gpt-a", effort="high"))
+    assert client.launches == [("openai/gpt-a", "high", "sess-1", True)]
+    assert client.model_pin_scoped_out == ""
+
+    failed = _client(fails=AcpError("boom"))
+    failed.model_pin_scoped_out = "kiro/foreign-pin"
+    seen_during_launch: list[str] = []
+    original = failed.ensure_ready
+
+    async def ensure_ready() -> None:
+        seen_during_launch.append(failed.model_pin_scoped_out)
+        await original()
+
+    failed.ensure_ready = ensure_ready
+    with pytest.raises(AcpError, match="boom"):
+        asyncio.run(launch_tuning.switch_launch_tuning(failed, model="openai/gpt-a", effort="high"))
+    assert seen_during_launch == [""]
+    assert failed.model_pin_scoped_out == "kiro/foreign-pin"
+
+
 def test_a_replacement_that_opened_another_session_puts_the_old_values_back() -> None:
     client = _client(resumes=False)
+    client.model_pin_scoped_out = "kiro/foreign-pin"
     with pytest.raises(AcpError, match="could not reopen this chat"):
         asyncio.run(launch_tuning.switch_launch_tuning(client, model="anthropic/claude-b"))
     assert client._model == "openai/gpt-a"
+    assert client.model_pin_scoped_out == "kiro/foreign-pin"
     # The next start reopens the original chat on the original model.
     assert client._resume_session_id == "sess-1"
     assert client._stdin_stalled is True
@@ -166,9 +211,11 @@ def test_a_replacement_that_failed_to_start_puts_the_old_values_back() -> None:
 def test_a_failed_start_keeps_its_own_error_after_a_session_existed() -> None:
     """The helper restores the session id before re-raising; that is not a reopen failure."""
     client = _client(fails=AcpError("strands: refused model id"))
+    client.model_pin_scoped_out = "kiro/foreign-pin"
     with pytest.raises(AcpError, match="refused model id"):
         asyncio.run(launch_tuning.switch_launch_tuning(client, model="anthropic/claude-b"))
     assert client._session_id == "sess-1"
+    assert client.model_pin_scoped_out == "kiro/foreign-pin"
 
 
 def test_a_switch_during_a_turn_is_refused_without_touching_the_process() -> None:
@@ -465,6 +512,9 @@ def test_an_unpinned_bind_on_a_client_with_no_launch_effort_does_not_raise() -> 
     provider._client = SimpleNamespace(backend="", _model="")
     with patch.object(AcpProvider, "served_model", new=""):
         asyncio.run(provider._bind_unbound_effort())
+    # No model is serving yet, so there is nothing to key the level to.
+    assert provider._effort_per_model == {}
+    assert provider._unbound_effort == "high"
 
 
 def test_an_auto_fallback_records_the_model_it_launched_and_restores_the_primary() -> None:

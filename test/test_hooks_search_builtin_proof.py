@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from denied_builtins_on import config_with_builtins_on
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig
@@ -22,7 +23,7 @@ def _judge(
     tool: str, raw: dict, *, trusted: bool = True, kind: str = "", title: str = "Searching", **extra
 ):
     """One kiro-cli permission request for built-in *tool*, as the gate receives it."""
-    return HookManager(extra.pop("config", None) or HooksConfig()).on_tool_call(
+    return HookManager(extra.pop("config", None) or config_with_builtins_on()).on_tool_call(
         title,
         tool_kind=kind,
         raw_params=raw,
@@ -131,6 +132,15 @@ class TestEverythingElseKeepsItsPrompt:
         # but a search walks ``~/.ssh`` below it.
         for path in ("~", os.path.expanduser("~"), "/"):
             assert _judge("grep", {"pattern": "BEGIN", "path": path}).action == TOOL_ALLOW
+
+    @pytest.mark.skipif(os.name != "nt", reason="an admin share is a Windows spelling")
+    def test_a_search_over_a_loopback_share_of_the_home_folder_asks(self):
+        # ``\\localhost\C$\Users\me`` opens the home folder, so it walks ``~/.ssh`` too.
+        home = os.path.expanduser("~")
+        climb = ".\\UNC\\localhost\\" + home[0] + "$\\.."  # Win32 normalizes it back onto C$
+        for host in ("localhost", "127.0.0.1", "?\\UNC\\localhost", climb):
+            share = "\\\\" + host + "\\" + home[0] + "$" + home[2:]
+            assert _judge("grep", {"pattern": "BEGIN", "path": share}).action == TOOL_ALLOW
 
     def test_a_search_whose_containment_check_stalls_asks(self, root, monkeypatch):
         monkeypatch.setattr(hooks_mod.security, "path_contains_sensitive", lambda _p: True)

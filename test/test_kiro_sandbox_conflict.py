@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KIRO,
+    STORED_BACKEND_KIRO,
 )
 from kiro_crew.doctor_checks import confinement
 from kiro_crew.testing.wait import await_until
@@ -64,6 +65,15 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, platform: str, enabled: bool, tier
 
 def _flat(text: str) -> str:
     return " ".join(text.split())
+
+
+def _kas_saved_as(monkeypatch: pytest.MonkeyPatch, saved: bool) -> None:
+    """A configuration whose saved ``agent.kas_bundle`` is *saved*; it is ignored."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.agent.kas_bundle = saved
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
 
 
 class TestSessionStartHint:
@@ -140,21 +150,17 @@ class TestSessionStartHint:
         for backend in (ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CLAUDE):
             assert kiro_sandbox_conflict.session_start_hint(_REPORTED, backend) is None
 
-    @pytest.mark.parametrize(("bundle", "hinted"), [(False, True), (True, False)])
-    def test_kas_is_hinted_only_on_the_relay_route(
-        self, monkeypatch: pytest.MonkeyPatch, bundle: bool, hinted: bool
+    @pytest.mark.parametrize("saved", [False, True])
+    @pytest.mark.parametrize("pin", ["", STORED_BACKEND_KIRO])
+    def test_kas_is_never_hinted(
+        self, monkeypatch: pytest.MonkeyPatch, saved: bool, pin: str
     ) -> None:
-        """Relay KAS runs inside kiro-cli; Kiro Crew's own KAS bundle does not."""
-        from kiro_crew.config.loader import KiroCrewConfig
-
+        """KAS runs Kiro Crew's own engine, never inside kiro-cli, whatever a saved
+        ``agent.kas_bundle`` or the session's Bot pin says."""
         _host(monkeypatch, platform="darwin", enabled=True)
-        cfg = KiroCrewConfig()
-        cfg.agent.kas_bundle = bundle
-        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        _kas_saved_as(monkeypatch, saved)
 
-        hint = kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS)
-
-        assert (hint is not None) is hinted
+        assert kiro_sandbox_conflict.session_start_hint(_REPORTED, ACP_BACKEND_KAS, pin) is None
 
     def test_unreadable_setting_gives_no_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _host(monkeypatch, platform="darwin", enabled=True)
@@ -196,7 +202,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(7)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -220,7 +226,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(8)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -239,7 +245,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_DEEPSEEK)
         frame = _error_frame(10)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -257,7 +263,7 @@ class TestSessionStartErrorCarriesTheHint:
         client = AcpClient(work_dir=tmp_path)
         frame = _error_frame(9)
 
-        async def _one(timeout=0.0):
+        async def _one(timeout=0.0, *, check_cancel=True):
             return frame
 
         client._read_message = _one  # type: ignore[assignment]
@@ -277,9 +283,12 @@ _RUNTIME_ERROR = {
 }
 
 
-async def _runtime_session_error() -> AcpRuntimeError:
+async def _runtime_session_error(*, backend: str = "", pin: str = "") -> AcpRuntimeError:
     """Start a session on the shared runtime and answer ``session/new`` with the error."""
     rt, reader, _ = _make_runtime()
+    if backend:
+        rt._acp_backend = backend
+    rt._harness_pin = pin
     reader_task = await _start_reader(rt)
     create_task = asyncio.create_task(rt.create_session(cwd="/w"))
     try:
@@ -295,7 +304,7 @@ async def _runtime_session_error() -> AcpRuntimeError:
 
 
 class TestRuntimeSessionStartErrorCarriesTheHint:
-    """The dashboard's kiro and relay-KAS sessions start on the shared runtime."""
+    """The dashboard's kiro and KAS sessions start on the shared runtime."""
 
     @pytest.mark.asyncio
     async def test_session_new_error_names_the_setting(
@@ -311,6 +320,20 @@ class TestRuntimeSessionStartErrorCarriesTheHint:
         assert emitted.startswith("RPC error: ")
         assert f'{settings_path} sets "{key}": true' in emitted
         assert f'Set "{key}" to false' in emitted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pin", [STORED_BACKEND_KIRO, ""])
+    async def test_a_kas_runtime_start_is_never_hinted(
+        self, monkeypatch: pytest.MonkeyPatch, pin: str
+    ) -> None:
+        """A KAS runtime runs Kiro Crew's own engine, so kiro-cli's sandbox is not the
+        cause of its failed start, whatever its Bot pin."""
+        _host(monkeypatch, platform="darwin", enabled=True)
+
+        exc = await _runtime_session_error(backend=ACP_BACKEND_KAS, pin=pin)
+
+        assert "Likely cause" not in str(exc)
+        assert "mcp-client(kirocrew-core)" in str(exc)
 
     @pytest.mark.asyncio
     async def test_unchanged_when_the_setting_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -378,10 +401,12 @@ class TestWhichRolesRunKiroCli:
         [
             (_cfg(ACP_BACKEND_KIRO, ACP_BACKEND_CLAUDE), True),
             (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO), True),
-            (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE), True),
+            # KAS runs Kiro Crew's own engine, whatever a saved kas_bundle says.
+            (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE), False),
             (_cfg(ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, kas_bundle=True), False),
+            (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS), False),
             (_cfg(ACP_BACKEND_CLAUDE, ACP_BACKEND_CLAUDE), False),
         ],
     )
     def test_required(self, cfg: SimpleNamespace, expected: bool) -> None:
-        assert any(cli_doctor._selected_roles_run_kiro_cli(cfg)) is expected
+        assert cli_doctor._selected_roles_run_kiro_cli(cfg) is expected

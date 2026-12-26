@@ -75,6 +75,12 @@ class TestPrintTokenUrl:
     """Tests for _print_token_url (auto-token after restart)."""
 
     @pytest.fixture(autouse=True)
+    def _stdout_is_a_terminal(self, _floor_monkeypatch):
+        # The link prints to a terminal only, and capsys's stdout is not one.
+        # Off a terminal: TestPrintTokenUrlOffATerminal.
+        _floor_monkeypatch.setattr("kiro_crew.dashboard.urls.login_link_may_print", lambda: True)
+
+    @pytest.fixture(autouse=True)
     def _route_secret_transport(self, _floor_monkeypatch):
         # Route the owner-verified secret transport through the stubbed
         # loopback_urlopen so the post-restart token poll works without a real
@@ -301,6 +307,47 @@ class TestPrintTokenUrl:
         assert "kirocrew token" in out, "the refusal falls into the non-fatal remedy"
 
 
+class TestPrintTokenUrlOffATerminal:
+    """Off a terminal the restart prints no login link and mints none.
+
+    Dev Fleet's detached restart (``default_detached_spawn``) sends this command's
+    stdout to ``gateway.log``, a log a reader could redeem a link from.
+    """
+
+    def test_a_log_file_stdout_gets_the_hint_and_nothing_is_minted(self, tmp_path, monkeypatch):
+        from kiro_crew import cli_server
+
+        mints: list[str] = []
+
+        def _mint(req, port, timeout, *, operation=""):
+            mints.append(req.full_url)
+            resp = MagicMock()
+            resp.read.return_value = b'{"token": "live-link"}'
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "test-secret"
+        )
+        monkeypatch.setattr("kiro_crew.cli_server._owner_verified_secret_urlopen", _mint)
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.resolve_dashboard_host", lambda local_only=True: "localhost"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.KiroCrewConfig.load",
+            lambda: MagicMock(dashboard=MagicMock(url="")),
+        )
+        log_path = tmp_path / "gateway.log"
+        with open(log_path, "w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+            cli_server._print_token_url(7777)
+
+        logged = log_path.read_text(encoding="utf-8")
+        assert "token=" not in logged
+        assert "🔑 Sign in: run kirocrew token for a sign-in link\n" in logged
+        assert mints == []
+
+
 class TestTokenCommand:
     """Tests for the ``kirocrew token`` command handler (``_token``)."""
 
@@ -485,6 +532,90 @@ class TestTokenCommand:
             assert line.lstrip().startswith("http"), f"non-URL text on stdout: {line!r}"
         assert "token=eyJa.b" in captured.out
 
+    # ── the stderr line naming the Kiro Crew the URL is for ──────────────────
+
+    _GATEWAY_ID = "1a2b3c4d" + "e" * 24
+
+    def _answer_health(self, monkeypatch, health) -> list[tuple[str, float]]:
+        """Answer the CLI's cookieless loopback reads; ``/api/health`` gets *health*.
+
+        *health* is the reply body (bytes) or an exception the read raises. Returns
+        the ``(url, timeout)`` of every read so a case can check the budget.
+        """
+        reads: list[tuple[str, float]] = []
+
+        def _open(req, timeout):
+            reads.append((req.full_url, timeout))
+            if not req.full_url.endswith("/api/health"):
+                body = b"<html></html>"
+            elif isinstance(health, BaseException):
+                raise health
+            else:
+                body = health
+            resp = MagicMock()
+            resp.read.return_value = body
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", _open)
+        return reads
+
+    def _run_token(self, tmp_path, monkeypatch, capsys, ttl="1h", **extra):
+        from kiro_crew.cli_server import _token
+
+        self._stub_token_env(tmp_path, monkeypatch)
+        # No tailnet origin, so stdout is the loopback URL line alone.
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.KiroCrewConfig.load",
+            lambda: MagicMock(dashboard=MagicMock(url="", tailscale=MagicMock(enabled=False))),
+        )
+        with patch(
+            "kiro_crew.cli_server._owner_verified_secret_urlopen",
+            return_value=self._mock_token_response("eyJa.b"),
+        ):
+            _token(argparse.Namespace(ttl=ttl, port=7777, **extra))
+        return capsys.readouterr()
+
+    def test_stderr_names_the_gateway_id_prefix_and_stdout_is_unchanged(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == "This sign-in URL is for the Kiro Crew with id 1a2b3c4d.\n"
+        assert ("http://127.0.0.1:7777/api/health", 2) in reads
+
+    @pytest.mark.parametrize(
+        "health",
+        [
+            json.dumps({"ok": True}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1A2B3C4D" + "E" * 24}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1a2b3c4d"}).encode(),
+            json.dumps({"ok": True, "gateway_id": 7}).encode(),
+            b"<html>not json</html>",
+            urllib.error.URLError("refused"),
+            TimeoutError("timed out"),
+        ],
+        ids=["no-id", "upper-hex", "short", "not-a-string", "not-json", "error", "timeout"],
+    )
+    def test_no_gateway_id_line_without_a_well_formed_id(
+        self, tmp_path, capsys, monkeypatch, health
+    ):
+        self._answer_health(monkeypatch, health)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == ""
+
+    def test_bearer_output_carries_no_gateway_id_line(self, tmp_path, capsys, monkeypatch):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys, bearer=True)
+        assert captured.out == "eyJa.b\n"
+        assert captured.err == ""
+        assert reads == []
+
     @pytest.mark.parametrize(
         ("verdict_name", "reason"),
         [
@@ -609,6 +740,114 @@ class TestOwnerVerifiedSecretTransport:
         assert holder["socket_path"] == str(tmp_path / "gw.sock")
         assert callable(holder["verify_peer"]), "the unix send must carry a peer verifier"
         assert tcp_calls == [], "TCP must stay untouched when the owner-only socket exists"
+
+    @staticmethod
+    def _plant_stale_socket_file(monkeypatch, short_sock_dir):
+        """A socket file with no listener, as a crashed gateway leaves it.
+
+        Bound then closed without unlinking, so connect() on it is refused.
+        """
+        import socket as _socket
+
+        sock_file = short_sock_dir / "gw.sock"
+        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        s.bind(str(sock_file))
+        s.close()
+        assert sock_file.exists()
+        monkeypatch.setattr("kiro_crew.cli_server.dashboard_socket_path", lambda _p: sock_file)
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("socket"), "AF_UNIX"),
+        reason="needs a real AF_UNIX socket file; AF_UNIX-only",
+    )
+    def test_a_stale_socket_file_falls_through_to_the_peer_verified_tcp_arm(
+        self, monkeypatch, short_sock_dir
+    ):
+        import urllib.request
+
+        from kiro_crew import cli_server
+
+        self._plant_stale_socket_file(monkeypatch, short_sock_dir)
+        holder: dict = {}
+
+        def fake_tcp(req, timeout, *, verify_peer):
+            holder["verify_peer"] = verify_peer
+            return self._resp()
+
+        monkeypatch.setattr(cli_server, "tcp_verified_urlopen", fake_tcp)
+        cli_server._owner_verified_secret_urlopen(
+            urllib.request.Request("http://127.0.0.1:7777/x"),
+            7777,
+            5,
+            operation="gateway_token",
+            tcp_after_stale_socket=True,
+        )
+        assert callable(holder["verify_peer"]), "TCP must carry its own peer verifier"
+
+        # With nothing on TCP either, the failure names the stale socket.
+        def refused(req, timeout, *, verify_peer):
+            raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+        monkeypatch.setattr(cli_server, "tcp_verified_urlopen", refused)
+        with pytest.raises(urllib.error.URLError, match="stale gateway socket") as caught:
+            cli_server._owner_verified_secret_urlopen(
+                urllib.request.Request("http://127.0.0.1:7777/x"),
+                7777,
+                5,
+                operation="gateway_token",
+                tcp_after_stale_socket=True,
+            )
+        # The reason stays a refusal, so a caller still reads it as "nothing is
+        # running" rather than as a failed check.
+        assert isinstance(caught.value.reason, ConnectionRefusedError)
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("socket"), "AF_UNIX"),
+        reason="needs a real AF_UNIX socket file; AF_UNIX-only",
+    )
+    def test_update_approval_never_falls_back_to_tcp_after_a_stale_socket(
+        self, monkeypatch, short_sock_dir
+    ):
+        """Only an opted-in caller retries over TCP; the approval nonce stays on the socket."""
+        import urllib.request
+
+        from kiro_crew import cli_server
+
+        self._plant_stale_socket_file(monkeypatch, short_sock_dir)
+        tcp_calls: list[object] = []
+        monkeypatch.setattr(
+            cli_server, "tcp_verified_urlopen", lambda *a, **k: tcp_calls.append((a, k))
+        )
+        with pytest.raises(urllib.error.URLError) as caught:
+            cli_server._owner_verified_secret_urlopen(
+                urllib.request.Request("http://127.0.0.1:7777/x"),
+                7777,
+                5,
+                operation="gateway_update_approve",
+            )
+        assert isinstance(caught.value.reason, ConnectionRefusedError)
+        assert "stale gateway socket" not in str(caught.value)
+        assert tcp_calls == [], "the approval must never be retried over TCP"
+
+    def test_the_token_command_alone_opts_in_to_the_stale_socket_fallback(
+        self, monkeypatch, capsys
+    ):
+        import argparse
+
+        from kiro_crew import cli_server
+
+        monkeypatch.setattr(cli_server, "read_local_secret", lambda _port, **_kw: "test-secret")
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda _p: 7777)
+        seen: list[dict] = []
+
+        def fake_send(req, port, timeout, **kwargs):
+            seen.append(kwargs)
+            return self._resp(b'{"token": "abc"}')
+
+        monkeypatch.setattr(cli_server, "_owner_verified_secret_urlopen", fake_send)
+        args = argparse.Namespace(ttl="1h", port=7777)  # flake-ok: token TTL, not a wait
+        cli_server._token(args)
+        assert seen == [{"operation": "gateway_token", "tcp_after_stale_socket": True}]
 
     @pytest.mark.skipif(
         not hasattr(__import__("socket"), "AF_UNIX"),
@@ -961,9 +1200,9 @@ class TestOwnerVerifiedSecretTransport:
 
         assert exc.value.code == 1
         assert sends == [], "the nonce + secret must not reach an unproven peer"
-        out = capsys.readouterr().out
-        assert "ownership could not be verified" in out
-        assert "not running" not in out
+        err = capsys.readouterr().err
+        assert "ownership could not be verified" in err
+        assert "not running" not in err
 
 
 #: Lost-run ceiling for the loopback exchanges below. Each one takes milliseconds; the bound only

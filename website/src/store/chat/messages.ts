@@ -4,17 +4,20 @@
  *  tool-call id / `mid` / `ts`, a background pane's one-time hydrate, and
  *  clears. */
 import type { PayloadAction } from '@reduxjs/toolkit'
-import type { ChatMessage } from '../../types'
+import type { ApprovalTarget, ChatMessage } from '../../types'
 import { isRejectedDecision } from '../../utils/approvalDecision'
 import { toolReturned } from '../../utils/toolReturned'
+import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { RECONCILE_WINDOW, ensureMsgId, finalizeTrailingStreaming, mintMsgId, tailNotInPage } from './transcript'
+import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
+import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
+import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 
 export const messageReducers = {
   appendMessage(state: ChatState, action: PayloadAction<ChatMessage>) {
@@ -81,8 +84,17 @@ export const messageReducers = {
     // server-side redaction can alter the echoed content, so an exact match
     // isn't guaranteed).
     if (message.role === 'user' && message.meta?.steer && !message.meta?.optimistic) {
+      // An echo whose row this list already holds (`meta.mid`, the one row
+      // identity; see `isRedeliveredMessage`) is a redelivery: a frame the
+      // gateway held behind a new socket's snapshot while the re-read already
+      // brought the row. An echo with no `sendId` has no other identity.
+      if (isRedeliveredMessage(msgs, message.meta)) return
       const echoSid = typeof message.meta?.sendId === 'string' && message.meta.sendId ? message.meta.sendId : ''
-      const floor = Math.max(0, msgs.length - 50)
+      // An id-bearing echo scans the whole transcript, like every sendId
+      // reconcile: any number of rows can land before it. Only the id-less
+      // text/fallback guess stays on the recent tail, so it cannot consume a
+      // stale bubble from far back.
+      const floor = echoSid ? 0 : Math.max(0, msgs.length - 50)
       let target: ChatMessage | undefined
       let fallback: ChatMessage | undefined
       for (let i = msgs.length - 1; i >= floor; i--) {
@@ -170,8 +182,7 @@ export const messageReducers = {
     if (isUnsafeKey(slot)) return
     const confirm = (msgs: ChatMessage[] | undefined): boolean => {
       if (!msgs) return false
-      const floor = Math.max(0, msgs.length - RECONCILE_WINDOW)
-      for (let i = msgs.length - 1; i >= floor; i--) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (m.role !== 'user' || m.meta?.sendId !== sendId) continue
         const meta = { ...(m.meta || {}) }
@@ -214,8 +225,7 @@ export const messageReducers = {
     if (isUnsafeKey(slot)) return
     const mark = (msgs: ChatMessage[] | undefined): boolean => {
       if (!msgs) return false
-      const floor = Math.max(0, msgs.length - RECONCILE_WINDOW)
-      for (let i = msgs.length - 1; i >= floor; i--) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (m.role !== 'user' || m.meta?.sendId !== sendId) continue
         if (m.meta?.optimistic) m.meta = { ...m.meta, deliveryUnconfirmed: true }
@@ -255,6 +265,25 @@ export const messageReducers = {
     drop(state.messages, true)
     drop(state.slotMessages[safeKey(slot)])
   },
+  /** A handed-back send that turned out delivered is no longer "never confirmed": take its id group
+   *  off the reload notice's `recoveredNoticeFor`, and drop the notice once no send it names is left. */
+  retireRecoveredNotice(state: ChatState, action: PayloadAction<{ slot: string; sendId: string }>) {
+    const { slot, sendId } = action.payload
+    if (isUnsafeKey(slot)) return
+    const retire = (msgs: ChatMessage[] | undefined, active = false) => {
+      if (!msgs) return
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const groups = msgs[i].role === 'notice' ? msgs[i].meta?.recoveredNoticeFor : undefined
+        if (!Array.isArray(groups) || !groups.some(g => Array.isArray(g) && g.includes(sendId))) continue
+        const left = groups.filter(g => !(Array.isArray(g) && g.includes(sendId)))
+        if (left.length) { msgs[i].meta = { ...msgs[i].meta, recoveredNoticeFor: left }; continue }
+        msgs.splice(i, 1)
+        if (active && state._switchLiveFrom !== undefined && i < state._switchLiveFrom) state._switchLiveFrom -= 1
+      }
+    }
+    retire(state.messages, true)
+    retire(state.slotMessages[safeKey(slot)])
+  },
   /** Resolve an optimistic steer bubble against the steer POST's own receipt.
    *
    *  `meta.steer` draws the "Steered into the running turn" badge, so it is an
@@ -274,8 +303,7 @@ export const messageReducers = {
     if (isUnsafeKey(slot)) return
     const resolve = (msgs: ChatMessage[] | undefined): boolean => {
       if (!msgs) return false
-      const floor = Math.max(0, msgs.length - RECONCILE_WINDOW)
-      for (let i = msgs.length - 1; i >= floor; i--) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (m.role !== 'user' || m.meta?.sendId !== sendId) continue
         if (!m.meta?.optimistic) return true
@@ -329,52 +357,30 @@ export const messageReducers = {
     const cached = state.slotMessages[safeKey(slot)]
     if (cached) state.slotMessages[safeKey(slot)] = cached.filter(m => !retired(m))
   },
-  resolveByApprovalId(state: ChatState, action: PayloadAction<{ id: string; slot?: string; decision?: string; registry?: string; allPending?: boolean; mid?: string; answer?: Record<string, unknown> }>) {
-    const { id, slot, registry, allPending, mid, answer } = action.payload
+  /** Settle the permission row raised for *target* (types/approvalTarget):
+   *  only a row naming that exact request, so a coordinator resolution never
+   *  lands on a chat runner's row under the same id, nor the reverse, nor on
+   *  an earlier request's row under a recurring id.
+   *
+   *  A 'stale' retirement carries no outcome (an expired wait, a 404, or a
+   *  reconcile snapshot that no longer lists the request), so it settles only
+   *  a row that is still pending, the same only-if-pending rule as the
+   *  switchSlot sweep and the backend marker: a reconcile can retire a card
+   *  decided while its read was in flight, and a second 'stale' write must not
+   *  downgrade that decision. A real decision landing after 'stale' is new
+   *  information and overwrites it. A rejection also marks the matching tool
+   *  pill, for every rejection token, so a human refusal never reads as a
+   *  policy block. */
+  resolveApprovalRow(state: ChatState, action: PayloadAction<{ target: ApprovalTarget; decision: string }>) {
+    const { target, decision } = action.payload
+    const slot = target.slot
     if (!slot || isUnsafeKey(slot)) return
-    const messages = slot === state.activeSlot
-      ? state.messages
-      : state.slotMessages[safeKey(slot)]
-    const matches = messages?.filter(message => message.meta?.approval_id === id)
-    // `mid` names the exact row the server stamped. An ACP request id is
-    // connection-scoped and a backend may reuse it, so by id alone the OLDEST
-    // row would win and a later card with the same id would stay pending. A
-    // frame that NAMES a mid therefore never falls back to another row: a
-    // miss means the row is not in this store (not loaded yet), and stamping
-    // a sibling would resolve the wrong card.
-    const m = mid
-      ? matches?.find(message => message.meta?.mid === mid)
-      : (registry
-        ? matches?.find(message => message.meta?.registry === registry)
-        : undefined)
-        ?? matches?.[0]
-    const decision = action.payload.decision || 'approved'
-    // A 'stale' retirement carries no outcome (an expired wait, a 404, or a
-    // reconcile snapshot that no longer lists the id), so it may only settle
-    // a row that is still pending — the same only-if-pending rule as the
-    // switchSlot sweep and the backend marker. The reconcile retire-loop
-    // walks the pre-fetch provenance map, so a card decided while that read
-    // was in flight (by a live frame or by this tab's own Allow click) is
-    // retired a second time as 'stale'; without this guard that second
-    // write downgraded the decision. The reverse direction stays open: a
-    // real decision landing after 'stale' is new information and overwrites.
-    if (m?.meta && !(decision === 'stale' && m.meta.resolved)) m.meta.resolved = decision
-    // An elicitation's accepted answer rides the same frame; the card reads
-    // `meta.answer` for its summary, which a transcript reload would otherwise
-    // be the first to supply.
-    if (m?.meta && answer && decision !== 'stale') m.meta.answer = answer
-    // `allPending`: a bare-id 404 proves NO request is pending under this id
-    // (`resolve_approval` checks the state and slot registries), yet a
-    // chat-runner row and a coordinator row can carry it. Settling only
-    // `matches[0]` left the other row up, so the bar stayed under its
-    // "expired" notice. A successful decide does not pass this: it answered
-    // ONE request, and another row may still be live.
-    if (allPending) for (const other of matches ?? []) if (other.meta && !other.meta.resolved) other.meta.resolved = decision
-    // If rejected, mark the matching toolLog entry so the pill can show a rejection icon.
-    // Every rejection token counts: a reject-once that missed this would leave
-    // the pill unmarked, and ToolCallLine then reads its 🚫 sibling as an
-    // auto-deny and paints a human refusal as a policy block.
-    const toolCallId = m?.meta?.tool_call_id as string | undefined
+    const messages = slot === state.activeSlot ? state.messages : state.slotMessages[safeKey(slot)]
+    const m = messages?.find(message => message.role === 'permission'
+      && sameApprovalTarget(permissionRowTarget(message.meta, slot), target))
+    if (!m?.meta) return
+    if (!(decision === 'stale' && m.meta.resolved)) m.meta.resolved = decision
+    const toolCallId = m.meta.tool_call_id as string | undefined
     if (isRejectedDecision(decision) && toolCallId) {
       const log = slot === state.activeSlot
         ? state.toolLog
@@ -386,10 +392,75 @@ export const messageReducers = {
       }
     }
   },
-  /** Mark all unresolved permission messages as resolved (e.g. when stop is pressed). */
+  /** Settle the one row the composer bar shows when that row names no
+   *  request, so there is no target to match it by. The row is addressed by
+   *  identity: its position, checked against its stable row key
+   *  (`meta.clientTs ?? ts`) and its approval id. A bare id would match the
+   *  FIRST row carrying it, which under a recurring id is an earlier request
+   *  that is already settled. If the row at *index* is no longer that row, the
+   *  key finds it; with no key, nothing is settled. Decision rules as in
+   *  `resolveApprovalRow`. */
+  resolveShownApprovalRow(state: ChatState, action: PayloadAction<{ slot: string | null; index: number; key?: string; id: string; decision: string }>) {
+    const { slot, index, key, id, decision } = action.payload
+    if (slot && isUnsafeKey(slot)) return
+    const messages = !slot || slot === state.activeSlot ? state.messages : state.slotMessages[safeKey(slot)]
+    const rowKey = (m: ChatMessage) => (m.meta?.clientTs as string | undefined) ?? m.ts
+    const shown = (m: ChatMessage | undefined) => !!m && m.role === 'permission' && m.meta?.approval_id === id
+      && (key === undefined || rowKey(m) === key)
+    let m: ChatMessage | undefined = messages?.[index]
+    if (!shown(m)) m = key === undefined ? undefined : messages?.find(shown)
+    if (!m?.meta) return
+    if (!(decision === 'stale' && m.meta.resolved)) m.meta.resolved = decision
+  },
+  /** Settle a chat runner's pending rows under *id* in *slot*, for a
+   *  resolution that names no row (a frame without a mid). Only the runner's
+   *  own rows: a coordinator row under the same id is never touched, and a
+   *  decided row is never rewritten. An ACP request id is connection-scoped
+   *  and recurs, and only one request under it is live at a time, so the
+   *  NEWEST pending row takes the decision. An older pending row is an
+   *  earlier request whose own frame this tab missed: it has ended with an
+   *  outcome this tab does not know, so it is retired as 'stale'. */
+  resolveNativeApprovalRows(state: ChatState, action: PayloadAction<{ id: string; slot: string; decision: string }>) {
+    const { id, slot, decision } = action.payload
+    if (!slot || isUnsafeKey(slot)) return
+    const messages = slot === state.activeSlot ? state.messages : state.slotMessages[safeKey(slot)]
+    let newest = true
+    for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+      const m = messages![i]
+      if (m.role !== 'permission' || m.meta?.registry === 'coordinator' || m.meta?.approval_id !== id || m.meta.resolved) continue
+      m.meta.resolved = newest ? decision : 'stale'
+      newest = false
+    }
+  },
+  /** Settle the MCP elicitation row a resolution names: an
+   *  `elicitation_resolved` frame, or the card's own accepted answer. An
+   *  elicitation is the server's question to a person, answered through its own
+   *  route and never an approval, so only an `elicitation` row is touched; a
+   *  permission row under the same id is settled by its own target.
+   *  `mid` names the exact row the server stamped. An ACP request id is
+   *  connection-scoped and a backend may reuse it, so by id alone the OLDEST
+   *  row would win and a later card with the same id would stay pending. A
+   *  resolution that NAMES a mid therefore never falls back to another row: a
+   *  miss means the row is not in this store (not loaded yet), and stamping a
+   *  sibling would resolve the wrong card. A 'stale' write settles only a
+   *  pending row, as in `resolveApprovalRow`. The accepted answer rides the
+   *  same frame; the card reads `meta.answer` for its summary, which a
+   *  transcript reload would otherwise be the first to supply. */
+  resolveElicitationRow(state: ChatState, action: PayloadAction<{ id: string; slot: string; decision: string; mid?: string; answer?: Record<string, unknown> }>) {
+    const { id, slot, decision, mid, answer } = action.payload
+    if (!slot || isUnsafeKey(slot)) return
+    const messages = slot === state.activeSlot ? state.messages : state.slotMessages[safeKey(slot)]
+    const matches = messages?.filter(message => message.role === 'elicitation' && message.meta?.approval_id === id)
+    const m = mid ? matches?.find(message => message.meta?.mid === mid) : matches?.[0]
+    if (!m?.meta) return
+    if (!(decision === 'stale' && m.meta.resolved)) m.meta.resolved = decision
+    if (answer && decision !== 'stale') m.meta.answer = answer
+  },
+  /** Reject the turn's unresolved permission messages (a Stop that landed).
+   *  A coordinator card is not the turn's: it waits on the registry. */
   clearPendingPermissions(state: ChatState) {
     for (const m of state.messages) {
-      if (m.role === 'permission' && !m.meta?.resolved) {
+      if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) {
         if (m.meta) m.meta.resolved = 'rejected'
         else m.meta = { resolved: 'rejected' }
       }
@@ -475,12 +546,14 @@ export const messageReducers = {
    *  crewmate pane that refetches unbounded is not left on the trimmed window.
    *  No-op for the active slot (its mirror is already live). */
   hydrateSlotMessages(state: ChatState, action: PayloadAction<{ slot: string; messages: ChatMessage[]; queue?: unknown; hasMore?: boolean; bounded?: boolean; total?: number; running?: boolean; nextBefore?: number }>) {
-    const { slot, messages, queue, hasMore, bounded, total, running, nextBefore } = action.payload
+    const { slot, messages: serverPage, queue, hasMore, bounded, total, running, nextBefore } = action.payload
     if (isUnsafeKey(slot)) return
     if (slot === state.activeSlot) return
     // A persisted row carrying a send's id proves that send was delivered.
-    pruneDeliveredAttempts(state, slot, persistedSendIds(messages))
+    pruneDeliveredAttempts(state, slot, persistedSendIds(serverPage))
     const k = safeKey(slot)
+    // The backend never stores `meta.pastes`, so re-collapse the page's sent pastes first.
+    const messages = mergePreservedPastes(state.slotMessages[k] ?? [], serverPage)
     // Only retainer that can seed a BACKGROUND slot -- the others sit behind an
     // activeSlot guard. Accept paths only: a declined page is not evidence.
     if (state.slotHydrated?.[slot]) {
@@ -499,7 +572,7 @@ export const messageReducers = {
         // its anchor again.
         if (state.slotPaneHasMore?.[k] !== true) return
         const tail = tailNotInPage(prior.filter(m => m.role !== 'thinking'), messages)
-        const placed = mergePreservedThinking(prior, [...messages, ...tail], messages)
+        const placed = mergePreservedThinking(prior, [...withoutFinalizedFold(messages, tail), ...tail], messages)
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(placed, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
@@ -512,7 +585,7 @@ export const messageReducers = {
       const tail = tailNotInPage(prior.slice(boundedLen), messages)
       // Reasoning is broadcast-only so the wider page never carries it back.
       // Scoped to the REPLACED region: `tail` already keeps the live tail's own.
-      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...messages, ...tail], messages), hasMore, undefined, nextBefore)
+      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...withoutFinalizedFold(messages, tail), ...tail], messages), hasMore, undefined, nextBefore)
       retainServerTotal(state, slot, total, running)
       return
     }
@@ -527,9 +600,36 @@ export const messageReducers = {
     // Seeded frames are NEWER rows appended after the page, so the page's
     // has-more still describes what precedes it; dropping it hid the marker.
     const queued = normalizeQueueEntries(queue).filter(q => !removedQueueIds.has(q.queueId))
-    const hydrated = hydrateQueuedBubbles([...messages, ...tailNotInPage(cur, messages)], queued, true)
-    writeSlotPage(state, slot, hydrated, hasMore, bounded ? messages.length : undefined, nextBefore)
+    // A page read mid-turn ends in the reply as a `streaming` row folded up to
+    // `seq`. When that reaches as far as the live chunks already applied here,
+    // the live streaming row is a copy of it: the live row keeps its place
+    // (reasoning sits above it) and takes the page's text, the page's row
+    // goes, and the replay floor rises to the page, as in the other snapshot
+    // readers.
+    const pageSeq = running ? snapshotChunkSeq(messages) : undefined
+    const pageGen = snapshotChunkGen(messages)
+    const run = state.slotRun[k]
+    const liveSeq = floorForGen(run?.lastChunkSeq, run?.lastChunkGen, pageGen)
+    const pageRow = pageSeq !== undefined && (liveSeq === undefined || pageSeq >= liveSeq)
+      ? messages.findLast(m => m.role === 'streaming')
+      : undefined
+    const tail = tailNotInPage(cur, messages)
+    const liveRow = pageRow ? tail.findLast(m => m.role === 'streaming' && rowIdentities(m).length === 0) : undefined
+    if (pageRow && liveRow) {
+      liveRow.content = pageRow.content
+      liveRow.rawText = pageRow.content
+    }
+    // A fold no live row stands in for can be an older read of a segment the
+    // pane has since finalized (that segment rides in `tail`): it goes too.
+    const page = liveRow ? messages.filter(m => m !== pageRow) : withoutFinalizedFold(messages, tail)
+    const hydrated = hydrateQueuedBubbles([...page, ...tail], queued, true)
+    writeSlotPage(state, slot, hydrated, hasMore, bounded ? page.length : undefined, nextBefore)
     retainServerTotal(state, slot, total, running)
+    if (pageSeq !== undefined) {
+      const r = (state.slotRun[k] ??= { state: 'idle' })
+      r.lastChunkSeq = raiseChunkSeq(floorForGen(r.lastChunkSeq, r.lastChunkGen, pageGen), pageSeq)
+      if (pageGen !== undefined) r.lastChunkGen = pageGen
+    }
   },
   /** The last pane showing `slot` has unmounted, so `slotHydrated` no longer
    *  names a transcript a reader is looking at. Clearing it re-opens
@@ -612,8 +712,13 @@ export const messageReducers = {
       const idx = mid
         ? msgs.findIndex(m => m.meta?.mid === mid)
         : msgs.findIndex(m => m.ts === ts)
-      if (idx < 0) return
-      const target = msgs[idx]
+      // The reply a turn ended at may be one this page built from chunks, with no id yet. That
+      // turn sends no other sign of its end while a queued message waits. It is the newest row
+      // but for the ones that wait; any other row there is not the one that is named.
+      const last = idx < 0 && meta?.turn_end === true ? msgs.findLastIndex(m => m.role !== 'queued' && !m.meta?.queuedEntryId) : -1
+      const at = last >= 0 && (msgs[last].role === 'streaming' || msgs[last].role === 'assistant') && !msgs[last].meta?.mid ? last : idx
+      if (at < 0) return
+      const target = msgs[at]
       if (meta) target.meta = { ...(target.meta || {}), ...meta }
       if (content !== undefined) target.content = content
     }

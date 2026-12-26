@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
 from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND, parse_package
@@ -184,9 +185,7 @@ async def _apply(client: TestClient):
     return await client.post("/api/agent-panel/dashboard/apply", json={})
 
 
-# --------------------------------------------------------------------------- #
 # 0. A save puts the page in force, as a version
-# --------------------------------------------------------------------------- #
 
 
 def _instance():
@@ -259,24 +258,20 @@ async def test_one_rollback_goes_back_to_a_package_or_to_the_template(monkeypatc
 
 
 async def test_the_page_read_draws_what_the_record_puts_in_force(monkeypatch, store):
-    """The page read follows the record: pinned, locked, then released."""
+    """The page read follows the record: pinned, then released."""
     from kiro_crew.dashboard.handlers import member_dashboard
 
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())
         [slug] = store.records
-        pinned, older, locked = member_dashboard._package_in_force(SLUG)
+        pinned, older = member_dashboard._package_in_force(SLUG)
         assert pinned is not None and (pinned.slug, pinned.version) == (slug, 1)
-        assert older is False and locked is False
-        # The lock keeps the pinned page the person locked, and the page reports it.
-        _instance().set_structure_lock(SLUG, True)
-        assert member_dashboard._package_in_force(SLUG)[::2] == (pinned, True)
-        _instance().set_structure_lock(SLUG, False)
+        assert older is False
         applied = await client.post(
             "/api/agent-panel/dashboard/apply", json={"template_id": "project-report"}
         )
         assert applied.status == 200, await applied.text()
-        assert member_dashboard._package_in_force(SLUG) == (None, False, False)
+        assert member_dashboard._package_in_force(SLUG) == (None, False)
 
 
 async def test_the_pinned_page_survives_whatever_happens_to_the_artifact(monkeypatch, store):
@@ -319,8 +314,11 @@ async def test_only_pinned_pages_are_kept_after_a_save(monkeypatch, store):
     assert not stray.exists()
 
 
-async def test_an_older_locked_record_checks_writes_against_its_template(monkeypatch, tmp_path):
-    """A record from before pins keeps its template under the lock, for the write too."""
+async def test_an_older_record_checks_writes_against_its_bound_package(monkeypatch, tmp_path):
+    """A record from before pins follows its bound package, for the write too.
+
+    A ``<slug>.dashboard-lock`` file beside such a record is not read, so the bound
+    package is the Model a write is checked against."""
     from kiro_crew import artifacts
     from kiro_crew import dashboard_package as reader
     from kiro_crew.artifacts import ArtifactStore
@@ -342,10 +340,12 @@ async def test_an_older_locked_record_checks_writes_against_its_template(monkeyp
     real.update(art.slug, content=json.dumps(pkg), actor="user", snapshot_token=read.content_token)
 
     assert reader.read_package_model(SLUG).from_package is True
-    instance_store.set_structure_lock(SLUG, True)
-    locked = reader.read_package_model(SLUG)
-    assert locked.from_package is False
-    assert locked.model is not None and locked.model.manifest.id == "project-report"
+    from kiro_crew import agent_panel
+
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"slug": SLUG, "at_ms": 1, "record": raw}), encoding="utf-8")
+    assert reader.read_package_model(SLUG).from_package is True
 
 
 def test_a_package_enum_keeps_its_choices_for_the_write_check():
@@ -486,17 +486,19 @@ async def test_a_root_session_save_is_refused_and_writes_nothing(monkeypatch, st
     assert store.records == {}
 
 
-async def test_a_locked_layout_refuses_the_apply_and_keeps_the_page(monkeypatch, store):
-    """The lock refuses the apply; the save is only a write to the crewmate's artifact."""
-    instance_store = _instance()
-    instance_store.set_structure_lock(SLUG, True)
+async def test_a_leftover_lock_file_does_not_refuse_the_apply(monkeypatch, store):
+    """The structure lock was removed: a lock file it left behind refuses nothing."""
+    from kiro_crew import agent_panel
+
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text('{"slug": "x", "at_ms": 1, "record": null}', encoding="utf-8")
     async with _client(monkeypatch) as client:
         assert (await _save(client, _package_body())).status == 200
         resp = await _apply(client)
         body = await resp.json()
-    assert resp.status == 423, body
-    assert body["code"] == "dashboard_locked"
-    assert instance_store.read(SLUG).package_slug == ""
+    assert resp.status == 200, body
+    assert _instance().read(SLUG).package_slug != ""
 
 
 async def test_dashboard_write_is_checked_against_the_package_in_force(monkeypatch, tmp_path):
@@ -529,9 +531,7 @@ async def test_an_apply_with_nothing_staged_writes_nothing(monkeypatch, store):
     assert store.updates == []
 
 
-# --------------------------------------------------------------------------- #
 # 1. An applied page round-trips
-# --------------------------------------------------------------------------- #
 
 
 async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(monkeypatch, store):
@@ -551,14 +551,8 @@ async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(m
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 2. An unchanged layout cuts no version
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # 3. An invalid package is refused with a 400-class error
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_block_layout_is_saved_as_its_page(monkeypatch, store):
@@ -683,14 +677,14 @@ async def test_artifact_update_refuses_a_surrogate_the_same_way(tmp_path):
 async def test_a_credential_shaped_field_name_is_refused_at_save(monkeypatch, store):
     """A name a redactor would mask is refused HERE, and nothing is written.
 
-    ``[a-z][a-z0-9_]{0,63}`` admits ``ghp_`` plus 36 characters, and the page refuses
+    ``[a-z][a-z0-9_]{0,63}`` admits ``npm_`` plus 36 characters, and the page refuses
     the whole read for such a name, so storing it would give a page that never renders.
     The premise is asserted on the real redactor, the rule both sides consult. The
     refusal names a POSITION, not the name, so the name never travels raw in logs.
     """
     from kiro_crew.platform import redact_via_context
 
-    token_name = "ghp_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
+    token_name = "npm_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
     # The two halves of the premise, each asserted rather than assumed.
     assert redact_via_context(token_name) != token_name, "not credential-shaped here"
     assert redact_via_context("open_prs") == "open_prs", "control name is not redacted"
@@ -736,7 +730,8 @@ async def test_a_credential_shaped_theme_token_is_refused_too(monkeypatch, store
     """
     from kiro_crew.platform import redact_via_context
 
-    token_key = "--xoxb-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
+    # An OpenAI project key: a Slack token after the leading ``--`` is glued to a dash.
+    token_key = "--sk-proj-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
     # The two halves of the premise, each asserted rather than assumed.
     assert redact_via_context(token_key) != token_key, "not credential-shaped here"
     assert redact_via_context("--accent") == "--accent", "control token is not redacted"
@@ -790,9 +785,7 @@ async def test_the_real_store_round_trips_a_valid_package(monkeypatch, tmp_path)
     assert parse_package(real.get(stored.slug).content)["bound_to"] == f"crewmate:{SLUG}"
 
 
-# --------------------------------------------------------------------------- #
 # 4. A caller the shared gate turns away saves nothing
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
@@ -808,14 +801,8 @@ async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 5. A caller cannot save into another crewmate's panel
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # The MCP tool half
-# --------------------------------------------------------------------------- #
 
 
 def test_the_tool_is_on_the_panel_server_and_takes_no_target():
@@ -823,9 +810,11 @@ def test_the_tool_is_on_the_panel_server_and_takes_no_target():
 
     tool = next(t for t in mcp_panel._tool_definitions() if t["name"] == "dashboard_save")
     props = tool["inputSchema"]["properties"]
-    assert set(props) == {"model", "view", "theme"}
-    # Theme is optional: an MCP client can drop an empty object before it arrives.
-    assert sorted(tool["inputSchema"]["required"]) == ["model", "view"]
+    assert set(props) == {"model", "view", "view_file", "theme", "widgets", "refresh"}
+    # Theme and widgets are optional: an MCP client can drop an empty object before
+    # it arrives, and a save without widgets keeps the stored ones. The page is
+    # `view` or `view_file`, one of the two, which the route checks.
+    assert sorted(tool["inputSchema"]["required"]) == ["model"]
     assert not (set(props) & {"bound_to", "session", "session_key", "slot", "target", "kind"})
 
 
@@ -891,9 +880,7 @@ def test_the_tool_hands_back_a_refusal_whole(monkeypatch):
     assert "view.html" in out
 
 
-# --------------------------------------------------------------------------- #
 # 6. The grant equals the registration
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_grant_names_the_save_tool():
@@ -908,9 +895,7 @@ def test_the_tool_has_a_registered_argument_schema():
     assert "dashboard_save" in MCP_PANEL_SCHEMAS
 
 
-# --------------------------------------------------------------------------- #
 # 7. The verification block: an authored page is run once over a synthetic copy
-# --------------------------------------------------------------------------- #
 
 _PAGE = '<span data-dashboard-field="open_prs"></span>\n<script>window.kirocrew.fields.open_prs;</script>'
 
@@ -1143,10 +1128,9 @@ def test_the_page_is_run_over_the_read_the_tab_is_served(glue):
     assert not _STORE_SLUG.match(row["package_slug"])
 
 
-#: Assembled at runtime, like the credential-shaped values in ``test_member_dashboard_routes``:
-#: a literal of this shape in the diff is a finding against the PR whatever the code
-#: around it is for. Do not join these back up.
-_KEY = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+#: Built at runtime, like the credential-shaped values in ``test_member_dashboard_routes``:
+#: a synthetic GitHub classic token with a valid checksum, which the redactor rewrites.
+_KEY = github_classic(seed=141)
 
 
 def _keyed_package() -> dict[str, Any]:
@@ -1473,9 +1457,9 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     secrets = ["ZXQ-LEDGER-7781", "it_5e1d9c0b", "https://intranet.example.test/secret-path"]
     record = dashboard_frame.read_payload(
-        {"open_prs": 4821, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
+        {"open_prs": 4821730965, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
         agentic=["open_prs", "headline"],
-        seq=914827,
+        seq=9148273605,
     )
     monkeypatch.setattr(_FakeLivePage, "record", record)
     fake = browser()
@@ -1486,9 +1470,7 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     assert payload["verification"]["status"] == "passed", payload["verification"]
     assert payload["verification"]["data"] == "synthetic"
-    everything = (fake.directory / "received.jsonl").read_text()
-    for value in (*secrets, "4821", "914827"):
-        assert value not in everything, value
+    fake.assert_never_received(*secrets, 4821730965, 9148273605)
     (served,) = fake.records("fulfill")
     for name in ("open_prs", "headline", "owner", "link"):
         assert f'"{name}"' in served["document"], name
@@ -1531,7 +1513,7 @@ async def test_a_page_that_breaks_only_on_text_the_filter_rewrites_fails_and_say
     assert clean["verification"]["status"] == "passed" and clean["verification"]["notes"] == []
     served, _ = fake.records("fulfill")
     assert _MARK in served["document"] and _KEY not in served["document"]
-    assert _KEY not in (fake.directory / "received.jsonl").read_text()
+    fake.assert_never_received(_KEY)
     assert _KEY not in json.dumps(broken)
 
 
@@ -1608,9 +1590,7 @@ async def test_a_real_page_that_breaks_only_on_what_the_filter_rewrites_is_faile
     assert "rewrote 1 place in it, on line 3" in verification["notes"][0]
 
 
-# --------------------------------------------------------------------------- #
 # 8. What the check costs the gateway
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -1815,6 +1795,8 @@ def test_only_a_save_of_a_written_page_can_start_a_check():
         "dashboard/handlers/member_dashboard_fields.py",
         "dashboard_page_image.py",
         "dashboard_verify.py",
+        # names the module only as a row of its redaction allowlist
+        "security_posture.py",
     ]
     # a mirror facade: its code is in the owners it lists
     tree = ast.parse(

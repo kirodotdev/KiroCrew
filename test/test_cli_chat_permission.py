@@ -22,8 +22,13 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
     _TestChatPermissionRequestHarness,
 )
+from redaction_structured_cases import github_classic
 
+from kiro_crew.hooks import GATE_TIERS
 from kiro_crew.testing.wait import async_wait_until, default_timeout
+
+#: A credential the plan redacts: a GitHub classic token with a valid checksum.
+_SECRET = github_classic(seed=61)
 
 
 class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
@@ -59,6 +64,9 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         # being protected, and an audit record must not restate it.
         assert sels[0]["error"] == "hook_deny"
         assert "169.254.169.254" not in json.dumps(sels[0])
+        # The row names the real gate's rule that refused, from the gate's own table.
+        rules = {t.name for t in GATE_TIERS} | {r.name for t in GATE_TIERS for r in t.rules}
+        assert sels[0]["metadata"]["rule_id"] in rules
         # The reason still reaches the terminal, and it has to be the REAL one:
         # `is_shell` with no command also denies, via the gate's deny-by-default
         # backstop, so "it was denied" would pass just as well when the command
@@ -116,7 +124,7 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
             ),
             # No canonical name: the title is all there is, so scrub it -- SEL
             # does not redact for its callers.
-            (dict(title="deploy with AKIAIOSFODNN7EXAMPLE"), None, "AKIAIOSFODNN7EXAMPLE"),
+            (dict(title=f"deploy with {_SECRET}"), None, _SECRET),
         ],
     )
     async def test_the_audited_identity_is_not_model_authored(
@@ -270,7 +278,7 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
             # Capped, with the cut made explicit.
             ("echo " + "x" * 400, "... [truncated]", "x" * 400),
             # Redacted on the way to the screen.
-            ("deploy --key AKIAIOSFODNN7EXAMPLE", None, "AKIAIOSFODNN7EXAMPLE"),
+            (f"deploy --key {_SECRET}", None, _SECRET),
             # Nothing to show for a non-shell call.
             (None, None, "Command:"),
         ],
@@ -360,6 +368,33 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
             await cli_chat._send_and_print(provider, "run it", interactive=True, gate=self._gate())
         with pytest.raises(cli_chat.StdinPoisonedError):
             await cli_chat._interactive(provider, types.SimpleNamespace())
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal is POSIX")
+    def test_a_line_queued_before_the_prompt_does_not_answer_it(self, monkeypatch):
+        """The rest of a paste at ``you>`` already waits on the terminal when the
+        question appears; only the line typed once the prompt shows answers it."""
+        import kiro_crew.cli_chat as cli_chat
+
+        leader, follower = os.openpty()
+        screen = []
+
+        class _Screen:
+            def write(self, text):
+                screen.append(text)
+
+            def flush(self):
+                os.write(leader, b"n\n")  # the person answers the prompt they see
+
+        try:
+            os.write(leader, b"y\n")  # queued by the paste before the question
+            with open(follower, "r", encoding="utf-8", closefd=False) as terminal:
+                monkeypatch.setattr(sys, "stdin", terminal)
+                monkeypatch.setattr(sys, "stdout", _Screen())
+                assert cli_chat._read_line_blocking("answer: ") == "n\n"
+            assert screen == ["answer: "]
+        finally:
+            os.close(follower)
+            os.close(leader)
 
     @pytest.mark.asyncio
     async def test_teardown_never_awaits_the_backend(self, monkeypatch):
@@ -793,6 +828,7 @@ print("survived")
         assert "\\U0001f4a3" in written
 
 
+@pytest.mark.usefixtures("close_skills_loaders")
 class TestChatProviderShutdown:
     """``provider.start()`` hands back a live backend process, so every exit from
     the turn -- return, error, or cancellation -- has to run ``shutdown()``."""
@@ -824,7 +860,15 @@ class TestChatProviderShutdown:
         monkeypatch.setattr(
             cli_chat, "build_provider_factory", lambda cfg: (lambda *a, **k: provider)
         )
-        monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent: None)
+        from kiro_crew.hooks import HookManager
+
+        # A real gate, as production always builds one: _chat hands its hooks
+        # to the context builder before the backend starts.
+        monkeypatch.setattr(
+            cli_chat,
+            "_build_tool_gate",
+            lambda agent, kiro_agent="": cli_chat._ToolGate(hooks=HookManager()),
+        )
 
     @pytest.mark.asyncio
     async def test_shutdown_runs_when_the_turn_is_cancelled(self, monkeypatch):
@@ -928,6 +972,23 @@ class TestChatPermissionRequestSpecRestrictions(_TestChatPermissionRequestHarnes
         event = self._event(
             title="Write", tool_kind="edit", raw_params={"path": "/w/elsewhere.txt"}
         )
+        event.spec_write_allowlist = ("/w/out",)
+        event.spec_write_cwd = "/w"
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert provider.calls == [("reject", 7, False)]
+        assert reads["n"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_claude_notebook_edit_the_spec_does_not_cover_is_refused_before_the_prompt(
+        self, monkeypatch
+    ):
+        target = "/w/elsewhere.ipynb"
+        event = self._event(
+            title="Edit Notebook",
+            tool_kind="other",
+            raw_params={"notebook_path": target, "file_path": target, "new_source": "x"},
+        )
+        event.harness_tool_id = "claude#NotebookEdit"
         event.spec_write_allowlist = ("/w/out",)
         event.spec_write_cwd = "/w"
         provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")

@@ -3,12 +3,16 @@
  *  signal, and the tool-call / approval / tool-result frames that fill the
  *  log. */
 import type { PayloadAction } from '@reduxjs/toolkit'
-import type { ChatMessage, ToolActivity } from '../../types'
-import { SPAWN_LAUNCH_MARKER } from '../../pages/chat/types'
+import type { ApprovalTarget, ChatMessage, ToolActivity } from '../../types'
+import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
+import { SPAWN_LAUNCH_MARKER, TOOL_LOG_CAP } from '../../pages/chat/types'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
+import { toolReturned } from '../../utils/toolReturned'
+import { isToolCallRow } from '../../lib/toolRowContract'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName, MAX_TOOL_RESULT_CHARS } from '../../utils/askQuestionTool'
 import { entryActivityOpen, persistActivityOpen, restoreSavedActivityOpen, type ChatState } from './state'
 import { clampToolOutput, isUnsafeKey, safeKey } from './wire'
+import { endsInRunningCall } from './transcript'
 
 /** Write a clamped payload onto a tool-log entry as its `input`/`input_cut` or
  *  `output`/`output_cut` pair. An unclamped payload CLEARS a stale `*_cut`: an
@@ -20,6 +24,20 @@ function setClampedField(entry: ToolActivity, field: 'input' | 'output', payload
   entry[field] = text
   if (cut) entry[cutField] = cut
   else delete entry[cutField]
+}
+
+/** Write a call's output, and when it last changed: a repeat is not news. */
+function setToolOutput(entry: ToolActivity, payload: string): void {
+  const { output = '', output_cut } = entry
+  setClampedField(entry, 'output', payload)
+  if (entry.output !== output || entry.output_cut?.count !== output_cut?.count) entry.output_at = Date.now()
+}
+
+/** A call's newest row in a running turn, all there is of a call a reload restored: it has no log entry. */
+function callRow(state: ChatState, slot: string, tid: string): ChatMessage | undefined {
+  const active = slot === state.activeSlot
+  if (active ? !state.slotRunning : (state.slotRun?.[safeKey(slot)]?.state ?? 'idle') === 'idle') return undefined
+  return (active ? state.messages : state.slotMessages?.[safeKey(slot)])?.findLast(m => m.role === 'tool' && m.meta?.tool_call_id === tid && isToolCallRow(m.content))
 }
 
 /** Load a slot's cached activity-panel state (or the empty defaults) into the
@@ -49,7 +67,7 @@ export function loadSlotActivity(state: ChatState, key: string): void {
  * carrying `tid`, in both the live list and the per-slot cache.
  *
  * All matching messages, not just the newest: an auto-approved tool produces
- * TWO tool messages sharing one tool_call_id (🔧 pre-approval + ✅
+ * TWO tool messages sharing one tool_call_id (Tool: pre-approval + Approved:
  * post-approval) and the server patches both, so stopping at the first would
  * leave the pair disagreeing about the same call.
  */
@@ -85,6 +103,20 @@ function applyToolOutputToMessages(
   patch(state.slotMessages[safeKey(slot)])
 }
 
+/** Set `meta.done` on every tool row carrying `tid`, in the live list and the
+ *  per-slot cache, as `applyToolOutputToMessages` writes `output`. */
+function markToolRowsDone(state: ChatState, slot: string, tid: string): void {
+  const mark = (msgs: ChatMessage[] | undefined): void => {
+    if (!Array.isArray(msgs)) return
+    for (const m of msgs) {
+      if (m.role === 'tool' && m.meta?.tool_call_id === tid && m.meta.done !== true) m.meta = { ...m.meta, done: true }
+    }
+  }
+  if (slot === state.activeSlot) mark(state.messages)
+  // Optional for the same reason as the status map below.
+  mark(state.slotMessages?.[safeKey(slot)])
+}
+
 /** A tool call's return, as far as surfaces that do not render its tool log see
  *  it: the scrollback copy of a spawn launch or an answered ask, and the status
  *  line moving off the call. Shared by `sseToolResult` and `markToolReturned`. */
@@ -96,13 +128,13 @@ function noteToolReturn(state: ChatState, slot: string, tid: string | undefined,
   // sees nothing until the slot is refetched, since `chatSlotDetail` would
   // be the only source carrying this field — a reload-only artifact. Mirrors
   // the server, which writes the same redacted string to the same field
-  // (chat_runner.py EVENT_TOOL_RESULT), so live and reloaded state agree.
+  // (`_on_tool_result` in chat_turn/tool_results.py), so live and reloaded state agree.
   //
   // Restricted to launch results on purpose. `state.messages` has no entry
   // cap and a single output can reach the server's 1 MB cap, so copying
   // EVERY tool result here would let one long autonomous turn grow the
-  // heap without bound. The tool log below is bounded on both axes: 100
-  // entries, each clamped by `clampToolOutput`.
+  // heap without bound. The tool log below is bounded on both axes:
+  // `TOOL_LOG_CAP` entries, each clamped by `clampToolOutput`.
   //
   // Runs BEFORE the tool-log lookup below, which returns early for a slot
   // that has no toolLog yet — a background slot's scrollback still needs
@@ -128,12 +160,80 @@ function noteToolReturn(state: ChatState, slot: string, tid: string | undefined,
   // (`final: false`) is not a return. Runs before the tool-log lookup below,
   // which returns early for a slot with no log yet.
   if (tid && final !== false && !isUnsafeKey(slot)) {
+    // Record the return on the row itself (the server stores `done` too): a
+    // row with no log entry (a transcript read mid-call, a trimmed log) reads it.
+    markToolRowsDone(state, slot, tid)
+    // A view that opened mid-call read `tool_running` from its page, with no log entry for the call. Once
+    // the page's running calls have all returned, the quiet is the model's again, as for a live view.
+    if (slot === state.activeSlot && state.slotState === 'tool_running'
+      && !state.toolLog.some(e => e.type === 'tool' && e.tool_call_id === tid)
+      && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     const statusKey = safeKey(slot)
     // Optional: a store built from a partial chat state carries no status map.
     const status = state.slotStatusDetail?.[statusKey]
     if (status?.kind === 'tool' && status.toolCallId === tid) {
       state.slotStatusDetail[statusKey] = { kind: 'thinking' }
     }
+  }
+}
+
+/** Mark a tool-log entry returned with no output of its own. A mid-stream
+ *  output is a prefix of the result, so it must not stand in for it: drop it and
+ *  readers fall back to the persisted row's output. */
+function markEntryReturned(own: ToolActivity): void {
+  if (own.output_partial === true) {
+    delete own.output
+    delete own.output_cut
+  }
+  own.output_partial = false
+}
+
+/** A transcript page settles the tool-log entry of each call its rows mark
+ *  `done`. `tool_result` frames are live only, so a call that returned while
+ *  the socket was down never reaches the log, and its entry would read as in
+ *  flight until the turn ends. A call is judged by its newest row: an id a
+ *  later backend session reissued leaves the earlier row its own `done`. An
+ *  entry made after the read started (`readStartedAt`, against the entry's
+ *  `created_at`, which a refinement does not move) may be such a reissued call
+ *  the page predates, so it is left to its own frames. A call still running
+ *  takes the output it printed while this tab did not watch its slot, unless a
+ *  frame newer than the read already landed.
+ *  shortcut: the gateway broadcasts `tool_call` before it appends the row, so a
+ *  read landing in that gap after an id was reissued can still settle the new
+ *  call; closing it needs a per-occurrence id on the frame and the row. */
+export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: readonly ChatMessage[], readStartedAt: number): void {
+  if (!log?.length) return
+  const metaById = new Map<string, NonNullable<ChatMessage['meta']>>()
+  for (const row of rows) {
+    const tid = row.role === 'tool' ? row.meta?.tool_call_id : undefined
+    if (row.meta && typeof tid === 'string' && tid) metaById.set(tid, row.meta)
+  }
+  for (const [tid, { done, output }] of metaById) {
+    if (done !== true && !(typeof output === 'string' && output)) continue
+    const own = log.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
+    if (!own || own.output_partial === false || (own.created_at ?? own.ts) > readStartedAt) continue
+    if (done === true) markEntryReturned(own)
+    else if (!toolReturned(own) && !own.turn_ended && !own.rejected && (own.output_at ?? 0) <= readStartedAt) {
+      setToolOutput(own, output as string)
+      own.output_partial = true
+    }
+  }
+}
+
+/** A turn that ended leaves none of its calls running: mark each call of `log`
+ *  that has not returned `turn_ended`. Its result never came (the stall
+ *  watchdog cancelled it, the backend died under it, a Stop left it pending),
+ *  and only a user message clears the log (`applyActiveFrame`), so a turn the
+ *  gateway starts with an `inject`, `subagent` or `nudge` row would read it as
+ *  running again. The entry is not marked returned: the output it streamed
+ *  stays, a Stop still rejects it (`clearPendingPermissions`), and a later
+ *  result or a page marking its row `done` still settles it as a return.
+ *  `madeBefore` leaves alone the calls made from then on: a re-read settles
+ *  only the calls made before it started, which its page can describe. */
+export function settleUnreturnedToolCalls(log: ToolActivity[] | undefined, madeBefore = Infinity): void {
+  for (const e of log ?? []) {
+    if (e.type !== 'tool' || (e.created_at ?? e.ts) >= madeBefore) continue
+    if (e.output_partial === true || !toolReturned(e)) e.turn_ended = true
   }
 }
 
@@ -223,19 +323,28 @@ export const activityReducers = {
     }
     // `input` is fed by the server's `input_preview`, which `_redact_tool_field`
     // caps at the same 1 MB as a result, so it takes the same clamp.
-    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: Date.now(), auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
+    const now = Date.now()
+    // A refinement with no entry is of a call a reload restored, which began at its row's time (ISO, or epoch ms).
+    const row = tcid && action.payload.is_update ? callRow(state, action.payload.slot, tcid) : undefined
+    const created_at = (row && !row.meta?.done && new Date(row.ts ?? '').getTime()) || now
+    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: now, created_at, auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
     setClampedField(entry, 'input', action.payload.input_preview)
     log.push(entry)
-    if (log.length > 100) log.splice(0, log.length - 100)
+    if (log.length > TOOL_LOG_CAP) log.splice(0, log.length - TOOL_LOG_CAP)
   },
-  sseActivityEvent(state: ChatState, action: PayloadAction<{ slot: string; kind: string; text: string; approval_id?: string; approval_type?: string }>) {
+  sseActivityEvent(state: ChatState, action: PayloadAction<{ slot: string; kind: string; text: string; approval_id?: string; approval_type?: string; approval_target?: ApprovalTarget }>) {
     if (isUnsafeKey(action.payload.slot)) return
     const log = action.payload.slot !== state.activeSlot
       ? (state.slotActivity[safeKey(action.payload.slot)] ??= { toolLog: [], subagents: {} }).toolLog
       : state.toolLog
     if (action.payload.kind === 'approval_resolved') {
       const id = action.payload.approval_id
-      const entry = log.find(e => e.type === 'approval' && e.approval_id === id)
+      // With a target, only the request it names: the id recurs, and a chat
+      // runner's row can share it.
+      const target = action.payload.approval_target
+      const entry = log.find(e => e.type === 'approval' && (target
+        ? sameApprovalTarget(e.approval_target, target)
+        : e.approval_id === id))
       if (entry) entry.type = 'approval_resolved'
       // Resolve against the OWNING slot's message array — active slot uses
       // state.messages, a background slot its slotMessages entry. Reading only
@@ -245,7 +354,9 @@ export const activityReducers = {
       const msgs = action.payload.slot !== state.activeSlot
         ? (state.slotMessages[safeKey(action.payload.slot)] ?? [])
         : state.messages
-      const msg = msgs.findLast(m => m.role === 'permission' && (m.meta as Record<string,unknown>)?.approval_id === id)
+      const msg = msgs.findLast(m => m.role === 'permission' && (target
+        ? sameApprovalTarget(permissionRowTarget(m.meta, action.payload.slot), target)
+        : (m.meta as Record<string,unknown>)?.approval_id === id))
       if (msg && !(msg.meta as Record<string,unknown>).resolved) (msg.meta as Record<string,unknown>).resolved = 'approved'
       // Stamp execution_started_at on the EXACT tool entry linked to this
       // approval via the permission message's tool_call_id. This persists in
@@ -261,6 +372,7 @@ export const activityReducers = {
     const entry: ToolActivity = { type: action.payload.kind, text: action.payload.text, ts: Date.now() }
     if (action.payload.approval_id) entry.approval_id = action.payload.approval_id
     if (action.payload.approval_type) entry.approval_type = action.payload.approval_type
+    if (action.payload.approval_target) entry.approval_target = action.payload.approval_target
     log.push(entry)
   },
   /** `tool_status` with `returned: true`: a call returned on a slot this tab
@@ -272,14 +384,7 @@ export const activityReducers = {
     noteToolReturn(state, slot, tid, action.payload.output ?? '')
     const log = slot !== state.activeSlot ? state.slotActivity[slot]?.toolLog : state.toolLog
     const own = log?.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
-    if (!own) return
-    // A mid-stream output is a prefix of the result, so it must not stand in
-    // for it: drop it and readers fall back to the persisted row's output.
-    if (own.output_partial === true) {
-      delete own.output
-      delete own.output_cut
-    }
-    own.output_partial = false
+    if (own) markEntryReturned(own)
   },
   sseToolResult(state: ChatState, action: PayloadAction<{ slot: string; output: string; tool_call_id?: string; final?: boolean }>) {
     const tid = action.payload.tool_call_id
@@ -287,6 +392,11 @@ export const activityReducers = {
     const log = action.payload.slot !== state.activeSlot
       ? state.slotActivity[action.payload.slot]?.toolLog
       : state.toolLog
+    if (tid && !log?.some(e => e.type === 'tool' && e.tool_call_id === tid)) {
+      // A call a reload restored shows its row's output. Late progress never replaces a result, nor a bodiless return the output.
+      const row = callRow(state, action.payload.slot, tid)
+      if (row && action.payload.output && (action.payload.final !== false || !row.meta?.done)) row.meta = { ...row.meta, output: action.payload.output }
+    }
     if (!log) return
     // Prefer an exact tool_call_id match when a tid is supplied. Only if no
     // entry carries that id do we fall back to the most-recent id-less tool
@@ -305,7 +415,7 @@ export const activityReducers = {
       }
     }
     if (target >= 0) {
-      setClampedField(log[target], 'output', action.payload.output)
+      setToolOutput(log[target], action.payload.output)
       // `final: false` is a mid-stream frame: the call is still running, so
       // nothing that reads "has this call returned?" may count it. A frame
       // without the field (an older server) keeps the old reading: returned.

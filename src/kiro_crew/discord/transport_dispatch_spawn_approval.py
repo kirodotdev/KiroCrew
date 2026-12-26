@@ -34,26 +34,74 @@ from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _CHAT_TYPE_THR
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.link import CHAT_TYPE_DIRECT, parse_session_key
-from kiro_crew.messaging.spawn_approval_delivery import unpressed_wait_answer
+from kiro_crew.messaging.spawn_approval_delivery import prompt_heading, unpressed_wait_answer
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
     from kiro_crew.discord.transport_dispatch import DiscordDispatcher
+    from kiro_crew.subagent import HostSpawnDecision
 
 #: The dispatcher's one logger, named for the facade module operators filter on.
 logger = logging.getLogger("kiro_crew.discord.transport_dispatch")
 
 
+#: The question line above an owner action's line.
+OWNER_HEADER = "Your yes is asked:"
+
+
+async def deliver_owner_question(
+    self: DiscordDispatcher, request_id: str, text: str, session_key: str
+) -> bool | str | None:
+    """Ask the conversation's owner core's line *text* for an owner action.
+
+    The spawn prompt's Approve and Deny buttons (:func:`deliver_spawn_approval`).
+    ``True`` for approve, ``False`` for deny, ``OWNER_NO_PRESS`` for an
+    unpressed wait, ``None`` when it could not be shown here, which includes a
+    conversation the owner is not in: a direct route to another peer, or a thread
+    on a channel that names no owner.
+    """
+    if not _owner_can_answer(self, session_key):
+        return None
+    answer = await deliver_spawn_approval(
+        self, f"owner:{request_id}", text, session_key, header=OWNER_HEADER
+    )
+    from kiro_crew.messaging.spawn_approval_delivery import owner_answer_of
+
+    return owner_answer_of(answer)
+
+
+def _owner_can_answer(dispatcher: DiscordDispatcher, session_key: str) -> bool:
+    """Whether the conversation of *session_key* reaches the channel's owner.
+
+    A direct route names its peer, who must be the owner (``_is_owner``); a thread needs
+    an owner on the roster. Only the owner's press approves, so a question nobody there
+    can answer is not asked.
+    """
+    target = dispatcher._spawn_chat_target(session_key)
+    if target is None:
+        return False
+    user_id = target[2]
+    if user_id:
+        return dispatcher._is_owner(user_id)
+    return any(dispatcher._is_owner(peer) for peer in dispatcher._allowed)
+
+
 async def deliver_spawn_approval(
-    self: DiscordDispatcher, request_id: str, description: str, parent_session_key: str
-) -> bool | None:
+    self: DiscordDispatcher,
+    request_id: str,
+    description: str,
+    parent_session_key: str,
+    *,
+    header: str = "",
+) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Discord conversation.
 
     Registered into the channel-neutral
     :mod:`~kiro_crew.messaging.spawn_approval_delivery` seam so the single
     host spawn gate can reach the same Approve/Deny buttons the main-agent
     tool ladder already uses here. Returns the user's decision
-    (``True``/``False``), or ``None`` to tell the gate "not surfaced here,
+    (``True``/``False``), the host decline ``unpressed_wait_answer`` gives for a
+    wait that elapsed unpressed, or ``None`` to tell the gate "not surfaced here,
     fall through to Slack/dashboard": for a key this dispatcher cannot turn
     back into a conversation (a ``unified`` dm_scope drops the peer, a
     non-``discord`` key, an unparseable one), when the client is not up, when
@@ -62,7 +110,7 @@ async def deliver_spawn_approval(
     fails.
 
     The wait is the SAME deny-by-default one a tool prompt uses
-    (:class:`DiscordApprovalDecider`, ``APPROVAL_TIMEOUT_S``): the press
+    (:class:`DiscordApprovalDecider`, ``agent.tool_approval_timeout_secs``): the press
     resolves through the ``on_interaction`` ``a:`` branch exactly as a tool
     approval does, so a spawn id (``spawn:<agent_id>``) cannot collide with an
     opaque tool id in a registry keyed by ``session_key:request_id``.
@@ -75,10 +123,10 @@ async def deliver_spawn_approval(
     the recomputed key does not match the armed one, the press resolves
     nothing, and the prompt deny-by-defaults at its timeout (the user sees
     "already expired"). This mirrors how a mid-run tool prompt behaves across a
-    rotation, and it stays a DENY: the prompt WAS surfaced, so ``False`` is a
-    real decision and the gate refuses the spawn on it rather than re-offering
-    it on Slack/dashboard. An elapsed wait falls through in one case only, when
-    AUTHORIZATION ended during it and no press could have answered: the
+    rotation, and it stays a DENY: the prompt WAS surfaced, so the elapsed wait
+    is the host's decline and the gate refuses the spawn on it rather than
+    re-offering it on Slack/dashboard. An elapsed wait falls through in one case
+    only, when AUTHORIZATION ended during it and no press could have answered: the
     destination rosters are re-read here (``_spawn_prompt_destination_permitted``,
     the pair that gated the post), and the channels ceiling is read by the seam
     (``unpressed_wait_answer``), which owns that reading for every channel.
@@ -143,7 +191,8 @@ async def deliver_spawn_approval(
             ],
         }
     ]
-    # ``description`` is the gate's own ``spawn_run(<task-preview>)`` string.
+    # ``description`` is the gate's own ``spawn_run(<task-preview>)`` string, or a
+    # workflow start's ``workflow_run(...)`` (``prompt_heading`` names which).
     # The upstream credential pass scans the literal text, so a secret split by
     # zero-width format characters survives it and Discord reassembles it on
     # display: clear the preview in display form over both outbound redactors,
@@ -172,7 +221,7 @@ async def deliver_spawn_approval(
     try:
         posted = await client.send_message(
             channel_id,
-            f"🔐 Approve sub-agent spawn?\n```\n{detail}\n```",
+            f"🔐 {header or prompt_heading(description)}\n```\n{detail}\n```",
             components=components,
         )
     except Exception:

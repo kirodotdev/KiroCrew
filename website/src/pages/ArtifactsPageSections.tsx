@@ -1,14 +1,14 @@
 /** The two lists the Artifacts page shows beside its saved library: the
  *  unsaved documents from the user's chats (`SessionDocsGallery`) and a
  *  publish provider's remote artifacts (`RemoteBrowseSection`). */
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useInfiniteQuery, keepPreviousData } from '@tanstack/react-query'
 import { Loader2, ChevronRight, ChevronDown, ChevronUp, FileText } from 'lucide-react'
 import { api } from '../api/client'
 import { apiErrorCode } from '../api/apiError'
 import { Card, CardTitle, Btn, SearchInput } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import Clickable from '../components/Clickable'
 import RemoteArtifactCard from '../components/RemoteArtifactCard'
 import { timeAgo as _timeAgo } from '../utils/timeAgo'
@@ -45,7 +45,7 @@ export function SessionDocsGallery({ docs, pending, onMaterialize, materializing
   // Persisted: a user who never intends to save these docs can put the section
   // away for good; the header stays as a one-click way back.
   const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem(SESSION_DOCS_COLLAPSE_KEY) === '1',
+    () => safeGetItem(SESSION_DOCS_COLLAPSE_KEY) === '1',
   )
   const listRef = useRef<HTMLDivElement>(null)
   const toggleCollapsed = () => {
@@ -231,9 +231,11 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
           messageTooltip={errorMessage}
           testId={`remote-browse-error-${provider.name}`}
         />
-        <Btn onClick={() => refetch()} className="shrink-0">
-          {i18nT('pages.artifactsPage.retry')}
-        </Btn>
+        <HiddenWhileWaiting message={errorMessage}>
+          <Btn onClick={() => refetch()} className="shrink-0">
+            {i18nT('pages.artifactsPage.retry')}
+          </Btn>
+        </HiddenWhileWaiting>
       </div>
     )
   }
@@ -268,12 +270,18 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
       </div>
       {hasNextPage && (
         <div className="mt-2 flex justify-center">
-          {/* Stable aria-label: while loading the button shows only a spinner
-              icon, so it needs an accessible name in both states. */}
+          {/* While loading the button shows only a spinner icon, so it needs an
+              accessible name in both states; the loading one says why it is
+              unavailable. Busy is `aria-disabled` plus the guard, NOT
+              `disabled`, which leaves the tab order and drops a keyboard
+              user's focus while a page loads. */}
           <Btn
-            onClick={() => fetchNextPage()}
-            disabled={isFetchingNextPage}
-            aria-label={i18nT('pages.artifactsPage.load_more_artifacts', { provider: provider.display_name })}
+            onClick={() => { if (!isFetchingNextPage) void fetchNextPage() }}
+            aria-disabled={isFetchingNextPage || undefined}
+            className="aria-disabled:opacity-30 aria-disabled:cursor-default"
+            aria-label={isFetchingNextPage
+              ? i18nT('pages.artifactsPage.loading_more_artifacts', { provider: provider.display_name })
+              : i18nT('pages.artifactsPage.load_more_artifacts', { provider: provider.display_name })}
           >
             {isFetchingNextPage
               ? <Loader2 className="lucide-inline w-3.5 h-3.5 animate-spin" />

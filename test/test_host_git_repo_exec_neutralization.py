@@ -22,13 +22,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
+from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers by import
+    host_directories_out_of_the_staging_walk,
+)
 from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="marker programs are POSIX shell scripts"),
@@ -78,9 +85,9 @@ def _marker_programs(tmp: Path) -> tuple[Path, Path]:
 
 def _plant(repo: Path, prog: Path, *, drivers: bool) -> None:
     """Plant fixed-key exec vectors, plus repo-NAMED drivers when *drivers*."""
-    _g(repo, "config", "core.fsmonitor", str(prog))
-    _g(repo, "config", "core.pager", str(prog))
-    _g(repo, "config", "diff.external", str(prog))
+    _g(repo, "config", "core.fsmonitor", shlex.quote(str(prog)))
+    _g(repo, "config", "core.pager", shlex.quote(str(prog)))
+    _g(repo, "config", "diff.external", shlex.quote(str(prog)))
     hooks = repo / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
     for name in _HOOKS:
@@ -88,9 +95,9 @@ def _plant(repo: Path, prog: Path, *, drivers: bool) -> None:
         hook.write_text(f'#!/bin/sh\nexec "{prog}" hook-{name} </dev/null\n')
         hook.chmod(0o755)
     if drivers:
-        _g(repo, "config", "filter.pwn.clean", str(prog))
-        _g(repo, "config", "filter.pwn.smudge", str(prog))
-        _g(repo, "config", "diff.pwn.textconv", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
+        _g(repo, "config", "filter.pwn.smudge", shlex.quote(str(prog)))
+        _g(repo, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
 
 
 def _repo(path: Path) -> Path:
@@ -135,7 +142,7 @@ class TestRepoExecDriverReason:
         _plant(repo, prog, drivers=False)
         # Fixed-name keys are pinned, not refused.
         assert repo_exec_driver_reason(str(repo)) == ""
-        _g(repo, "config", "filter.pwn.clean", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo))
         # Answered from a subdirectory too: read-only callers run below the top.
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo / "website"))
@@ -150,7 +157,7 @@ class TestRepoExecDriverReason:
 
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "filter..clean", str(prog))
+        _g(repo, "config", "filter..clean", shlex.quote(str(prog)))
         (repo / ".gitattributes").write_text("* filter=\n")
         (repo / "a.txt").write_text("edited\n")
         _prove_planted_vector_fires(repo, marker, "diff", "--no-ext-diff", "--no-textconv", "HEAD")
@@ -164,7 +171,7 @@ class TestRepoExecDriverReason:
     async def test_dashboard_diff_refuses_an_empty_named_filter(self, tmp_path):
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "filter..clean", str(prog))
+        _g(repo, "config", "filter..clean", shlex.quote(str(prog)))
         (repo / ".gitattributes").write_text("* filter=\n")
         (repo / "a.txt").write_text("edited\n")
 
@@ -200,7 +207,7 @@ def _with_nested_filter_repo(repo: Path, prog: Path) -> Path:
     _g(nested, "commit", "-qm", "n")
     _g(repo, "add", "vendor/n")
     _g(repo, "commit", "-qm", "gitlink")
-    _g(nested, "config", "filter.pwn.clean", str(prog))
+    _g(nested, "config", "filter.pwn.clean", shlex.quote(str(prog)))
     # SAME size as the committed "x\n", with a changed mtime: git cannot call the
     # file modified from its stat, so it must hash it, and hashing runs the clean
     # filter. A size change lets git skip the hash, and the filter then runs only
@@ -357,7 +364,7 @@ class TestTransportPins:
         assert repo_exec_driver_reason(str(repo)) != "", "no git at all still refuses"
         assert repo_exec_driver_reason(str(repo), git="git") == ""
         assert repo_exec_config_reason(str(repo), git="git") == ""
-        _g(repo, "config", "filter.pwn.clean", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo), git="git")
 
 
@@ -437,6 +444,7 @@ class TestBuildSourceFingerprint:
 # ---------------------------------------------------------------- cloud source tarball
 
 
+@pytest.mark.usefixtures("host_directories_out_of_the_staging_walk")
 class TestCloudSourceTarball:
     def test_fixed_key_programs_do_not_run(self, tmp_path):
         from kiro_crew.cloud import source
@@ -465,7 +473,7 @@ class TestCloudSourceTarball:
 
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "tar.tar.gz.command", str(prog))
+        _g(repo, "config", "tar.tar.gz.command", shlex.quote(str(prog)))
         _prove_planted_vector_fires(repo, marker, "archive", "--format=tar.gz", "HEAD")
 
         staged = source.build_source_tarball(repo)
@@ -533,7 +541,11 @@ class TestCloudSourceTarball:
         _g(repo, "-c", "filter.lfsish.clean=cat", "add", "-A")
         _g(repo, "commit", "-qm", "filtered")
         archived = subprocess.run(
-            ["git", "archive", "HEAD"], cwd=repo, capture_output=True, check=True
+            ["git", "archive", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
         assert b"private/sub/notes.py" not in archived
         staged = source.build_source_tarball(repo)
@@ -580,7 +592,9 @@ class TestDashboardFileDiff:
         from kiro_crew.dashboard.handlers.files import api_file_diff
 
         req = make_mocked_request(
-            "GET", f"/api/file-diff?path={path}", app=as_owner(web.Application())
+            "GET",
+            "/api/file-diff?" + urlencode({"path": str(path)}),
+            app=as_owner(web.Application()),
         )
         req["user"] = "local-app"
         req["app"] = ""
@@ -649,13 +663,13 @@ class TestDashboardFileDiff:
         repo = tmp_path / "r"
         _g(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", up.as_uri(), str(repo))
         (repo / "a.txt").write_text("edited\n")
-        _g(repo, "config", "remote.origin.uploadpack", str(prog))
+        _g(repo, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         _prove_planted_vector_fires(repo, marker, "show", "HEAD:a.txt")
         # The proof fetched the blob; drop it again so the handler would refetch.
         repo2 = tmp_path / "r2"
         _g(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", up.as_uri(), str(repo2))
         (repo2 / "a.txt").write_text("edited\n")
-        _g(repo2, "config", "remote.origin.uploadpack", str(prog))
+        _g(repo2, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
 
         body = await self._diff(repo2 / "a.txt")
         assert body["status"] == "error"
@@ -689,25 +703,32 @@ def _behind_checkout(tmp_path: Path) -> Path:
 
 
 class TestDashboardUpdateApply:
-    @staticmethod
-    def _arm(monkeypatch, proj: Path) -> None:
-        from kiro_crew.dashboard.handlers import updates
+    """``POST /api/update`` only ARMS the update, so a poisoned checkout is never touched.
 
+    The fetch, the dirty-tree check and the merge moved to the boot-time apply, which runs
+    the CLI update (``TestCliUpdate`` pins its git env). What is left for the dashboard to
+    prove is that arming runs no program the repo named.
+    """
+
+    def test_arming_runs_no_planted_program(self, monkeypatch, tmp_path):
+        from kiro_crew import update_next_start
+        from kiro_crew.dashboard.handlers import _update_info, updates
+
+        marker, prog = _marker_programs(tmp_path)
+        proj = _diverged_checkout(tmp_path)
+        _plant(proj, prog, drivers=True)
+        _prove_planted_vector_fires(proj, marker, "status", "--porcelain")
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(proj))
+        monkeypatch.setitem(_update_info, "check_status", "succeeded")
+        monkeypatch.setitem(_update_info, "update_available", True)
+        monkeypatch.setitem(_update_info, "latest_version", "9.9.9")
+        # The temp clone is not this install's own checkout, so the shape the
+        # capability derivation reports is pinned to the git lane under test.
         monkeypatch.setattr(
-            "kiro_crew.platform.update_capability.running_from_checkout",
-            lambda root, **kw: True,
+            "kiro_crew.platform.update_capability.derive_capability",
+            lambda **_kw: SimpleNamespace(managed_by="git"),
         )
-
-        async def _no_provider():
-            return None
-
-        monkeypatch.setattr("kiro_crew.platform.update_provider.apply_policy_update", _no_provider)
-        monkeypatch.setattr(updates, "update_blocked_reason", lambda url: None)
-
-    @staticmethod
-    def _post():
-        from kiro_crew.dashboard.handlers import updates
 
         class _State:
             def push_refresh(self, kind: str) -> None:
@@ -715,123 +736,13 @@ class TestDashboardUpdateApply:
 
         class _Req(dict):
             app = {"state": _State()}
+            can_read_body = False
 
-        return asyncio.run(updates.api_update_apply(_Req(app="", user="local-app")))
+        resp = asyncio.run(updates.api_update_apply(_Req(app="", user="local-app")))
 
-    def test_status_fetch_and_count_run_no_planted_program(self, monkeypatch, tmp_path):
-        # Real git end to end: `status` (fsmonitor, post-index-change), `fetch`
-        # (reference-transaction) and the divergence count all run in the
-        # poisoned checkout; the diverged refusal stops it before the merge.
-        marker, prog = _marker_programs(tmp_path)
-        proj = _diverged_checkout(tmp_path)
-        _plant(proj, prog, drivers=False)
-        _prove_planted_vector_fires(proj, marker, "status", "--porcelain")
-        self._arm(monkeypatch, proj)
-
-        resp = self._post()
-        assert resp.status == 409
-        assert json.loads(resp.body)["code"] == "checkout_diverged", resp.body
+        assert resp.status == 202
+        assert update_next_start.read().armed is True
         assert _ran(marker) == ""
-
-    def test_fetch_from_a_tracked_non_origin_remote_runs_no_upload_pack(
-        self, monkeypatch, tmp_path
-    ):
-        # The bare `git fetch` follows the branch's tracked remote; the env pins only
-        # `remote.origin.uploadpack`, so `--upload-pack` must cover the others.
-        marker, _ = _marker_programs(tmp_path)
-        # An upload-pack must not wait on stdin, or the proving fetch would hang.
-        prog = tmp_path / "planted-upload-pack.sh"
-        prog.write_text(f'#!/bin/sh\necho "$0 $*" >> "{marker}"\nexit 1\n')
-        prog.chmod(0o755)
-        proj = _diverged_checkout(tmp_path)
-        _g(proj, "remote", "add", "upstream", str(tmp_path / "up"))
-        _g(proj, "fetch", "-q", "upstream")
-        _g(proj, "config", "branch.main.remote", "upstream")
-        _g(proj, "config", "branch.main.merge", "refs/heads/main")
-        _g(proj, "config", "remote.upstream.uploadpack", str(prog))
-        _prove_planted_vector_fires(proj, marker, "fetch", "--quiet")
-        self._arm(monkeypatch, proj)
-
-        # The probe refuses the key outright...
-        resp = self._post()
-        assert resp.status == 409
-        assert json.loads(resp.body)["code"] == "repo_exec_config", resp.body
-        assert _ran(marker) == ""
-
-        # ...and with the probe bypassed, `--upload-pack` on the fetch still wins.
-        from kiro_crew.dashboard.handlers import updates
-
-        monkeypatch.setattr(updates, "repo_exec_config_reason", lambda _p, **_k: "")
-        resp = self._post()
-        assert resp.status == 409
-        assert json.loads(resp.body)["code"] == "checkout_diverged", resp.body
-        assert _ran(marker) == ""
-
-    @pytest.mark.parametrize("via_include", [False, True])
-    def test_a_globally_ignored_file_is_not_a_dirty_tree(self, monkeypatch, tmp_path, via_include):
-        # The isolated env drops a global core.excludesFile; the dirty-tree check
-        # passes the operator's own one back (also when set through a global
-        # include), so `.envrc` is still ignored.
-        proj = _diverged_checkout(tmp_path)
-        (proj / ".envrc").write_text("export X=1\n")
-        ignore = tmp_path / "global-ignore"
-        ignore.write_text(".envrc\n")
-        user = tmp_path / "gitconfig"
-        setting = f"[core]\n\texcludesFile = {ignore}\n"
-        if via_include:
-            included = tmp_path / "gitconfig-included"
-            included.write_text(setting)
-            user.write_text(f"[include]\n\tpath = {included}\n")
-        else:
-            user.write_text(setting)
-        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
-        self._arm(monkeypatch, proj)
-
-        resp = self._post()
-        assert resp.status == 409
-        assert json.loads(resp.body)["code"] == "checkout_diverged", resp.body
-
-    def test_repo_named_driver_is_refused_before_any_git_runs(self, monkeypatch, tmp_path):
-        from kiro_crew.dashboard.handlers import updates
-
-        marker, prog = _marker_programs(tmp_path)
-        proj = _diverged_checkout(tmp_path)
-        _plant(proj, prog, drivers=True)
-        self._arm(monkeypatch, proj)
-
-        async def _boom(*a, **k):  # pragma: no cover - must not be called
-            raise AssertionError(f"git must not run: {a}")
-
-        monkeypatch.setattr(updates.asyncio, "create_subprocess_exec", _boom)
-        resp = self._post()
-        assert resp.status == 409
-        body = json.loads(resp.body)
-        assert body["code"] == "repo_exec_config"
-        assert "filter.pwn" in body["error"]
-        assert _ran(marker) == ""
-
-    def test_driver_planted_during_the_fetch_is_refused_before_the_merge(
-        self, monkeypatch, tmp_path
-    ):
-        # The first probe runs before `fetch`, which can take its whole timeout.
-        # A driver that appears after it must still be refused before the merge.
-        from kiro_crew.dashboard.handlers import updates
-
-        proj = _behind_checkout(tmp_path)
-        before = _g(proj, "rev-parse", "HEAD")
-        self._arm(monkeypatch, proj)
-        answers = ["", "repository declares filter.late.smudge"]
-        monkeypatch.setattr(updates, "repo_exec_config_reason", lambda _p, **_k: answers.pop(0))
-
-        async def _no_snapshot(_state):  # pragma: no cover - must not be reached
-            raise AssertionError("the refusal must come before the memory snapshot")
-
-        monkeypatch.setattr(updates, "_snapshot_memory_or_refuse", _no_snapshot)
-        resp = self._post()
-        assert resp.status == 409
-        assert json.loads(resp.body)["code"] == "repo_exec_config"
-        assert answers == [], "probed twice: before the fetch and before the merge"
-        assert _g(proj, "rev-parse", "HEAD") == before
 
 
 class TestCliUpdate:
@@ -862,7 +773,7 @@ class TestCliUpdate:
             raise self._Stop
 
         # The first step after `git reset --hard`: stop there, the git work is done.
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_bundle_route", _stop)
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_selected_for_a_role", _stop)
 
     def test_fetch_status_and_reset_run_no_planted_program(self, monkeypatch, tmp_path):
         from kiro_crew import cli_server
@@ -904,7 +815,7 @@ class TestCliUpdate:
         prog.write_text(f'#!/bin/sh\necho "$0 $*" >> "{marker}"\nexit 1\n')
         prog.chmod(0o755)
         proj = _behind_checkout(tmp_path)
-        _g(proj, "config", "remote.origin.uploadpack", str(prog))
+        _g(proj, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         _prove_planted_vector_fires(proj, marker, "fetch", "origin")
         self._arm(monkeypatch, proj)
 
@@ -921,7 +832,7 @@ class TestCliUpdate:
         prog.write_text(f'#!/bin/sh\necho "$0 $*" >> "{marker}"\nexit 1\n')
         prog.chmod(0o755)
         proj = _behind_checkout(tmp_path)
-        _g(proj, "config", "remote.origin.uploadpack", str(prog))
+        _g(proj, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         self._arm(monkeypatch, proj)
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.repo_exec_config_reason",
@@ -985,7 +896,7 @@ class TestCliUpdate:
         proj = _behind_checkout(tmp_path)
         (proj / ".git" / "info").mkdir(exist_ok=True)
         (proj / ".git" / "info" / "attributes").write_text("* diff=pwn\n")
-        _g(proj, "config", "diff.pwn.textconv", str(prog))
+        _g(proj, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
         _g(proj, "fetch", "-q", "origin")
         _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
         self._arm(monkeypatch, proj)
@@ -1029,7 +940,7 @@ class TestNestedProbeFailures:
         nested = _with_nested_filter_repo(repo, prog)
         _g(nested, "config", "--unset", "filter.pwn.clean")
         user = tmp_path / "gitconfig"
-        user.write_text(f'[filter "pwn"]\n\tclean = {prog}\n')
+        user.write_text(f'[filter "pwn"]\n\tclean = {shlex.quote(str(prog))}\n')
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
         (nested / ".git" / "config").unlink()
         # The index a slow shard writes: no racily clean entry, so only the
@@ -1060,6 +971,30 @@ class TestNestedProbeFailures:
         repo = _repo(tmp_path / "r")
         (repo / ".git" / "index").write_bytes(b"garbage")
         assert ug.nested_repo_exec_driver_reason(str(repo)) == ""
+
+    def test_the_host_probe_reads_attributes_through_its_own_probe_git(self, monkeypatch, tmp_path):
+        # `check-attr` goes through `_git_probe` like every other probe git, and a
+        # host call sets no runner, so its git is this process's own.
+        from kiro_crew.platform import update_governance as ug
+
+        _, prog = _marker_programs(tmp_path)
+        repo = _repo(tmp_path / "r")
+        nested = _with_nested_filter_repo(repo, prog)
+        _g(nested, "config", "--unset", "filter.pwn.clean")
+        user = tmp_path / "gitconfig"
+        user.write_text(f'[filter "pwn"]\n\tclean = {shlex.quote(str(prog))}\n')
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
+        probed: list[tuple[str, ...]] = []
+        real = ug._git_probe
+
+        def _probe(proj, *args, **kw):
+            assert ug._PROBE_RUN.get() is None
+            probed.append(args)
+            return real(proj, *args, **kw)
+
+        monkeypatch.setattr(ug, "_git_probe", _probe)
+        assert "filter.pwn.clean" in ug.nested_repo_exec_driver_reason(str(repo))
+        assert any(args[:1] == ("check-attr",) for args in probed)
 
 
 @pytest.mark.parametrize(

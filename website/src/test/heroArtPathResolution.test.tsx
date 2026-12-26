@@ -219,7 +219,7 @@ describe('classifyManifestArt', () => {
     expect(clientLocalArt('/api/tips/next')).toBe('')
     // The allowlist: shipped client assets, and the installed-art route the
     // resolvers themselves emit (the #6864 gates re-classify those outputs).
-    expect(classifyManifestArt('/app-assets/worlds/hero-light.svg')).toBe('same-origin')
+    expect(classifyManifestArt('/app-assets/fixture-app/hero-light.svg')).toBe('same-origin')
     expect(classifyManifestArt('/apps/demo-app/art/assets/hero.png')).toBe('same-origin')
     // A bare prefix with no child asset names nothing servable.
     expect(classifyManifestArt('/app-assets/')).toBe('refused')
@@ -323,6 +323,7 @@ describe('FeaturedSpotlight hero art (editorial)', () => {
 
   const card = (over: Partial<RegistryApp>) => render(
     <FeaturedSpotlight
+      connected
       type="app"
       apps={[registryApp(over)]}
       onOpenApp={noop} onGet={noop} onEnable={noop}
@@ -348,6 +349,7 @@ describe('the list surfaces no longer reach art resolution at all', () => {
     const noop = () => {}
     render(
       <AppListRow
+        connected
         app={registryApp({ heroImageDark: 'assets/hero-dark.png' })}
         onOpen={noop} onGet={noop} onUpdate={noop} onEnable={noop}
       />,

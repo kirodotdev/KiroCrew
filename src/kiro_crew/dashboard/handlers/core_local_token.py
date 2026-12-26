@@ -15,6 +15,7 @@ import asyncio
 
 from aiohttp import web
 
+from kiro_crew.dashboard.boot_id import BOOT_BOUND_LOCAL_MINTS_KEY, current_boot_id
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.dashboard.token_auth import (
     MAX_SESSION_TTL_SECS,
@@ -24,6 +25,7 @@ from kiro_crew.dashboard.token_auth import (
     parse_duration,
 )
 from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
+from kiro_crew.executors import local_auth_executor
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 
 # ── Local token bootstrap (Electron / local apps) ─────────────────────
@@ -67,8 +69,9 @@ async def api_token_local(request: web.Request) -> web.Response:
     (``_unix_peer_is_self``), which is stronger locality evidence than a
     loopback address. The secret is required on both transports.
 
-    Each of the three refusals carries a machine-readable ``code`` beside its
-    ``error`` — ``loopback_only``, ``invalid_secret``, ``member_owner_token_refused``
+    Each refusal carries a machine-readable ``code`` beside its ``error`` —
+    ``loopback_only``, ``invalid_secret``, ``member_owner_token_refused``, and
+    ``session_kind_refused_for_app`` for an app backend asking for ``kind=session``
     — mirroring the distinction already in the SEL record, so a caller reports the
     gate that refused rather than listing the ones that might have. The codes
     restate what the ``error`` text already says and widen no gate.
@@ -100,7 +103,9 @@ async def api_token_local(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid secret", "code": "invalid_secret"}, status=403)
     from kiro_crew.member_memory_auth import local_owner_bootstrap_provenance
 
-    provenance = await asyncio.to_thread(local_owner_bootstrap_provenance, request)
+    provenance = await asyncio.get_running_loop().run_in_executor(
+        local_auth_executor(), local_owner_bootstrap_provenance, request
+    )
     if provenance is None:
         _sel().log_api_access(
             caller="local-process",
@@ -131,10 +136,18 @@ async def api_token_local(request: web.Request) -> web.Response:
     # origin in CSP frame-ancestors (see server._extra_frame_ancestors). Minted
     # only via this local-secret-gated endpoint; validated as a loopback port.
     extra: dict[str, str] = {}
+    if request.app.get(BOOT_BOUND_LOCAL_MINTS_KEY):
+        # The LTS sign-in app's tokens end when its process exits.
+        extra["boot"] = current_boot_id()
     epp = request.query.get("embed_parent_port", "")
     if epp.isdigit() and 1 <= int(epp) <= 65535:
         extra["embed_parent_port"] = str(int(epp))
-    token = generate_token(owner_id or "local-app", ttl_seconds=ttl, extra=owner_mint_extra(extra))
+        # The pane's own forward port on this machine, which binds the app web
+        # origin record to the port the hub minted for (apps/pane_ports.py).
+        # Meaningful only with a parent port, so only minted beside one.
+        efp = request.query.get("embed_forward_port", "")
+        if efp.isdigit() and 1 <= int(efp) <= 65535:
+            extra["embed_forward_port"] = str(int(efp))
     # The provenance gate knows WHICH app's backend owns the calling process, so
     # the audit row names it: a token minted by an app is attributed to that app,
     # and any later per-app scoping of this grant is a data change here rather
@@ -144,11 +157,42 @@ async def api_token_local(request: web.Request) -> web.Response:
     # (``apps.manifest.app_name_error``), so it cannot carry a space or ``=`` and
     # cannot forge a second field in the row.
     app_name = provenance.app
+    # ``kind=session``: the token IS the session, for a client that sends it in
+    # ``Authorization: Bearer`` and keeps no cookie. It passes the same three gates as
+    # the link, and it never works as a ``?token=`` link. An app backend is refused
+    # this kind: its link is exchanged in the owner's browser, and a bearer session
+    # is for the owner's own client, not for code an app runs.
+    subject, claims = owner_id or "local-app", owner_mint_extra(extra)
+    if request.query.get("kind", "") == "session":
+        if app_name:
+            _sel().log_api_access(
+                caller="local-process",
+                operation="token.local",
+                outcome="denied",
+                source="local-bootstrap",
+                resources=f"session-kind-app-backend app={app_name}",
+            )
+            return web.json_response(
+                {
+                    "error": "An app backend cannot mint a session token. "
+                    "Request the link without kind=session.",
+                    "code": "session_kind_refused_for_app",
+                },
+                status=403,
+            )
+        token = generate_token(
+            subject, ttl_seconds=ttl, extra=claims, session=True, register_nonce=False
+        )
+    else:
+        token = generate_token(subject, ttl_seconds=ttl, extra=claims)
     _sel().log_api_access(
         caller=request.remote or "unknown",
         operation="token.local",
         outcome="success",
         source="local-bootstrap",
-        resources=f"token-issued app={app_name}" if app_name else "token-issued",
+        # The admitting leg, from a fixed vocabulary with no space or ``=`` in it, so
+        # a mint no host check verified (``basis=win32-unverified``) is visible.
+        resources=(f"token-issued app={app_name}" if app_name else "token-issued")
+        + f" basis={provenance.basis or 'unknown'}",
     )
     return web.json_response({"token": token, "expires_in": ttl})

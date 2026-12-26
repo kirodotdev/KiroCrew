@@ -30,6 +30,17 @@ def _mark_partial(partial_sections: list[str], section: str) -> None:
         partial_sections.append(section)
 
 
+def _mark_failed(partial_sections: list[str], failed_sections: list[str], section: str) -> None:
+    """Name a section whose read FAILED, as opposed to one cut at a page limit.
+
+    It stays in ``partialSections`` too, so a reader that only asks "is this
+    section complete?" (the chip's keep-known CI rule) still sees it; the panel
+    reads ``failedSections`` to show the failure as an error, not a status note.
+    """
+    _mark_partial(partial_sections, section)
+    _mark_partial(failed_sections, section)
+
+
 def _as_list(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
@@ -89,6 +100,12 @@ CI_PENDING_PROVIDERS = frozenset(
 # The CI fields a degraded read carries forward together: a kept ``ci`` with
 # a dropped ``ciPending`` would silently claim the run had finished.
 CI_STATUS_FIELDS = ("ci", CI_PENDING_KEY)
+
+# Chip-read marker for a round whose lifecycle read worked but whose CI read
+# alone failed. The chip refresh pops it before caching and keeps the ``ci``
+# glyph an earlier read knew; a successful read with no checks carries no
+# marker and clears the glyph.
+CI_UNAVAILABLE_KEY = "ciUnavailable"
 
 
 def _record_merge_state(result: dict[str, str], mergeable: str, merge_state: str) -> None:

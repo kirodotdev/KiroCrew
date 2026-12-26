@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle, Handshake, Ban, Package, Wrench } from 'lucide-react'
 import ToolInputPreview from './ToolInputPreview'
+import { showInvisible } from '../utils/invisibleText'
 import TrustDropdown from './TrustDropdown'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import { ApiError } from '../api/client'
 import { isTerminalApprovalRefusal } from '../api/apiError'
 import { baseCommandLabel } from '../utils/trustPatterns'
@@ -102,7 +104,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         : buttons.length > 2 ? buttons[1] : buttons[0]
     target.focus()
   }, [failure])
-  const borderColor = decided === 'approved' || decided === 'trust' || decided === 'trust_command' || decided === 'trust_base' ? 'border-l-ok' : decided === 'rejected' || failure?.terminal ? 'border-l-danger' : 'border-l-warn'
+  const borderColor = decided === 'approved' || decided === 'trust' || decided === 'trust_command' || decided === 'trust_base' ? 'border-l-ok' : decided === 'rejected' ? 'border-l-danger' : failure?.terminal ? 'border-l-border' : 'border-l-warn'
 
   const isShell = title.startsWith('Running: ')
   const normalized = title.replace(/^(Running: |Reading )/, '')
@@ -111,7 +113,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // A server-stated base wins over the first-token guess: only the server
   // knows which binary its grant would cover.
   const baseCmd = hasCommand ? (baseCommand || normalized.split(/\s+/)[0] || normalized) : ''
-  const trustValues = { cmd: hasCommand ? normalized : '', base: baseCommandLabel(baseCmd), ...labelValues }
+  const trustValues = { cmd: hasCommand ? showInvisible(normalized) : '', base: showInvisible(baseCommandLabel(baseCmd)), ...labelValues }
   // Only the exact-command tier goes through Trans, with the command as the
   // <mono/> chip's child, so it is never parsed as markup. The other tiers stay
   // on i18nT, which shows every value as plain text.
@@ -123,7 +125,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // run", so a shell title is de-prefixed there -- a "Running:" verb would say
   // the command already runs (#28883). The wrench branch has no sentence, so
   // the raw title keeps its verb ("Running: " / "Reading ") for context.
-  const displayTitle = showButtons && isShell ? normalized : title
+  const displayTitle = showInvisible(showButtons && isShell ? normalized : title)
   const btnClass = 'px-2.5 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all'
 
   return (
@@ -148,14 +150,14 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
           <button className={btnClass + ' hover:!text-danger hover:!border-danger'} onClick={() => handle('rejected')}><Ban className="lucide-inline" /> {i18nT('components.approvalCard.reject')}</button>
         </div>
       )}
-      {failure !== null && (
+      {/* A gone approval is status: nothing the user did failed. */}
+      <StatusNotice tone="info" className="mt-1.5" testId="approval-card-gone" message={failure?.terminal ? i18nT('components.approvalCard.approval_no_longer_pending') : null} />
+      {failure !== null && !failure.terminal && (
         // The card holds no draft: the pending buttons are not user input and the
         // failed decision is retryable, so the hand-off loses nothing.
-        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-failure" message={failure.terminal
-          ? i18nT('components.approvalCard.approval_no_longer_pending')
-          : failure.message
-            ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
-            : i18nT('components.approvalCard.decision_failed')} />
+        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-failure" message={failure.message
+          ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
+          : i18nT('components.approvalCard.decision_failed')} />
       )}
       {decided && (
         <div className="mt-1.5 text-[13px] text-muted">

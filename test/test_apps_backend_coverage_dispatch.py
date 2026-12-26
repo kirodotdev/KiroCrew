@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from apps_backend_coverage_helpers import (
 )
 
 import kiro_crew.apps.backend as bmod
+from conftest import requires_symlinks
 from kiro_crew.testing.wait import wait_until
 
 # Node / npm binary resolution
@@ -182,6 +184,11 @@ class TestEntryHeuristics:
         entry = tmp_path / "run"
         entry.write_text("#!/usr/bin/env bash\n")
         assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash"]
+
+    def test_shebang_argv_splits_an_interpreter_flag_from_env(self, tmp_path: Any) -> None:
+        entry = tmp_path / "run"
+        entry.write_text("#!/usr/bin/env bash -e\n")
+        assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash", "-e"]
 
 
 # Shared interpreter resolution (apps/interpreter.py)
@@ -365,7 +372,7 @@ class TestInterpreterResolution:
         with mock.patch.object(imod, "_venv_is_usable", return_value=True):
             assert imod.resolve_app_python(tmp_path) != _sys.executable
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="dangling-symlink semantics are POSIX-only")
+    @requires_symlinks
     def test_a_dangling_requirements_symlink_surfaces_as_a_failure(self, spawn_root: Any) -> None:
         """is_file() answers False for a DANGLING requirements.txt link the
         same as for absence - but a present-yet-unreadable entry must NOT be
@@ -506,6 +513,42 @@ class TestNodeDispatch:
         assert seen["argv"][0] == "/usr/bin/node"
         assert seen["kwargs"]["env"]["NODE_ENV"] == "production"
         assert runs == [["/usr/bin/npm", "install", "--production", "--no-audit", "--no-fund"]]
+
+    def test_a_node_backend_is_told_to_bind_loopback(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Node's ``listen(PORT)`` with no host binds the wildcard address, so the
+        child gets ``HOST=127.0.0.1`` next to ``PORT`` for frameworks that read it."""
+        (spawn_root / "server.js").write_text("// noop\n")
+        monkeypatch.setenv("HOST", "0.0.0.0")
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("nodehost", _manifest("server.js"))
+        assert seen["kwargs"]["env"]["HOST"] == "127.0.0.1"
+
+    def test_an_off_path_npm_reaches_the_backends_node(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """npm starts with ``#!/usr/bin/env node``, so with no node on the
+        gateway's PATH the npm child needs the backend's node directory on its own,
+        even when npm sits elsewhere (a user-level npm prefix)."""
+        (spawn_root / "server.js").write_text("// noop\n")
+        (spawn_root / "package.json").write_text(json.dumps({"name": "x"}))
+        monkeypatch.setenv("PATH", "/usr/bin")
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/opt/homebrew/bin/node")
+        monkeypatch.setattr(bmod, "_find_npm_binary", lambda: "/home/u/.npm-packages/bin/npm")
+        child_paths: list[str] = []
+
+        def _run(_argv: Any, **kwargs: Any) -> Any:
+            child_paths.append(kwargs["env"]["PATH"])
+            return SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(bmod, "run_limited", _run)
+        _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("nodeapp4", _manifest("server.js"))
+        assert child_paths == [os.pathsep.join(["/usr/bin", "/opt/homebrew/bin"])]
 
     def test_npm_install_is_skipped_when_node_modules_is_present(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
@@ -751,16 +794,27 @@ class TestSpawnEnvironment:
         """minimal_env() strips these, so the explicit forwards are the contract."""
 
         (spawn_root / "server.py").write_text("x = 1\n")
-        (spawn_root / ".app_secret").write_text("  s3cr3t  \n")
-        monkeypatch.setenv("KIROCREW_PROJECT_DIR", "/checkout")
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth.replace_legacy_app_secret",
+            lambda name: "s3cr3t" if name == "envapp" else "",
+        )
+        # An absolute checkout on every platform: a drive-less one is qualified on Windows.
+        checkout = str(spawn_root / "checkout")
+        monkeypatch.setenv("KIROCREW_PROJECT_DIR", checkout)
         monkeypatch.setenv("KIROCREW_EDITION_DIR", "/edition")
         monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/kirocrew")
         monkeypatch.setenv("KIROCREW_DEVFLEET_BIN_GH", "/opt/bin/gh")
+        # Dev Fleet's pin row names these, and its grants apply to a record adopted
+        # under pin trust.
+        monkeypatch.setattr(
+            "kiro_crew.apps.builtin_adoption_gate.adopted_under_pin_trust",
+            lambda name: name == "dev-fleet",
+        )
         seen = _capture_popen(monkeypatch)
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("envapp", _manifest("server.py"))
         env = seen["kwargs"]["env"]
-        assert env["KIROCREW_PROJECT_DIR"] == "/checkout"
+        assert env["KIROCREW_PROJECT_DIR"] == checkout
         assert env["KIROCREW_EDITION_DIR"] == "/edition"
         assert env["KIROCREW_DEVFLEET_REPO"] == "/opt/kirocrew"
         assert env["KIROCREW_DEVFLEET_BIN_GH"] == "/opt/bin/gh"
@@ -775,6 +829,38 @@ class TestSpawnEnvironment:
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("nosecret", _manifest("server.py"))
         assert "KIROCREW_PROXY_SECRET" not in seen["kwargs"]["env"]
+
+    def test_the_executable_check_settings_reach_the_backend(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The backend SDK's ``vetted_executable`` reads them, and minimal_env() strips them."""
+        from kiro_crew.config.loader import workspace_root
+
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "yes")
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(spawn_root / "workspace"))
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("checkapp", _manifest("server.py"))
+        env = seen["kwargs"]["env"]
+        # The mode as the gateway resolved it, not the operator's spelling of it, and the
+        # workspace root as the gateway resolves it.
+        assert env["KIROCREW_PROVIDER_BIN_STRICT"] == "1"
+        assert env["KIROCREW_WORKSPACE"] == str(workspace_root())
+
+    def test_the_relaxed_default_is_told_explicitly_and_no_checkout_is_invented(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A child reads an absent mode as unknown and checks strictly, so relaxed is "0"."""
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("checkapp", _manifest("server.py"))
+        env = seen["kwargs"]["env"]
+        assert env["KIROCREW_PROVIDER_BIN_STRICT"] == "0"
+        assert "KIROCREW_PROJECT_DIR" not in env
 
     def test_an_audit_sink_failure_does_not_block_the_spawn(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch

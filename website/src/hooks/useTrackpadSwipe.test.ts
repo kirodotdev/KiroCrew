@@ -5,12 +5,15 @@
  * pinch, a sideways scroller, a direction with nothing to do) are never taken.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import {
-  createTrackpadSwipeReader, isClearSwipe, SWIPE_GESTURE_IDLE_MS, swipeTiming, useTrackpadSwipe, canScrollX,
+  createTrackpadSwipeReader, isClearSwipe, SWIPE_GESTURE_IDLE_MS, swipeTiming, useTrackpadSwipe, canScrollX, OWNS_SCROLL_X_ATTR,
   relayedWheelTime, FRAME_WHEEL_MAX_AGE_MS, FINGER_HOLD_MAX_MS,
   type TrackpadSwipeDir, type WheelSample, type WheelVerdict,
 } from './useTrackpadSwipe'
+import { fingerSign } from '../lib/trackpadGesture'
+import { REVERSE_TRACKPAD_SWIPE_KEY } from '../lib/scrollTouch'
+import { usePersistedBool } from './usePersistedBool'
 
 /** A run of `n` wheel events 16ms apart, starting at `at`. */
 function run(dx: number, dy: number, n: number, at: number, extra: Partial<WheelSample> = {}): WheelSample[] {
@@ -24,8 +27,11 @@ function tail(dx: number, n: number, at: number): WheelSample[] {
 
 const yes = () => true
 
-function feedAll(samples: WheelSample[], wants: (d: TrackpadSwipeDir, f: boolean) => boolean = yes) {
-  const reader = createTrackpadSwipeReader(wants)
+function feedAll(
+  samples: WheelSample[], wants: (d: TrackpadSwipeDir, f: boolean) => boolean = yes,
+  reveals?: (d: TrackpadSwipeDir) => boolean,
+) {
+  const reader = createTrackpadSwipeReader(wants, undefined, reveals)
   const verdicts: WheelVerdict[] = samples.map((s) => reader.feed(s))
   return {
     reader,
@@ -308,6 +314,73 @@ describe('createTrackpadSwipeReader', () => {
     expect(asked).toEqual([['right', true]])
   })
 
+  it('a reveal moves nothing until its run has gone SWIPE_THRESHOLD_PX its way, then follows from there', () => {
+    const reveals = (d: TrackpadSwipeDir) => d === 'left'
+    // A mouse's thumb wheel turning on its own: fine steps, about 28px in all.
+    const creep = [1.67, 0.83, 1.67, 6.67, 1.67, 1.67, 1.67, ...Array<number>(15).fill(0.83)]
+    const stray = feedAll(creep.map((dx, i) => ({ dx, dy: 0, mode: 0, ctrl: false, owned: false, at: i * 45 })), yes, reveals)
+    expect(stray.starts).toEqual([])
+    expect(stray.moves).toEqual([])
+    // Still the page's run, so the browser's own swipe does not start under it.
+    expect(stray.consumed).toBe(creep.length)
+    // A swipe starts at the event that reaches 80px, moves from that point, and
+    // hands over the fingers' sums before it, relative to it, for the release.
+    const swipe = feedAll(run(10, 0, 12, 0), yes, reveals)
+    expect(swipe.verdicts.findIndex((v) => v.start)).toBe(7)
+    expect(swipe.verdicts[7].move).toBe(0)
+    expect(swipe.verdicts[7].lead).toEqual([-70, -60, -50, -40, -30, -20, -10].map((sum, i) => ({ sum, at: i * 16 })))
+    expect(swipe.moves).toEqual([0, 10, 20, 30, 40])
+    // A step that crosses 80px moves the drag by what lies past it.
+    expect(feedAll([...run(30, 0, 2, 0), ...run(30, 0, 1, 32)], yes, reveals).verdicts[2]).toMatchObject({ start: 'left', move: 10 })
+    // The other way is no reveal: it starts at its first event, with no lead.
+    const back = feedAll(run(-12, 0, 2, 0), yes, reveals)
+    expect(back.moves).toEqual([-12, -24])
+    expect(back.verdicts[0].lead).toBeUndefined()
+  })
+
+  it('a reveal that goes further down than sideways before its start is handed back to the browser', () => {
+    const reveals = (d: TrackpadSwipeDir) => d === 'left'
+    const step = (dx: number, dy: number, at: number): WheelSample => ({ dx, dy, mode: 0, ctrl: false, owned: false, at })
+    // A scroll whose first step drifts sideways, then goes on down with a little
+    // leftward drift: 124px sideways in all, past the start distance. The desktop
+    // shell reports the fingers down, so every step is read as the fingers.
+    const reader = createTrackpadSwipeReader(yes, () => true, reveals)
+    const drift = [step(4, 2, 0), ...run(4, 30, 30, 16)].map((s) => reader.feed(s))
+    expect(drift.filter((v) => v.start || v.move !== undefined)).toEqual([])
+    // Only the first step was held; from the second the scroll is the browser's.
+    expect(drift.map((v) => v.consume)).toEqual([true, ...Array<boolean>(30).fill(false)])
+    expect(reader.runId()).toBe(2)
+    expect(reader.waitingReveal()).toBe(false)
+    // A deliberate swipe that starts at a slant is still one, and starts at 80px.
+    const slant = feedAll([step(3, 2, 0), ...run(20, 1, 5, 16)], yes, reveals)
+    expect(slant.starts).toEqual(['left'])
+    expect(slant.verdicts.findIndex((v) => v.start)).toBe(4)
+    // A jitter back and forth with no vertical travel is not a scroll: the run
+    // stays the page's and the swipe after it starts.
+    const jitter = feedAll([step(1, 0, 0), step(-1, 0, 16), ...run(20, 0, 5, 32)], yes, reveals)
+    expect(jitter.starts).toEqual(['left'])
+    expect(jitter.consumed).toBe(7)
+  })
+
+  it("a reveal whose fingers stop short of SWIPE_THRESHOLD_PX is never started by what follows them", () => {
+    const reveals = () => true
+    const at = (dx: number[], t0 = 0) => dx.map((d, i) => ({ dx: d, dy: 0, mode: 0, ctrl: false, owned: false, at: t0 + i * 16 }))
+    // 65px of fingers, then a geometric momentum tail that would sum past 80.
+    const flick = feedAll([...at([20, 25, 20]), ...tail(20, 12, 2 * 16)], yes, reveals)
+    expect(flick.starts).toEqual([])
+    expect(flick.moves).toEqual([])
+    // 60px fast, then the creeping tail of a light lift (2, 2, 1, 0, 1...).
+    const creeping = feedAll(at([30, 30, 2, 2, 1, 0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1]), yes, reveals)
+    expect(creeping.starts).toEqual([])
+    // The desktop shell's lift-off at 65px: the momentum after it is held.
+    let down = true
+    const reader = createTrackpadSwipeReader(yes, () => down, reveals)
+    at([20, 25, 20]).forEach((s) => reader.feed(s))
+    down = false
+    expect(reader.lift()).toBe(false)
+    expect(at([22, 20, 18, 30, 30], 48).map((s) => reader.feed(s)).filter((v) => v.start || v.move !== undefined)).toEqual([])
+  })
+
   it('a gap ends a drag left open and decides the next run afresh', () => {
     const reader = createTrackpadSwipeReader(yes)
     run(20, 0, 3, 0).forEach((s) => reader.feed(s))
@@ -371,6 +444,175 @@ describe('useTrackpadSwipe: the quiet check after a run', () => {
     expect(wheel(25, 5, scrollAt + 16)).toBe(false)
     expect(onDragStart).toHaveBeenCalledTimes(1)
     expect(onDragEnd).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useTrackpadSwipe: a pinch-zoomed page', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.replaceChildren()
+  })
+
+  /** Mounts the hook on a fresh root; returns a wheel that says whether the page took it. */
+  const mountRoot = (onDragStart: () => void) => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants: () => true, onDragStart, onDragMove: () => {}, onDragEnd: () => {}, onSwipe: () => {},
+    }))
+    return (dx: number, at: number) => {
+      const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: 0, bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'timeStamp', { value: at })
+      act(() => { root.dispatchEvent(ev) })
+      return ev.defaultPrevented
+    }
+  }
+
+  it('leaves a sideways swipe to the browser while zoomed in, so it pans the view', () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 2 }))
+    const onDragStart = vi.fn()
+    const wheel = mountRoot(onDragStart)
+    for (let i = 0; i < 6; i++) expect(wheel(20, 1 + i * 16)).toBe(false)
+    expect(onDragStart).not.toHaveBeenCalled()
+  })
+
+  it('leaves a sideways swipe over a chip row to the browser while zoomed in', () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 2 }))
+    const root = document.createElement('div')
+    const row = document.createElement('div')
+    row.setAttribute('data-owns-scroll-x', '')
+    root.appendChild(row)
+    document.body.appendChild(root)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants: () => true, onDragStart: () => {}, onDragMove: () => {}, onDragEnd: () => {}, onSwipe: () => {},
+    }))
+    const ev = new WheelEvent('wheel', { deltaX: 20, deltaY: 0, bubbles: true, cancelable: true })
+    act(() => { row.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+  })
+
+  /** A chip row marked as owning its sideways runs; returns a wheel over it. */
+  const mountOwnerRow = (scrollable = false) => {
+    const root = document.createElement('div')
+    const row = document.createElement('div')
+    row.setAttribute(OWNS_SCROLL_X_ATTR, '')
+    if (scrollable) {
+      row.style.overflowX = 'auto'
+      Object.defineProperty(row, 'scrollWidth', { value: 400 })
+      Object.defineProperty(row, 'clientWidth', { value: 100 })
+    }
+    root.appendChild(row)
+    document.body.appendChild(root)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants: () => true, onDragStart: () => {}, onDragMove: () => {}, onDragEnd: () => {}, onSwipe: () => {},
+    }))
+    return (dx: number, dy: number, at: number) => {
+      const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: dy, bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'timeStamp', { value: at })
+      act(() => { row.dispatchEvent(ev) })
+      return ev.defaultPrevented
+    }
+  }
+
+  it('never cancels a vertical-first run over a marked row that later turns sideways', () => {
+    const wheel = mountOwnerRow()
+    expect(wheel(0, 30, 1)).toBe(false)
+    expect(wheel(2, 20, 17)).toBe(false)
+    for (let i = 0; i < 4; i++) expect(wheel(20, 5, 33 + i * 16)).toBe(false)
+  })
+
+  it('cancels a sideways-first run over a marked row for the whole run', () => {
+    const wheel = mountOwnerRow()
+    for (let i = 0; i < 6; i++) expect(wheel(20, 2, 1 + i * 16)).toBe(true)
+  })
+
+  it('cancels the edge samples of a sideways run that reaches a marked row\'s end mid-run', () => {
+    const wheel = mountOwnerRow(true)
+    let left = 0
+    const row = [...document.querySelectorAll(`[${OWNS_SCROLL_X_ATTR}]`)].at(-1)!
+    Object.defineProperty(row, 'scrollLeft', { get: () => left })
+    for (let i = 0; i < 3; i++) expect(wheel(20, 2, 1 + i * 16)).toBe(false)
+    left = 300
+    for (let i = 3; i < 6; i++) expect(wheel(20, 2, 1 + i * 16)).toBe(true)
+  })
+
+  it('leaves a sideways run over a marked row that can still scroll to the row', () => {
+    const wheel = mountOwnerRow(true)
+    for (let i = 0; i < 6; i++) expect(wheel(20, 2, 1 + i * 16)).toBe(false)
+  })
+
+  /** A relaying frame under a fresh root whose hook accepts frames. */
+  const mountWithFrame = (onDragStart: () => void) => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const post = vi.fn()
+    const frame = document.createElement('iframe')
+    frame.setAttribute('data-wheel-relay', '')
+    // The test DOM gives every frame a null `contentWindow`: stand one in.
+    Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post } })
+    root.appendChild(frame)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants: () => true, onDragStart, onDragMove: () => {}, onDragEnd: () => {}, onSwipe: () => {},
+      acceptFrame: () => true,
+    }))
+    const relay = (dx: number, t: number) => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-frame-wheel', dx, dy: 0, mode: 0, inv: null, t } })
+      Object.defineProperty(ev, 'source', { value: frame.contentWindow })
+      act(() => { window.dispatchEvent(ev) })
+    }
+    return { post, relay }
+  }
+
+  it('cancels a native edge sample over a marked row in a run a relayed frame wheel began', () => {
+    const root = document.createElement('div')
+    const row = document.createElement('div')
+    row.setAttribute(OWNS_SCROLL_X_ATTR, '')
+    const frame = document.createElement('iframe')
+    frame.setAttribute('data-wheel-relay', '')
+    Object.defineProperty(frame, 'contentWindow', { value: { postMessage: () => {} } })
+    root.append(row, frame)
+    document.body.appendChild(root)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants: () => false, onDragStart: () => {}, onDragMove: () => {}, onDragEnd: () => {}, onSwipe: () => {},
+      acceptFrame: () => true,
+    }))
+    const msg = new MessageEvent('message', { data: { type: 'mc-frame-wheel', dx: 20, dy: 0, mode: 0, inv: null, t: 1 } })
+    Object.defineProperty(msg, 'source', { value: frame.contentWindow })
+    act(() => { window.dispatchEvent(msg) })
+    const ev = new WheelEvent('wheel', { deltaX: 20, deltaY: 0, bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'timeStamp', { value: 17 })
+    act(() => { row.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it("never drags from a frame's relayed run while zoomed in", () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 2 }))
+    const onDragStart = vi.fn()
+    const { post, relay } = mountWithFrame(onDragStart)
+    expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: false, natural: null }, '*')
+    for (let i = 0; i < 6; i++) relay(20, 1 + i * 16)
+    expect(onDragStart).not.toHaveBeenCalled()
+  })
+
+  it('disarms its frames when the page zooms in, and arms them again when it zooms back out', () => {
+    const viewport = Object.assign(new EventTarget(), { scale: 1 })
+    vi.stubGlobal('visualViewport', viewport)
+    const { post } = mountWithFrame(() => {})
+    expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: true, natural: null }, '*')
+    viewport.scale = 2
+    act(() => { viewport.dispatchEvent(new Event('resize')) })
+    expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: false, natural: null }, '*')
+    viewport.scale = 1
+    act(() => { viewport.dispatchEvent(new Event('resize')) })
+    expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: true, natural: null }, '*')
+  })
+
+  it('still takes the same swipe at normal zoom', () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 1 }))
+    const onDragStart = vi.fn()
+    const wheel = mountRoot(onDragStart)
+    for (let i = 0; i < 6; i++) wheel(20, 1 + i * 16)
+    expect(onDragStart).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -468,7 +710,7 @@ describe('useTrackpadSwipe: the shell\'s finger phases', () => {
     document.body.replaceChildren()
   })
 
-  function mount() {
+  function mount(reveals?: (d: TrackpadSwipeDir) => boolean) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
     const root = document.createElement('div')
     document.body.appendChild(root)
@@ -476,7 +718,7 @@ describe('useTrackpadSwipe: the shell\'s finger phases', () => {
     const onDragMove = vi.fn()
     const onDragEnd = vi.fn()
     const hook = renderHook(() => useTrackpadSwipe({ current: root }, {
-      enabled: true, wants: () => true, onDragStart, onDragMove, onDragEnd, onSwipe: () => {},
+      enabled: true, wants: () => true, reveals, onDragStart, onDragMove, onDragEnd, onSwipe: () => {},
     }))
     /** One wheel now, on the (fake) event clock. */
     const wheel = (dx: number) => {
@@ -497,7 +739,7 @@ describe('useTrackpadSwipe: the shell\'s finger phases', () => {
     const { swipe, wheel, onDragStart, onDragMove, onDragEnd } = mount()
     bridge.emit!('begin')
     swipe(20, 4)
-    expect(onDragStart).toHaveBeenCalledWith('left')
+    expect(onDragStart).toHaveBeenCalledWith('left', undefined)
     // The fingers rest for 400ms: far past the gap, still one drag.
     vi.advanceTimersByTime(400)
     vi.advanceTimersToNextFrame()
@@ -522,7 +764,45 @@ describe('useTrackpadSwipe: the shell\'s finger phases', () => {
     expect(document.documentElement.style.overscrollBehaviorX).toBe('')
     wheel(-20)
     expect(onDragStart).toHaveBeenCalledTimes(2)
-    expect(onDragStart).toHaveBeenLastCalledWith('right')
+    expect(onDragStart).toHaveBeenLastCalledWith('right', undefined)
+  })
+
+  it('a reveal short of its distance survives a pause with the fingers down, and starts at 80px in all', () => {
+    const bridge = installBridge()
+    const { swipe, wheel, onDragStart, onDragMove, onDragEnd } = mount((d) => d === 'left')
+    bridge.emit!('begin')
+    swipe(10, 5)
+    // The fingers rest past the gap but inside the hold cap; the quiet check runs.
+    vi.advanceTimersByTime(300)
+    vi.advanceTimersToNextFrame()
+    expect(onDragStart).not.toHaveBeenCalled()
+    expect(onDragEnd).not.toHaveBeenCalled()
+    swipe(10, 2)
+    expect(onDragStart).not.toHaveBeenCalled()
+    wheel(10)
+    expect(onDragStart).toHaveBeenCalledTimes(1)
+    // It starts at 80px, with the moves before it (the pause included) handed over.
+    const [dir, lead] = onDragStart.mock.calls[0] as [TrackpadSwipeDir, { sum: number; at: number }[]]
+    expect(dir).toBe('left')
+    expect(lead.map((l) => l.sum)).toEqual([-70, -60, -50, -40, -30, -20, -10])
+    expect(lead[5].at - lead[4].at).toBeGreaterThan(300)
+    expect(onDragMove.mock.calls).toEqual([[0, expect.any(Number)]])
+    vi.advanceTimersByTime(16)
+    wheel(10)
+    expect(onDragMove.mock.calls).toEqual([[0, expect.any(Number)], [10, expect.any(Number)]])
+  })
+
+  it('a reveal lifted short of its distance never starts: the momentum after the lift is held', () => {
+    const bridge = installBridge()
+    const { wheel, onDragStart, onDragEnd } = mount((d) => d === 'left')
+    bridge.emit!('begin')
+    for (const dx of [20, 25, 20]) { wheel(dx); vi.advanceTimersByTime(16) }
+    bridge.emit!('end')
+    vi.advanceTimersToNextFrame()
+    // Momentum-like wheels that would take the run past 80px.
+    for (const dx of [22, 20, 18, 30, 30]) { expect(wheel(dx)).toBe(true); vi.advanceTimersByTime(16) }
+    expect(onDragStart).not.toHaveBeenCalled()
+    expect(onDragEnd).not.toHaveBeenCalled()
   })
 
   it('a lost end still releases at the hold cap', () => {
@@ -584,6 +864,170 @@ describe('relayedWheelTime', () => {
   })
   it('never reads a time past now, though two origins may differ by a fraction of a ms', () => {
     expect(relayedWheelTime(epoch(now + 0.5), 4999, now)).toBe(now)
+  })
+})
+
+describe('fingerSign', () => {
+  it("reads the event's WebKit flag first, then the shell's, and defaults to Natural scrolling on", () => {
+    expect(fingerSign(true, false)).toBe(1)
+    expect(fingerSign(false, true)).toBe(-1)
+    expect(fingerSign(undefined, false)).toBe(-1)
+    expect(fingerSign(undefined, true)).toBe(1)
+    expect(fingerSign(undefined, null)).toBe(1)
+    expect(fingerSign('false', null)).toBe(1)
+  })
+})
+
+describe('useTrackpadSwipe: macOS Natural scrolling off', () => {
+  afterEach(() => {
+    delete (window as Window & { electronAPI?: unknown }).electronAPI
+    document.documentElement.style.overscrollBehaviorX = ''
+    document.body.replaceChildren()
+  })
+
+  function mount(acceptFrame?: (f: HTMLIFrameElement) => boolean) {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const onDragStart = vi.fn()
+    const onDragMove = vi.fn()
+    const wants = vi.fn(() => true)
+    renderHook(() => useTrackpadSwipe({ current: root }, {
+      enabled: true, wants, onDragStart, onDragMove, onDragEnd: () => {}, onSwipe: () => {}, acceptFrame,
+    }))
+    let at = 0
+    /** `n` wheels 16ms apart over `target`; `inverted` is WebKit's flag. */
+    const swipe = (dx: number, n: number, inverted?: boolean, target: Element = root) => {
+      at += 1000
+      for (let i = 0; i < n; i++) {
+        const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: 0, bubbles: true, cancelable: true })
+        Object.defineProperty(ev, 'timeStamp', { value: (at += 16) })
+        if (inverted !== undefined) Object.defineProperty(ev, 'webkitDirectionInvertedFromDevice', { value: inverted })
+        target.dispatchEvent(ev)
+      }
+    }
+    return { root, swipe, wants, onDragStart, onDragMove }
+  }
+
+  it("follows the fingers when the event's WebKit flag says Natural scrolling is off", () => {
+    const { swipe, onDragStart, onDragMove } = mount()
+    // Fingers moving left report a NEGATIVE deltaX with Natural scrolling off.
+    swipe(-20, 3, false)
+    expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+    expect(onDragMove.mock.calls.map(([sum]) => sum)).toEqual([20, 40, 60])
+    onDragStart.mockClear()
+    swipe(20, 3, false)
+    expect(onDragStart).toHaveBeenLastCalledWith('right', undefined)
+  })
+
+  it("follows the desktop shell's report when the event does not say, and the event's flag wins over it", () => {
+    ;(window as Window & { electronAPI?: unknown }).electronAPI = { getNaturalScrolling: () => false }
+    const { swipe, onDragStart } = mount()
+    swipe(-20, 3)
+    expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+    swipe(-20, 3, true)
+    expect(onDragStart).toHaveBeenLastCalledWith('right', undefined)
+  })
+
+  it('with Natural scrolling on or unknown, reads deltaX as before', () => {
+    const { swipe, onDragStart } = mount()
+    swipe(20, 3)
+    expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+    swipe(20, 3, true)
+    expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+  })
+
+  it('asks a sideways scroller about the raw deltaX: the way the browser will scroll it', () => {
+    const { root, swipe, onDragStart } = mount()
+    // At its left edge: it can scroll only toward a positive deltaX.
+    const scroller = document.createElement('div')
+    scroller.style.overflowX = 'auto'
+    Object.defineProperty(scroller, 'scrollWidth', { value: 800 })
+    Object.defineProperty(scroller, 'clientWidth', { value: 300 })
+    Object.defineProperty(scroller, 'scrollLeft', { value: 0 })
+    root.appendChild(scroller)
+    // Natural off, fingers right: deltaX > 0 scrolls it, so the run is its own.
+    swipe(20, 3, false, scroller)
+    expect(onDragStart).not.toHaveBeenCalled()
+    // Fingers left: deltaX < 0, no room that way, so the page takes the swipe.
+    swipe(-20, 3, false, scroller)
+    expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+  })
+
+  it("reads a frame's relayed wheel with the frame's own flag", () => {
+    const { root, wants } = mount(() => true)
+    const frame = document.createElement('iframe')
+    // The test DOM gives every frame a null `contentWindow`: stand one in.
+    Object.defineProperty(frame, 'contentWindow', { value: { postMessage: () => {} } })
+    root.appendChild(frame)
+    const post = (dx: number, inv: unknown) => {
+      const ev = new MessageEvent('message', { data: { type: 'mc-frame-wheel', dx, dy: 0, mode: 0, inv } })
+      Object.defineProperty(ev, 'source', { value: frame.contentWindow })
+      window.dispatchEvent(ev)
+    }
+    post(20, false)
+    expect(wants).toHaveBeenLastCalledWith('right', true)
+  })
+
+  describe('the "Reverse trackpad swipe" switch', () => {
+    afterEach(() => { localStorage.removeItem(REVERSE_TRACKPAD_SWIPE_KEY) })
+
+    it('reads a wheel with no WebKit flag (Chrome, Firefox) as Natural scrolling off', () => {
+      localStorage.setItem(REVERSE_TRACKPAD_SWIPE_KEY, '1')
+      const { swipe, onDragStart, onDragMove } = mount()
+      swipe(-20, 3)
+      expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+      expect(onDragMove.mock.calls.map(([sum]) => sum)).toEqual([20, 40, 60])
+    })
+
+    it("changes nothing where the wheel's flag or the desktop shell says", () => {
+      localStorage.setItem(REVERSE_TRACKPAD_SWIPE_KEY, '1')
+      const { swipe, onDragStart } = mount()
+      swipe(20, 3, true)
+      expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+      ;(window as Window & { electronAPI?: unknown }).electronAPI = { getNaturalScrolling: () => true }
+      swipe(20, 3)
+      expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+    })
+
+    it('reads a relayed frame wheel with no flag through the switch too', () => {
+      localStorage.setItem(REVERSE_TRACKPAD_SWIPE_KEY, '1')
+      const { root, wants } = mount(() => true)
+      const frame = document.createElement('iframe')
+      Object.defineProperty(frame, 'contentWindow', { value: { postMessage: () => {} } })
+      root.appendChild(frame)
+      const ev = new MessageEvent('message', { data: { type: 'mc-frame-wheel', dx: 20, dy: 0, mode: 0, inv: null } })
+      Object.defineProperty(ev, 'source', { value: frame.contentWindow })
+      window.dispatchEvent(ev)
+      expect(wants).toHaveBeenLastCalledWith('right', true)
+    })
+
+    it('off (the default) keeps reading an unflagged deltaX as Natural scrolling on', () => {
+      localStorage.setItem(REVERSE_TRACKPAD_SWIPE_KEY, '0')
+      const { swipe, onDragStart } = mount()
+      swipe(20, 3)
+      expect(onDragStart).toHaveBeenLastCalledWith('left', undefined)
+    })
+
+    it('re-arms an armed frame with the new value when the switch changes, in this tab or another', () => {
+      const { root } = mount(() => true)
+      const post = vi.fn()
+      const frame = document.createElement('iframe')
+      frame.setAttribute('data-wheel-relay', '')
+      Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post } })
+      root.appendChild(frame)
+      const hello = new MessageEvent('message', { data: { type: 'mc-frame-wheel-hello' } })
+      Object.defineProperty(hello, 'source', { value: frame.contentWindow })
+      window.dispatchEvent(hello)
+      expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: true, natural: null }, '*')
+      // This tab: the Settings switch writes through usePersistedBool.
+      const { result } = renderHook(() => usePersistedBool(REVERSE_TRACKPAD_SWIPE_KEY, false))
+      act(() => { result.current[1](true) })
+      expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: true, natural: false }, '*')
+      // Another tab: only the `storage` event arrives here.
+      localStorage.setItem(REVERSE_TRACKPAD_SWIPE_KEY, '0')
+      window.dispatchEvent(new StorageEvent('storage', { key: REVERSE_TRACKPAD_SWIPE_KEY, newValue: '0', storageArea: localStorage }))
+      expect(post).toHaveBeenLastCalledWith({ type: 'mc-frame-wheel-armed', on: true, natural: null }, '*')
+    })
   })
 })
 

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +31,7 @@ from job_sdk_helpers import (  # noqa: F401 -- the fixture is requested by name
     sdk_fixture,
 )
 
-from conftest import requires_symlinks
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew.apps import job_sdk
 from kiro_crew.apps.job_sdk import (
     CANCELLED,
@@ -54,6 +53,9 @@ from kiro_crew.apps.job_sdk import (
     register_sdk,
     registered_apps,
 )
+from kiro_crew.apps.manager import app_data_dir
+from kiro_crew.config import paths
+from kiro_crew.hooks import safe_read_file_bytes_nolink
 
 # 1. register / kinds / is_cancellable
 
@@ -185,6 +187,22 @@ class TestFailingRun:
         run = _wait_terminal(sdk, run_id)
         assert run.status == FAILED
         assert len(run.error) == 2000
+
+    def test_a_runner_calling_sys_exit_ends_failed(self, sdk: JobSDK) -> None:
+        """SystemExit is not an Exception: it must still end the record."""
+
+        def exits(h, **kw):
+            raise SystemExit()
+
+        sdk.register("exits", exits)
+        run_id = sdk.start("exits", dedupe_key="acct")
+        try:
+            run = _wait_terminal(sdk, run_id)
+        except RuntimeError as exc:  # wait_until's timeout
+            pytest.fail(f"the record never left running: {exc}")
+        assert run.status == FAILED
+        assert run.error == "SystemExit"
+        assert sdk.list_active("exits") == []
 
 
 # 5. Cancellation
@@ -913,7 +931,6 @@ class TestRemoveAll:
         # Let the worker's finally-block write complete.
         assert finally_done.wait(5.0)
         _wait_until(lambda: not any(t.name.startswith("job:") for t in threading.enumerate()))
-        time.sleep(0.05)
         # A record written back would make this second call report 1.
         assert sdk.get(run_id) is None
         assert asyncio.run(sdk.remove_all_async()) == CleanupResult(0, 0, 0)
@@ -1027,8 +1044,10 @@ class TestDisableTrace:
         behavior: dict[str, str] = {}
         both_running = threading.Event()
         worker: list[threading.Thread] = []
+        thread_of: dict[str, threading.Thread] = {}
 
         def runner(h, **kw):
+            thread_of[h.run_id] = threading.current_thread()
             # list.append is atomic under the GIL, so this doubles as the
             # "both workers are up" counter.
             worker.append(threading.current_thread())
@@ -1046,6 +1065,21 @@ class TestDisableTrace:
         assert both_running.wait(5.0)
         behavior[stubborn] = "stubborn"
         gate.set()
+
+        # The cooperative worker only has to notice its cancel signal, but how
+        # long its thread takes to END is the runner's scheduling, not the
+        # code's: a slow runner can push it past any short join deadline and
+        # flag it too. So the join starts only once that thread has ended; the
+        # stubborn sibling, still alive with the same thread name, is what
+        # makes per-run attribution observable.
+        real_join_workers = sdk._join_workers
+
+        def join_after_the_cooperative_worker_ends(live):
+            thread_of[coop].join(timeout=30.0)
+            assert not thread_of[coop].is_alive(), "the cooperative worker ignored its cancel"
+            return real_join_workers(live)
+
+        monkeypatch.setattr(sdk, "_join_workers", join_after_the_cooperative_worker_ends)
 
         try:
             cleanup = asyncio.run(sdk.remove_all_async())
@@ -1457,6 +1491,69 @@ class TestDisableTrace:
         assert len(killed) == 1
         # `kind` comes off disk, so it is redacted, bounded, and repr-quoted.
         assert killed[0]["resources"] == f"{stale.run_id} kind='work' stale"
+
+    @pytest.mark.parametrize("home_via_link", [False, True])
+    def test_a_protected_app_data_dir_still_traces_each_record_by_kind(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home_via_link: bool
+    ) -> None:
+        """The security lists fence aws-control's data dir from agent reads. The
+        disable scan reads the SDK's own store, so that fence must not turn the
+        app's records into ``unreadable`` lines: a stale run keeps its kind and a
+        finished one gets no line. That holds when the operator's own home is a
+        link: the default data home is not resolved, unlike ``KIROCREW_HOME``."""
+        events = self._capture_sel(monkeypatch)
+        if home_via_link:
+            (tmp_path / "home").mkdir()
+            link = tmp_path / "link"
+            make_dir_link(link, tmp_path / "home")
+            monkeypatch.setenv("HOME", str(link))
+            monkeypatch.setattr(Path, "home", classmethod(lambda cls: link))
+            monkeypatch.delenv("KIROCREW_HOME", raising=False)
+            monkeypatch.setattr(paths, "_resolved_home", paths._default_home())
+            monkeypatch.setattr(paths, "_config_dir_memo", None)
+        else:
+            monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        sdk = JobSDK("aws-control", app_data_dir("aws-control"))
+        assert str(sdk.store.dir).startswith(str(tmp_path / ("link" if home_via_link else "home")))
+        stale = JobRun(
+            run_id="b" * 32, app=sdk.app_name, kind="backup", status=RUNNING, origin="foreign"
+        )
+        finished = JobRun(
+            run_id="c" * 32, app=sdk.app_name, kind="backup", status=DONE, origin="foreign"
+        )
+        sdk.store.write(stale)
+        sdk.store.write(finished)
+        # Precondition: the agent-facing read refuses this directory.
+        record = sdk.store.dir / f"{stale.run_id}.json"
+        assert safe_read_file_bytes_nolink(str(record), within_root=str(sdk.store.dir)) is None
+
+        cleanup = asyncio.run(sdk.remove_all_async())
+        assert cleanup.removed == 2
+        assert [e["resources"] for e in self._killed(events)] == [
+            f"{stale.run_id} kind='backup' stale"
+        ]
+
+    def test_a_jobs_dir_linked_into_a_protected_dir_traces_each_record_unreadable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only a store that is its own configured path reads past the security
+        lists. An app whose ``jobs`` dir is a link into a protected dir, here
+        aws-control's store, reads none of the records it reaches there."""
+        events = self._capture_sel(monkeypatch)
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        protected = JobSDK("aws-control", app_data_dir("aws-control")).store
+        stale = JobRun(
+            run_id="e" * 32, app="aws-control", kind="backup", status=RUNNING, origin="foreign"
+        )
+        protected.write(stale)
+        notes_data = app_data_dir("notes")
+        make_dir_link(notes_data / "jobs", protected.dir)
+        sdk = JobSDK("notes", notes_data)
+
+        asyncio.run(sdk.remove_all_async())
+        assert [e["resources"] for e in self._killed(events)] == [
+            f"{stale.run_id!r} unreadable stale"
+        ]
 
 
 # 12. Process-wide registry

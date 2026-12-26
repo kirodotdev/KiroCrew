@@ -1,5 +1,5 @@
 /**
- * Screenshot harness for #24331: in an enterprise build the computer-use enable is
+ * Screenshot harness for #24331: in an LTS build the computer-use enable is
  * locked by policy (`GET /api/computer-use/config` carries `locked_by_policy`), so
  * Settings → Computer Use greys the switch out and shows a "Locked by policy" badge
  * with the reason, instead of a live switch whose save fails.
@@ -27,7 +27,7 @@ const config = (locked) => ({
   max_tree_nodes: 1200, max_tree_depth: 64, text_limit: 500, attach_screenshot: true,
   screenshot_max_px: 1280, screenshot_jpeg_quality: 55, cursor_motion: false,
   cursor_motion_supported: true, allowed_apps: [], extra_denied_apps: [],
-  permissions: { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '' },
+  permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' } },
   limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
 })
 

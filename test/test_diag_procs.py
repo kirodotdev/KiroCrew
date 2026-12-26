@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat, platform_compat_proctable, session_pid
 from kiro_crew.diag import procs
@@ -383,6 +384,115 @@ def test_the_shipped_gateway_entry_form_is_classified_as_the_gateway(
     assert roster.nodes[1031].kind == "gateway"
 
 
+def test_a_managed_mcp_server_is_not_counted_as_the_gateway(tmp_path: Path) -> None:
+    """A managed MCP server runs the gateway's own CLI, so its subcommand names it.
+
+    ``_kirocrew_mcp_invocation`` starts each one as ``<python> [-s] -OO ... -P -m
+    kiro_crew <sub>``, as ``<python> [-s] -P -m kiro_crew <sub>`` when no launcher
+    resolves, or through the ``kirocrew`` console script. The ``-m`` forms read
+    ``gateway`` and the console script ``other``, so ``debug_processes`` and the
+    memory snapshot filed every server's memory under the gateway.
+    """
+    from kiro_crew.mcp_discovery_managed import _MANAGED_SERVER_SUBCOMMANDS
+
+    python = b"/v/bin/python3"
+    oo = (python, b"-OO", b"-X", b"no_debug_ranges", b"-X", b"pycache_prefix=/c", b"-P")
+    launcher = (python, b"-I", b"-S", b"/r/kirocrew_sandbox_7_a.py")  # sandbox launcher
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    expected: dict[int, str] = {}
+    pid = 2000
+    for name in sorted(_MANAGED_SERVER_SUBCOMMANDS.values()):
+        sub = name.encode()
+        kind = "cron" if name == "mcp-cron" else "mcp-server"
+        for argv in (
+            (*oo, b"-m", b"kiro_crew", sub),
+            (python, b"-s", b"-P", b"-m", b"kiro_crew", sub),
+            (python, b"/v/bin/kirocrew", sub),
+            (b"/v/bin/kirocrew", sub),
+            (*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", sub),
+            (*launcher, b"/v/bin/kirocrew", sub),
+        ):
+            table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+            expected[pid] = kind
+            pid += 1
+    # The CLI's other subcommands keep the kinds they had.
+    for argv, kind in (
+        ((python, b"-m", b"kiro_crew", b"gateway", b"--port", b"8476"), "gateway"),
+        ((python, b"/v/bin/kirocrew", b"gateway"), "gateway"),
+        ((python, b"-m", b"kiro_crew", b"chat", b"--headless"), "gateway"),
+        ((python, b"/v/bin/kirocrew", b"cron", b"list"), "cron"),
+        ((python, b"/v/bin/kirocrew", b"chat"), "other"),
+        # A kiro_crew outside a launch position is not read as one.
+        ((python, b"-m", b"pytest", b"-k", b"x", b"/r/kirocrew", b"mcp-core"), "test"),
+        ((b"/opt/chrome/chrome", b"/tmp/kirocrew", b"mcp-core"), "browser"),
+        ((b"/v/bin/pytest", b"/tmp/python", b"/opt/kirocrew", b"mcp-core"), "test"),
+        ((python, b"-c", b"pass", python, b"-m", b"kiro_crew", b"mcp-core"), "gateway"),
+    ):
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+        expected[pid] = kind
+        pid += 1
+
+    roster = table.scan()
+
+    assert {p: roster.nodes[p].kind for p in expected} == expected
+    gateways = {p for p, node in roster.nodes.items() if node.kind == "gateway"}
+    assert gateways == {GATEWAY, *(p for p, kind in expected.items() if kind == "gateway")}
+
+
+def test_a_server_the_sandbox_starts_as_the_gateways_program_is_an_mcp_server(
+    tmp_path: Path,
+) -> None:
+    """After a runtime swap the sandbox launcher's argv0 is ``/proc/<gateway pid>/exe``."""
+    launcher = (f"/proc/{GATEWAY}/exe".encode(), b"-I", b"-S", b"/r/kirocrew_sandbox_7_a.py")
+    python = b"/v/bin/python3"
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    cases = {
+        2100: ((*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", b"mcp-core"), "mcp-server"),
+        2101: ((*launcher, python, b"-m", b"kiro_crew", b"gateway", b"--port", b"8476"), "gateway"),
+    }
+    for pid, (argv, _kind) in cases.items():
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+
+    roster = table.scan()
+
+    assert {pid: roster.nodes[pid].kind for pid in cases} == {
+        pid: kind for pid, (_argv, kind) in cases.items()
+    }
+
+
+def test_a_server_the_sandbox_starts_under_a_dynamic_loader_is_an_mcp_server(
+    tmp_path: Path,
+) -> None:
+    """Under a dynamic loader the sandbox launcher starts as the gateway's loader, by
+    ``/proc/<pid>/exe``, with its options."""
+    launcher = (
+        f"/proc/{GATEWAY}/exe".encode(),
+        b"--library-path",
+        b"/farm/lib",
+        b"/cache/bin/python3.12",
+        b"-I",
+        b"-S",
+        b"/r/kirocrew_sandbox_7_a.py",
+    )
+    python = b"/v/bin/python3"
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    cases = {
+        2110: ((*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", b"mcp-core"), "mcp-server"),
+        2111: ((*launcher, b"/v/bin/kirocrew", b"mcp-cron"), "cron"),
+    }
+    for pid, (argv, _kind) in cases.items():
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+
+    roster = table.scan()
+
+    assert {pid: roster.nodes[pid].kind for pid in cases} == {
+        pid: kind for pid, (_argv, kind) in cases.items()
+    }
+
+
 def test_an_owner_label_promotes_a_harness_to_subagent(tmp_path: Path) -> None:
     table = FakeProcTable(tmp_path / "proc")
     table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
@@ -500,15 +610,16 @@ def test_a_repeated_degradation_is_counted_once_not_narrated_per_process(
 
 def test_cmdline_credentials_are_redacted(tmp_path: Path) -> None:
     table = FakeProcTable(tmp_path / "proc")
+    key = github_classic(seed=7)
     table.add(
         GATEWAY,
         OUTSIDER,
-        cmdline=nul_argv(b"/v/bin/python3", b"-m", b"kiro_crew.cli", b"--key=AKIAIOSFODNN7EXAMPLE"),
+        cmdline=nul_argv(b"/v/bin/python3", b"-m", b"kiro_crew.cli", b"--key=" + key.encode()),
         env=dict(MARKER),
     )
     roster = table.scan()
     rendered = roster.nodes[GATEWAY].cmdline
-    assert "AKIAIOSFODNN7EXAMPLE" not in rendered
+    assert key not in rendered
     assert "REDACTED" in rendered
     assert "kiro_crew.cli" in rendered, "redaction must not eat the identifying argv"
 
@@ -773,32 +884,40 @@ def test_a_credential_straddling_the_bound_is_still_redacted(tmp_path: Path) -> 
     only ever drop text that is already scrubbed.
     """
     table = FakeProcTable(tmp_path / "proc")
-    # Pad so the credential sits astride MAX_CMDLINE_CHARS.
-    pad = b"x" * (procs.MAX_CMDLINE_CHARS - 10)
-    argv = nul_argv(b"/v/bin/python3", b"-m", b"kiro_crew.cli", pad + b"--key=AKIAIOSFODNN7EXAMPLE")
+    # A GitHub token the redactor removes (an AWS key ID stays visible). Pad so
+    # the cut lands 20 characters into the token: cut first and that prefix is
+    # not a token the redactor recognises, so it would ship in clear.
+    token = github_classic(seed=91)
+    head = b"/v/bin/python3 -m kiro_crew.cli "
+    pad = b"x" * (procs.MAX_CMDLINE_CHARS - len(head) - len(b" --key=") - 20)
+    argv = nul_argv(b"/v/bin/python3", b"-m", b"kiro_crew.cli", pad, b"--key=" + token.encode())
     table.add(GATEWAY, OUTSIDER, cmdline=argv, env=dict(MARKER))
 
     roster = table.scan()
     stored = roster.nodes[GATEWAY].cmdline
     assert len(stored) <= procs.MAX_CMDLINE_CHARS
-    assert "AKIAIOSFODNN7EXAMPLE" not in stored
+    assert token not in stored
     # Neither may a recognisable fragment of it survive the cut.
-    for cut in range(6, 20):
-        assert "AKIAIOSFODNN7EXAMPLE"[:cut] not in stored
+    for cut in range(8, len(token)):
+        assert token[:cut] not in stored
 
 
 def test_a_credential_straddling_the_env_bound_is_still_redacted(tmp_path: Path) -> None:
     table = FakeProcTable(tmp_path / "proc")
-    pad = "p" * (procs.MAX_PATH_CHARS - 8)
+    # The cut lands 20 characters into a GitHub token (an AWS key ID stays visible).
+    token = github_classic(seed=92)
+    # The pad ends on a "/": a token glued to a letter is no token.
+    pad = ("/p" * ((procs.MAX_PATH_CHARS - 20) // 2))[: procs.MAX_PATH_CHARS - 21] + "/"
     table.add(
         GATEWAY,
         OUTSIDER,
         cmdline=GATEWAY_ARGV,
-        env={**MARKER, "KIROCREW_HOME": pad + "AKIAIOSFODNN7EXAMPLE"},
+        env={**MARKER, "KIROCREW_HOME": pad + token},
     )
     stored = table.scan().nodes[GATEWAY].env["KIROCREW_HOME"]
     assert len(stored) <= procs.MAX_PATH_CHARS
-    assert "AKIAIOSFODNN7EXAMPLE" not in stored
+    for cut in range(8, len(token)):
+        assert token[:cut] not in stored
 
 
 def test_a_chain_deeper_than_the_recursion_limit_still_renders(tmp_path: Path) -> None:

@@ -16,6 +16,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { createTestStore } from './helpers'
 import MarkdownPanel from '../components/MarkdownPanel'
+import type { PartialCause } from '../utils/fileReadQuery'
+
+// The panel's diff waits on chained queries (the file read, then the diff it
+// enables) and a lazily loaded view: each such wait names this bound.
+const CHAIN = { timeout: 5_000 }
 
 // Pierre owns a virtualizer and a worker pool — neither is the subject here, and
 // a stub makes "did the editor render at all" a direct assertion.
@@ -27,6 +32,9 @@ vi.mock('../pierre', () => ({
 vi.mock('../components/CodeEditor', () => ({
   CodeEditor: () => <div data-testid="pierre-editor" />,
 }))
+vi.mock('../components/largeDiff/PagedFileDiff', () => ({
+  default: ({ path }: { path: string }) => <div data-testid="paged-file-diff" data-path={path} />,
+}))
 
 let lastQueryClient: QueryClient | undefined
 
@@ -34,6 +42,8 @@ function renderPanel(props: {
   filePath: string
   content: string
   binary?: boolean
+  partial?: PartialCause | false
+  readOnly?: boolean
   onDiskContent?: (c: string, binary?: boolean) => void
 }) {
   const store = createTestStore()
@@ -48,6 +58,8 @@ function renderPanel(props: {
             filePath={panelProps.filePath}
             content={panelProps.content}
             binary={panelProps.binary}
+            partial={panelProps.partial}
+            readOnly={panelProps.readOnly}
             onDiskContent={panelProps.onDiskContent}
             onContentChange={vi.fn()}
             onSave={vi.fn()}
@@ -89,6 +101,15 @@ describe('MarkdownPanel binary gate', () => {
     expect(screen.queryByRole('button', { name: /toggle diff view/i })).toBeNull()
   })
 
+  it('opens the paged diff, not the card, in a working-tree diff tab of an undecodable file', async () => {
+    // An archive or a raw binary has no text pair: the gateway's listing or hex
+    // dump is its diff. The bytes are still never edited.
+    renderPanel({ filePath: '/home/user/build/out.bin', content: '', binary: true, readOnly: true })
+    expect(await screen.findByTestId('paged-file-diff', {}, CHAIN)).toHaveAttribute('data-path', '/home/user/build/out.bin')
+    expect(screen.queryByTestId('binary-file-card')).toBeNull()
+    expect(screen.queryByTestId('pierre-editor')).toBeNull()
+  })
+
   it('shows the card for a binary .json, whose viewer reads the buffer', () => {
     // `.json` is a rich type, but `JsonViewer` renders FROM the content string —
     // and for an undecodable file that string is empty, so exempting every rich
@@ -97,6 +118,12 @@ describe('MarkdownPanel binary gate', () => {
     // real bytes from the path.
     renderPanel({ filePath: '/home/user/data/cache.json', content: '', binary: true })
     expect(screen.getByTestId('binary-file-card')).toBeInTheDocument()
+  })
+
+  it('shows no partial-preview notice while the card replaces the preview', () => {
+    renderPanel({ filePath: '/home/user/data/cache.json', content: '', binary: true, partial: 'truncated' })
+    expect(screen.getByTestId('binary-file-card')).toBeInTheDocument()
+    expect(screen.queryByTestId('markdown-panel-partial-notice')).toBeNull()
   })
 
   it('leaves a byte-backed viewer alone — an image is binary and renders fine', () => {

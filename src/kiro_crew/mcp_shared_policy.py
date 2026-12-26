@@ -53,9 +53,27 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 # actually MADE for, which is the same value that rides its ``X-Session-Key``: one
 # entry per session, and a rekeyed or subagent caller misses rather than inheriting.
 # BOUNDED: a long-lived pooled backend serves churning sessions;
-# FIFO-evict the oldest entry past the cap so the dict cannot grow without
-# limit. Eviction only costs a re-fetch on that session's next call.
+# evict past the cap so the dict cannot grow without limit. Eviction only costs a re-fetch on that session's next call, and a re-fetch
+# that times out on a busy gateway refuses every tool, so the entry dropped is the
+# least recently USED one, never a session that is still calling tools.
 _EXCLUDED_TOOLS_CACHE_MAX = 256
+
+
+# Use stamp per cached session, refreshed on every hit and every store. A separate map
+# keeps the cache dicts themselves untouched by a lookup, so a concurrent reader never
+# sees an entry missing mid-refresh.
+_policy_last_used: dict[str, int] = {}
+
+
+# The last good policy of a session the cache evicted. A read that cannot reach the
+# gateway answers from here, so a session that resolved once is not refused for having
+# been pushed out; one that never resolved has no entry and still refuses. BOUNDED like
+# the cache: it only ever receives what the cache evicts, FIFO-drops its oldest entry
+# past the cap, and an entry leaves it as soon as its session resolves again.
+_RETIRED_POLICY_CACHE_MAX = 1024
+
+
+_retired_policy_by_session: dict[str, tuple[set[str], dict[str, frozenset[str]]]] = {}
 
 
 _excluded_tools_by_session: dict[str, set[str]] = {}
@@ -65,6 +83,17 @@ _excluded_tools_by_session: dict[str, set[str]] = {}
 # with them, and read only on a hit in ``_excluded_tools_by_session``. A session
 # whose policy narrows no server has no entry.
 _included_tools_by_session: dict[str, dict[str, frozenset[str]]] = {}
+
+
+# The result tool cached beside each session's exclusions, written and evicted with
+# them, and read only on a hit in ``_excluded_tools_by_session``. Only a session whose
+# turn asked for a ``json_schema`` result has an entry (``ToolPolicy.result_tool``).
+_result_tool_by_session: dict[str, Mapping[str, Any]] = {}
+
+
+# The sessions the gateway gives the desktop agent's session tools, cached and evicted
+# with the result tool. Only a desktop agent chat is one (``ToolPolicy.desktop_tools``).
+_desktop_tools_sessions: set[str] = set()
 
 
 # Two separate negative caches with different TTLs because the two conditions get
@@ -154,6 +183,10 @@ _MAX_WARNING_FAILURES: int = 2
 _POLICY_DETAIL_MAX_CHARS: int = 600
 
 
+#: How an ``exclude`` entry that is a ``@<server>/<tool>`` id pattern starts; a tool
+#: name never does.
+ID_PATTERN_STARTS = ("@", "*", "?")
+
 #: The ``ToolPolicy.included`` of a policy that narrows no server.
 _NO_INCLUDE: Mapping[str, frozenset[str]] = types.MappingProxyType({})
 
@@ -198,10 +231,71 @@ class ToolPolicy(NamedTuple):
     unresolved: str
     detail: str = ""
     included: Mapping[str, frozenset[str]] = _NO_INCLUDE
+    #: The ``kirocrew-core`` tool descriptor this session alone lists, beside every
+    #: tool the rest of the policy leaves it: the ``submit_result`` tool of a turn
+    #: that asked for a ``json_schema`` result (``mcp_tools.catalog.result``).
+    #: ``None`` for every other session, and for a policy that was not read.
+    result_tool: Mapping[str, Any] | None = None
+    #: Whether the gateway gives this session the desktop agent's own tools beside its
+    #: agent's (``mcp_tools.GIVEN_DOMAINS``: the sessions, and on a Mac the drawing): a
+    #: desktop agent chat only, and only when the answer says exactly ``true``.
+    desktop_tools: bool = False
+
+    def gives_desktop_tool(self, server: str, tool: Any) -> bool:
+        """Whether *tool* on *server* is one of the desktop agent's own tools and this
+        session has them (``desktop_tools``): ``within_policy`` then lists it.
+
+        They read the owner's other sessions and draw on the screen, so the agent's own spec narrows them as it
+        narrows any tool: an exclude withholds one, and an include list that does not name it.
+        """
+        if not self.desktop_tools:
+            return False
+        # Imported only for a session that has the tools, so no other session's policy
+        # read loads the module.
+        from kiro_crew.mcp_tools import GIVEN_DOMAINS, given_domains
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        names = [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+        if server != CORE_MCP_SERVER or tool not in names or self.excludes(server, tool):
+            return False
+        included = self.include_for(server)
+        return included is None or tool in included
+
+    def gives_result_tool(self, server: str, tool: Any) -> bool:
+        """Whether *tool* on *server* is the result tool the gateway gives this session.
+
+        The one rule for it: ``within_policy`` lists the tool and dispatch runs it
+        exactly when this is true. It is given past a non-empty include list, since
+        it reaches nothing but this session's own turn and the gateway checks what
+        it hands in. It is withheld when an explicit exclude matches it, and when
+        the include list is EMPTY: that is a spec that withholds ``kirocrew-core``
+        whole (``managedToolPolicy.excludeServers``).
+        """
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        if self.result_tool is None or server != CORE_MCP_SERVER:
+            return False
+        if tool != self.result_tool["name"]:
+            return False
+        return self.include_for(server) != frozenset() and not self.excludes(server, tool)
 
     def include_for(self, server: str) -> frozenset[str] | None:
         """The include list *server* applies, or ``None`` when it is not narrowed."""
         return self.included.get(server)
+
+    def excludes(self, server: str, tool: Any) -> bool:
+        """Whether *server* withholds *tool*: a bare name in ``excluded``, or an entry that
+        starts with ``@``, ``*`` or ``?`` matching ``@<server>/<tool>`` the way KAS matches
+        an ``excludedTools`` entry: ``*`` and ``?`` only, ``[`` and the rest literal."""
+        from fnmatch import fnmatchcase  # one stdlib name, not served by the facade
+
+        if tool in self.excluded:
+            return True
+        ref = f"@{server}/{tool}"
+        return isinstance(tool, str) and any(
+            entry.startswith(ID_PATTERN_STARTS) and fnmatchcase(ref, entry.replace("[", "[[]"))
+            for entry in self.excluded
+        )
 
 
 def _ambient_audit_session() -> str:
@@ -228,9 +322,12 @@ def spawned_without_gateway_identity() -> bool:
 
     A server the gateway starts for a session carries the signed per-session
     token on its MCP element (``KIROCREW_STUB_SESSION_TOKEN``), and a sandboxed
-    one additionally carries the launcher's ``KIROCREW_HOST_PID``. A process with
-    neither was started by something else -- an editor's own MCP config, a shell
-    -- and has no channel through which it could ever prove a session identity.
+    one additionally carries the launcher's ``KIROCREW_HOST_PID``. A backend the
+    MCP gateway daemon spawns, shared or connection-private, carries neither, by
+    design, and carries the pool marker (``install_liveness.is_pooled_backend``)
+    instead. A process with none of the three was started by something else -- an
+    editor's own MCP config, a shell -- and has no channel through which it could
+    ever prove a session identity.
     ``KIROCREW_SESSION_KEY`` is deliberately NOT consulted here: it is exactly the
     variable a person copies into an editor config by hand, so its presence says
     nothing about who spawned the process.
@@ -238,6 +335,10 @@ def spawned_without_gateway_identity() -> bool:
     Read-only and env-only, so the answer is the same before and after a refusal
     and never depends on the gateway being reachable.
     """
+    # Local, like the claim import below, so this owner adds no module-level
+    # binding to the mcp_shared facade's mirror index.
+    from kiro_crew.install_liveness import is_pooled_backend
+
     # Deferred like session_token_sig's read of the same name: ``claim`` pulls in
     # the executor and transport graph, and this runs inside every stdio server,
     # which must not pay for it at import time.
@@ -246,6 +347,8 @@ def spawned_without_gateway_identity() -> bool:
     if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
         return False
     if os.environ.get("KIROCREW_HOST_PID", "").isdigit():
+        return False
+    if is_pooled_backend():
         return False
     return True
 
@@ -264,9 +367,10 @@ def external_client_identity_note(server: str = "kirocrew-core") -> str:
     Refusal decisions are untouched: this decorates a denial, it never grants.
 
     Callers gate it on :func:`spawned_without_gateway_identity`, so a server the
-    gateway did start (token on the element, or a launcher host pid) keeps its
-    existing wording -- its problem is a trust root or a spawn denial, and this
-    note would point it away from both.
+    gateway did start (token on the element, a launcher host pid, or the pool
+    marker of a backend the MCP gateway daemon spawned) keeps its existing wording
+    -- its problem is a trust root, a spawn denial or a missing claim, and this
+    note would point it away from all three.
 
     Two clauses are per-server. The read-only tools named are kirocrew-core's,
     so they appear only for it. The "leftover from an older install" clause
@@ -436,6 +540,22 @@ def _http_error_body(exc: urllib.error.HTTPError) -> tuple[str, str]:
     )
 
 
+def _retired_policy(session_key: str | None) -> ToolPolicy | None:
+    """The last good policy of an evicted session, or None when it never resolved.
+
+    An answer that refuses the call on its own (an unreadable policy, a missing
+    attestation, a closed gate) drops the session's entry where it is returned, so a
+    later failed read cannot bring back a policy the gateway has since refused.
+    """
+    entry = _retired_policy_by_session.get(session_key) if session_key else None
+    if entry is None:
+        return None
+    excluded, include = entry
+    if include:
+        return ToolPolicy(frozenset(excluded), "", included=types.MappingProxyType(include))
+    return ToolPolicy(frozenset(excluded), "")
+
+
 def _resolve_tool_policy(
     caller_session: str = "",
     *,
@@ -470,7 +590,7 @@ def _resolve_tool_policy(
     reason the policy could not be read when it could not. Caches on success
     only, so a session that has ever resolved its policy is served from
     ``_excluded_tools_by_session`` and never reaches a failure path again
-    (until FIFO eviction) -- the unresolved states below are reachable only for
+    (until LRU eviction) -- the unresolved states below are reachable only for
     a session whose policy has never been read once.
 
     On failure this returns an EMPTY exclusion set with ``unresolved`` set, and
@@ -501,12 +621,24 @@ def _resolve_tool_policy(
     if session_key:
         _cached = _excluded_tools_by_session.get(session_key)
         if _cached is not None:
+            _policy_last_used[session_key] = time.monotonic_ns()
             _cached_include = _included_tools_by_session.get(session_key)
+            _cached_result = _result_tool_by_session.get(session_key)
+            _cached_desktop = session_key in _desktop_tools_sessions
             if _cached_include:
                 return ToolPolicy(
-                    frozenset(_cached), "", included=types.MappingProxyType(_cached_include)
+                    frozenset(_cached),
+                    "",
+                    included=types.MappingProxyType(_cached_include),
+                    result_tool=_cached_result,
+                    desktop_tools=_cached_desktop,
                 )
-            return ToolPolicy(frozenset(_cached), "")
+            return ToolPolicy(
+                frozenset(_cached),
+                "",
+                result_tool=_cached_result,
+                desktop_tools=_cached_desktop,
+            )
 
     now = time.monotonic()
     _failure_cached = bool(_last_failure_time and (now - _last_failure_time) < _NEGATIVE_CACHE_TTL)
@@ -551,6 +683,9 @@ def _resolve_tool_policy(
         # treats them differently. Collapsing them into one reason would repeat
         # the very conflation this resolver exists to undo, one level down.
         _reason = "resolution_failed" if _failure_cached else "no_session_key"
+        _retired = _retired_policy(session_key) if _failure_cached else None
+        if _retired is not None:
+            return _retired
         sel().log_api_access(
             caller=session_key or "mcp",
             operation="tool_policy.negative_cache_hit",
@@ -664,6 +799,7 @@ def _resolve_tool_policy(
                 source="mcp_shared",
                 resources=f"session_key={session_key}",
             )
+            _retired_policy_by_session.pop(session_key, None)
             return ToolPolicy(frozenset(), "identity_unattestable")
 
         headers: dict[str, str] = {"X-Internal-Secret": secret, **token_header}
@@ -754,6 +890,7 @@ def _resolve_tool_policy(
                             f"pid={os.getpid()},ppid={os.getppid()}"
                         ),
                     )
+                    _retired_policy_by_session.pop(session_key, None)
                     return ToolPolicy(frozenset(), "identity_unattested")
                 # The gateway read a spec for this session and could not
                 # determine its policy (unparseable, wrong shape, or two specs
@@ -779,11 +916,12 @@ def _resolve_tool_policy(
                     source="mcp_shared",
                     resources=f"session_key={session_key}",
                 )
+                _retired_policy_by_session.pop(session_key, None)
                 return ToolPolicy(frozenset(), "policy_unreadable", _reason)
-            from kiro_crew.enterprise_gate import GATE_CLOSED_CODE
+            from kiro_crew.lts_gate import GATE_CLOSED_CODE
 
             if http_exc.code == 403 and _http_error_body(http_exc)[0] == GATE_CLOSED_CODE:
-                # An enterprise gateway whose login gate is closed refuses every
+                # An LTS gateway whose login gate is closed refuses every
                 # route but sign-in, this read included. That is not a decision
                 # about this caller: the exclusion list is unread, so the call is
                 # refused (``gateway_locked`` is in ``_UNRESOLVED_REFUSES_CALL``)
@@ -796,6 +934,7 @@ def _resolve_tool_policy(
                     source="mcp_shared",
                     resources=f"session_key={session_key}",
                 )
+                _retired_policy_by_session.pop(session_key, None)
                 return ToolPolicy(frozenset(), "gateway_locked")
             if http_exc.code in (400, 403):
                 # The gateway ANSWERED and declined to tell this caller. 403 is
@@ -884,6 +1023,7 @@ def _resolve_tool_policy(
             # its ``detail`` is its own: the refusal then says what is wrong
             # with the policy the gateway answered, the way the gateway's
             # ``reason`` says which file it could not read.
+            _retired_policy_by_session.pop(session_key, None)
             return ToolPolicy(
                 frozenset(),
                 "policy_unreadable",
@@ -905,19 +1045,31 @@ def _resolve_tool_policy(
                 source="mcp_shared",
                 resources=f"session_key={session_key},include=malformed",
             )
+            _retired_policy_by_session.pop(session_key, None)
             return ToolPolicy(
                 frozenset(),
                 "policy_unreadable",
                 "the policy the gateway answered has an include that is not a map of "
                 "server names to lists of tool names",
             )
-        # FIFO bound: dicts preserve insertion order; drop the oldest
-        # session's entry when full (pooled backends serve churning sessions).
+        # LRU bound: drop the least recently used session's entry when full (pooled
+        # backends serve churning sessions).
         while len(_excluded_tools_by_session) >= _EXCLUDED_TOOLS_CACHE_MAX:
-            _evicted = next(iter(_excluded_tools_by_session))
-            _excluded_tools_by_session.pop(_evicted)
-            _included_tools_by_session.pop(_evicted, None)
+            _evicted = min(_excluded_tools_by_session, key=lambda k: _policy_last_used.get(k, 0))
+            while len(_retired_policy_by_session) >= _RETIRED_POLICY_CACHE_MAX:
+                _retired_policy_by_session.pop(next(iter(_retired_policy_by_session)))
+            _retired_policy_by_session[_evicted] = (
+                _excluded_tools_by_session.pop(_evicted),
+                _included_tools_by_session.pop(_evicted, {}),
+            )
+            # Not retired with the rest: a session's tools are listed when it starts,
+            # long before a pooled backend could evict it.
+            _result_tool_by_session.pop(_evicted, None)
+            _desktop_tools_sessions.discard(_evicted)
+            _policy_last_used.pop(_evicted, None)
         _excluded_tools_by_session[session_key] = resolved
+        _retired_policy_by_session.pop(session_key, None)
+        _policy_last_used[session_key] = time.monotonic_ns()
         # The gateway answered, so the condition the long window caches -- a
         # gateway this process cannot reach -- is over for every session in it.
         # Clearing it is what lets a sibling that never resolved stop being
@@ -925,13 +1077,29 @@ def _resolve_tool_policy(
         # probe) gets through.
         _last_failure_time = 0.0
         _last_probe_time = 0.0
+        result_tool = parse_result_tool(policy.get("result_tool"))
+        if result_tool is None:
+            _result_tool_by_session.pop(session_key, None)
+        else:
+            _result_tool_by_session[session_key] = result_tool
+        desktop_tools = policy.get("desktop_tools") is True
+        if desktop_tools:
+            _desktop_tools_sessions.add(session_key)
+        else:
+            _desktop_tools_sessions.discard(session_key)
         if include:
             _included_tools_by_session[session_key] = include
             return ToolPolicy(
-                frozenset(resolved), "", included=types.MappingProxyType(dict(include))
+                frozenset(resolved),
+                "",
+                included=types.MappingProxyType(dict(include)),
+                result_tool=result_tool,
+                desktop_tools=desktop_tools,
             )
         _included_tools_by_session.pop(session_key, None)
-        return ToolPolicy(frozenset(resolved), "")
+        return ToolPolicy(
+            frozenset(resolved), "", result_tool=result_tool, desktop_tools=desktop_tools
+        )
     except Exception as exc:
         # PATH 3/3. The gateway did not give a usable answer: no answer at all
         # (network error, timeout, connection refused), or a 5xx saying it is
@@ -979,6 +1147,9 @@ def _resolve_tool_policy(
             ),
             error=_failure_cause(exc),
         )
+        _retired = _retired_policy(session_key)
+        if _retired is not None:
+            return _retired
         return ToolPolicy(frozenset(), "resolution_failed", _last_failure_class)
 
 
@@ -1002,6 +1173,30 @@ def _parse_policy_include(raw: Any) -> dict[str, frozenset[str]] | None:
             return None
         out[server] = frozenset(tools)
     return out
+
+
+def parse_result_tool(raw: Any) -> Mapping[str, Any] | None:
+    """The ``result_tool`` of a policy the gateway answered, or ``None``.
+
+    The ``kirocrew-core`` descriptor of the one result tool this session lists
+    (``mcp_tools.catalog.result``): its fixed name, a description and an object input
+    schema. Anything else, or no entry, lists no result tool. It is never a reason to
+    refuse a call: the tool only hands a result to the gateway, which checks it again.
+    """
+    if not isinstance(raw, dict):
+        return None
+    # Imported only once a policy carries a result tool, so a session whose policy
+    # has none (every session but a ``json_schema`` turn's) never loads the module.
+    from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL
+
+    if raw.get("name") != RESULT_TOOL:
+        return None
+    description, schema = raw.get("description"), raw.get("inputSchema")
+    if not isinstance(description, str) or not isinstance(schema, dict):
+        return None
+    return types.MappingProxyType(
+        {"name": RESULT_TOOL, "description": description, "inputSchema": schema}
+    )
 
 
 def _failure_cause(exc: BaseException) -> str:
@@ -1058,8 +1253,8 @@ def _resolve_excluded_tools(caller_session: str = "") -> set[str]:
 #   ``identity_unattested``, before the request rather than after it. Kept
 #   separate only so the refusal text does not claim a gateway read that never
 #   happened.
-# * ``gateway_locked`` -- an enterprise gateway's login gate is closed and it
-#   answered the read with 403 ``enterprise_gate_closed``. The policy was never
+# * ``gateway_locked`` -- an LTS gateway's login gate is closed and it
+#   answered the read with 403 ``lts_gate_closed``. The policy was never
 #   consulted, so the exclusion set is unknown; the 403 is the gate's, not a
 #   decision about this caller, so it is kept out of ``policy_forbidden``.
 # * ``resolution_failed`` -- no usable answer reached this process: nothing came

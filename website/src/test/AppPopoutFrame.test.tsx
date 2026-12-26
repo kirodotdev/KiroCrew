@@ -19,6 +19,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { useAppDispatch } from '../store'
 import { setActiveSlot, setPendingInput, switchSlot } from '../store/chatSlice'
 import { ERROR_HANDOFF_KEY, consumeChatHandoff, handoffToChat, hardNavigate } from '../utils/errorReport'
+import { i18next } from '../i18n/all'
 
 const popout = vi.hoisted(() => {
   const unregister = vi.fn()
@@ -66,6 +67,17 @@ const INSTALLED = [
   { name: 'my-tool', displayName: 'My Tool', enabled: true, origin: 'external', manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/my-tool', label: 'My Tool' }] } } },
   { name: 'sleepy-tool', displayName: 'Sleepy Tool', enabled: false, origin: 'external', manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/sleepy-tool', label: 'Sleepy Tool' }] } } },
 ]
+/** The legacy route an adopted former built-in keeps; the registry mock above compiles no page for it. */
+const ADOPTED_ROUTE = '/former-app'
+/** That app's record as `/api/apps` lists it once the gateway adopted its registry copy. */
+const ADOPTED = {
+  name: 'former-app',
+  displayName: 'Former App',
+  enabled: true,
+  origin: 'registry',
+  adoption: { state: 'adopted', legacyNav: { route: ADOPTED_ROUTE, icon: '' } },
+  manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/former-app', label: 'Former App' }] } },
+}
 /** What the App Store's list answers; a case sets `isPending` / `isError` to stand in for a slow or failed list. */
 const appsList = vi.hoisted(() => ({
   refetch: vi.fn(),
@@ -118,17 +130,34 @@ function FakeBuiltin() {
     </div>
   )
 }
-// The real route (and its boundary card) for the crashing page; the fake for the rest.
+/** Stand-in for the adopted copy's bundle, which `BuiltinAppRoute` mounts
+ *  through `InstalledAppSurface`: records the record it was handed and where it
+ *  is, and offers a sub-path and an exit, as the copy's own UI would. */
+function AdoptedSurface({ app }: { app: { name: string; origin?: string } | null }) {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  return (
+    <div data-testid="adopted-surface" data-name={app?.name ?? ''} data-origin={app?.origin ?? ''} data-path={pathname}>
+      <button onClick={() => navigate(`${ADOPTED_ROUTE}/detail`)}>adopted deeper</button>
+      <button onClick={() => navigate('/chat')}>adopted to chat</button>
+    </div>
+  )
+}
+vi.mock('../components/InstalledAppSurface', () => ({ default: AdoptedSurface }))
+// The real route for the crashing page (its boundary card) and for the adopted
+// legacy route (its adopted path); the fake for the rest.
 vi.mock('../apps/BuiltinAppRoute', async importOriginal => {
   const actual = await importOriginal<typeof import('../apps/BuiltinAppRoute')>()
   const Real = actual.default
   return {
     default: function BuiltinAppRouteStandIn() {
-      return useParams().builtinApp === 'crashy' ? <Real /> : <FakeBuiltin />
+      const segment = useParams().builtinApp
+      return segment === 'crashy' || `/${segment}` === ADOPTED_ROUTE ? <Real /> : <FakeBuiltin />
     },
   }
 })
 vi.mock('../pages/AppPage', () => ({ default: () => <div data-testid="app-page" /> }))
+vi.mock('../pages/ChannelPage', () => ({ default: () => <div data-testid="channel-page" /> }))
 
 import AppPopoutFrame, { AppPopoutHardExit, __resetForTests } from '../pages/AppPopoutFrame'
 
@@ -182,12 +211,21 @@ function renderAtPopoutBasename(store = createTestStore()) {
   )
 }
 
-/** Stand-in for the shell's soft navigator: a navigate from OUTSIDE the frame,
- *  which the frame's pinned navigator never sees. */
+/** Stand-in for a navigation from OUTSIDE the frame (a desktop menu entry),
+ *  which the frame's pinned navigator never sees, and for the browser's
+ *  Forward button on this window's history. */
 function ShellNavigator() {
   const navigate = useNavigate()
-  return <button onClick={() => navigate('/chat')}>shell soft navigate</button>
+  return (
+    <>
+      <button onClick={() => navigate('/chat')}>outside navigate</button>
+      <button onClick={() => navigate(1)}>browser forward</button>
+    </>
+  )
 }
+
+/** The Return control's accessible name. */
+const RETURN = 'Return to main window and close this popout'
 
 /** Where the window's router is, and which history entry: a step back or a
  *  replace changes the key even when the path is the same. */
@@ -226,7 +264,7 @@ describe('AppPopoutFrame', () => {
     expect(screen.getByTestId('builtin-page')).toBeInTheDocument()
     const bar = screen.getByTestId('app-popout-title-bar')
     expect(bar).toHaveTextContent('Dev Fleet')
-    const ret = screen.getByRole('button', { name: 'Return to main window' })
+    const ret = screen.getByRole('button', { name: RETURN })
     expect(bar.contains(ret)).toBe(true)
     fireEvent.click(ret)
     expect(popout.returnSelfToMain).toHaveBeenCalledTimes(1)
@@ -249,7 +287,7 @@ describe('AppPopoutFrame', () => {
 
   it('registers as the live pop-out for its route and unregisters on unmount', () => {
     const { unmount } = renderFrame('/dev-fleet', '/dev-fleet')
-    expect(popout.registerPopout).toHaveBeenCalledWith('/dev-fleet')
+    expect(popout.registerPopout).toHaveBeenCalledWith('/dev-fleet', expect.any(Function))
     unmount()
     expect(popout.unregister).toHaveBeenCalled()
   })
@@ -257,6 +295,23 @@ describe('AppPopoutFrame', () => {
   it('titles the window after the app, from the installed-apps list', () => {
     renderFrame('/dev-fleet', '/dev-fleet')
     expect(document.title).toBe('Dev Fleet — Kiro Crew')
+  })
+
+  it('re-titles a core page’s window on the language switch itself, with no repaint from above', async () => {
+    // A store-driven re-render that lands between the switch and the
+    // provider's repaint bails out, keeping the new label but dropping the
+    // effect that titles the window; following the switch itself closes that.
+    renderFrame('/channels', '/channels')
+    expect(document.title).toBe('Channels — Kiro Crew')
+    try {
+      await act(async () => { await i18next.changeLanguage('ja') })
+      const label = i18next.t('nav.channels')
+      expect(label).not.toBe('Channels')
+      expect(document.title).toBe(`${label} — Kiro Crew`)
+      expect(screen.getByTestId('app-popout-title-bar')).toHaveTextContent(label)
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
   })
 
   it('lets the app navigate its own sub-paths in place', () => {
@@ -338,11 +393,11 @@ describe('AppPopoutFrame', () => {
     expect(builtinMounts.count).toBe(1)
   })
 
-  it('a committed exit from outside the frame (the shell’s soft navigator) is still handed off, and the window steps back', () => {
+  it('a committed exit from outside the frame (a desktop menu entry) is still handed off, and the window steps back', () => {
     const store = createTestStore()
     act(() => { store.dispatch(setPendingInput('staged')) })
     renderWithProviders(<><ShellNavigator />{frameRoutes('/dev-fleet')}</>, { route: '/dev-fleet', store })
-    fireEvent.click(screen.getByRole('button', { name: 'shell soft navigate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'outside navigate' }))
     expect(handedOff()).toEqual({
       path: '/chat',
       search: undefined,
@@ -352,6 +407,34 @@ describe('AppPopoutFrame', () => {
     })
     expect(store.getState().chat.pendingInput).toBeNull()
     expect(screen.getByTestId('builtin-page')).toHaveAttribute('data-path', '/dev-fleet')
+  })
+
+  it('Forward onto an exit already handed off settles back on the app, without a second hand-off', () => {
+    renderWithProviders(<><ShellNavigator /><LocationProbe />{frameRoutes('/dev-fleet')}</>, { route: '/dev-fleet' })
+    fireEvent.click(screen.getByRole('button', { name: 'outside navigate' }))
+    expect(handedOff()).toMatchObject({ path: '/chat' })
+    // The step back left `/chat` as the entry ahead of this one.
+    fireEvent.click(screen.getByRole('button', { name: 'browser forward' }))
+    expect(popout.forwardToMain).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/dev-fleet')
+    expect(screen.getByTestId('builtin-page')).toBeInTheDocument()
+  })
+
+  it('opens a deep link to a page under the pinned app’s route on that app, without handing it to main', () => {
+    // `/apps/<name>` has exactly two segments, so the router reads this one
+    // through the builtin arm, as `/apps`: not the pinned app.
+    renderWithProviders(<><LocationProbe />{frameRoutes('/apps/my-tool')}</>, { route: '/apps/my-tool/extra' })
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/apps/my-tool')
+    expect(screen.getByTestId('app-page')).toBeInTheDocument()
+  })
+
+  it('settles a differently cased deep link on its not-found notice, without handing it to main', () => {
+    // The document path names `/Apps`, which the router matches case-insensitively as `/apps/:name`.
+    renderWithProviders(<><LocationProbe />{frameRoutes('/Apps')}</>, { route: '/Apps/my-tool' })
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/Apps')
+    expect(screen.getByText('No app at /Apps')).toBeInTheDocument()
   })
 
   it('reads a prompt staged in the same handler as the exit (dispatch, then navigate)', () => {
@@ -504,7 +587,7 @@ describe('AppPopoutFrame', () => {
     renderFrame('/apps/dev-fleet', '/apps/dev-fleet')
     expect(screen.queryByTestId('app-page')).toBeNull()
     expect(screen.getByText('No app at /apps/dev-fleet')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
     expect(popout.forwardToMain).not.toHaveBeenCalled()
   })
 
@@ -540,7 +623,7 @@ describe('AppPopoutFrame', () => {
     // The same treatment AppPage gives its own load, not a blank window.
     expect(screen.getByTestId('app-popout-list-loading')).toHaveTextContent('Loading app')
     // Return is there regardless: the window is never a dead end.
-    expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
   })
 
   it('a list that failed to load gets a Retry notice on the /apps arm, never AppPage (whose redirect would be handed to main)', () => {
@@ -554,7 +637,7 @@ describe('AppPopoutFrame', () => {
     // Retry asks for the list again; Return is still there.
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(appsList.refetch).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
   })
 
   it('a failed list does not touch a builtin route: the registry, not the list, judges that arm', () => {
@@ -585,9 +668,9 @@ describe('AppPopoutFrame', () => {
       expect(screen.getByTestId('location')).toHaveAttribute('data-key', 'default')
       expect(popout.forwardToMain).not.toHaveBeenCalled()
       expect(popout.registerPopout).toHaveBeenCalledTimes(1)
-      expect(popout.registerPopout).toHaveBeenCalledWith(route)
+      expect(popout.registerPopout).toHaveBeenCalledWith(route, expect.any(Function))
       // The frame's own shell, not the hand-off (which renders nothing).
-      expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
     })
   }
 
@@ -598,7 +681,7 @@ describe('AppPopoutFrame', () => {
       renderAsAppTsx('/crashy')
       // BuiltinAppRoute's own boundary card, under the frame's title bar.
       expect(screen.getByText(CRASH_MESSAGE)).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Ask the agent' }))
       expect(handedOff()).toMatchObject({
         path: '/chat',
@@ -651,11 +734,72 @@ describe('AppPopoutFrame', () => {
     }
   })
 
+  it('pops out an adopted former built-in at its legacy route, through BuiltinAppRoute’s adopted path, with no compiled page for it', () => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, ADOPTED] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    const surface = screen.getByTestId('adopted-surface')
+    expect(surface).toHaveAttribute('data-name', 'former-app')
+    // Mounted under the record's own origin, never the compiled page's `builtin`.
+    expect(surface).toHaveAttribute('data-origin', 'registry')
+    expect(screen.queryByTestId('builtin-page')).toBeNull()
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(popout.registerPopout).toHaveBeenCalledWith(ADOPTED_ROUTE, expect.any(Function))
+    expect(document.title).toBe('Former App — Kiro Crew')
+    expect(screen.getByTestId('app-popout-title-bar')).toHaveTextContent('Former App')
+  })
+
+  it('keeps an adopted app’s own sub-paths in its window and hands an exit to main', () => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, ADOPTED] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    fireEvent.click(screen.getByRole('button', { name: 'adopted deeper' }))
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-path', `${ADOPTED_ROUTE}/detail`)
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'adopted to chat' }))
+    expect(handedOff()).toMatchObject({ path: '/chat' })
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-path', `${ADOPTED_ROUTE}/detail`)
+  })
+
+  it('waits for the list before judging a route no compiled page answers, then mounts the adopted copy', () => {
+    appsList.state = { apps: [], error: null, isError: false, isLoadingError: false, isPending: true }
+    const view = renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.getByTestId('app-popout-list-loading')).toHaveTextContent('Loading app')
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
+    appsList.state = { apps: [...INSTALLED, ADOPTED], error: null, isError: false, isLoadingError: false, isPending: false }
+    view.rerender(frameRoutes(ADOPTED_ROUTE))
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-name', 'former-app')
+    expect(screen.queryByTestId('app-popout-list-loading')).toBeNull()
+  })
+
+  it('a list that failed to load gets a Retry notice on a route no compiled page answers, not a not-found', () => {
+    appsList.state = { apps: [], error: new Error('503 from /api/apps'), isError: true, isLoadingError: true, isPending: false }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.getByText('Could not load the app list')).toBeInTheDocument()
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(screen.queryByTestId('adopted-surface')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(appsList.refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['a builtin-owned record', { ...ADOPTED, origin: 'builtin' }],
+    ['a record still staged', { ...ADOPTED, adoption: { state: 'staged' } }],
+    ['an adopted record with no legacy route', { ...ADOPTED, adoption: { state: 'adopted' } }],
+    ['an adopted record with no bundle', { ...ADOPTED, manifest: { ui: { pages: [{ route: '/apps/former-app', label: 'Former App' }] } } }],
+    ['an adopted record for another route', { ...ADOPTED, adoption: { state: 'adopted', legacyNav: { route: '/elsewhere', icon: '' } } }],
+  ])('refuses the legacy route for %s, like any route that names no app', (_label, record) => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, record] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.queryByTestId('adopted-surface')).toBeNull()
+    expect(screen.getByText(`No app at ${ADOPTED_ROUTE}`)).toBeInTheDocument()
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
+  })
+
   it('refuses a deep link that names no app, with Return still offered', () => {
     renderFrame('/chat', '/chat')
     expect(screen.queryByTestId('builtin-page')).toBeNull()
     expect(screen.getByText('No app at /chat')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Return to main window' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
     // Nothing to forward: this window IS at its (bogus) route.
     expect(popout.forwardToMain).not.toHaveBeenCalled()
     expect(document.title).toBe('App — Kiro Crew')
@@ -665,15 +809,14 @@ describe('AppPopoutFrame', () => {
 })
 
 describe('the shell’s soft navigator in an app pop-out', () => {
-  // Read from source, like App.topbarAndShortcuts does for the shell’s shape:
-  // standing up useAppShell for a pop-out window would mean faking every
-  // window-level flag it keys on. The rule is the point: an "Ask the agent"
-  // control in an app pop-out must reach the router (and so this frame’s
-  // hand-off) instead of the hard `location.assign` that would turn the window
-  // into a second dashboard. Chat and artifact pop-outs keep the hard path.
-  it('is installed for an app pop-out and skipped for the other pop-outs and embeds', () => {
+  // Read from source, like App.topbarAndShortcuts does for the shell’s shape.
+  // What it does in an app pop-out is pinned through the real shell in
+  // App.appPopoutAskAgent.test.tsx; this pins the other windows: chat and
+  // artifact pop-outs and embeds install none and keep the hard path.
+  it('is hardNavigate in an app pop-out, the router in the dashboard, and skipped for the other pop-outs and embeds', () => {
     const src = readFileSync(join(__dirname, '..', 'shell', 'appShell.tsx'), 'utf8')
     const effect = src.slice(src.indexOf('installSoftNavigate(navigate') - 400, src.indexOf('installSoftNavigate(navigate'))
     expect(effect).toContain('if ((isPopout && !appPopoutRoute) || isEmbed) return')
+    expect(effect).toContain('if (appPopoutRoute) installSoftNavigate(hardNavigate)')
   })
 })

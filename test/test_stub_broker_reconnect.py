@@ -40,8 +40,10 @@ import pytest
 from fake_pool_mcp_server import recorded
 
 from kiro_crew import platform_compat as pc
+from kiro_crew.acp.types import KIRO_CLI_CLIENT_APPLICATION, KIRO_CLI_CLIENT_APPLICATION_ENV
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
+from kiro_crew.session_pid_sig import publish_session_pid
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _FAKE_SERVER = Path(__file__).with_name("fake_pool_mcp_server.py")
@@ -299,6 +301,10 @@ async def test_session_survives_a_broker_restart(tmp_path: Path, short_sock_dir)
     caller_log = tmp_path / "callers.txt"
     resolver = _resolver_for(launch_log, caller_log, work_dir)
 
+    # The gateway publishes which session its runtime (this process, the stub's
+    # parent) serves; each daemon generation's own peer walk reads it when the
+    # stub registers and again when it reconnects.
+    publish_session_pid(os.getpid(), "dashboard:reconnect")
     stop, daemon = await _start_daemon(sock, resolver)
     procs: list[asyncio.subprocess.Process] = []
     second_stop: asyncio.Event | None = None
@@ -416,6 +422,102 @@ async def test_session_survives_a_broker_restart(tmp_path: Path, short_sock_dir)
             "the post-restart call did not reach the backend carrying this "
             f"session's identity: {_observed_callers(caller_log)!r}"
         )
+    finally:
+        await _reap(procs)
+        if second_stop is not None and second_daemon is not None:
+            await _stop_daemon(second_stop, second_daemon)
+        if daemon is not None:
+            await _stop_daemon(stop, daemon)
+
+
+async def _stderr_line_with(proc: asyncio.subprocess.Process, needle: str) -> str:
+    """The first line the stub writes to stderr that contains ``needle``."""
+    assert proc.stderr is not None
+    while True:
+        line = (await proc.stderr.readline()).decode("utf-8", "replace")
+        if not line:
+            raise AssertionError(f"the stub closed stderr without logging {needle!r}")
+        if needle in line:
+            return line
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reconnect_answers_every_later_call(
+    tmp_path: Path, short_sock_dir, monkeypatch
+) -> None:
+    """A generation that answers ``initialize`` differently is refused, and the stub stays up.
+
+    The stub runs as a kiro-cli the Kiro CLI harness started runs it. That kiro-cli
+    read this server's tools at session start and keeps calling it, so once a stub
+    exits after the refusal each later call fails the whole turn as a closed
+    transport. The second generation's backend stamps its handshake with
+    ``instructions``: the shape of a server rebuilt underneath the session. Each
+    later call must get the replaced-server error, none may reach a backend, a
+    notification gets no reply, and closing stdin ends the stub cleanly.
+    """
+    # The refusal is a WARNING line; pin the level so an inherited one cannot hide it.
+    monkeypatch.setenv("KIROCREW_MCP_LOG", "warning")
+    monkeypatch.setenv(KIRO_CLI_CLIENT_APPLICATION_ENV, KIRO_CLI_CLIENT_APPLICATION)
+    sock = Path(short_sock_dir) / "gw.sock"
+    work_dir = tmp_path / "wd"
+    work_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    launch_log = tmp_path / "launches.txt"
+    caller_log = tmp_path / "callers.txt"
+    resolver = _resolver_for(launch_log, caller_log, work_dir)
+
+    def _rebuilt(key: object) -> tuple[str, list[str], dict[str, str], str]:
+        command, args, _env, cwd = resolver(key)
+        return command, args, {"FAKE_POOL_INSTRUCTIONS": "rebuilt"}, cwd
+
+    publish_session_pid(os.getpid(), "dashboard:replaced")
+    stop, daemon = await _start_daemon(sock, resolver)
+    procs: list[asyncio.subprocess.Process] = []
+    second_stop: asyncio.Event | None = None
+    second_daemon: asyncio.Task | None = None
+    try:
+        proc = await _spawn_stub(
+            socket_path=sock,
+            work_dir=work_dir,
+            home=home,
+            session_key="dashboard:replaced",
+        )
+        procs.append(proc)
+        assert "result" in await _drive(proc, _init_frame(1), req_id=1)
+        assert "result" in await _drive(proc, _tool_frame(2), req_id=2)
+
+        await _stop_daemon(stop, daemon)
+        daemon = None  # type: ignore[assignment]
+        second_stop, second_daemon = await _start_daemon(sock, _rebuilt)
+        await await_until(
+            asyncio.ensure_future(_stderr_line_with(proc, "handshake_result_changed")),
+            what="the stub refusing the generation that answers differently",
+        )
+
+        assert proc.stdin is not None and proc.stdout is not None
+        notification = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}}
+        proc.stdin.write(_tool_frame(3).encode("utf-8"))
+        proc.stdin.write((json.dumps(notification) + "\n").encode("utf-8"))
+        proc.stdin.write(_tool_frame(4).encode("utf-8"))
+        await proc.stdin.drain()
+        replies = []
+        for _ in range(2):
+            line = await await_until(asyncio.ensure_future(proc.stdout.readline()))
+            assert line, "the stub exited after the refusal, so every later call goes unanswered"
+            replies.append(json.loads(line))
+        assert sorted(r["id"] for r in replies) == [3, 4], replies
+        for reply in replies:
+            message = reply["error"]["message"]
+            assert "was replaced" in message and "stale" in message, message
+            assert "new session" in message, message
+        assert proc.returncode is None, "the stub exited after the refusal"
+        callers = _observed_callers(caller_log)
+        assert callers == ["dashboard:replaced"], f"a later call reached a backend: {callers}"
+
+        proc.stdin.close()
+        assert await await_until(asyncio.ensure_future(proc.wait())) == 0
+        assert await proc.stdout.read() == b"", "the notification was answered"
     finally:
         await _reap(procs)
         if second_stop is not None and second_daemon is not None:
@@ -648,7 +750,26 @@ async def test_reconnect_gives_up_within_its_budget(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(stub_mod, "_RECONNECT_BACKOFF_MAX_SECS", 0.1)
 
     session = _session_with_captured_init(_SERVER_RESULT)
-    started = asyncio.get_running_loop().time()
+    budget = stub_mod._RECONNECT_TOTAL_BUDGET_SECS
+    # Reconnect time moves only by the backoff waits the loop asks for, so the
+    # host's speed cannot spend or stretch the budget.
+    now = [1_000.0]
+    waits: list[float] = []
+
+    async def _wait(stop_event: asyncio.Event, delay: float) -> bool:
+        if stop_event.is_set():
+            return False
+        assert now[0] - 1_000.0 <= 100 * budget, (
+            f"the reconnect was still retrying {now[0] - 1_000.0:.1f}s into a "
+            f"{budget}s budget, so the budget is not what bounds it"
+        )
+        waits.append(delay)
+        now[0] += delay
+        await asyncio.sleep(0)
+        return True
+
+    monkeypatch.setattr(stub_mod, "_reconnect_now", lambda: now[0])
+    monkeypatch.setattr(stub_mod, "_reconnect_wait", _wait)
     attached = await stub_mod._reconnect(
         str(tmp_path / "definitely-not-bound.sock"),
         {"stub_uuid": "u", "session_key": "dashboard:x"},
@@ -657,11 +778,14 @@ async def test_reconnect_gives_up_within_its_budget(tmp_path: Path, monkeypatch)
         poolable=True,
         pool_label="probe:fake",
     )
-    elapsed = asyncio.get_running_loop().time() - started
+    spent = now[0] - 1_000.0
     assert attached is None
-    assert elapsed < 10.0, (
-        f"reconnect ran {elapsed:.1f}s against a 0.4s budget, so the budget is "
-        "not what bounds it"
+    # The loop gives up at its first check past the budget: it spent at least
+    # the budget, and at most one more backoff step past it (both within float
+    # error, since the clock is an absolute deadline minus a start).
+    assert budget - 1e-6 <= spent <= budget + stub_mod._RECONNECT_BACKOFF_MAX_SECS + 1e-6, (
+        f"reconnect gave up after {spent:.2f}s of backoff ({waits!r}) against a "
+        f"{budget}s budget, so the budget is not what bounds it"
     )
 
 

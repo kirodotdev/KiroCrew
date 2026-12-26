@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import re
 import time
 
 from kiro_crew import __version__ as _local_version
@@ -28,6 +27,15 @@ from kiro_crew.platform.update_capability import (
     auto_update_effect,
 )
 from kiro_crew.platform.update_governance import min_version, update_required
+
+# The update facade (``updates.py``) serves these five names from this module.
+from kiro_crew.release_channel import (  # noqa: F401
+    _FIRST_INT_RE,
+    _PEP440_RE,
+    _PRE_RANKS,
+    _is_newer,
+    _version_key,
+)
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -58,12 +66,11 @@ _update_info: dict[str, object] = {
     #: consumer needs the narrower one.
     #:
     #: ``update_available`` is what the dashboard shows, and for a git checkout it
-    #: is true on commit distance alone. The unattended
-    #: ``GatewayOrchestrator._auto_apply_update`` applies `git reset --hard`, so
-    #: it requires BOTH: acting on commit distance alone would reset a
-    #: developer's checkout within 12 hours of any upstream commit, where before
-    #: it only did so at a release. Requiring both keeps that path firing no more
-    #: often than it did while the verdict was version-only.
+    #: is true on commit distance alone. The apply
+    #: (`kirocrew update`, run at the start after a click armed it) does
+    #: `git reset --hard`, so it requires BOTH: acting on commit distance alone
+    #: would reset a developer's checkout on any upstream commit, where before it
+    #: only did so at a release.
     "version_newer": False,
     #: Commit distance from the tracked upstream, BOTH directions. A DIVERGED
     #: checkout (ahead and behind at once) reports ``update_available: False``
@@ -98,12 +105,12 @@ _AUTO_EFFECT_TTL_SECS = 300.0
 #: (when derived, effect). ``None`` until the update loop's first derivation,
 #: which is also what arms the status path's re-derivation: a process that runs
 #: no update loop never shells out to git from its status frame.
-_auto_effect: tuple[float, str] | None = None
+_auto_effect: tuple[float, AutoUpdateEffect] | None = None
 _auto_effect_task: "asyncio.Task[None] | None" = None
 #: The git-free answer a frame serves before the loop's first derivation,
 #: memoized: it depends on install shape alone, so one derivation per process
 #: keeps its layout stats off every subsequent frame.
-_shape_effect: str | None = None
+_shape_effect: AutoUpdateEffect | None = None
 
 
 # Error codes for ``_update_info["error_code"]``. The dashboard maps these to
@@ -252,7 +259,7 @@ def _effective_min_version() -> str:
 
 
 def _downgrade_target_below_min_version(version: str, channel: str) -> bool:
-    """Whether *version* is a downgrade that crosses the enterprise floor.
+    """Whether *version* is a downgrade that crosses the LTS floor.
 
     A host already below the floor may still move upward toward compliance when
     its followed lane lags the pin. Target versions may carry prerelease stamps,
@@ -276,7 +283,7 @@ def record_auto_update_effect(effect: AutoUpdateEffect) -> None:
     edit shows within one TTL rather than at the loop's next cycle.
     """
     global _auto_effect
-    _auto_effect = (time.monotonic(), effect.effect)
+    _auto_effect = (time.monotonic(), effect)
 
 
 def _start_auto_effect_refresh() -> "asyncio.Task[None]":
@@ -308,7 +315,7 @@ async def _refresh_auto_update_effect() -> None:
         record_auto_update_effect(effect)
 
 
-def _status_auto_update_effect() -> str:
+def _served_auto_update_effect() -> AutoUpdateEffect | None:
     """The last derived effect; re-derived off the loop once it is stale.
 
     Before the update loop's first derivation lands, the shapes whose answer
@@ -327,7 +334,24 @@ def _status_auto_update_effect() -> str:
     # Read, never computed here: deriving it stats the install tree, which can
     # be network-backed, and this reader runs on the event loop. The status
     # funnel primes it off the loop first (``prime_status_auto_update_effect``).
-    return _shape_effect if _shape_effect is not None else AUTO_EFFECT_UNKNOWN
+    return _shape_effect
+
+
+def _status_auto_update_effect() -> str:
+    """The served effect's value: ``install``, ``notify``, ``mandatory`` or ``unknown``."""
+    effect = _served_auto_update_effect()
+    return effect.effect if effect is not None else AUTO_EFFECT_UNKNOWN
+
+
+def _status_auto_update_manual_only() -> bool:
+    """Whether the served effect only notifies while a person's Update can still install.
+
+    The About switch's note reads it: ``update_can_apply`` answers for
+    ``POST /api/update`` alone, which a managed venv refuses even when its own
+    Update (arm and approve) installs.
+    """
+    effect = _served_auto_update_effect()
+    return effect is not None and effect.manual_only
 
 
 async def prime_status_auto_update_effect() -> None:
@@ -345,126 +369,7 @@ async def prime_status_auto_update_effect() -> None:
     except Exception:
         logger.debug("auto_update_effect could not be derived without git", exc_info=True)
         answer = None
-    _shape_effect = answer.effect if answer is not None else AUTO_EFFECT_UNKNOWN
-
-
-#: Pre-release spellings PEP 440 normalizes, mapped to their sort rank.
-_PRE_RANKS = {
-    "a": 1,
-    "alpha": 1,
-    "b": 2,
-    "beta": 2,
-    "c": 3,
-    "rc": 3,
-    "pre": 3,
-    "preview": 3,
-}
-
-_PEP440_RE = re.compile(
-    r"""^\s*v?
-    (?P<release>[0-9]+(?:\.[0-9]+)*)
-    (?:[-_.]?(?P<pre_l>a|b|c|rc|alpha|beta|pre|preview)[-_.]?(?P<pre_n>[0-9]+)?)?
-    (?:[-_.]?(?P<post>post|r|rev)[-_.]?(?P<post_n>[0-9]+)?)?
-    (?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>[0-9]+)?)?
-    \s*$""",
-    re.VERBOSE | re.IGNORECASE,
-)
-
-_FIRST_INT_RE = re.compile(r"[0-9]+")
-
-
-def _version_key(value: str) -> tuple[tuple[int, ...], int, int, int, int] | None:
-    """Comparable ordering key for a version string, or ``None`` if unparseable.
-
-    Returning ``None`` rather than a low-sorting sentinel is the whole point.
-    The predecessor of this function coerced anything it could not parse to
-    ``(0,)``, which made ``0.1.2rc3`` and ``0.1.3rc2`` compare EQUAL and reported
-    "no update available" for every prerelease-to-prerelease step. A caller that
-    cannot compare must say so, not answer "up to date".
-
-    The key is ``(release, stage, stage_ordinal, dev_absent, dev_ordinal)`` and
-    reproduces PEP 440's ordering::
-
-        X.Y.Z.devN  <  X.Y.ZaN  <  X.Y.ZbN  <  X.Y.ZrcN.devM
-                    <  X.Y.ZrcN  <  X.Y.Z   <  X.Y.Z.postN
-
-    ``dev_absent`` is what places ``rc1.dev3`` below ``rc1``: a dev release of a
-    prerelease precedes that prerelease, so it must sort first WITHIN the same
-    ``(stage, stage_ordinal)`` pair.
-
-    Release tuples are NOT padded here — comparing keys of different arity is the
-    caller's job (:func:`_is_newer`), because padding depends on both sides.
-    """
-    text = str(value or "").strip()
-    if not text:
-        return None
-    match = _PEP440_RE.match(text)
-    suffix_ordinal: int | None = None
-    if match is None:
-        # Semver-ish stamps from the desktop lane: ``0.3.0-insider.2``,
-        # ``0.3.0-nightly.20260728t184500``. Treat ANY unrecognised suffix as a
-        # prerelease of its release core, so it sorts below the bare release —
-        # the same direction PEP 440 orders rc against final. Guessing "newer"
-        # here would offer a downgrade as an update.
-        core, sep, rest = text.partition("-")
-        if not sep:
-            core, sep, rest = text.partition("+")
-        if not sep:
-            return None
-        match = _PEP440_RE.match(core)
-        if match is None:
-            return None
-        found = _FIRST_INT_RE.search(rest)
-        suffix_ordinal = int(found.group()) if found else 0
-
-    try:
-        release = tuple(int(chunk) for chunk in match.group("release").split("."))
-    except ValueError:  # pragma: no cover - the regex already bounds this
-        return None
-
-    pre_l = match.group("pre_l")
-    has_post = bool(match.group("post"))
-    has_dev = bool(match.group("dev"))
-
-    if suffix_ordinal is not None:
-        stage, ordinal = 3, suffix_ordinal
-    elif pre_l:
-        stage, ordinal = _PRE_RANKS[pre_l.lower()], int(match.group("pre_n") or 0)
-    elif has_post:
-        stage, ordinal = 5, int(match.group("post_n") or 0)
-    elif has_dev:
-        # A dev release of the release itself (X.Y.Z.devN) precedes every
-        # prerelease of X.Y.Z, so it gets the lowest stage.
-        stage, ordinal = 0, int(match.group("dev_n") or 0)
-    else:
-        stage, ordinal = 4, 0
-
-    dev_of_pre = has_dev and (pre_l is not None or suffix_ordinal is not None)
-    dev_absent = 0 if dev_of_pre else 1
-    dev_ordinal = int(match.group("dev_n") or 0) if dev_of_pre else 0
-    return (release, stage, ordinal, dev_absent, dev_ordinal)
-
-
-def _is_newer(remote: str, local: str) -> bool | None:
-    """Is *remote* strictly newer than *local*? ``None`` when either is unparseable.
-
-    ``None`` propagates to ``error: version_unparseable`` instead of collapsing
-    into ``available: False``: an unreadable version is a failed check, not a
-    verdict.
-    """
-    remote_key = _version_key(remote)
-    local_key = _version_key(local)
-    if remote_key is None or local_key is None:
-        return None
-    # Zero-pad the release cores so 0.1 and 0.1.0 compare EQUAL rather than
-    # letting the shorter tuple sort first, then fall through to the stage keys.
-    r_rel, l_rel = remote_key[0], local_key[0]
-    width = max(len(r_rel), len(l_rel))
-    r_pad = r_rel + (0,) * (width - len(r_rel))
-    l_pad = l_rel + (0,) * (width - len(l_rel))
-    if r_pad != l_pad:
-        return r_pad > l_pad
-    return remote_key[1:] > local_key[1:]
+    _shape_effect = answer if answer is not None else AutoUpdateEffect(AUTO_EFFECT_UNKNOWN, None)
 
 
 def _set_update_info(**fields: object) -> None:
@@ -496,6 +401,7 @@ def _set_update_info(**fields: object) -> None:
             "remediation": None,
             "can_arm": False,
             "channel_move_pending": False,
+            "upcoming": None,
         }
     )
     _update_info.update(fields)

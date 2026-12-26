@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -406,12 +407,13 @@ class TestApiSpawnContinue:
         assert resp.status == 409
         assert _payload(resp)["code"] == "stopped_before_start"
 
-    def test_success_clamps_max_turns_and_echoes_conversation(self) -> None:
+    def test_success_passes_max_turns_through_and_echoes_conversation(self) -> None:
         mgr = _mgr()
         mgr.continue_conversation.return_value = _info(id="run2")
         resp = _run(mod.api_spawn_continue, self._req(mgr, {"task": "x", "max_turns": 5000}))
         assert _payload(resp) == {"id": "run2", "conversation": "conv1", "status": "spawned"}
-        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 1000
+        # A turn limit is the caller's own choice: it has no upper bound.
+        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 5000
 
     def test_unparsable_max_turns_falls_back_to_zero(self) -> None:
         mgr = _mgr()
@@ -543,7 +545,7 @@ class TestApiSpawnLost:
             {
                 "batch_id": "w1",
                 "batch_total": "abc",
-                "reason": "r" * 400,
+                "reason": "word " * 80,
                 "parent_session": "dashboard:chat-1",
             },
         )
@@ -552,6 +554,12 @@ class TestApiSpawnLost:
         args = mgr.record_lost_submission.call_args.args
         assert args[0] == "w1" and args[1] == 0
         assert len(args[2]) == 300
+
+    def test_a_reason_that_is_one_run_with_no_space_keeps_only_the_mark(self) -> None:
+        mgr = _mgr()
+        req = _Req(_state(subagents=mgr), {"batch_id": "w1", "reason": "r" * 400})
+        _run(mod.api_spawn_lost, req)
+        assert mgr.record_lost_submission.call_args.args[2] == "\u2026"
 
     @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
     def test_infinite_batch_total_reconciles_as_zero(self, raw: str) -> None:
@@ -585,19 +593,56 @@ class TestApiSpawnMarkCollected:
         assert _payload(_run(mod.api_spawn_mark_collected, req)) == {"status": "no_slot"}
 
     def test_records_ids_bounded_and_skips_non_strings(self) -> None:
+        from kiro_crew.parent_turns import ParentTurnLedger
+
         slot = SimpleNamespace(_subagents_inline_collected=set(), _queue=[])
-        child = SimpleNamespace(parent_session_key="dashboard:chat-1")
+        ledger = ParentTurnLedger()
+        token = ("dashboard:chat-1", object(), 1)
+        children: dict[str, Any] = {}
+
+        def _child(aid: str) -> Any:
+            return children.setdefault(
+                aid,
+                SimpleNamespace(
+                    parent_session_key="dashboard:chat-1",
+                    _spawned_under=token,
+                    _seen_done_under=token,
+                ),
+            )
+
         state = _state(subagents=_mgr())
-        state.subagents.get.return_value = child
+        state.sessions = SimpleNamespace(
+            parent_turns=ledger, turn_token=lambda _key, open_attempt=True: token
+        )
+        state.subagents.get.side_effect = _child
         state.get_slot.return_value = slot
         ids: list[Any] = [f"a{i}" for i in range(250)] + ["", 7]
         body = {"ids": ids, "parent_session": "dashboard:chat-1", "written": True}
         resp = _run(mod.api_spawn_mark_collected, _Req(state, body))
         assert _payload(resp) == {"status": "ok", "marked": len(ids)}
-        assert len(slot._subagents_inline_collected) == 200
+        flagged = [c for c in children.values() if getattr(c, "_collected_inline", False)]
+        assert len(flagged) == 200
+        assert {c._inline_state for c in flagged} == {"pending"}
+        assert ledger.pending(token)
+        # A dashboard tab's own mark is pending too: nothing settles on the slot
+        # until the turn that received the reply lands.
+        assert slot._subagents_inline_collected == set()
 
 
 # ── result paging helpers ──
+
+
+@pytest.fixture
+def in_process_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the grep filter in-process, so a filtering test starts no child interpreter."""
+    monkeypatch.setattr(
+        mod,
+        "grep_line_indexes",
+        lambda pattern, lines: (
+            [i for i, s in enumerate(lines) if re.search(pattern, s, re.IGNORECASE)],
+            "",
+        ),
+    )
 
 
 class TestSpawnResultView:
@@ -612,7 +657,7 @@ class TestSpawnResultView:
             "has_more": True,
         }
 
-    def test_grep_filters_then_slices(self) -> None:
+    def test_grep_filters_then_slices(self, in_process_grep: None) -> None:
         text = "alpha\nBETA\ngamma\nbeta-two"
         view, meta = mod._spawn_result_view(text, 0, 0, "beta")
         assert view.splitlines() == ["BETA", "beta-two"]
@@ -695,6 +740,35 @@ class TestApiSpawnStatus:
         assert data["done"] is True
         assert data["result"].strip() == "all good"
         assert "orphaned by restart" in data["error"]
+
+    @pytest.mark.parametrize("stale", [95.0, None, "95"])
+    def test_disk_fallback_keeps_the_watchdog_warning(
+        self, monkeypatch, tmp_path: Path, stale
+    ) -> None:
+        agent_dir = tmp_path / "a1"
+        agent_dir.mkdir()
+        (agent_dir / "result.txt").write_text("Work in progress\n", encoding="utf-8")
+        (agent_dir / "tombstone.json").write_text(
+            json.dumps({"cause": "gateway_restart", "recovery_action": "delivered"}),
+            encoding="utf-8",
+        )
+        state = {"task": "t", "started": 1.0, "result_complete": True}
+        if stale is not None:
+            state["stale_idle_secs"] = stale
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: state)
+        monkeypatch.setattr(mod, "_agent_dir", lambda aid: agent_dir)
+        req = _Req(_state(subagents=mgr), None, match_info={"agent_id": "a1"})
+        data = _payload(_run(mod.api_spawn_status, req))
+        assert data["done"] is True
+        if stale == 95.0:
+            assert data["stale_turn_end"] == (
+                "stopped producing output for 95 seconds, so the watchdog ended the turn. "
+                "Any file or step still in progress may be incomplete; verify the artifact."
+            )
+        else:
+            assert "stale_turn_end" not in data
 
     def test_disk_fallback_reads_tombstone_off_event_loop(
         self, monkeypatch, tmp_path: Path
@@ -922,6 +996,40 @@ class TestApiSpawnRetry:
         mgr.get.return_value = None
         assert _run(mod.api_spawn_retry, self._req(mgr)).status == 404
 
+    def test_404_when_the_run_has_no_record_and_no_folder(self, monkeypatch) -> None:
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: None)
+        resp = _run(mod.api_spawn_retry, self._req(mgr))
+        assert resp.status == 404
+        assert _payload(resp) == {"error": "not found"}
+
+    def test_a_run_only_on_disk_is_refused_retry_unavailable(self, monkeypatch) -> None:
+        """A folder holds the redacted task only, so it is never replayed."""
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: {"id": aid, "task": "t"})
+        resp = _run(mod.api_spawn_retry, self._req(mgr))
+        assert resp.status == 409
+        body = _payload(resp)
+        assert body["code"] == "retry_unavailable"
+        assert "spawn_continue" in body["error"]
+        mgr.spawn.assert_not_called()
+        mgr.claim_retry.assert_not_called()
+
+    def test_a_run_registered_during_the_queue_lookup_is_retried(self) -> None:
+        """The registry is read again after the queue lookup awaits."""
+        mgr = _mgr()
+        old = _info(done=True, outcome="failed", _raw_task="t")
+        mgr.get.return_value = old
+        req = self._req(mgr)
+        mgr.get.side_effect = [None, old]
+        mgr.claim_retry.return_value = ""
+        mgr.spawn.return_value = _info(id="new")
+        resp = _run(mod.api_spawn_retry, req)
+        assert resp.status == 200
+        assert _payload(resp)["retried_from"] == "a1"
+
     def test_409_while_running(self) -> None:
         mgr = _mgr()
         mgr.get.return_value = _info(done=False)
@@ -1082,12 +1190,17 @@ class TestApiSpawnRetry:
 
 class TestApiSpawnDelete:
     def test_404_for_unknown_native_card(self) -> None:
-        req = _Req(_state(), None, match_info={"agent_id": "native:gone"})
+        state = _state()
+        state.dismiss_native_subagent.return_value = False
+        req = _Req(state, None, match_info={"agent_id": "native:gone"})
         assert _run(mod.api_spawn_delete, req).status == 404
+        state.dismiss_native_subagent.assert_called_once_with("native:gone")
 
     def test_native_cancel_marks_tracker_and_broadcasts(self) -> None:
         record: dict[str, Any] = {"done": False}
-        slot = SimpleNamespace(_native_subagent_tracker={"sess1": record})
+        slot = SimpleNamespace(
+            _native_subagent_tracker={"sess1": record}, _native_subagent_output={}
+        )
         state = _state()
         state._native_cards = {
             "native:c1": {"slot": "chat-1", "session_id": "sess1", "started": 1.0}
@@ -1097,6 +1210,7 @@ class TestApiSpawnDelete:
         resp = _run(mod.api_spawn_delete, req)
         assert _payload(resp) == {"ok": True, "cancelled": True}
         assert record["stopped"] is True and record["outcome"] == "stopped"
+        assert record["result"] == "(cancelled)"
         assert "native:c1" not in state._native_cards
         assert state.broadcast_ws.call_args.args[0] == "subagent_done"
 
@@ -1160,8 +1274,11 @@ class TestApiSpawnDeleteUntrackedRun:
     def test_an_app_token_is_told_to_dismiss_the_card_from_the_dashboard(self) -> None:
         """A run with no manager entry is a card only the dashboard dismisses."""
         req = _Req(_state(), match_info={"agent_id": "run-1"}, extra={"app": "caller-app"})
+        # The app's own finished run: a run of anyone else's answers 404 first.
+        record = {"parent_session": "", "execution_context": {"app": "caller-app"}}
 
-        resp = _run(mod.api_spawn_delete, req)
+        with patch.object(mod, "read_state", return_value=record):
+            resp = _run(mod.api_spawn_delete, req)
 
         assert resp.status == 403
         body = _payload(resp)

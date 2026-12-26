@@ -25,6 +25,8 @@ from typing import Any
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_repo_templates import RepoTemplates
+from pin_table_helpers import install_pins
 
 from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
@@ -119,17 +121,43 @@ def write_tree(root: Path, manifest: dict[str, Any], extra: dict[str, str] | Non
     return root
 
 
-def make_bare_repo(base: Path, tree: Path) -> tuple[Path, str]:
-    """Commit *tree* into a fresh bare repository under *base*; ``(bare, commit)``."""
-    work = base / "work"
-    shutil.copytree(tree, work)
-    git("init", "-q", "-b", "main", ".", cwd=work)
-    git("add", "-A", cwd=work)
-    git("commit", "-q", "-m", "app", cwd=work)
-    commit = git("rev-parse", "HEAD", cwd=work)
-    bare = base / "remote.git"
-    git("clone", "-q", "--bare", str(work), str(bare), cwd=base)
-    return bare, commit
+def make_bare_repo(
+    base: Path, tree: Path, templates: RepoTemplates | None = None
+) -> tuple[Path, str]:
+    """Commit *tree* into a fresh bare repository under *base*; ``(bare, commit)``.
+
+    With *templates*, the pair is built once per tree content and copied to
+    *base*; the commit dates are fixed, so the copy holds the same commit.
+    """
+
+    def build(root: Path) -> None:
+        work = root / "work"
+        shutil.copytree(tree, work)
+        git("init", "-q", "-b", "main", ".", cwd=work)
+        git("add", "-A", cwd=work)
+        git("commit", "-q", "-m", "app", cwd=work)
+        git("clone", "-q", "--bare", str(work), str(root / "remote.git"), cwd=root)
+
+    if templates is None:
+        base.mkdir(parents=True)
+        build(base)
+        commit = git("rev-parse", "HEAD", cwd=base / "work")
+    else:
+        templates.copy(build, base, key=_tree_key(tree))
+        # The one commit of a repository just built is a loose ref.
+        commit = (base / "work" / ".git" / "refs" / "heads" / "main").read_text("ascii").strip()
+    return base / "remote.git", commit
+
+
+def _tree_key(tree: Path) -> str:
+    """A digest of every file under *tree*: its path, executable bit and bytes."""
+    digest = hashlib.sha256()
+    for path in sorted(tree.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(tree).as_posix()
+            digest.update(f"{rel}\0{path.stat().st_mode & 0o111}\0".encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def make_archive(tree: Path, commit: str) -> bytes:
@@ -181,14 +209,6 @@ def host_with_seams(monkeypatch: pytest.MonkeyPatch, level: int = 1) -> None:
     monkeypatch.setattr(app_sdk_level, "APP_SDK_LEVEL", level)
 
 
-def install_pins(monkeypatch: pytest.MonkeyPatch, path: Path, rows: list[dict[str, Any]]) -> None:
-    """Repoint the pin table at a file holding *rows*."""
-    path.write_text(json.dumps({"schemaVersion": 1, "pins": rows}), encoding="utf-8")
-    monkeypatch.setattr(pins_mod, "_PINS_PATH", path)
-    monkeypatch.delenv(pins_mod.HARNESS_PINS_ENV, raising=False)
-    pins_mod.load_adoption_pins.cache_clear()
-
-
 @dataclass
 class World:
     """The fixture app on one host: wheel copy, record, repository, archive."""
@@ -234,13 +254,43 @@ class World:
         return io.BytesIO(self.archive if self.archive_body is None else self.archive_body)
 
 
+def drop_wheel_copy(world: World, *, freeze: bool = True, **more: Any) -> None:
+    """Delete the fixture app's wheel package and keep its pin row.
+
+    That is what a release ships once it deletes a pinned app's wheel copy: the row
+    then carries the copy's ``deletedCopy`` (``adoption_pin.py freeze``), with *more* in
+    it, which *freeze* False leaves out. The wheel root stays, empty, as the one manifest source.
+    """
+    if freeze:
+        from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+
+        frozen = {**freeze_deleted_copy(world.wheel), **more}
+        table = pins_mod._PINS_PATH
+        document = json.loads(table.read_text(encoding="utf-8"))
+        for row in document["pins"]:
+            if row["name"] == NAME:
+                row[pins_mod.DELETED_COPY_KEY] = frozen
+        table.write_text(json.dumps(document), encoding="utf-8")
+        pins_mod.load_adoption_pins.cache_clear()
+    shutil.rmtree(world.wheel)
+    exec_mod.invalidate_shipped_builtin_apps()
+
+
 def write_builtin_record(
-    *, enabled: bool = True, data: str = "kept", secret: bytes = b"s3cret"
+    *,
+    enabled: bool = True,
+    data: str = "kept",
+    secret: bytes = b"s3cret",
+    manifest: dict[str, Any] | None = None,
 ) -> None:
-    """The record ``register_builtin_apps`` leaves for the fixture app, with data and a secret."""
+    """The record ``register_builtin_apps`` leaves for the fixture app, with data and a secret.
+
+    *manifest* is the wheel ``app.json`` the record copies, :func:`shipped_manifest` by default.
+    """
     dest = manager.app_dir(NAME)
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "app.json").write_text(json.dumps(shipped_manifest(), indent=2), encoding="utf-8")
+    shipped = shipped_manifest() if manifest is None else manifest
+    (dest / "app.json").write_text(json.dumps(shipped, indent=2), encoding="utf-8")
     (dest / "data").mkdir(exist_ok=True)
     (dest / "data" / "store.txt").write_text(data, encoding="utf-8")
     (dest / ".app_secret").write_bytes(secret)
@@ -257,14 +307,28 @@ def write_builtin_record(
     manager._write_installed(NAME, meta)
 
 
-def build_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **repo_overrides: Any) -> World:
-    """Wheel copy + repository + archive + pins on a host with the seams, under *tmp_path*."""
+def build_world(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    wheel_manifest: dict[str, Any] | None = None,
+    tree_files: dict[str, str] | None = None,
+    templates: RepoTemplates | None = None,
+    **repo_overrides: Any,
+) -> World:
+    """Wheel copy + repository + archive + pins on a host with the seams, under *tmp_path*.
+
+    *wheel_manifest* replaces the wheel's :func:`shipped_manifest`; *tree_files* adds
+    files (relative path to text) to the repository tree; *templates* is passed to
+    :func:`make_bare_repo`.
+    """
     home = Path(os.environ["KIROCREW_HOME"])
     wheel_root = tmp_path / "wheel"
-    wheel = write_tree(wheel_root / PACKAGE, shipped_manifest())
+    shipped = shipped_manifest() if wheel_manifest is None else wheel_manifest
+    wheel = write_tree(wheel_root / PACKAGE, shipped)
     monkeypatch.setattr(exec_mod, "_builtin_manifest_sources", lambda: (wheel_root.resolve(),))
-    tree = write_tree(tmp_path / "repo-tree", repository_manifest(**repo_overrides))
-    bare, commit = make_bare_repo(tmp_path / "git", tree)
+    tree = write_tree(tmp_path / "repo-tree", repository_manifest(**repo_overrides), tree_files)
+    bare, commit = make_bare_repo(tmp_path / "git", tree, templates)
     archive = make_archive(tree, commit)
     world = World(
         tmp=tmp_path, home=home, wheel=wheel, tree=tree, bare=bare, commit=commit, archive=archive

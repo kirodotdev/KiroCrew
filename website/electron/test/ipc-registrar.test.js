@@ -1,3 +1,11 @@
+// createIpcRegistrar's channel inventory and per-channel gates: the shell and
+// updater handler sets, crash-reports, wsl:detect, dashboard:open-file,
+// dashboard:pick-folder, external-terminal and pane:clear-http-cache.
+//
+// resolveSenderIsLocal and the app-menu channels that exercise it live in
+// ipc-registrar.sender-locality.test.js; the shared harness scaffolding lives
+// in ipc-registrar-test-helpers.js.
+
 "use strict";
 
 const { test } = require("node:test");
@@ -5,500 +13,30 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const Module = require("node:module");
+const overnight = require("../runtime/update/overnight");
 
-const ROOT = path.join(__dirname, "..");
-const MODULE_PATH = path.join(ROOT, "ipc-registrar.js");
-const SOURCE = fs.readFileSync(MODULE_PATH, "utf8");
-const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, "main.js"), "utf8");
-const GATEWAY_SOURCE = fs.readFileSync(
-  path.join(ROOT, "gateway-supervisor.js"),
-  "utf8",
-);
+const {
+  SOURCE,
+  MAIN_SOURCE,
+  GATEWAY_SOURCE,
+  SHELL_HANDLES,
+  SHELL_LISTENERS,
+  UPDATE_HANDLES,
+  preloadChannels,
+  channelsRegisteredOutsideRegistrar,
+  loadRegistrar,
+  harness,
+  updaterHandle,
+  lastCall,
+  wslEvent,
+  assertWslRejected,
+  PICK_REJECTIONS,
+} = require("./ipc-registrar-test-helpers");
 
-const SHELL_HANDLES = [
-  "app-menu:items",
-  "browser:annotate",
-  "browser:close",
-  "browser:get-state",
-  "browser:navigate",
-  "browser:open",
-  "browser:set-bounds",
-  "browser:set-inactive",
-  "browser:set-overlay",
-  "close-action:get",
-  "close-action:set",
-  "crash-reports:get",
-  "crash-reports:reveal",
-  "dashboard:can-pick-folder",
-  "dashboard:open-file",
-  "dashboard:pick-folder",
-  "external-terminal:detect",
-  "external-terminal:open",
-  "first-run:can-use-remote-crew",
-  "first-run:use-remote-crew",
-  "global-hotkey:get",
-  "image:copy-at",
-  "local-gateway:get",
-  "local-gateway:set",
-  "pane:clear-http-cache",
-  "tray-icon:get",
-  "tray-icon:set",
-  "wsl:detect",
-  "zoom:get",
-  "zoom:set",
-  "zoom:step",
-].sort();
-
-const SHELL_LISTENERS = [
-  "app-menu:execute",
-  "badge:set",
-  "dev-mode-changed",
-  "focus-mode-chrome",
-  "focus-mode-watch-cursor",
-  "memory-sample",
-  "mic:denied",
-  "theme-accent-changed",
-  "theme-mode-changed",
-  "titlebar-overlay-theme",
-  "window-control",
-].sort();
-
-const UPDATE_HANDLES = [
-  "update:check",
-  "update:download",
-  "update:get-info",
-  "update:install",
-  "update:set-auto-download",
-  "update:set-channel",
-].sort();
-
-function fakeStore(initial = {}) {
-  const data = { ...initial };
-  const writes = [];
-  return {
-    data,
-    writes,
-    path: "/virtual/config.json",
-    get(key, fallback) {
-      return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : fallback;
-    },
-    set(key, value) {
-      data[key] = value;
-      writes.push([key, value]);
-    },
-  };
-}
-
-function makeHotkeyStub() {
-  const state = {
-    current: "",
-    requested: "",
-    logger: null,
-    summonDeps: null,
-    summonCalls: 0,
-    binds: [],
-    unregisters: 0,
-  };
-  const DEFAULT_GLOBAL_HOTKEY = "Test+Shift+K";
-  return {
-    state,
-    module: {
-      DEFAULT_GLOBAL_HOTKEY,
-      createSummonHandler(deps) {
-        state.summonDeps = deps;
-        return () => { state.summonCalls += 1; };
-      },
-      bindGlobalHotkey(saved, handler) {
-        state.binds.push({ saved, handler });
-        state.current = typeof saved === "string" ? saved : DEFAULT_GLOBAL_HOTKEY;
-        state.requested = state.current;
-        return { accelerator: state.current, bound: !!state.current };
-      },
-      unregisterGlobalHotkey() {
-        state.unregisters += 1;
-        state.current = "";
-      },
-      currentGlobalHotkey() {
-        return state.current;
-      },
-      requestedGlobalHotkey() {
-        return state.requested;
-      },
-      setGlobalHotkeyLogger(logger) {
-        state.logger = logger;
-      },
-    },
-  };
-}
-
-/** Load a fresh registrar with every runtime-bearing dependency replaced. */
-function loadRegistrar(initAutoUpdate) {
-  const hotkey = makeHotkeyStub();
-  const updaterPackage = { autoUpdater: { fake: "electron-updater" } };
-  const originalLoad = Module._load;
-  Module._load = function loadWithFakes(request, parent, isMain) {
-    if (request === "electron") {
-      throw new Error("ipc-registrar tests must never load real Electron");
-    }
-    if (request === "./global-hotkey" && parent?.filename === MODULE_PATH) {
-      return hotkey.module;
-    }
-    if (request === "./auto-update" && parent?.filename === MODULE_PATH) {
-      return { initAutoUpdate };
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-
-  delete require.cache[require.resolve(MODULE_PATH)];
-  let createIpcRegistrar;
-  try {
-    ({ createIpcRegistrar } = require(MODULE_PATH));
-  } finally {
-    Module._load = originalLoad;
-  }
-
-  // electron-updater is intentionally required lazily inside registerUpdater.
-  // Keep this seam scoped to that synchronous call so no other test sees it.
-  function registerUpdater(registrar) {
-    const previousLoad = Module._load;
-    Module._load = function loadUpdaterFake(request, parent, isMain) {
-      if (request === "electron-updater" && parent?.filename === MODULE_PATH) {
-        return updaterPackage;
-      }
-      if (request === "electron") {
-        throw new Error("ipc-registrar tests must never load real Electron");
-      }
-      return previousLoad.call(this, request, parent, isMain);
-    };
-    try {
-      return registrar.registerUpdater();
-    } finally {
-      Module._load = previousLoad;
-    }
-  }
-
-  return { createIpcRegistrar, hotkey, updaterPackage, registerUpdater };
-}
-
-function harness({
-  initAutoUpdate = () => updaterHandle(),
-  storeValues = {},
-  backendUrl = "http://localhost:5476",
-  port = 5476,
-  wslOwner = { fake: "wsl-owner" },
-  wslGatewayLocal = true,
-  primaryPortOwner = "kirocrew",
-  isCurrentBundleGateway = true,
-  // What the supervisor answers for first-run setup's remote-crew exit.
-  canSwitchToRemoteCrew = true,
-  switchOutcome = "switching",
-  crashScan,
-  revealThrows = false,
-  openPathResult = "",
-  openPathThrows = false,
-  // Called synchronously INSIDE the openPath mock, so a test can observe
-  // process state that only holds for the duration of the native launch (the
-  // narrowed launcher PATH openPathHardened installs and then restores).
-  onOpenPath = null,
-  // What the fake native folder dialog answers: a value, or a function of the
-  // call's arguments so a test can hold the dialog open.
-  dialogResult = { canceled: true, filePaths: [] },
-  externalTerminal = undefined,
-  internalSecret = "",
-  getRequiredChannel = undefined,
-  detectWsl = async () => ({
-    available: true,
-    distros: [],
-    defaultDistro: null,
-  }),
-} = {}) {
-  const order = [];
-  const shellCalls = [];
-  const crashScans = [];
-  const secretReads = [];
-  const windowCalls = [];
-  const gatewayCalls = [];
-  const appCalls = [];
-  const notifications = [];
-  const sentUpdates = [];
-  const wslDetections = [];
-  const dialogCalls = [];
-  const handlers = new Map();
-  const listeners = new Map();
-  const store = fakeStore(storeValues);
-
-  const ipcMain = {
-    handle(channel, handler) {
-      assert.equal(handlers.has(channel), false, `duplicate handle(${channel})`);
-      handlers.set(channel, handler);
-      order.push(`handle:${channel}`);
-    },
-    on(channel, listener) {
-      assert.equal(listeners.has(channel), false, `duplicate on(${channel})`);
-      listeners.set(channel, listener);
-      order.push(`on:${channel}`);
-    },
-  };
-
-  class FakeNotification {
-    constructor(options) {
-      this.options = options;
-      this.events = new Map();
-      this.shown = 0;
-      notifications.push(this);
-    }
-    on(name, listener) { this.events.set(name, listener); }
-    show() { this.shown += 1; }
-  }
-
-  const liveContents = {
-    isDestroyed: () => false,
-    send: (...args) => sentUpdates.push(args),
-  };
-  const destroyedContents = {
-    isDestroyed: () => true,
-    send: () => { throw new Error("destroyed WebContents must not receive state"); },
-  };
-  const electron = {
-    app: {
-      name: "Kiro Crew Test",
-      isPackaged: true,
-      getVersion: () => "9.8.7",
-      focus: (...args) => appCalls.push(["focus", ...args]),
-      setBadgeCount: (...args) => appCalls.push(["setBadgeCount", ...args]),
-    },
-    dialog: {
-      fake: "dialog",
-      showOpenDialog: async (...args) => {
-        dialogCalls.push(args);
-        return typeof dialogResult === "function" ? dialogResult(...args) : dialogResult;
-      },
-    },
-    Notification: FakeNotification,
-    ipcMain,
-    shell: {
-      showItemInFolder: (...args) => {
-        shellCalls.push(["showItemInFolder", ...args]);
-        if (revealThrows) throw new Error("Finder is unavailable");
-      },
-      openPath: async (...args) => {
-        shellCalls.push(["openPath", ...args]);
-        if (onOpenPath) onOpenPath();
-        if (openPathThrows) throw new Error("shell.openPath blew up");
-        return openPathResult;
-      },
-    },
-    webContents: { getAllWebContents: () => [liveContents, destroyedContents] },
-    clipboard: {
-      formats: [],
-      clears: 0,
-      text: "",
-      writes: [],
-      availableFormats() { return this.formats; },
-      clear() { this.clears += 1; this.formats = []; this.text = ""; },
-      readText() { return this.text; },
-      readHTML() { return ""; },
-      readRTF() { return ""; },
-      readImage() {
-        const raster = ["image/png", "image/jpeg", "image/tiff", "image/bmp"];
-        const has = this.formats.some((f) => raster.includes(f));
-        return { isEmpty: () => !has };
-      },
-      write(data) {
-        this.writes.push(data);
-        this.text = data.text || "";
-        this.formats = [...(data.text ? ["text/plain"] : []), ...(data.image ? ["image/png"] : [])];
-      },
-    },
-  };
-
-  const recordWindow = (name, result = { from: name }) => (...args) => {
-    windowCalls.push([name, ...args]);
-    return result;
-  };
-  const windows = {
-    getSummonWindow: recordWindow("getSummonWindow", null),
-    focusedDashboardWindow: recordWindow("focusedDashboardWindow", null),
-    getMainWindow: recordWindow("getMainWindow", null),
-    createMainWindow: recordWindow("createMainWindow", { fake: "window" }),
-    showMainWindow: recordWindow("showMainWindow", true),
-    windowForWebContents: recordWindow("windowForWebContents", wslOwner),
-    menu: {
-      buildApplicationMenu: (...args) => {
-        order.push("menu.buildApplicationMenu");
-        return recordWindow("menu.buildApplicationMenu", { fake: "menu" })(...args);
-      },
-      items: recordWindow("menu.items"),
-      execute: recordWindow("menu.execute"),
-      setDevMode: recordWindow("menu.setDevMode"),
-    },
-    chrome: {
-      setThemeAccent: recordWindow("chrome.setThemeAccent"),
-      focusMode: recordWindow("chrome.focusMode"),
-      watchFocusCursor: recordWindow("chrome.watchFocusCursor"),
-      windowControl: recordWindow("chrome.windowControl"),
-      setThemeMode: recordWindow("chrome.setThemeMode"),
-      setTitlebarMode: recordWindow("chrome.setTitlebarMode"),
-      getZoom: recordWindow("chrome.getZoom", 1.25),
-      setZoom: recordWindow("chrome.setZoom", 1.5),
-      stepZoom: recordWindow("chrome.stepZoom", 1.75),
-    },
-    browser: {},
-    security: {
-      configureSession: (...args) => {
-        order.push("security.configureSession");
-        return recordWindow("security.configureSession")(...args);
-      },
-      micDenied: recordWindow("security.micDenied"),
-      isGatewayLocalForWindow: recordWindow(
-        "security.isGatewayLocalForWindow",
-        wslGatewayLocal,
-      ),
-    },
-    diagnostics: {
-      memorySample: recordWindow("diagnostics.memorySample"),
-    },
-    closeAction: {
-      get: recordWindow("closeAction.get", "background"),
-      set: (...args) => {
-        windowCalls.push(["closeAction.set", ...args]);
-        return args[0] === "quit" ? "quit" : "background";
-      },
-    },
-    trayIcon: {
-      get: recordWindow("trayIcon.get", { show: true, canHide: false }),
-      set: (...args) => {
-        windowCalls.push(["trayIcon.set", ...args]);
-        return { show: args[0] !== false, canHide: true };
-      },
-    },
-  };
-  for (const name of [
-    "open",
-    "navigate",
-    "setBounds",
-    "setOverlay",
-    "setInactive",
-    "close",
-    "getState",
-    "trackSession",
-    "setAgentAct",
-    "setControlOwner",
-    "getControl",
-    "control",
-    "annotate",
-  ]) {
-    windows.browser[name] = recordWindow(`browser.${name}`, { from: `browser.${name}` });
-  }
-
-  const recordGateway = (name, result) => (...args) => {
-    gatewayCalls.push([name, ...args]);
-    return result;
-  };
-  const gateway = {
-    stopForUpdate: recordGateway("stopForUpdate", Promise.resolve("stopped")),
-    onInstallDispatched: recordGateway("onInstallDispatched"),
-    onInstallFailed: recordGateway("onInstallFailed"),
-    probePrimaryPortOwner: recordGateway(
-      "probePrimaryPortOwner",
-      Promise.resolve(primaryPortOwner),
-    ),
-    isCurrentBundleGateway: recordGateway(
-      "isCurrentBundleGateway",
-      Promise.resolve(isCurrentBundleGateway),
-    ),
-    canSwitchToRemoteCrew: recordGateway("canSwitchToRemoteCrew", canSwitchToRemoteCrew),
-    switchToRemoteCrew: recordGateway("switchToRemoteCrew", Promise.resolve(switchOutcome)),
-  };
-  const logs = [];
-  const runWslDetection = (...args) => {
-    wslDetections.push(args);
-    return detectWsl(...args);
-  };
-  const loaded = loadRegistrar(initAutoUpdate);
-  const registrar = loaded.createIpcRegistrar({
-    electron,
-    store,
-    windows,
-    gateway,
-    backendUrl,
-    port,
-    detectWsl: runWslDetection,
-    crashScan: crashScan === undefined ? undefined : () => {
-      crashScans.push(true);
-      return typeof crashScan === "function" ? crashScan() : crashScan;
-    },
-    glog: (line) => logs.push(line),
-    ...(externalTerminal ? { externalTerminal } : {}),
-    ...(getRequiredChannel ? { getRequiredChannel } : {}),
-    // Like main.js's readInternalSecret: the secret belongs to one gateway
-    // URL, so a read that names no URL gets nothing.
-    readInternalSecret: (gatewayUrl) => {
-      secretReads.push(gatewayUrl);
-      return gatewayUrl === backendUrl ? internalSecret : "";
-    },
-    clipboardImageTimeoutMs: 20,
-  });
-
-  return {
-    ...loaded,
-    registrar,
-    electron,
-    windows,
-    gateway,
-    store,
-    handlers,
-    listeners,
-    order,
-    windowCalls,
-    gatewayCalls,
-    appCalls,
-    notifications,
-    sentUpdates,
-    wslDetections,
-    shellCalls,
-    crashScans,
-    secretReads,
-    dialogCalls,
-    logs,
-  };
-}
-
-function updaterHandle(overrides = {}) {
-  const calls = [];
-  return {
-    calls,
-    disabled: undefined,
-    getInfo: () => ({ version: "2.0.0", packaged: true }),
-    check: () => calls.push("check"),
-    download: () => calls.push("download"),
-    install: async () => { calls.push("install"); },
-    ...overrides,
-  };
-}
-
-function lastCall(calls, name) {
-  const found = [...calls].reverse().find((entry) => entry[0] === name);
-  assert.ok(found, `expected ${name} call`);
-  return found;
-}
-
-const WSL_RESTRICTED_ERROR = "wsl:detect is restricted to the local dashboard";
-
-function wslEvent(url = "http://localhost:5476/system/services") {
-  return {
-    sender: { id: "wsl-dashboard-sender" },
-    senderFrame: { url },
-  };
-}
-
-async function assertWslRejected(invoke) {
-  await assert.rejects(invoke, (error) => {
-    assert.equal(error && error.message, WSL_RESTRICTED_ERROR);
-    return true;
-  });
-}
+test("the updater's handlers are the update:* channels the preload invokes", () => {
+  const invoked = [...preloadChannels().invoked].filter((c) => c.startsWith("update:")).sort();
+  assert.deepEqual(invoked, UPDATE_HANDLES);
+});
 
 test("module boundary never imports Electron directly", () => {
   assert.doesNotMatch(
@@ -528,20 +66,34 @@ test("factory requires an integer primary port", () => {
   );
 });
 
-test("registerShell owns the exact shell channel set and is idempotent", () => {
+test("registerShell answers the preload's shell channels and is idempotent", () => {
   const h = harness();
   assert.strictEqual(h.registrar.registerShell(), h.registrar.summonDashboard);
   assert.doesNotThrow(() => h.registrar.registerShell());
 
+  // Read from the preload scripts, so a channel added on both sides passes
+  // without editing this file, while a handler no renderer reaches fails here.
+  // The next test checks the other direction: a preload call with no owner.
+  const { invoked, sent } = preloadChannels();
+  assert.ok(invoked.size > 0 && sent.size > 0, "preload scan found no channels");
+  assert.ok(h.handlers.size > 0 && h.listeners.size > 0);
   assert.deepEqual([...h.handlers.keys()].sort(), SHELL_HANDLES);
   assert.deepEqual([...h.listeners.keys()].sort(), SHELL_LISTENERS);
-  assert.equal(h.handlers.size + h.listeners.size, 42);
+  for (const channel of h.handlers.keys()) {
+    assert.ok(invoked.has(channel), `registerShell handles ${channel} but no preload invokes it`);
+  }
+  for (const channel of h.listeners.keys()) {
+    assert.ok(sent.has(channel), `registerShell listens on ${channel} but no preload sends it`);
+  }
 
   // boot-complete is a further non-update host channel, but it is deliberately
   // gateway-owned and scoped to a single connecting WebContents. Registering it
   // globally here would weaken its sender check and leak listeners.
-  assert.match(GATEWAY_SOURCE, /ipcMain\.on\("boot-complete", onComplete\)/);
-  assert.equal(h.handlers.size + h.listeners.size + 1, 43);
+  assert.match(GATEWAY_SOURCE, /fadeBootReveal\(ipcMain, webContents, timeoutMs\)/);
+  assert.match(
+    fs.readFileSync(path.join(__dirname, "..", "boot-reveal.js"), "utf8"),
+    /ipcMain\.on\("boot-complete", onComplete\)/,
+  );
   assert.equal(h.handlers.has("boot-complete"), false);
   assert.equal(h.listeners.has("boot-complete"), false);
 
@@ -576,7 +128,7 @@ test("registerShell owns the exact shell channel set and is idempotent", () => {
 test("main composes session security before the first dashboard window", () => {
   const ready = MAIN_SOURCE.indexOf("app.whenReady().then(async () => {");
   const shell = MAIN_SOURCE.indexOf("ipcRegistrar.registerShell();", ready);
-  const window = MAIN_SOURCE.indexOf("windows.createMainWindow();", ready);
+  const window = MAIN_SOURCE.indexOf("windows.createMainWindow(", ready);
   assert.ok(ready !== -1 && shell > ready && window > shell,
     "ready composition must register session security/IPC before createMainWindow");
 });
@@ -588,22 +140,41 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
   const sender = { id: "dashboard-sender", mainFrame: senderFrame };
   const event = { sender, senderFrame };
 
-  assert.deepEqual(h.handlers.get("app-menu:items")(event, "file-menu"), {
-    from: "menu.items",
-  });
-  assert.deepEqual(lastCall(h.windowCalls, "menu.items").slice(1), [sender, "file-menu"]);
-  h.listeners.get("app-menu:execute")(event, "view-menu", 3);
-  assert.deepEqual(lastCall(h.windowCalls, "menu.execute").slice(1), [sender, "view-menu", 3]);
+  // app-menu:items is now async: it awaits the shared `resolveSenderIsLocal`
+  // cache so the enabled column of LOCAL_ONLY rows reflects the verdict on
+  // the items surface, not just at execute time. Local origin resolves to
+  // senderIsLocal=true and every row keeps its native enabled state.
+  assert.deepEqual(
+    await h.handlers.get("app-menu:items")(event, "file-menu"),
+    { from: "menu.items" },
+  );
+  assert.deepEqual(
+    lastCall(h.windowCalls, "menu.items").slice(1),
+    [sender, "file-menu", /*senderIsLocal*/ true],
+  );
+  // app-menu:execute classifies its sender through the same cache and passes
+  // the verdict as the fourth positional to windows.menu.execute, so a local
+  // dashboard origin resolves to `senderIsLocal=true` and every menu item —
+  // safe and LOCAL_ONLY alike — dispatches normally. It ANSWERS the renderer
+  // with whether the click dispatched (see the sender-locality suite), which
+  // is what lets a refused click refetch its rows instead of failing silently.
+  await h.handlers.get("app-menu:execute")(event, "view-menu", 3);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    lastCall(h.windowCalls, "menu.execute").slice(1),
+    [sender, "view-menu", 3, /*senderIsLocal*/ true],
+  );
+  // dev-mode-changed is also gated: a local sender still flips visibility.
   h.listeners.get("dev-mode-changed")(event, true);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(lastCall(h.windowCalls, "menu.setDevMode").slice(1), [true]);
 
   const chromeCases = [
-    ["theme-accent-changed", "chrome.setThemeAccent", ["#8E48FF"]],
     ["focus-mode-chrome", "chrome.focusMode", [sender, false]],
     ["focus-mode-watch-cursor", "chrome.watchFocusCursor", [sender, true]],
     ["window-control", "chrome.windowControl", [sender, "maximize", senderFrame]],
-    ["theme-mode-changed", "chrome.setThemeMode", ["dark"]],
-    ["titlebar-overlay-theme", "chrome.setTitlebarMode", ["light"]],
+    ["theme-mode-changed", "chrome.setThemeMode", ["dark", sender]],
+    ["titlebar-overlay-theme", "chrome.setTitlebarMode", ["light", sender]],
   ];
   for (const [channel, owner, args] of chromeCases) {
     h.listeners.get(channel)(event, ...args.filter((value) => value !== sender));
@@ -624,6 +195,7 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
     ["browser:set-inactive", "setInactive", ["panel", false]],
     ["browser:close", "close", ["panel"]],
     ["browser:get-state", "getState", ["panel"]],
+
     ["browser:annotate", "annotate", ["panel", "poll", {}]],
   ];
   for (const [channel, owner, args] of browserCases) {
@@ -638,8 +210,6 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
   h.listeners.get("memory-sample")(event, sample);
   assert.deepEqual(lastCall(h.windowCalls, "diagnostics.memorySample").slice(1), [sender, sample]);
 
-  h.listeners.get("badge:set")(event, 7.9);
-  assert.deepEqual(lastCall(h.appCalls, "setBadgeCount").slice(1), [7]);
   assert.equal(h.handlers.get("local-gateway:get")(event), true);
   assert.equal(h.handlers.get("local-gateway:set")(event, false), false);
   assert.equal(h.store.data.runLocalGateway, false);
@@ -750,13 +320,16 @@ test("image:copy-at copies at the zoomed point and reports whether an image land
 });
 
 // A completed scan, shaped like collectCrashReports' return value. Only
-// newCrashes (what crashNoticeSummary counts) and crashLogPath (what reveal
-// opens) matter here; `recorded` is carried because the log line count is
+// newCrashes (what crashNoticeSummary counts and dates) and crashLogPath (what
+// reveal opens) matter here; `recorded` is carried because the log line count is
 // logged, never handed to the renderer.
 function crashScanResult(overrides = {}) {
   return {
     crashLogPath: "/logs/crashes.log",
-    newCrashes: [{ key: "a" }, { key: "b" }],
+    newCrashes: [
+      { key: "a", kind: "minidump", name: "a.dmp", at: "2026-10-28T19:19:55.283Z" },
+      { key: "b", kind: "minidump", name: "b.dmp", at: "2026-10-10T19:58:23.706Z" },
+    ],
     recorded: 2,
     ...overrides,
   };
@@ -891,17 +464,18 @@ test("crash-reports channels accept the service manager as the port owner", asyn
   }
 });
 
-test("crash-reports:get narrows the scan to a single count", async () => {
+test("crash-reports:get narrows the scan to the count and the newest crash's time", async () => {
   const h = harness({ crashScan: crashScanResult });
   h.registrar.registerShell();
 
   const summary = await h.handlers.get("crash-reports:get")(wslEvent());
 
-  assert.deepEqual(summary, { newCount: 2 });
-  // The renderer must never receive a path, a filename, an exception code, or
-  // even a timestamp: the reveal gesture happens in the trusted process
-  // precisely so it need not.
-  assert.deepEqual(Object.keys(summary).sort(), ["newCount"]);
+  assert.deepEqual(summary, { newCount: 2, lastCrashAt: "2026-10-28T19:19:55.283Z" });
+  // The renderer must never receive a path, a file name or an exception code:
+  // the reveal gesture happens in the trusted process precisely so it need not.
+  assert.deepEqual(Object.keys(summary).sort(), ["lastCrashAt", "newCount"]);
+  assert.equal(JSON.stringify(summary).includes(".dmp"), false);
+  assert.equal(JSON.stringify(summary).includes("/logs"), false);
   assert.equal(h.crashScans.length, 1, "the summary must come from the injected scan");
 });
 
@@ -909,7 +483,7 @@ test("crash-reports:get reports nothing when no collector was injected", async (
   const h = harness();
   h.registrar.registerShell();
 
-  assert.deepEqual(await h.handlers.get("crash-reports:get")(wslEvent()), { newCount: 0 });
+  assert.deepEqual(await h.handlers.get("crash-reports:get")(wslEvent()), { newCount: 0, lastCrashAt: null });
 });
 
 test("crash-reports:reveal selects the ledger the main process resolved itself", async () => {
@@ -1215,13 +789,6 @@ test("dashboard:open-file hardens the launcher PATH across the native launch", a
 // three-gate local-dashboard check; the availability probe answers `false`
 // where the pick itself would be refused, and neither ever reaches the dialog
 // from a rejected sender.
-const PICK_REJECTIONS = [
-  ["wrong origin", {}, "https://remote.example/chat"],
-  ["remote window", { wslOwner: { fake: "remote-window" }, wslGatewayLocal: false }, undefined],
-  ["foreign port owner", { primaryPortOwner: "foreign" }, undefined],
-  ["unknown port owner", { primaryPortOwner: "unknown" }, undefined],
-];
-
 test("dashboard:pick-folder is refused outside the local dashboard and opens no dialog", async () => {
   for (const [label, options, url] of PICK_REJECTIONS) {
     const h = harness({
@@ -1349,8 +916,8 @@ test("dashboard:pick-folder returns the chosen folder and ignores renderer-suppl
   );
   assert.equal(result, chosen);
   // The dialog is parented to the sender's own window and takes ONLY the fixed
-  // options: the renderer chooses no default path, properties or filters.
-  assert.deepEqual(h.dialogCalls, [[owner, { properties: ["openDirectory"] }]]);
+  // options: an object in place of a start folder opens in the home folder.
+  assert.deepEqual(h.dialogCalls, [[owner, { properties: ["openDirectory"], defaultPath: os.homedir() }]]);
   assert.deepEqual(
     lastCall(h.windowCalls, "windowForWebContents").slice(1),
     [event.sender],
@@ -1360,6 +927,15 @@ test("dashboard:pick-folder returns the chosen folder and ignores renderer-suppl
     false,
     "the chosen folder must never be logged",
   );
+});
+
+test("dashboard:pick-folder starts the dialog in the page's folder when it is a directory", async () => {
+  const startFolder = __dirname;
+  const h = harness({ dialogResult: { canceled: true, filePaths: [] } });
+  h.registrar.registerShell();
+  assert.equal(await h.handlers.get("dashboard:pick-folder")(wslEvent(), startFolder), null);
+  assert.equal(h.dialogCalls.length, 1);
+  assert.deepEqual(h.dialogCalls[0].at(-1), { properties: ["openDirectory"], defaultPath: startFolder });
 });
 
 test("dashboard:pick-folder opens one dialog at a time", async () => {
@@ -1412,11 +988,16 @@ test("dashboard:pick-folder rejects when the dialog fails to open, without namin
 // ── external terminal ─────────────────────────────────────────────────────
 
 /** A stand-in for external-terminal.js that records what the registrar asks. */
-function fakeExternalTerminal({ installed = ["kitty", "wezterm"], launchResult = { ok: true, app: "kitty" } } = {}) {
+function fakeExternalTerminal({
+  installed = ["kitty", "wezterm"],
+  launchResult = { ok: true, app: "kitty" },
+  platformHasTerminals = true,
+} = {}) {
   const calls = [];
   const labels = { kitty: "kitty", wezterm: "WezTerm" };
   return {
     calls,
+    platformHasTerminals: () => platformHasTerminals,
     detectTerminals: () => {
       calls.push(["detect"]);
       return installed.map((id) => ({ id, label: labels[id] || id }));
@@ -1484,6 +1065,16 @@ test("external-terminal:detect lists the installed allowlisted apps only", async
     capable: true,
   });
   assert.equal(h.store.writes.length, 0, "the pick lives in gateway config, not the shell's store");
+});
+
+// Windows has no allowlisted app, so Settings would offer a picker whose only
+// choice is None. Not capable hides the row instead.
+test("external-terminal:detect answers a platform with no allowlisted app as not capable", async () => {
+  const ext = fakeExternalTerminal({ platformHasTerminals: false });
+  const h = harness({ externalTerminal: ext });
+  h.registrar.registerShell();
+  assert.deepEqual(await h.handlers.get("external-terminal:detect")(wslEvent()), { apps: [], capable: false });
+  assert.deepEqual(ext.calls, [], "nothing is probed on a platform with no allowlisted app");
 });
 
 test("external-terminal:detect still rejects when detection itself fails on a local window", async () => {
@@ -1557,7 +1148,116 @@ test("bind and unregister remain owned by the dedicated hotkey helper", () => {
   assert.equal(h.hotkey.state.current, "");
 });
 
-test("registerUpdater owns six handlers and preserves lazy gateway hooks", async () => {
+test("global-hotkey:set stores the recorded shortcut and binds it without a restart", async () => {
+  const h = harness({ storeValues: { globalHotkey: "" } });
+  h.registrar.registerShell();
+  const set = h.handlers.get("global-hotkey:set");
+
+  assert.deepEqual(await set(wslEvent(), "Alt+Shift+J"), {
+    accelerator: "Alt+Shift+J",
+    requested: "Alt+Shift+J",
+    default: "Test+Shift+K",
+  });
+  assert.equal(h.store.data.globalHotkey, "Alt+Shift+J");
+  assert.equal(h.hotkey.state.binds.length, 1);
+  assert.equal(h.hotkey.state.binds[0].saved, "Alt+Shift+J");
+  assert.strictEqual(h.hotkey.state.binds[0].handler, h.registrar.summonDashboard);
+
+  // Clearing stores "", the spelling that means "turned off".
+  assert.deepEqual(await set(wslEvent(), ""), {
+    accelerator: "",
+    requested: "",
+    default: "Test+Shift+K",
+  });
+  assert.strictEqual(h.store.data.globalHotkey, "");
+  assert.equal(h.hotkey.state.binds.length, 2);
+});
+
+test("global-hotkey:set refuses a value the recorder cannot produce", async () => {
+  const h = harness({ storeValues: { globalHotkey: "Alt+Shift+J" } });
+  h.registrar.registerShell();
+  for (const bad of ["K", "Shift+K", 7, null, undefined]) {
+    await assert.rejects(
+      () => h.handlers.get("global-hotkey:set")(wslEvent(), bad),
+      { message: "global-hotkey:set: not a shortcut the recorder can produce" },
+    );
+  }
+  assert.deepEqual(h.store.writes, [], "a refused value is never stored");
+  assert.deepEqual(h.hotkey.state.binds, [], "a refused value is never bound");
+});
+
+test("global-hotkey:set rejects a sender that is not the local dashboard", async () => {
+  for (const [why, opts, event] of NOT_LOCAL_WINDOWS) {
+    const h = harness({ storeValues: { globalHotkey: "" }, ...opts });
+    h.registrar.registerShell();
+    await assert.rejects(
+      () => h.handlers.get("global-hotkey:set")(event(), "Alt+Shift+J"),
+      { message: "global-hotkey:set is restricted to the local dashboard" },
+    );
+    assert.deepEqual(h.store.writes, [], `${why}: a rejected sender stores nothing`);
+    assert.deepEqual(h.hotkey.state.binds, [], `${why}: a rejected sender binds nothing`);
+  }
+});
+
+test("global-hotkey:set applies requests in arrival order, whichever gate probe ends first", async () => {
+  const h = harness({ storeValues: { globalHotkey: "Alt+Shift+K" } });
+  h.registrar.registerShell();
+  const set = h.handlers.get("global-hotkey:set");
+  // The first request's port probe is held open; the second one's is instant.
+  let releaseFirstProbe;
+  const firstProbe = new Promise((resolve) => { releaseFirstProbe = () => resolve("kirocrew"); });
+  let probes = 0;
+  h.gateway.probePrimaryPortOwner = () => {
+    probes += 1;
+    return probes === 1 ? firstProbe : Promise.resolve("kirocrew");
+  };
+
+  const recorded = set(wslEvent(), "Alt+Shift+J");
+  const cleared = set(wslEvent(), "");
+  // Give the later request every chance to overtake before the first is let go.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.store.writes, [], "the Clear waits behind the recording sent before it");
+  releaseFirstProbe();
+
+  assert.equal((await recorded).accelerator, "Alt+Shift+J");
+  assert.equal((await cleared).accelerator, "");
+  assert.deepEqual(h.store.writes, [["globalHotkey", "Alt+Shift+J"], ["globalHotkey", ""]]);
+  assert.strictEqual(h.store.data.globalHotkey, "", "the user's last action wins");
+});
+
+test("a refused global-hotkey:set does not block the requests after it", async () => {
+  const h = harness({ storeValues: { globalHotkey: "" } });
+  h.registrar.registerShell();
+  const set = h.handlers.get("global-hotkey:set");
+  await assert.rejects(() => set(wslEvent(), "K"));
+  assert.equal((await set(wslEvent(), "Alt+Shift+J")).accelerator, "Alt+Shift+J");
+});
+
+test("the preload withholds the hotkey setter from a window on a remote gateway", () => {
+  const preload = fs.readFileSync(path.join(__dirname, "..", "preload.js"), "utf8");
+  assert.match(
+    preload,
+    /\.\.\.\(REMOTE_GATEWAY \? \{\} : \{\s*setGlobalHotkey: \(accelerator\) =>\s*ipcRenderer\.invoke\("global-hotkey:set", String\(accelerator\)\),\s*\}\),/,
+  );
+});
+
+test("every channel a preload calls has a main-process owner", () => {
+  // The reverse direction of the shell test: an invoke with no handler rejects
+  // and a send with no listener is dropped, both silently for the user.
+  const h = harness({ downloadExpectations: { register() {} } });
+  h.registrar.registerShell();
+  h.registerUpdater(h.registrar);
+  const outside = channelsRegisteredOutsideRegistrar();
+  const { invoked, sent } = preloadChannels();
+  for (const channel of invoked) {
+    assert.ok(h.handlers.has(channel) || outside.has(channel), `a preload invokes ${channel} but nothing handles it`);
+  }
+  for (const channel of sent) {
+    assert.ok(h.listeners.has(channel) || outside.has(channel), `a preload sends ${channel} but nothing listens on it`);
+  }
+});
+
+test("registerUpdater owns the preload's update handlers and preserves lazy gateway hooks", async () => {
   const updater = updaterHandle({ disabled: "test-disabled" });
   let initCalls = 0;
   let deps;
@@ -1598,17 +1298,19 @@ test("registerUpdater owns six handlers and preserves lazy gateway hooks", async
   deps.onUpdateState({ phase: "available" });
   assert.deepEqual(h.sentUpdates, [["update-state", { phase: "available", policyGoverned: false }]]);
 
-  deps.notifyUpdateFound("3.0.0", { autoDownload: true });
-  assert.equal(h.notifications.length, 1);
-  assert.equal(h.notifications[0].shown, 1);
-  h.notifications[0].events.get("click")();
-  assert.deepEqual(lastCall(h.windowCalls, "showMainWindow").slice(1), [{ focus: true }]);
+  // Updates are silent: the updater is handed nothing that raises an OS
+  // notification or a dialog.
+  for (const key of ["notifyUpdateFound", "Notification", "dialog"]) {
+    assert.equal(key in deps, false, `initAutoUpdate must not be handed ${key}`);
+  }
 
   assert.deepEqual(h.handlers.get("update:get-info")(), {
     version: "2.0.0",
     packaged: true,
     disabled: "test-disabled",
     policyGoverned: false,
+    overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });
@@ -1619,7 +1321,8 @@ test("registerUpdater owns six handlers and preserves lazy gateway hooks", async
   // It must be a function (not a static boolean) so the lane re-checks each call.
   assert.strictEqual(typeof deps.isPolicyGoverned, "function",
     "isPolicyGoverned must be a live function, not a captured boolean");
-  assert.equal(deps.isPolicyGoverned(), false, "governance must start false");
+  // null, not false: the dashboard has not reported yet, so there is no verdict to act on.
+  assert.equal(deps.isPolicyGoverned(), null, "governance has no live verdict before the dashboard reports");
 
   // Build a minimal fake event that satisfies assertLocalDashboard's three gates.
   // The harness's windows mock already returns true for isGatewayLocalForWindow
@@ -1706,7 +1409,7 @@ test("registerUpdater owns six handlers and preserves lazy gateway hooks", async
     assert.strictEqual(hRemote.registerUpdater(hRemote.registrar), remoteUpdater);
     const evRemote = makeEvent();
     await hRemote.listeners.get("update:notify-policy-governed")(evRemote, true);
-    assert.equal(remoteDeps.isPolicyGoverned(), false,
+    assert.equal(remoteDeps.isPolicyGoverned(), null,
       "SSH tunnel on primary port must not set governance (gate 3 rejection)");
   }
 
@@ -1722,7 +1425,7 @@ test("registerUpdater owns six handlers and preserves lazy gateway hooks", async
     assert.strictEqual(hOther.registerUpdater(hOther.registrar), otherUpdater);
     const evOther = makeEvent();
     await hOther.listeners.get("update:notify-policy-governed")(evOther, true);
-    assert.equal(otherDeps.isPolicyGoverned(), false,
+    assert.equal(otherDeps.isPolicyGoverned(), null,
       "gateway from another desktop bundle must not set governance (gate 4 rejection)");
   }
 
@@ -1733,12 +1436,35 @@ test("registerUpdater owns six handlers and preserves lazy gateway hooks", async
   assert.equal(h.store.data.updateChannel, undefined);
   assert.equal(h.handlers.get("update:set-channel")({}, "insider").ok, true);
   assert.equal(h.store.data.updateChannel, "insider");
-  assert.deepEqual(h.handlers.get("update:set-auto-download")({}, "yes"), {
+  assert.deepEqual(await h.handlers.get("update:set-auto-download")({}, "yes"), {
     ok: false,
     error: "invalid value: string",
   });
-  assert.equal(h.handlers.get("update:set-auto-download")({}, false).ok, true);
-  assert.equal(h.store.data.autoDownloadUpdates, false);
+  const answer = await h.handlers.get("update:set-auto-download")({}, false);
+  assert.equal(answer.ok, true);
+  assert.equal(h.store.data.autoDownloadUpdates, true, "the app writes no switch of its own");
+});
+
+// The app's auto-download is the gateway's overnight_update switch (off by
+// default), and an old value of the app's own switch does not carry over.
+test("the app's auto-download follows overnight_update and ignores an old autoDownloadUpdates value", () => {
+  let deps;
+  const h = harness({
+    storeValues: { autoDownloadUpdates: false },
+    initAutoUpdate(options) {
+      deps = options;
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+  // Nothing downloads before the gateway's switch is read this run
+  // (overnight-update.test.js drives the read itself).
+  assert.equal(deps.getAutoDownloadPreference(), false, "the switch is not read yet");
+  assert.equal(overnight.overnightPreference(h.store), false, "an empty cache is off, the default");
+  h.store.data.overnightUpdate = true;
+  assert.equal(overnight.overnightPreference(h.store), true, "an ON on the new switch wins over the old OFF");
+  h.store.data.overnightUpdate = false;
+  assert.equal(overnight.overnightPreference(h.store), false, "an OFF on the new switch is kept");
 });
 
 test("update:set-channel refuses while the policy requires a channel, and hands it to the updater", () => {
@@ -1777,6 +1503,21 @@ test("an oss build hands the updater no required channel and keeps the switcher"
   assert.equal(h.store.data.updateChannel, "insider");
 });
 
+test("an updater that cannot run the overnight cycle still settles last night's record", () => {
+  // The app already runs 9.8.7, the version last night's failed restart queued.
+  const h = harness({
+    storeValues: {
+      overnightUpdateRecord: { from: "9.8.6", to: "9.8.7", settled: true },
+      overnightUpdateNotice: "9.8.7",
+    },
+    initAutoUpdate() {
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+  assert.equal(h.store.data.overnightUpdateNotice, "", "the stale notice is dropped before any gateway takes it");
+});
+
 test("updater initialization is fail-open and still installs all IPC", async () => {
   const h = harness({
     initAutoUpdate() {
@@ -1794,6 +1535,8 @@ test("updater initialization is fail-open and still installs all IPC", async () 
     packaged: true,
     disabled: "init-failed",
     policyGoverned: false,
+    overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });
@@ -1866,7 +1609,7 @@ test("pane:clear-http-cache is gated to the local dashboard sender", async () =>
   assert.equal(purges.length, 0);
 });
 
-// ── close-action:* (#12204) and tray-icon:* (#21924) ────────────────────────
+// ── close-action:* (#12204), tray-icon:* and minimize-to-tray:* (#21924) ────
 //
 // The settings sit in the MAIN window's Settings, beside its close button, so
 // every channel answers only that window's own top frame on its dashboard
@@ -1878,6 +1621,10 @@ const MAIN_WINDOW_SETTING_CHANNELS = [
   ["close-action:set", ["quit"]],
   ["tray-icon:get", []],
   ["tray-icon:set", [false]],
+  ["minimize-to-tray:get", []],
+  ["minimize-to-tray:set", [true]],
+  ["pet-content-protection:get", []],
+  ["pet-content-protection:set", [false]],
 ];
 const MAIN_WINDOW_ONLY = (channel) => ({
   message: `${channel} is restricted to the main window's dashboard`,
@@ -1902,7 +1649,7 @@ function mainFrameEvent(url = "http://localhost:5476/settings") {
 
 function assertCloseActionRefused(h, channel) {
   assert.equal(
-    h.windowCalls.some(([name]) => name.startsWith("closeAction.") || name.startsWith("trayIcon.")),
+    h.windowCalls.some(([name]) => ["closeAction.", "trayIcon.", "petContentProtection."].some((p) => name.startsWith(p))),
     false,
     `${channel}: a refused sender must not read or write the setting`,
   );

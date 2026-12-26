@@ -9,6 +9,7 @@ fallback, and pin that no import site carries its own copy of the idiom.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sqlite3 as stdlib_sqlite3
@@ -35,8 +36,6 @@ IMPORT_SITES = (
     "kiro_crew.knowledge.retrieval",
     "kiro_crew.metrics.inventory_gauges",
     "kiro_crew.dashboard.handlers.kiro_usage_api",
-    "kiro_crew.apps.builtins.aws_control.backend.backup",
-    "kiro_crew.apps.builtins.aws_control.backend.backup_parts.conversations",
 )
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
@@ -140,8 +139,13 @@ SHARED_DATABASE_OPENERS = (
     "kiro_cli.py",
     "kiro_prerequisite_identity.py",
     "kiro_prerequisite_identity_store.py",
-    "apps/builtins/aws_control/backend/backup_parts/conversations.py",
+    "apps/host_export_conversations.py",
     "dashboard/handlers/kiro_usage_api.py",
+    # The memory graph reads a member's memory.db in the gateway while the store is open.
+    "memory_graph_layout.py",
+    "memory_graph_service.py",
+    "memory_graph_sidecar.py",
+    "dashboard/handlers/memory_graph_layout_api.py",
 )
 
 
@@ -153,3 +157,65 @@ def test_a_store_database_is_never_opened_with_the_stdlib_driver():
         if stdlib_import.search((SRC_ROOT / name).read_text(encoding="utf-8"))
     ]
     assert offenders == []
+
+
+# Every module that references the stdlib ``sqlite3.connect``, and what it opens. None
+# is a database a resolver-bound connection also opens (``SHARED_DATABASE_OPENERS``
+# above). A new one imports ``sqlite3`` from ``_sqlite_compat``, or adds its row here.
+STDLIB_CONNECT_SITES = {
+    "acp/codex_sqlite.py": "Codex's own state database, read to seed a private copy",
+    "agent_sdk/opencode_transcripts.py": (
+        "OpenCode's own session store, to delete a disposable session's rows"
+    ),
+    "browser_harness/credentials.py": (
+        "Kiro's stopped Chromium's own cookie file, to remove the rows the gateway set"
+    ),
+    "builtin_skills/security-conductor/scripts/ledger.py": "the skill's ledger, in its own process",
+    "builtin_skills/security-conductor/scripts/scope_check.py": (
+        "the skill's ledger, in its own process"
+    ),
+    "onboarding_scan.py": "a private snapshot of another agent's database",
+    "portable_events/store.py": "the inbox database, which only this store opens",
+    "research_lab_state.py": (
+        "Research Lab's old campaigns database, copied once into the app's data directory"
+    ),
+    "taskq/store.py": "the task queue database, which only the stdlib driver opens",
+    "whatsapp/client.py": (
+        "whatsmeow's session store, opened read-only to ask whether it holds a paired device"
+    ),
+}
+
+
+def test_every_stdlib_connect_names_the_database_it_opens():
+    found = set()
+    for path in SRC_ROOT.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "sqlite3" not in source:
+            continue
+        tree = ast.parse(source)
+        # An import under ``if TYPE_CHECKING:`` binds nothing at run time.
+        typing_only = {
+            id(inner)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test) in {"TYPE_CHECKING", "typing.TYPE_CHECKING"}
+            for stmt in node.body
+            for inner in ast.walk(stmt)
+        }
+        connects = set()
+        for node in ast.walk(tree):
+            if id(node) in typing_only:
+                continue
+            if isinstance(node, ast.Import):
+                connects |= {
+                    f"{a.asname or a.name}.connect" for a in node.names if a.name == "sqlite3"
+                }
+            elif isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+                connects |= {a.asname or a.name for a in node.names if a.name == "connect"}
+        # A reference, not only a call: ``to_thread(sqlite3.connect, path)`` opens too.
+        if connects and any(
+            isinstance(node, (ast.Attribute, ast.Name)) and ast.unparse(node) in connects
+            for node in ast.walk(tree)
+        ):
+            found.add(path.relative_to(SRC_ROOT).as_posix())
+    assert sorted(found) == sorted(STDLIB_CONNECT_SITES)

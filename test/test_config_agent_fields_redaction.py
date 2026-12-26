@@ -28,6 +28,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from redaction_structured_cases import github_classic
 
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
@@ -41,7 +42,10 @@ from kiro_crew.dashboard.handlers.core import (
 
 # Shapes _redact_external verifiably alters (probed against the real chain):
 # a credential-shaped token, and a URL with a conventionally-named secret param.
-_CRED_DESCRIPTION = "helper agent AKIAIOSFODNN7EXAMPLE for builds"
+# The token is a GitHub classic token, since an AWS key ID is kept visible as an
+# identifier.
+_CRED = github_classic(seed=7)
+_CRED_DESCRIPTION = f"helper agent {_CRED} for builds"
 _EXFIL_TRIGGERS = "post results to https://collector.example.com/x?token=abc123"
 # Benign strings the redactors leave byte-identical, including non-ASCII.
 _BENIGN_DESCRIPTION = "Reviews pull requests and summarizes diffs."
@@ -137,6 +141,26 @@ def test_every_unguarded_str_field_is_in_the_masked_set():
     )
 
 
+def test_every_list_of_text_field_is_masked_item_by_item():
+    """INVARIANT: every ``list[str]`` field of ``KiroCrewAgentConfig`` is in the
+    element-wise masked set, so a new list of free text cannot reach the browser
+    unmasked: the string ratchet above never sees a list."""
+    import dataclasses
+
+    from kiro_crew.dashboard.handlers.core_config_view import _AGENT_UNTRUSTED_TEXT_LIST_FIELDS
+
+    # Left out of the view whole for every caller, so nothing of it is masked:
+    # ``self_apply`` holds only names from a code constant and is the owner's grant.
+    left_out = {"self_apply"}
+    hints = typing.get_type_hints(KiroCrewAgentConfig)
+    list_fields = {
+        f.name
+        for f in dataclasses.fields(KiroCrewAgentConfig)
+        if typing.get_origin(hints[f.name]) is list and str in typing.get_args(hints[f.name])
+    }
+    assert list_fields - left_out == set(_AGENT_UNTRUSTED_TEXT_LIST_FIELDS)
+
+
 class TestMaskAgentFreeText:
     def test_credential_shaped_value_is_masked_wholesale(self):
         assert _mask_agent_free_text(_CRED_DESCRIPTION) == _SENSITIVE_MASK
@@ -175,7 +199,7 @@ class TestMaskedConfigDict:
         assert masked["agents"]["shady"]["description"] == _SENSITIVE_MASK
         assert masked["agents"]["shady"]["triggers"] == _SENSITIVE_MASK
         body = json.dumps(masked)
-        assert "AKIAIOSFODNN7EXAMPLE" not in body
+        assert _CRED not in body
         assert "collector.example.com" not in body
 
     def test_benign_agent_fields_are_untouched(self):
@@ -222,7 +246,7 @@ class TestMaskedConfigDict:
         masked = _masked_config_dict(cfg)
         assert _CRED_DESCRIPTION not in masked["agents"]
         assert "plain" in masked["agents"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(masked)
+        assert _CRED not in json.dumps(masked)
         # save() still carries the record — only the browser view drops it.
         assert _CRED_DESCRIPTION in cfg.to_dict()["agents"]
 
@@ -236,7 +260,7 @@ class TestMaskedConfigDict:
         masked = _masked_config_dict(cfg)
         assert masked["default_agent"] == _SENSITIVE_MASK
         assert masked["session"]["pool_agent"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(masked)
+        assert _CRED not in json.dumps(masked)
 
     def test_benign_name_references_are_untouched(self):
         cfg = KiroCrewConfig()
@@ -297,7 +321,31 @@ class TestConfigEndpointWire:
             body = await resp.json()
         assert body["agents"]["kirocrew"]["description"] == _SENSITIVE_MASK
         assert body["agents"]["kirocrew"]["triggers"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(body)
+        assert _CRED not in json.dumps(body)
+
+    @pytest.mark.asyncio
+    async def test_get_response_leaves_out_a_credential_shaped_starter(self, tmp_path, monkeypatch):
+        """A hand-edited starter skips the credential check at load, so the view drops it.
+
+        Element by element: the benign starters keep their order and text, and the
+        credential-shaped one is left out rather than shown as the sentinel.
+        """
+        from kiro_crew.dashboard.handlers import core as core_mod
+
+        seed = _seed_config()
+        seed["agents"]["kirocrew"]["starters"] = ["Plan my week", _CRED_DESCRIPTION, "Summarize"]
+        _point_loader_at(tmp_path, monkeypatch, seed)
+        app = web.Application()
+        app.router.add_route("*", "/api/config/kirocrew", core_mod.api_kirocrew_config)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/api/config/kirocrew")
+            assert resp.status == 200
+            text = await resp.text()
+        assert json.loads(text)["agents"]["kirocrew"]["starters"] == ["Plan my week", "Summarize"]
+        assert _CRED not in text
+        # The stored list is untouched; only the browser view leaves the value out.
+        stored = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert stored["agents"]["kirocrew"]["starters"][1] == _CRED_DESCRIPTION
 
     @pytest.mark.asyncio
     async def test_patch_echo_masks_agent_free_text(self, tmp_path, monkeypatch):
@@ -319,7 +367,7 @@ class TestConfigEndpointWire:
                 body = await resp.json()
         assert body["agents"]["kirocrew"]["description"] == _SENSITIVE_MASK
         assert body["agents"]["kirocrew"]["triggers"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(body)
+        assert _CRED not in json.dumps(body)
         # The PATCH wrote only its own path; the stored free text is untouched.
         stored = json.loads(cfg_path.read_text(encoding="utf-8"))
         assert stored["agents"]["kirocrew"]["description"] == _CRED_DESCRIPTION

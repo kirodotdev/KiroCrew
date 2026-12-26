@@ -17,15 +17,11 @@ A field spec is ``{"type": ..., "source": ...}``. ``type`` is one of
     A crew-log fold, read through the bus subscription rather than by refolding the
     log. ``path`` walks the rendered fold value.
 
-    One of the THREE key kinds -- session, slot or tree. A TREE-keyed fold is the one a
-    block binding a TREE reaches, and it is the one exception to the sentence above: it
-    joins the logs of many slots, so no bus scope keys it and it cannot be pushed, which
-    puts it on the page-load and refetch read instead. That read ships with the first
-    block that consumes it, so a tree binding validates and reports unavailable until
-    then (see
-    :data:`~kiro_crew.crew_log.projection.TREE_PROJECTION_NAMES` and
-    :func:`~kiro_crew.dashboard_feed.scope_for`). A block binds it exactly the same way;
-    what differs is when the value arrives.
+    The fold is session-, slot- or tree-keyed. A TREE-keyed fold joins the logs of many
+    slots, so no bus scope keys it and it cannot be pushed: it is read at page load and
+    on refetch instead (see :data:`~kiro_crew.crew_log.projection.TREE_PROJECTION_NAMES`
+    and :func:`~kiro_crew.dashboard_feed.scope_for`). It is bound the same way; only
+    when the value arrives differs.
 ``{"agentic": true}``
     The agent writes the value itself (an agentic fold). The page marks it.
 
@@ -53,6 +49,12 @@ short sentences, plus an optional ``helper`` -- a file under the template's own
 upkeep skill. A fold field has no upkeep: the fold writes it. Only a ``builtin``
 template names a helper, because a helper is code and this format carries none.
 
+An agentic field may also declare ``stale_after_s``: how many seconds a written value
+stays current before the page marks it "may be out of date" and the crewmate's turn
+names it, ``0`` for a value that never goes stale. Beside ``upkeep``, not inside it,
+so a field can set the one without writing the three sentences of the other. Absent
+means the default, ``dashboard_agentic.AGENTIC_STALE_AFTER_DEFAULT_S``.
+
 This is declarative on purpose: a user template carries no code, so the gateway can
 load one at run time without running anything an agent wrote. Built-in templates use
 the same format, so one loader, one parity check and one registry serve all three
@@ -61,18 +63,29 @@ sources.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Mapping
+from typing import Any, Final, Iterable, Mapping
 
+from kiro_crew.crew_log.entry_types import CUSTOM_MAX_AGE_MAX_S, CUSTOM_MAX_AGE_MIN_S
 from kiro_crew.crew_log.projection import (
     SESSION_FOLD_NAMES,
     SLOT_PROJECTION_NAMES,
     TREE_PROJECTION_NAMES,
 )
 from kiro_crew.dashboard_templates.parity import ExtractionRefused, html_fields
+from kiro_crew.dashboard_templates.shown import (
+    ITEMS_SHOWN,
+    NAME_SHOWN,
+    kept_problems,
+    shown,
+    shown_list,
+)
+from kiro_crew.user_json import loads_user_json
 
 __all__ = [
     "FIELD_TYPES",
@@ -84,59 +97,53 @@ __all__ = [
     "TemplateManifest",
     "Upkeep",
     "load_template",
+    "parse_checked",
     "parse_manifest",
 ]
 
-#: Every name set below is checked with ``in``, which HASHES the candidate, so each
-#: membership test requires a string of its own first: a manifest is free to carry a
-#: list or an object where a name belongs, and an unhashable candidate raises out of
-#: the loader instead of being collected as one more refusal.
+#: Every name set below is checked with ``in``, which HASHES the candidate, so each test
+#: needs a string first: a manifest may carry a list or an object where a name belongs,
+#: and an unhashable candidate would raise out of the loader instead of becoming a refusal.
 FIELD_TYPES: Final[frozenset[str]] = frozenset({"number", "string", "boolean", "array", "object"})
-#: Every fold a block may bind, as the union of the kernel's THREE key-kind sets rather
-#: than as a list here, so a fold added to the kernel is bindable without this file being
-#: edited.
-#:
-#: A name this set accepts is a name the save gate admits, so admitting one the feed can
-#: neither key nor read would hand a block author a binding that only ever draws the
-#: stale band. A TEMPLATE's reader is :func:`~kiro_crew.dashboard_feed.DashboardFeed`,
-#: which reaches a fold by its bus scope, so this set is the two SCOPED families and the
-#: tree family is deliberately not in it.
+#: Every fold a template may bind, built from the kernel's sets so a new fold needs no
+#: edit here. A template's reader, :func:`~kiro_crew.dashboard_feed.DashboardFeed`,
+#: reaches a fold by its bus scope, so only the two SCOPED families are in; a tree fold
+#: would only ever draw the stale band.
 FOLD_NAMES: Final[frozenset[str]] = frozenset(SESSION_FOLD_NAMES) | frozenset(SLOT_PROJECTION_NAMES)
-#: The same question for a dashboard PACKAGE, which has a reader the template path does
-#: not.
-#:
-#: SEPARATE FROM :data:`FOLD_NAMES` BECAUSE THE TWO SURFACES HAVE DIFFERENT READERS, and
-#: reachability is what either set is for. A tree-keyed fold has no bus scope by design
-#: -- it joins the logs of many slots, so no event can carry a key saying which one
-#: moved -- so it is READ instead, by ``member_dashboard_fields.LivePage``, the host that
-#: draws a package's page. A template is rendered by ``member_dashboard._render``, whose
-#: feed subscribes by scope and has no tree read, so a template binding a tree fold would
-#: leave that field missing on every read: the permanently stale block this gate exists
-#: to refuse. Widening the template set to admit the package's extra family would hand an
-#: operator writing a ``panel-templates`` page exactly that binding.
+#: The same question for a dashboard PACKAGE. Separate from :data:`FOLD_NAMES` because
+#: the readers differ: a package's page is drawn by ``member_dashboard_fields.LivePage``,
+#: which READS tree folds, while a template's ``member_dashboard._render`` feed only
+#: subscribes by scope, so a tree binding there would be missing on every read.
 PACKAGE_FOLD_NAMES: Final[frozenset[str]] = FOLD_NAMES | frozenset(TREE_PROJECTION_NAMES)
 #: Where a manifest came from. Every value names a template DIRECTORY, which is what
 #: lets two consumers read this word and both be right: ``instance.RENDERABLE_SOURCES``
 #: gates whether a page may EXECUTE, and the catalogue's scan checks a directory's
 #: declared source against where the directory actually sits.
 #:
-#: An agent-composed dashboard package gets a fourth value when a manifest is
-#: synthesized from one -- it has no directory and carries no page, so it has to be
-#: distinguishable from a template a person wrote. That value ships with the
-#: synthesis, because a source no manifest declares is a word both consumers would
-#: accept off disk and nothing would ever produce.
+#: A manifest synthesized from an agent-composed dashboard package uses ``"package"``
+#: (``member_dashboard_fields.package_manifest``): it has no directory and no page, so it
+#: must not pass for a template a person wrote. That value is deliberately NOT in this
+#: set: both consumers would then accept it from a manifest on disk, which nothing
+#: legitimate ever writes.
 SOURCES: Final[frozenset[str]] = frozenset({"builtin", "user", "shared"})
-#: ``\Z``, never ``$``: Python's ``$`` also matches just before a TRAILING NEWLINE, so
-#: ``"report\n"`` satisfies a ``$``-anchored id. That id becomes a user-template
-#: directory name and a registry key, so it would sit beside ``report`` looking
-#: identical and colliding with nothing -- two templates a reader cannot tell apart.
-#: The same hole is open on a field name and a fold path, which end up as a DOM
-#: attribute and a walked key, so all three are anchored the same way.
+#: ``\Z``, never ``$``: Python's ``$`` also matches before a TRAILING NEWLINE, so
+#: ``"report\n"`` would pass and sit beside ``report`` as a look-alike directory and
+#: registry key. Field names and fold paths are anchored the same way.
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 _FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 _PATH = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*\Z")
-#: The host's per-card ceiling (see dashboard-templates.md, "At most 24 fields").
-MAX_FIELDS: Final[int] = 24
+#: The fields a template card carries: the agent-composed package's own ceiling,
+#: ``artifact_store.dashboard_package.MAX_MODEL_FIELDS``, which the frame's document
+#: budget is sized from (``dashboard_frame.MAX_PAGE_BYTES``). Spelled here rather than
+#: imported so this loader stays clear of the artifact store; a test pins the two
+#: equal. A manifest declaring more still loads: the first ``MAX_FIELDS`` in manifest
+#: order are kept, the rest are counted in :attr:`TemplateManifest.left_out_count` and
+#: the first :data:`LEFT_OUT_SAMPLE` of them named in :attr:`TemplateManifest.left_out`.
+MAX_FIELDS: Final[int] = 64
+#: How many left-out names a manifest keeps. The count is exact; the names are a
+#: sample, because a manifest may declare any number past the ceiling and every reply
+#: and log line that names them would otherwise grow with it.
+LEFT_OUT_SAMPLE: Final[int] = 20
 #: The keys a shape may carry beside ``type``.
 SHAPE_KEYS: Final[frozenset[str]] = frozenset({"items", "properties", "required", "values", "enum"})
 #: A key inside an object value. Wider than a field name because the page reads
@@ -154,6 +161,23 @@ MAX_UPKEEP_CHARS: Final[int] = 200
 UPKEEP_KEYS: Final[tuple[str, ...]] = ("means", "when", "how")
 #: A helper's file name under the template's ``helpers/``.
 _HELPER = re.compile(r"^[a-z][a-z0-9_]{0,40}\.py\Z")
+#: What :func:`stale_after_ok` admits, worded for a refusal.
+STALE_AFTER_RULE: Final[str] = (
+    f"stale_after_s must be 0 (never stale) or a whole number of seconds from "
+    f"{CUSTOM_MAX_AGE_MIN_S} to {CUSTOM_MAX_AGE_MAX_S}"
+)
+
+
+def stale_after_ok(value: Any) -> bool:
+    """Whether *value* is an agentic field's ``stale_after_s``: ``0`` (never stale) or
+    a whole number of seconds in the range a ``custom`` record's ``max_age_s`` takes,
+    so both kinds of field age on one scale. ``bool`` is refused though it is an ``int``.
+    Shared with the package validator so a template and a package agree."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and (value == 0 or CUSTOM_MAX_AGE_MIN_S <= value <= CUSTOM_MAX_AGE_MAX_S)
+    )
 
 
 @dataclass(frozen=True)
@@ -169,13 +193,13 @@ class Upkeep:
 
 def _upkeep(name: str, raw: Any, problems: list[str]) -> Upkeep | None:
     """Parse a field's ``upkeep`` object; every problem is appended, never raised."""
-    where = f"field {name!r}: upkeep"
+    where = f"field {shown(name)}: upkeep"
     if not isinstance(raw, dict):
         problems.append(f"{where} must be an object with {list(UPKEEP_KEYS)}")
         return None
     extra = sorted(str(k) for k in raw if k not in UPKEEP_KEYS and k != "helper")
     if extra:
-        problems.append(f"{where}: unknown key(s) {extra}")
+        problems.append(f"{where}: unknown key(s) {shown_list(extra)}")
     texts: dict[str, str] = {}
     for key in UPKEEP_KEYS:
         value = raw.get(key)
@@ -198,8 +222,10 @@ class ManifestError(ValueError):
     """A manifest or page the loader refuses, with every reason at once."""
 
     def __init__(self, problems: list[str]) -> None:
-        self.problems = problems
-        super().__init__("; ".join(problems))
+        # Kept, logged and sent to the Bot, so a manifest with any number of bad
+        # entries still answers with a bounded refusal.
+        self.problems = kept_problems(problems)
+        super().__init__("; ".join(self.problems))
 
 
 @dataclass(frozen=True, eq=False)
@@ -240,6 +266,10 @@ class FieldSpec:
     shape: Shape | None = None
     #: What it means and when and how the crewmate writes it, or ``None``.
     upkeep: Upkeep | None = None
+    #: How many seconds a written value stays current, ``0`` for never stale, or
+    #: ``None`` for the default (``dashboard_agentic.AGENTIC_STALE_AFTER_DEFAULT_S``).
+    #: Agentic only; never read in an LTS build.
+    stale_after_s: int | None = None
 
 
 def _enum_member_ok(declared: str, value: Any) -> bool:
@@ -254,7 +284,7 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
     """Parse the shape keys of *raw*; every problem is appended, never raised."""
     stype = raw.get("type")
     if not isinstance(stype, str) or stype not in FIELD_TYPES:
-        problems.append(f"{where}: type {stype!r} is not one of {sorted(FIELD_TYPES)}")
+        problems.append(f"{where}: type {shown(stype)} is not one of {sorted(FIELD_TYPES)}")
         return Shape(type=str(stype))
     if depth > MAX_SHAPE_DEPTH:
         problems.append(f"{where}: shape nests deeper than {MAX_SHAPE_DEPTH} levels")
@@ -266,7 +296,7 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
             return None
         extra = sorted(str(k) for k in sub if k != "type" and k not in SHAPE_KEYS)
         if extra:
-            problems.append(f"{label}: unknown shape key(s) {extra}")
+            problems.append(f"{label}: unknown shape key(s) {shown_list(extra)}")
         return _shape(label, sub, problems, depth + 1)
 
     items = properties = values = None
@@ -290,7 +320,9 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
             parsed: dict[str, Shape] = {}
             for key, sub in props.items():
                 if not isinstance(key, str) or not _PROPERTY.match(key):
-                    problems.append(f"{where}: property {key!r} must match {_PROPERTY.pattern}")
+                    problems.append(
+                        f"{where}: property {shown(key)} must match {_PROPERTY.pattern}"
+                    )
                     continue
                 got = nested(sub, f"{where}.{key}")
                 if got is not None:
@@ -307,7 +339,9 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
         else:
             unknown = sorted(set(req) - set(properties))
             if unknown:
-                problems.append(f"{where}: required names undeclared properties {unknown}")
+                problems.append(
+                    f"{where}: required names undeclared properties {shown_list(unknown)}"
+                )
             required = tuple(dict.fromkeys(req))
     if "enum" in raw:
         members = raw["enum"]
@@ -340,6 +374,13 @@ class TemplateManifest:
     description: str
     source: str
     fields: Mapping[str, FieldSpec]
+    #: The first :data:`LEFT_OUT_SAMPLE` fields the manifest declares past
+    #: :data:`MAX_FIELDS`, in manifest order. They are not loaded: nothing reads or
+    #: writes them, and the page leaves their cells empty. Named so the person and the
+    #: agent can see which ones; :attr:`left_out_count` says how many there are in all.
+    left_out: tuple[str, ...] = ()
+    #: How many fields the manifest declares past :data:`MAX_FIELDS`, exactly.
+    left_out_count: int = 0
 
     @property
     def folds(self) -> frozenset[str]:
@@ -349,14 +390,14 @@ class TemplateManifest:
 
 def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
     if not _FIELD.match(name):
-        problems.append(f"field {name!r}: name must match {_FIELD.pattern}")
+        problems.append(f"field {shown(name)}: name must match {_FIELD.pattern}")
         return None
     if not isinstance(raw, dict):
         problems.append(f"field {name!r}: spec must be an object")
         return None
     ftype = raw.get("type")
     if not isinstance(ftype, str) or ftype not in FIELD_TYPES:
-        problems.append(f"field {name!r}: type {ftype!r} is not one of {sorted(FIELD_TYPES)}")
+        problems.append(f"field {name!r}: type {shown(ftype)} is not one of {sorted(FIELD_TYPES)}")
     source = raw.get("source")
     if not isinstance(source, dict):
         problems.append(f"field {name!r}: source must be an object")
@@ -369,7 +410,15 @@ def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
         if declares_shape and isinstance(ftype, str) and ftype in FIELD_TYPES:
             shape = _shape(f"field {name!r}", raw, problems, 1)
         upkeep = _upkeep(name, raw["upkeep"], problems) if "upkeep" in raw else None
-        return FieldSpec(name, str(ftype), None, None, True, shape, upkeep)
+        stale_after = None
+        if "stale_after_s" in raw:
+            stale_after = raw["stale_after_s"]
+            if not stale_after_ok(stale_after):
+                problems.append(f"field {name!r}: {STALE_AFTER_RULE}")
+                stale_after = None
+        return FieldSpec(name, str(ftype), None, None, True, shape, upkeep, stale_after)
+    if "stale_after_s" in raw:
+        problems.append(f"field {name!r}: only an agentic field declares stale_after_s")
     if declares_shape:
         # The fold writes these values, so a shape here would be a promise about
         # bytes nothing on the write path checks.
@@ -378,10 +427,68 @@ def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
         problems.append(f"field {name!r}: only an agentic field declares upkeep")
     fold, path = source.get("fold"), source.get("path")
     if not isinstance(fold, str) or fold not in FOLD_NAMES:
-        problems.append(f"field {name!r}: fold {fold!r} is not one of {sorted(FOLD_NAMES)}")
+        problems.append(f"field {name!r}: fold {shown(fold)} is not one of {sorted(FOLD_NAMES)}")
     if not isinstance(path, str) or not _PATH.match(path):
-        problems.append(f"field {name!r}: path {path!r} must be dotted keys")
+        problems.append(f"field {name!r}: path {shown(path)} must be dotted keys")
     return FieldSpec(name, str(ftype), str(fold), str(path), False)
+
+
+def _loaded_part(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """*raw* with ``fields`` cut to the first :data:`MAX_FIELDS`, the ones loaded."""
+    kept = dict(raw)
+    if isinstance(raw_fields := raw.get("fields"), dict):
+        kept["fields"] = dict(itertools.islice(raw_fields.items(), MAX_FIELDS))
+    return kept
+
+
+def _non_finite_at(raw: Mapping[str, Any]) -> str | None:
+    """Where the loaded part of *raw* holds NaN or an infinity, or ``None``.
+
+    Python's ``json`` reads ``NaN`` and ``Infinity`` and writes them back out, so a
+    manifest carrying one would make every response that serves it invalid JSON.
+    Fields past :data:`MAX_FIELDS` are not walked: they are never loaded or served.
+    """
+    stack: list[tuple[str, Any]] = [("manifest", _loaded_part(raw))]
+    while stack:
+        where, value = stack.pop()
+        if isinstance(value, float) and not math.isfinite(value):
+            return where
+        if isinstance(value, Mapping):
+            stack.extend(reversed([(f"{where}.{key}", item) for key, item in value.items()]))
+        elif isinstance(value, (list, tuple)):
+            stack.extend(reversed([(f"{where}[{i}]", item) for i, item in enumerate(value)]))
+    return None
+
+
+def _finite(value: Any) -> Any:
+    """*value* with every NaN or infinity replaced by ``None``, so it serializes as JSON."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
+
+
+def wire_manifest(raw: Any) -> Any:
+    """The manifest a page is sent: the loaded fields, and only the names of the rest.
+
+    A field past :data:`MAX_FIELDS` is never loaded, so nothing it declares is
+    checked; sending its body would put unchecked data in the response. Its name is
+    the one thing that leaves, in the same sample and count the loader keeps. A
+    stored record is served even when it does not parse (an ERROR record, a staged
+    preview), so a non-finite number is replaced here too rather than trusted to the
+    loader.
+    """
+    if not isinstance(raw, Mapping) or not isinstance(raw_fields := raw.get("fields"), dict):
+        return _finite(raw)
+    kept = _loaded_part(raw)
+    past = [str(name) for name in itertools.islice(raw_fields, MAX_FIELDS, None)]
+    if past:
+        kept["left_out"] = [name[:NAME_SHOWN] for name in past[:LEFT_OUT_SAMPLE]]
+        kept["left_out_count"] = len(past)
+    return _finite(kept)
 
 
 def parse_manifest(raw: Any) -> TemplateManifest:
@@ -391,25 +498,36 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         raise ManifestError(["manifest must be a JSON object"])
     tid, version, tsource = raw.get("id"), raw.get("version"), raw.get("source")
     if not isinstance(tid, str) or not _ID.match(tid):
-        problems.append(f"id {tid!r} must match {_ID.pattern}")
+        problems.append(f"id {shown(tid)} must match {_ID.pattern}")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        problems.append(f"version {version!r} must be a positive integer")
+        problems.append(f"version {shown(version)} must be a positive integer")
     for key in ("title", "description"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
             problems.append(f"{key} must be a non-empty string")
     if not isinstance(tsource, str) or tsource not in SOURCES:
-        problems.append(f"source {tsource!r} is not one of {sorted(SOURCES)}")
+        problems.append(f"source {shown(tsource)} is not one of {sorted(SOURCES)}")
     raw_fields = raw.get("fields")
     fields: dict[str, FieldSpec] = {}
+    past: list[str] = []
     if not isinstance(raw_fields, dict) or not raw_fields:
         problems.append("fields must be a non-empty object")
     else:
-        if len(raw_fields) > MAX_FIELDS:
-            problems.append(f"{len(raw_fields)} fields exceed the host's cap of {MAX_FIELDS}")
-        for name, spec in raw_fields.items():
+        # Past the ceiling the card still loads with its first MAX_FIELDS fields:
+        # refusing the manifest would take the whole card off the page for one field.
+        names = list(raw_fields)
+        past = [str(n) for n in names[MAX_FIELDS:]]
+        # One problem line however many names are bad, so the refusal stays short.
+        bad = [n for n in past if not _FIELD.match(n)]
+        if bad:
+            more = f" (and {len(bad) - 1} more past the limit)" if len(bad) > 1 else ""
+            problems.append(f"field {shown(bad[0])}{more}: name must match {_FIELD.pattern}")
+        for name in names[:MAX_FIELDS]:
+            spec = raw_fields[name]
             parsed = _field(str(name), spec, problems)
             if parsed is not None:
                 fields[parsed.name] = parsed
+    if (where := _non_finite_at(raw)) is not None:
+        problems.append(f"{shown(where)}: a number must be finite (NaN and Infinity are not JSON)")
     if problems:
         raise ManifestError(problems)
     helpers = sorted(n for n, f in fields.items() if f.upkeep and f.upkeep.helper)
@@ -425,43 +543,67 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         description=raw["description"],
         source=raw["source"],
         fields=fields,
+        left_out=tuple(past[:LEFT_OUT_SAMPLE]),
+        left_out_count=len(past),
     )
 
 
-def check_parity(manifest: TemplateManifest, html: str) -> None:
-    """The page binds exactly the manifest's fields, in both directions."""
+def _parity_problems(names: set[str], says: str) -> list[str]:
+    """One line per name up to :data:`ITEMS_SHOWN`, each cut by :func:`shown`, then a count."""
+    ordered = sorted(names)
+    lines = [says.format(shown(n)) for n in ordered[:ITEMS_SHOWN]]
+    if len(ordered) > ITEMS_SHOWN:
+        lines.append(says.format(f"{len(ordered) - ITEMS_SHOWN} more fields"))
+    return lines
+
+
+def check_parity(manifest: TemplateManifest, html: str, left_out: Iterable[str]) -> None:
+    """The page binds exactly the manifest's fields, in both directions.
+
+    *left_out* is every name the manifest declares past :data:`MAX_FIELDS`: the page
+    may bind one, and its cell stays empty. It is required because the manifest keeps
+    only a sample of them; :func:`parse_checked` reads the whole set from the raw
+    manifest, and a manifest within the ceiling passes ``()``.
+    """
     try:
         bound = html_fields(html)
     except ExtractionRefused as exc:
         raise ManifestError([f"template.html: {exc}"]) from None
     declared = set(manifest.fields)
-    problems = [
-        f"template.html binds {n!r}, which the manifest does not declare"
-        for n in sorted(bound - declared)
-    ]
-    problems += [
-        f"manifest declares {n!r}, which template.html never binds"
-        for n in sorted(declared - bound)
-    ]
+    problems = _parity_problems(
+        bound - declared - set(left_out),
+        "template.html binds {}, which the manifest does not declare",
+    )
+    problems += _parity_problems(
+        declared - bound, "manifest declares {}, which template.html never binds"
+    )
     if problems:
         raise ManifestError(problems)
+
+
+def parse_checked(raw: Any, html: str) -> TemplateManifest:
+    """:func:`parse_manifest`, then :func:`check_parity` against every declared name.
+
+    The one entry for a caller holding both the raw manifest and its page: the parsed
+    manifest names only a sample of the fields past the ceiling, so parity reads the
+    full set from *raw* here and nothing keeps it.
+    """
+    manifest = parse_manifest(raw)
+    left_out = list(raw["fields"])[MAX_FIELDS:] if manifest.left_out_count else ()
+    check_parity(manifest, html, (str(n) for n in left_out))
+    return manifest
 
 
 def load_template(directory: Path) -> tuple[TemplateManifest, str]:
     """Load and fully check one template directory."""
     try:
-        raw = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        raw = loads_user_json((directory / "manifest.json").read_text(encoding="utf-8"))
         html = (directory / "template.html").read_text(encoding="utf-8")
-    # UnicodeDecodeError belongs with the other two: a template saved in any
-    # non-UTF-8 encoding is a bad copy of THIS directory, and the scanner's whole
-    # posture is that one bad directory isolates itself. Escaping as a bare
-    # UnicodeDecodeError -- which is a ValueError, neither an OSError nor a
-    # JSONDecodeError -- carries past `_scan` and takes the registry read with it, so
-    # a single unreadable user template answers 500 for every built-in dashboard too.
+    # UnicodeDecodeError too, so one non-UTF-8 directory isolates itself: escaping as a
+    # bare ValueError would carry past `_scan` and fail the whole registry read.
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError([f"{directory.name}: {exc}"]) from None
-    manifest = parse_manifest(raw)
-    check_parity(manifest, html)
+    manifest = parse_checked(raw, html)
     missing = [
         f"field {n!r}: upkeep helper helpers/{f.upkeep.helper} is not in {directory.name}"
         for n, f in sorted(manifest.fields.items())

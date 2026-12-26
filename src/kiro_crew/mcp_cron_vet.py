@@ -22,9 +22,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.cron import CronJob, lookup_cron_folder_id
-from kiro_crew.cron_script import resolve_script_path
-from kiro_crew.mcp_core import _post, _resolve_session_key
+from kiro_crew.cron_service.folders import lookup_cron_folder_id
+from kiro_crew.cron_service.model import CronJob
+from kiro_crew.mcp_core_parts.gateway import _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_cron_shell_scan import (
     _BACKSLASH_ESCAPE_RE,
     _CRON_BRACE_EXPANSION_RE,
@@ -159,20 +160,29 @@ def _vet_command_governance(command: str) -> str | None:
     The cron command executes via ``sh -c`` outside the ACP hook flow, so the
     host gate's governance check (hooks.on_tool_call) never runs on it.  We
     evaluate it here against the ``cron`` surface so an enterprise command deny
-    or a per-cron profile's command scope still applies.  Best-effort: any
-    governance error returns None (the always-on guards in the caller stand).
+    or a per-cron profile's command scope still applies.  The whole command is
+    judged as passed, and under ``command_chains: each`` each command of its chain
+    too (``governance.command_chain_refusal``), split after line continuations are
+    folded, which is what ``sh`` runs, so authoring and fire time split it alike.
+    One ceiling and one profile answer both.  Best-effort: any governance error
+    returns None (the always-on guards in the caller stand).
     """
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.context import current_context as _current_context
+        from kiro_crew.platform.governance import command_chain_refusal, resolve
+        from kiro_crew.platform.governance_profiles import resolve_active_scope
 
-        # log_warning=False: stdio kirocrew-cron server (see _vet_cron_capability_
-        # governance) — suppress the degrade WARNING, keep the file-backed SEL.
-        decision = governance_permits(
-            "commands", command, session_key="cron:_vet", log_warning=False
-        )
-        if not getattr(decision, "permitted", True):
+        ceiling = getattr(_current_context(), "governance", None)
+        profile = resolve_active_scope("cron:_vet")
+        if ceiling is None and profile is None:
+            return None
+        decision = resolve(ceiling, profile, "commands", command)
+        if decision.permitted:
+            folded = _fold_line_continuations(command)
+            decision = command_chain_refusal(ceiling, profile, folded) or decision
+        if not decision.permitted:
             return "Error: cron command blocked by governance policy: " + redact(
                 getattr(decision, "reason", "")
             )
@@ -201,17 +211,18 @@ def _command_cron_platform_refusal() -> str | None:
     this after ``_vet_shell_command`` and return the fire step's own text, so the
     job is refused before it is stored. It stays out of ``_vet_shell_command``
     because import and the fire-time re-vet call that too, and an imported job is
-    kept and refused at fire as before.
+    kept and refused at fire as before; the import asks this only to report such a
+    job apart from the ones a user can resume.
     """
 
     # Imported here: a module-scope import would surface both names on the
     # mcp_cron facade, whose served-name inventory is pinned.
     from kiro_crew import platform_compat
-    from kiro_crew.cron_script import _no_command_shell_message
+    from kiro_crew.cron_script import _no_command_shell_message, _strip_error_lead
 
     if not platform_compat.IS_WINDOWS:
         return None
-    return "Error: " + _no_command_shell_message().removeprefix("❌ ")
+    return "Error: " + _strip_error_lead(_no_command_shell_message())
 
 
 def _vet_shell_command(command: str, *, governance_checked: bool = False) -> str | None:
@@ -247,7 +258,7 @@ def _vet_shell_command(command: str, *, governance_checked: bool = False) -> str
     # purpose: every step below is at least O(n) in space -- the fold on the next line
     # builds a new string, and `_quote_states` builds two lists at a measured 16.0
     # bytes/char -- so by the time any of them could raise, the memory is already
-    # committed. The import path (`portability.py:_sanitize_imported_crons`) hands this
+    # committed. The import path (`portability_vetting.py:_sanitize_imported_crons`) hands this
     # function the raw dict value with no field-length cap, bounded only by the 2 GiB
     # uncompressed-archive ceiling, and an OOM kill there is a SIGKILL its
     # `except Exception` cannot convert into a dropped job. See
@@ -614,14 +625,22 @@ def _vet_script_file(file_path: str) -> str | None:
                 return (
                     "Error: cron script changed during security review; retry with a regular file"
                 )
+            from kiro_crew.hooks import _darwin_case_alias_matches
+
             opened_path = fd_real_path(descriptor)
+            vetted = strip_extended_length_prefix(resolved)
             # ``resolve()`` can keep Windows' ``\\?\`` prefix while the
             # descriptor's path comes back plain; fold it off both sides so the
-            # same file is not read as a redirect. Lexical only.
+            # same file is not read as a redirect. Lexical only. On macOS
+            # ``resolve()`` keeps the caller's letter case while the kernel
+            # reports the on-disk one; a no-follow walk of the vetted name
+            # decides whether a case-only difference is the same file.
             if (
                 opened_path is None
-                or strip_extended_length_prefix(Path(opened_path))
-                != strip_extended_length_prefix(resolved)
+                or (
+                    strip_extended_length_prefix(Path(opened_path)) != vetted
+                    and not _darwin_case_alias_matches(descriptor, str(vetted), opened_path)
+                )
                 or is_sensitive_canonical_path(opened_path)
             ):
                 return "Error: cannot verify cron script path for security review; retry with a regular file"
@@ -654,7 +673,8 @@ def _audit_fire_time_decision(job_id: str, scope: str, outcome: str, reason: str
 
 
 def _vet_app_owner_enabled(job: CronJob) -> str | None:
-    """Refuse the fire of an app-installed cron unless its app is enabled.
+    """Refuse the fire of an app-installed cron unless its app is enabled and the
+    host's policy lets it run (the governance ``apps`` scope and the admission policy).
 
     An app's jobs are COPIES: the installer writes them into the global cron
     store, where they then live on their own. Disabling the app removes them
@@ -679,6 +699,7 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     """
     # Imported here, not at module scope: kiro_crew.apps imports back through
     # kiro_crew.security into this module's own import graph.
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.apps.manager import _check_path_safety, app_enabled_state
 
@@ -689,11 +710,14 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     # load, so the name is refused rather than joined onto a filesystem path.
     safe = _check_path_safety(app)
     state = app_enabled_state(app) if safe else None
-    if state is True:
+    excluded = boot_refusal(app) if state is True else ""
+    if state is True and not excluded:
         _audit_fire_time_decision(job.id, "app_owner_enabled", "allowed")
         return None
     # Gate-side LOG text goes through the companion-aware pass, not the baseline.
     verdict = "is disabled" if state is False else "is not readable as an enabled app"
+    if excluded:
+        verdict = f"is not let run by the host's policy: {redact_log_via_context(excluded)}"
     logger.warning(
         "Cron %r (%s) skipped: owning app %s %s",
         job.name,
@@ -704,6 +728,23 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     reason = f"Error: cron is owned by app {redact(app)}, which {verdict}"
     _audit_fire_time_decision(job.id, "app_owner_enabled", "denied", reason)
     return reason
+
+
+def resolve_script_path(
+    script_path: str, *, app_root: Path | None = None, allow_bundle_roots: bool = False
+) -> tuple[str, str]:
+    """``cron_script.resolve_script_path``, read through its facade on each call.
+
+    Importing ``cron_script`` loads the script runner and the hook graph, which
+    listing the cron server's tools never needs, so it is imported here on first use.
+    One binding the family shares, so a patch of ``mcp_cron.resolve_script_path``
+    reaches every reader.
+    """
+    from kiro_crew import cron_script
+
+    return cron_script.resolve_script_path(
+        script_path, app_root=app_root, allow_bundle_roots=allow_bundle_roots
+    )
 
 
 def vet_job_at_fire_time(job: CronJob) -> str | None:
@@ -749,6 +790,14 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         _audit_fire_time_decision(job.id, "capabilities.cron", "denied", reason)
         return reason
     _audit_fire_time_decision(job.id, "capabilities.cron", "allowed")
+    from kiro_crew.dashboard import page_refresh
+
+    if page_refresh.under_prefix(job) and (job.command or not job.script):
+        # A refresh job is a page's script and nothing else: a command or a message
+        # under the prefix never runs, at fire or claim (this same gate).
+        reason = page_refresh.NOT_A_SCRIPT_ERROR
+        _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
+        return reason
     if job.command:
         reason = _vet_command_governance(job.command)
         if reason:
@@ -777,11 +826,47 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             return reason
         _audit_fire_time_decision(job.id, "cron_command_body", "allowed")
     elif job.script:
+        if page_refresh.under_prefix(job):
+            # A page's refresh script runs on the owner's yes to the bytes its file
+            # name hashes: an edit in place after that yes is refused, and so is a
+            # run of a job that is off ("Run now" included). A key that only starts
+            # with the prefix is another installer's job, vetted as any script cron.
+            # Asked BEFORE the path is resolved: a refresh file that is gone is a
+            # refusal (it reads as changed), never an error the run is counted for.
+            reason = page_refresh.run_refusal(job)
+            if isinstance(reason, page_refresh.RefreshSkip):
+                # Nothing was decided: the run has nowhere to record, and the gate
+                # that asked settles it as a skip, not a denial.
+                return reason
+            if reason:
+                _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
+                return reason
+            _audit_fire_time_decision(job.id, "dashboard_refresh_script", "allowed")
         # A PERSISTED spec, already vetted at authoring time, so a stored
         # absolute app-bundle path is legitimate here; authoring paths stay
         # confined to crons/ because they pass neither keyword.
-        script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
-        reason = _vet_script_file(script_path)
+        try:
+            script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
+        except (OSError, RuntimeError):
+            # Gone, refused, or a link loop (RuntimeError on Python 3.12, OSError
+            # later) since `run_refusal` read it: the integrity refusal below, not a
+            # failure. An error on a file that still holds its bytes stands, as at
+            # the launcher.
+            if page_refresh.job_owner(job) is None or page_refresh.script_intact(str(job.script)):
+                raise
+            reason = page_refresh.script_refusal(job) or page_refresh.TAMPERED_ERROR
+        else:
+            reason = _vet_script_file(script_path)
+        if (
+            reason
+            and page_refresh.job_owner(job) is not None
+            and not page_refresh.script_intact(str(job.script))
+        ):
+            # The file went or changed after `run_refusal` read it: the same refusal
+            # (and, for a change, the owner's alert) as before, whichever step saw it.
+            told = page_refresh.script_refusal(job) or page_refresh.TAMPERED_ERROR
+            _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", told)
+            return told
         if reason:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)
             return reason

@@ -3,7 +3,7 @@
 Pinned here:
 
 * a session on disk answers its list row, found by its transcript stem or by the
-  slot key a chat link carries;
+  slot key a chat link carries, a closed cron tab's name included;
 * a key with no transcript is a 404, never an empty 200 (``GET
   /api/sessions/{key}`` answers ``[]`` for both, which is why a link could not
   use it to tell them apart);
@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from app_token_records import mark_apps_live
 from chat_test_helpers import _make_state
 
 from kiro_crew.apps.manifest import AppManifest
@@ -55,8 +56,11 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"session-meta-key")
+    mark_apps_live(monkeypatch)
     monkeypatch.setattr(token_auth, "_state", token_auth.TokenStateManager())
     monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    # The app tokens here stand for owner-enabled apps (the sealed marker).
+    monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", _MANIFESTS.get)
@@ -119,6 +123,39 @@ async def test_closed_session_answers_its_row_by_slot_key_or_stem(state, asked):
         assert resp.status == 200
         body = await resp.json()
     assert body == {"key": "dashboard_chat-7-1784661951", "title": "Earlier work"}
+
+
+_JOB = "abcdef12"
+_RUN = "0123abcd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "stem", "title"),
+    [
+        (f"cron-{_JOB}-{_RUN}", f"cron_{_JOB}_{_RUN}", "One run"),
+        (f"cron-{_JOB}", f"cron_{_JOB}", "The job"),
+    ],
+)
+async def test_closed_cron_tab_answers_the_session_it_showed(state, asked, stem, title):
+    # A run's own tab (``new_chat_per_run``) shows ``cron:<job>:<run>``; the
+    # job's tab shows ``cron:<job>``.
+    await _transcript(state, f"cron:{_JOB}", "The job")
+    await _transcript(state, f"cron:{_JOB}:{_RUN}", "One run")
+    async with _serve(state) as client:
+        resp = await client.get(f"/api/sessions/{asked}/meta", params=_q())
+        assert resp.status == 200
+        body = await resp.json()
+    assert body == {"key": stem, "title": title}
+
+
+@pytest.mark.asyncio
+async def test_tab_named_like_a_cron_run_is_not_read_as_one(state):
+    # ``nightly`` is no minted job id, so the name stands for its own tab only.
+    await _transcript(state, "cron:nightly:run", "Not this one")
+    async with _serve(state) as client:
+        resp = await client.get("/api/sessions/cron-nightly-run/meta", params=_q())
+        assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
 
 
 @pytest.mark.asyncio

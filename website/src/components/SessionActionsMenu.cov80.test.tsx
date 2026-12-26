@@ -19,16 +19,29 @@ const { Item, Separator } = vi.hoisted(() => ({
   ),
   Separator: () => <hr data-testid="zzq-sep" />,
 }))
+/** Second-level menus render their rows in place, so a row inside one is
+ *  reached the same way as a top-level row. */
+const { Sub, SubTrigger, SubContent } = vi.hoisted(() => ({
+  Sub: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}))
 
 vi.mock('./ui/dropdown-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DropdownMenuItem: Item,
   DropdownMenuSeparator: Separator,
+  DropdownMenuSub: Sub,
+  DropdownMenuSubTrigger: SubTrigger,
+  DropdownMenuSubContent: SubContent,
 }))
 vi.mock('./ui/context-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ContextMenuItem: Item,
   ContextMenuSeparator: Separator,
+  ContextMenuSub: Sub,
+  ContextMenuSubTrigger: SubTrigger,
+  ContextMenuSubContent: SubContent,
 }))
 
 // Child sections are covered by their own suites; stub them so this file's
@@ -92,12 +105,13 @@ describe('SessionActionsMenu', () => {
     Object.values(popouts).forEach(fn => fn.mockReset())
     popouts.isPoppedOut.mockReturnValue(false)
     popouts.isSelfPopout.mockReturnValue(false)
+    actions.copyLink.mockResolvedValue(true)
     openTagPopover.mockReset()
     chatFolders.mockReset()
     chatFolders.mockResolvedValue([] as never)
   })
 
-  it('wires the tab-modifier actions to the slot', () => {
+  it('wires the tab-modifier actions to the slot', async () => {
     setup()
     fireEvent.click(btn('Mark as unread'))
     expect(actions.toggleRead).toHaveBeenCalledWith('zzq-slot')
@@ -107,6 +121,8 @@ describe('SessionActionsMenu', () => {
     expect(openTagPopover).toHaveBeenCalledWith('zzq-slot')
     fireEvent.click(btn('Copy link'))
     expect(actions.copyLink).toHaveBeenCalledWith('zzq-slot')
+    // The resolved boolean is read: a landed copy flips the item to "Copied".
+    expect(await screen.findByText('Copied')).toBeTruthy()
     fireEvent.click(btn('Close session'))
     expect(actions.close).toHaveBeenCalledWith('zzq-slot')
   })

@@ -274,8 +274,9 @@ describe('sidebar: a folder with nothing in it has no body', () => {
     // And the row agrees: inert, showing 0 rather than 1.
     const shell = container.querySelector(`[data-testid="folder-collapse-${EMPTY_FOLDER}"]`)?.parentElement as HTMLElement
     expect(shell.tagName).toBe('SPAN')
-    expect(shell.textContent).toContain('0')
-    expect(shell.textContent).not.toContain('1')
+    // The count is the row's last item, after its action cluster.
+    const count = container.querySelector(`[data-folder-row="${EMPTY_FOLDER}"]`)?.lastElementChild as HTMLElement
+    expect(count.textContent).toBe('0')
   })
 
   it('keeps an empty list row reachable by keyboard while it is draggable', () => {
@@ -292,6 +293,18 @@ describe('sidebar: a folder with nothing in it has no body', () => {
     expect(shell.getAttribute('aria-roledescription')).toBe('Drag to reorder')
     // Still not a disclosure: no expanded state and no collapse label.
     expect(shell.hasAttribute('aria-expanded')).toBe(false)
+  })
+
+  it('gives a draggable empty list row the drag cursor, not a click pointer', () => {
+    // The drag-handle `role="button"` above matches index.css's base
+    // `[role="button"]:not(:disabled) { cursor: pointer }`, so a shell that names
+    // no cursor of its own shows the click pointer over the whole row (#30320).
+    // It takes the row's drag cursor instead.
+    const { container } = renderSidebar()
+    const shell = container.querySelector(`[data-testid="folder-collapse-${EMPTY_FOLDER}"]`)?.parentElement as HTMLElement
+    expect(shell.getAttribute('role')).toBe('button')
+    expect(shell.className).toContain('cursor-[inherit]')
+    expect(shell.closest('[data-folder-row]')!.className.split(' ')).toContain('cursor-grab')
   })
 
   it('draws an inert row open even when it carries a stored collapsed flag', () => {

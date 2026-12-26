@@ -9,12 +9,14 @@ import errno
 import importlib.util
 import json
 import os
+import re
 import socket
 import stat
 import sys
 import threading
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -88,6 +90,11 @@ def test_kernel_lock_home_is_scoped_and_cleaned(tmp_path, monkeypatch, designate
     assert root.is_dir()
 
 
+def _kernel_escaped(path: object) -> str:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path))
+
+
 def _collect_lock_evidence(path, pids):
     """Read only this test's inode and explicitly supplied holder processes."""
     evidence = {"pids": list(pids), "fdinfo": [], "proc_locks": [], "errors": []}
@@ -112,7 +119,7 @@ def _collect_lock_evidence(path, pids):
         fields = row.split()
         if len(fields) < 7 or "-" not in fields:
             continue
-        mount = fields[4].replace(r"\040", " ").replace(r"\134", "\\")
+        mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
         if path.resolve().is_relative_to(mount):
             mounts.append((len(mount), fields[0], fields[2], mount, fields[fields.index("-") + 1]))
     if mounts:
@@ -201,7 +208,7 @@ def test_lock_evidence_keeps_fdinfo_device_mismatch_but_not_other_locks(tmp_path
     sources = {
         "/proc/self/mountinfo": (
             "1 0 8:0 / / rw - ext4 ignored rw\n"
-            f"2 1 0:9 / {tmp_path.as_posix()} rw - overlay private-source secret-options\n"
+            f"2 1 0:9 / {_kernel_escaped(tmp_path)} rw - overlay private-source secret-options\n"
         ),
         "/proc/43/fdinfo/7": "lock:\t" + own_row + "\n",
         "/proc/locks": (
@@ -245,9 +252,11 @@ def test_acquire_creates_lock_file_with_pid(tmp_path):
     try:
         lock_file = tmp_path / LOCK_FILENAME
         assert lock_file.is_file()
-        assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
     finally:
         lock.release()
+    # Read once released: on Windows the held msvcrt lock covers the stamp's
+    # first byte, so no other descriptor can read it. Release never clears it.
+    assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
 
 
 def test_second_acquire_refused_and_names_holder(tmp_path):
@@ -319,11 +328,9 @@ def test_stale_lock_is_reclaimed(tmp_path):
     lock_file = tmp_path / LOCK_FILENAME
     lock_file.write_text("999999\n")  # pid that is not us and (effectively) dead
 
-    lock = GatewayLock(tmp_path).acquire()
-    try:
-        assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
-    finally:
-        lock.release()
+    GatewayLock(tmp_path).acquire().release()
+    # Read once released, as in test_acquire_creates_lock_file_with_pid.
+    assert lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
 
 
 def test_posix_dead_holder_contention_is_retried(tmp_path, monkeypatch):
@@ -341,13 +348,13 @@ def test_posix_dead_holder_contention_is_retried(tmp_path, monkeypatch):
         return attempts > 1
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", acquire_after_teardown)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", acquire_after_teardown)
     monkeypatch.setattr(
         platform_compat,
         "pid_liveness",
         lambda _pid: platform_compat.PID_DEAD,
     )
-    monkeypatch.setattr(gateway_lock.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(gateway_lock, "time", SimpleNamespace(sleep=lambda _seconds: None))
     monkeypatch.setattr(GatewayLock, "_acquire_home_anchor", lambda _self: os.dup(0))
 
     lock = GatewayLock(tmp_path).acquire()
@@ -375,7 +382,7 @@ def test_posix_contention_without_confirmed_dead_holder_is_not_retried(
         return False
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
     monkeypatch.setattr(platform_compat, "pid_liveness", lambda _pid: liveness)
 
     with pytest.raises(GatewayLockError):
@@ -399,7 +406,7 @@ def test_posix_out_of_range_holder_is_refused_without_retry(tmp_path, monkeypatc
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", True)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
 
     with pytest.raises(GatewayLockError) as excinfo:
         GatewayLock(tmp_path).acquire()
@@ -1451,7 +1458,7 @@ class TestTheLockFileIsARegularFile:
         monkeypatch.setattr(
             "kiro_crew.gateway_lock.platform_compat.open_create_no_reparse", vanished
         )
-        monkeypatch.setattr("kiro_crew.gateway_lock.time.sleep", lambda _s: None)
+        monkeypatch.setattr("kiro_crew.gateway_lock.time", SimpleNamespace(sleep=lambda _s: None))
         with pytest.raises(GatewayLockError, match="replaced faster than it can be locked"):
             GatewayLock(tmp_path).acquire()
         assert len(opens) == _IDENTITY_ATTEMPTS

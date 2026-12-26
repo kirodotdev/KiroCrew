@@ -285,6 +285,39 @@ class TestParseRepoSpec:
         assert spec is not None
         assert spec.ref == "main" and spec.path == "skills"
 
+    @pytest.mark.parametrize(
+        ("raw", "path"),
+        [
+            # "Copy link" on a skill's own instruction file: the natural way to share
+            # one skill. The address is the directory that holds the file.
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md",
+                "skills/reviewer",
+            ),
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/AGENTS.md",
+                "skills/reviewer",
+            ),
+            ("https://github.com/acme/widgets/blob/main/SKILL.md", ""),
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md#L3",
+                "skills/reviewer",
+            ),
+            # Any other file still reads as a directory and is refused by the
+            # listing, as before: only the two instruction files name a skill.
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/notes.md",
+                "skills/reviewer/notes.md",
+            ),
+            # A tree URL never names a file, so nothing is trimmed from it.
+            ("https://github.com/acme/widgets/tree/main/skills/SKILL.md", "skills/SKILL.md"),
+        ],
+    )
+    def test_a_blob_url_to_an_instruction_file_addresses_its_directory(self, raw, path):
+        spec = gh.parse_repo_spec(raw)
+        assert spec is not None
+        assert (spec.ref, spec.path) == ("main", path)
+
     def test_tree_url_combined_with_at_ref_is_refused(self):
         # Two refs in one address have no defensible resolution order, so it is
         # refused rather than silently resolved one way.
@@ -486,6 +519,47 @@ class TestSearch:
         assert row.description == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(_SKILL_MD.encode(), id="no-bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.encode(), id="bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.replace("\n", "\r\n").encode(), id="bom-crlf"),
+            pytest.param(
+                b"\xef\xbb\xbf" + _SKILL_MD.replace("Body text.", "Body \ufefftext.").encode(),
+                id="bom-and-mark-in-body",
+            ),
+        ],
+    )
+    async def test_a_byte_order_mark_does_not_hide_the_frontmatter(self, body):
+        # A Windows "UTF-8 with BOM" save is valid UTF-8 whose leading U+FEFF is
+        # not content; the installed skill's loader strips it, so the row must too.
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("reviewer", "Reviews a diff for missing tests.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"\xef\xbb\xbf# Reviewer\n\nNo frontmatter.\n", id="bom-no-frontmatter"),
+            pytest.param(b"\xff\xfe-\x00-\x00-\x00", id="not-utf-8"),
+        ],
+    )
+    async def test_a_skill_md_without_readable_frontmatter_keeps_its_folder_name(self, body):
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("review-helper", "")
+
+    @pytest.mark.asyncio
     async def test_root_skill_falls_back_to_repo_name(self):
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10))},
@@ -677,6 +751,20 @@ class TestSearch:
         assert any(f"{_COMMIT}:skills/reviewer" in u for u in fake.json_urls)
 
     @pytest.mark.asyncio
+    async def test_pasted_skill_md_blob_url_finds_its_skill(self):
+        # "Copy link" on skills/reviewer/SKILL.md gives a blob URL. It names the
+        # reviewer skill, so search lists that directory rather than asking GitHub
+        # for a tree rooted at a file, which answers 404/422 ("no directory").
+        fake = _one_skill_repo()
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search(
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md"
+            )
+        assert row.id == f"acme/widgets@{_COMMIT}:skills/reviewer"
+        assert any(u.endswith(f"{_COMMIT}:skills/reviewer?recursive=1") for u in fake.json_urls)
+        assert not any("SKILL.md?recursive" in u for u in fake.json_urls)
+
+    @pytest.mark.asyncio
     async def test_blobs_are_fetched_from_the_raw_host_pinned_to_the_commit(self):
         fake = _one_skill_repo()
         with fake.install():
@@ -730,9 +818,10 @@ class TestFetchBundle:
 
     @pytest.mark.asyncio
     async def test_repo_copy_of_the_pin_filename_refuses_the_bundle(self):
-        # Our pin is appended AFTER the collision check, so the check has to
-        # RESERVE the name. Dropping the repository's file instead would be one
-        # more silent omission; overwriting it would be worse.
+        # Our pin is appended AFTER the collision check, so the repository's own
+        # copy has to refuse the bundle: the path allowlist admits no leading dot.
+        # Dropping the repository's file instead would be one more silent
+        # omission; overwriting it would be worse.
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10), (gh.PIN_FILENAME, 10))},
             text_routes={
@@ -1497,10 +1586,11 @@ class TestInstallKey:
     def test_a_label_that_survives_nothing_falls_back_to_the_digest(self):
         # Digest-only is still a valid key: hex always starts with an alphanumeric.
         from kiro_crew.dashboard.handlers.discover import _SAFE_SLUG_RE
+        from kiro_crew.skill_providers.base import _KEY_DIGEST_CHARS
 
         key = gh.GitHubRepoProvider().install_slug(f"acme/...@{_COMMIT}")
         assert _SAFE_SLUG_RE.match(key)
-        assert len(key) == gh._KEY_DIGEST_CHARS
+        assert len(key) == _KEY_DIGEST_CHARS
 
     def test_an_unparseable_id_yields_no_key(self):
         # The handler falls back to its own derivation rather than installing
@@ -1539,13 +1629,19 @@ class TestInstallSlugHook:
         )
         assert _install_slug(None, "a/b", "a/b") == _slugify("a/b")
 
-    def test_the_skillsh_provider_is_unaffected(self):
-        # The regression that would matter most: the other built-in must not change.
+    def test_the_skillsh_provider_keys_distinct_ids_apart(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug, _slugify
         from kiro_crew.skill_providers.skillsh import SkillsShProvider
 
-        skill_id = "vercel/ai/react-perf"
-        assert _install_slug(SkillsShProvider(), skill_id, skill_id) == _slugify(skill_id)
+        provider = SkillsShProvider()
+        long_repo = "acme/" + "r" * 61
+        pairs = [
+            ("acme/tools-x/deploy", "acme-tools/x/deploy"),
+            (f"{long_repo}/alpha", f"{long_repo}/beta"),
+        ]
+        for a, b in pairs:
+            assert _slugify(a) == _slugify(b)
+            assert _install_slug(provider, a, a) != _install_slug(provider, b, b)
 
     def test_the_providers_key_is_used_when_it_supplies_one(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug

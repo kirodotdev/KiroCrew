@@ -33,6 +33,7 @@ import asyncio
 import logging
 
 import pytest
+from stopped_loop_tombstone_helpers import RESEARCH_LAB, plant_tombstone_provider
 
 import kiro_crew.mcp_core as mcp_core
 from kiro_crew import autonudge_authz, session_directive
@@ -75,7 +76,8 @@ def test_monitor_start_returns_directive_with_validated_payload(default_install,
         "message": "check PR #1 until green",
         "idle_secs": 300,
         "max_cycles": 5,
-        "max_runtime_secs": 14_400,
+        # No budget passed: the operator's runtime ceiling (7 days as shipped).
+        "max_runtime_secs": 604_800,
         # Whether the loop may be observation-gated. Always present and True
         # unless the caller opted out, so whichever surface applies this
         # directive reads the same decision the ack reported.
@@ -410,6 +412,7 @@ def test_applier_ack_discloses_the_gated_cadence(monkeypatch):
     assert "wake criteria" in result, "and say what decides a wake"
     assert "acme/widgets#42" in result, "and name the subject it is watching"
     assert "message re-injects every 300s" not in result, "not the plain promise"
+    assert "raises Skip()" not in result, "no cost line on a gated loop"
 
 
 def test_applier_ack_keeps_the_plain_promise_for_an_ungated_loop(monkeypatch):
@@ -431,6 +434,7 @@ def test_applier_ack_keeps_the_plain_promise_for_an_ungated_loop(monkeypatch):
     )
     assert "re-injects every 300s" in result
     assert "only when the tick needs you" not in result
+    assert "raises Skip() until its output changes runs no model" in result
 
 
 def test_applier_monitor_start_arms_via_the_session_binding_key(monkeypatch):
@@ -908,19 +912,21 @@ def test_applier_monitor_update_without_a_loop_is_a_clean_noop(monkeypatch):
 
 
 def test_applier_autonudge_stop_records_tombstone_for_loop_resolved_by_binding(monkeypatch):
-    """Research Lab retains source-owned stop evidence for its watchdog."""
+    """A slot whose app reads the stopped row back keeps it as stop evidence."""
     svc = _FakeSvc(_FakeLoop("loop-1"))
     _install_svc(monkeypatch, svc)
+    keeps = plant_tombstone_provider(monkeypatch)
     result = asyncio.run(
         apply_session_directive(
             _fake_state(),
-            _fake_slot(key="research-a1b2c3d4", app="auto-research"),
+            _fake_slot(key="research-a1b2c3d4", app=RESEARCH_LAB),
             _RESEARCH_SESSION,
             "autonudge_stop",
             {"reason": "done"},
         )
     )
     assert svc.get_by_slot_keys == [binding_key_for(_RESEARCH_SESSION)]
+    assert keeps.asked == [(binding_key_for(_RESEARCH_SESSION), RESEARCH_LAB)]
     assert svc.updated == [("loop-1", {"active": False, "stopped_reason": AUTONUDGE_STOP_REASON})]
     assert svc.removed == []
     assert "stopped" in result.lower()
@@ -944,40 +950,14 @@ def test_applier_autonudge_stop_removes_ordinary_monitor_loop(monkeypatch):
     assert "stopped" in result.lower()
 
 
-@pytest.mark.parametrize(
-    "session_key",
-    (
-        "dashboard:research-notes",
-        "dashboard:research-a1b2c3d",
-        "dashboard:research-a1b2c3d4-extra",
-        "dashboard:research-A1B2C3D4",
-    ),
-)
-def test_applier_autonudge_stop_removes_research_prefix_lookalikes(monkeypatch, session_key):
-    """App provenance cannot turn a non-canonical lookalike into a worker."""
-    svc = _FakeSvc(_FakeLoop("loop-lookalike"))
-    _install_svc(monkeypatch, svc)
-
-    result = asyncio.run(
-        apply_session_directive(
-            _fake_state(),
-            _fake_slot(key=binding_key_for(session_key), app="auto-research"),
-            session_key,
-            "autonudge_stop",
-            {"reason": "done"},
-        )
-    )
-
-    assert svc.get_by_slot_keys == [binding_key_for(session_key)]
-    assert svc.removed == ["loop-lookalike"]
-    assert svc.updated == []
-    assert "stopped" in result.lower()
-
-
 def test_applier_autonudge_stop_removes_canonical_user_named_slot(monkeypatch):
-    """A canonical-looking name is not proof of Research Lab ownership."""
+    """The provider reads the slot's persisted provenance, never its name.
+
+    A person's slot named like an app's worker carries no app, so the stop removes it.
+    """
     svc = _FakeSvc(_FakeLoop("loop-user-named"))
     _install_svc(monkeypatch, svc)
+    keeps = plant_tombstone_provider(monkeypatch)
 
     result = asyncio.run(
         apply_session_directive(
@@ -990,6 +970,7 @@ def test_applier_autonudge_stop_removes_canonical_user_named_slot(monkeypatch):
     )
 
     assert svc.get_by_slot_keys == [binding_key_for(_RESEARCH_SESSION)]
+    assert keeps.asked == [(binding_key_for(_RESEARCH_SESSION), "")]
     assert svc.removed == ["loop-user-named"]
     assert svc.updated == []
     assert "stopped" in result.lower()
@@ -1013,10 +994,11 @@ async def test_applier_autonudge_stop_tombstone_survives_api_retry_and_restart(
     # revive work the worker already finished.
     await svc1.update(loop.id, active=False)
     _install_svc(monkeypatch, svc1)
+    plant_tombstone_provider(monkeypatch)
 
     await apply_session_directive(
         _fake_state(),
-        _fake_slot(key="research-a1b2c3d4", app="auto-research"),
+        _fake_slot(key="research-a1b2c3d4", app=RESEARCH_LAB),
         _RESEARCH_SESSION,
         "autonudge_stop",
         {"reason": "goal met"},

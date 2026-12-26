@@ -122,15 +122,46 @@ async def test_a_damaged_global_memory_db_is_named_and_left_untouched(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_non_damage_global_failure_keeps_the_restore_advice(monkeypatch):
+async def test_a_non_damage_vector_open_failure_names_its_database(monkeypatch, tmp_path):
+    """The restore pass already ran, so a later failure is never a pending restore."""
     gateway = _gateway(monkeypatch)
     _stub_preparation_steps(monkeypatch)
-    gateway.vector_memory.init.side_effect = ValueError("restore staging is incomplete")
+    gateway.vector_memory._db_path = tmp_path / "memory.db"
+    gateway.vector_memory.init.side_effect = ValueError("vector schema check failed")
     try:
         assert await gateway._wait_for_memory_preparation() is True
         with pytest.raises(MemoryStartupUnavailable) as caught:
             require_memory_ready()
-        assert "Inspect or cancel this store's pending restore" in str(caught.value)
+        message = str(caught.value)
+        assert f"Global memory ({tmp_path / 'memory.db'}) could not be prepared" in message
+        assert "pending restore" not in message
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_preferences_seeding_write_names_the_memory_files(monkeypatch, tmp_path):
+    """A seeding rename that fails (WinError 17) is not a pending restore."""
+    gateway = _gateway(monkeypatch)
+    _stub_preparation_steps(monkeypatch)
+    store = MemoryStore(workspace=tmp_path)
+    real_write = store._files.write
+
+    def failing_write(path, content, **kwargs):
+        if path.name == "preferences.md":
+            raise OSError(17, "The system cannot move the file to a different disk drive")
+        return real_write(path, content, **kwargs)
+
+    monkeypatch.setattr(store._files, "write", failing_write)
+    gateway.ctx_builder = SimpleNamespace(memory=store)
+    try:
+        assert await gateway._wait_for_memory_preparation() is True
+        with pytest.raises(MemoryStartupUnavailable) as caught:
+            require_memory_ready()
+        message = str(caught.value)
+        assert "different disk drive" in message
+        assert f"Global memory ({store._memory_dir}) could not be prepared" in message
+        assert "pending restore" not in message
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
 
@@ -149,7 +180,8 @@ async def test_damage_outside_the_vector_open_does_not_name_memory_db(monkeypatc
         with pytest.raises(MemoryStartupUnavailable) as caught:
             require_memory_ready()
         message = str(caught.value)
-        assert "Inspect or cancel this store's pending restore" in message
+        assert "could not be prepared" in message
+        assert "pending restore" not in message
         assert "memory.db" not in message
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
@@ -179,7 +211,7 @@ async def test_pre_ready_schedule_publishes_task_before_worker_can_run(monkeypat
     started = threading.Event()
     release = threading.Event()
 
-    def prepare():
+    def prepare(dashboard_state=None):
         started.set()
         assert release.wait(5)
         return True
@@ -348,6 +380,35 @@ async def test_one_worker_finishes_restore_before_open_and_starts_migration(monk
         gateway._auto_migrate_memory.assert_awaited_once()
         gateway._repair_member_memory.assert_awaited_once()
         require_memory_ready()
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_scheduled_before_the_gateway_holds_the_dashboard_still_prefetches_knowledge(
+    monkeypatch,
+):
+    """The dashboard starts preparation before it hands its state to the gateway.
+
+    The worker can reach the page prefetch while ``gateway.dashboard_state`` is
+    still unset, so it reads the knowledge store from the state it was given.
+    """
+    gateway = _gateway(monkeypatch)
+    _stub_preparation_steps(monkeypatch)
+    gateway.dashboard_state = None
+    state = SimpleNamespace(
+        memory_startup_task=None, _knowledge_store=SimpleNamespace(_db_path="knowledge.db")
+    )
+    prefetched = []
+    monkeypatch.setattr(
+        "kiro_crew.page_cache.prefetch", lambda paths, name: prefetched.extend(paths)
+    )
+    task = gateway._schedule_memory_preparation(state)
+    try:
+        assert state.memory_startup_task is task
+        await task
+        require_memory_ready()
+        assert "knowledge.db" in prefetched
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
 
@@ -855,6 +916,9 @@ def test_repair_probe_does_not_construct_or_warm_an_absent_model(monkeypatch):
     backend.embed.assert_not_called()
 
 
+# should_stop() reads the live resource probe, so a runner short on free memory
+# would answer True; pin the host to ample.
+@pytest.mark.usefixtures("ample_host_resources")
 def test_member_repair_revalidates_and_rotates_past_an_unavailable_member(env, monkeypatch):
     gateway = _gateway(monkeypatch)
     gateway.vector_memory = None
@@ -895,6 +959,7 @@ def test_member_repair_revalidates_and_rotates_past_an_unavailable_member(env, m
         gateway._stop_memory_startup()
 
 
+@pytest.mark.usefixtures("ample_host_resources")
 def test_repair_rotates_across_active_global_and_cached_v1_v2_without_opening(monkeypatch):
     gateway = _gateway(monkeypatch)
     gateway._memory_startup.complete()
@@ -1132,3 +1197,411 @@ async def test_profile_identity_failure_is_503_instead_of_invalid_content_400(
     assert json.loads(response.text)["code"] == "store_unavailable"
     assert str(memory._workspace) not in response.text
     assert (memory.read_preferences(), memory.read_projects()) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_a_turn_before_the_task_is_published_waits_for_publication_and_task(monkeypatch):
+    monkeypatch.setattr("kiro_crew.memory_startup.MEMORY_ADMISSION_WAIT_SECONDS", 600.0)
+    monkeypatch.setattr("kiro_crew.memory_startup._TASK_PUBLICATION_POLL_SECONDS", 0.0)
+    startup = MemoryStartup.begin()
+    holder: dict = {}
+    polled = asyncio.Event()
+    published = asyncio.Event()
+    polls = 0
+
+    def getter():
+        nonlocal polls
+        polls += 1
+        if polls >= 3:
+            polled.set()
+        if "task" in holder:
+            published.set()
+        return holder.get("task")
+
+    release = asyncio.Event()
+
+    async def prepare():
+        await release.wait()
+        startup.complete()
+
+    try:
+        waiter = asyncio.create_task(wait_for_memory_preparation(getter))
+        await await_until(polled)
+        assert not waiter.done()  # today: refused at once as "being restored"
+        holder["task"] = asyncio.create_task(prepare())
+        await await_until(published)
+        assert not waiter.done()  # published, but the task is still running
+        release.set()
+        await await_until(waiter)
+    finally:
+        startup.stop()
+        startup.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_budget_exhausted_before_publication_names_session_restore(monkeypatch):
+    monkeypatch.setattr("kiro_crew.memory_startup.MEMORY_ADMISSION_WAIT_SECONDS", 0.0)
+    startup = MemoryStartup.begin()
+    try:
+        with pytest.raises(
+            MemoryStartupUnavailable, match=r"still starting \(restoring sessions\)"
+        ):
+            await wait_for_memory_preparation(lambda: None)
+    finally:
+        startup.stop()
+        startup.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_task_wait_gets_only_the_budget_left_after_publication(monkeypatch):
+    monkeypatch.setattr("kiro_crew.memory_startup.MEMORY_ADMISSION_WAIT_SECONDS", 600.0)
+    monkeypatch.setattr("kiro_crew.memory_startup._TASK_PUBLICATION_POLL_SECONDS", 0.0)
+    startup = MemoryStartup.begin()
+    never = asyncio.Event()
+    task = asyncio.create_task(never.wait())
+    calls = iter([None, None])  # two polls before publication
+    given: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy(awaitable, timeout):
+        given.append(timeout)
+        return await real_wait_for(awaitable, 0)  # run the budget out at once
+
+    monkeypatch.setattr("kiro_crew.memory_startup.asyncio.wait_for", spy)
+    try:
+        with pytest.raises(MemoryStartupUnavailable, match="Memory preparation is still running"):
+            await wait_for_memory_preparation(lambda: next(calls, task))
+        assert len(given) == 1 and 0 < given[0] <= 600.0
+    finally:
+        task.cancel()
+        startup.stop()
+        startup.release()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_api/slot_create.py",
+        "dashboard/handlers/hooks.py",
+    ],
+)
+def test_chat_entry_points_pass_a_task_getter_not_a_snapshot(path):
+    import pathlib
+
+    import kiro_crew
+
+    tree = ast.parse((pathlib.Path(kiro_crew.__file__).parent / path).read_text())
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "wait_for_memory_preparation"
+    ]
+    assert calls and all(isinstance(c.args[0], ast.Lambda) for c in calls)
+
+
+class _HeldGraphBuild:
+    """A memory graph build child that runs until it is killed."""
+
+    def __init__(self):
+        self.killed = False
+
+    def poll(self):
+        return -9 if self.killed else None
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return None
+
+
+def _graph_loop(env, monkeypatch, cached):
+    """A gateway whose paced memory loop runs one pass per call, with the
+    embedding repair and Dreaming stubbed out and build children faked."""
+    from pathlib import Path
+
+    from kiro_crew import memory_dream, memory_graph_service
+
+    gateway = _gateway(monkeypatch)
+    gateway._memory_startup.complete()
+    gateway.vector_memory = env.tiers[""]
+    gateway._repair_member_memory_once = lambda: None
+    asked = []
+
+    def entries():
+        asked.append("entries")
+        return cached
+
+    monkeypatch.setattr("kiro_crew.context.cached_vector_store_entries", entries)
+    reembedding = SimpleNamespace(active=False)
+    monkeypatch.setattr(
+        "kiro_crew.slack.gateway.reembed_progress",
+        lambda: SimpleNamespace(is_active=lambda: reembedding.active),
+    )
+
+    async def end_the_pass(_gateway):
+        # Ends the loop where its 30 s sleep would start.
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(memory_dream, "gateway_visit", end_the_pass)
+    started = []
+
+    def spawn(db_path, out):
+        started.append(Path(db_path))
+        # What a real child writes first: its half-built file.
+        Path(out).write_bytes(b"half a build")
+        return _HeldGraphBuild()
+
+    monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", spawn)
+
+    async def one_pass():
+        gateway._memory_repair_stop.clear()
+        with pytest.raises(asyncio.CancelledError):
+            await GatewayOrchestrator._repair_member_memory(gateway)
+
+    return gateway, one_pass, started, asked, reembedding
+
+
+def _db_of(tier):
+    from pathlib import Path
+
+    return Path(tier._db_path)
+
+
+def _written_at(tier, ns: int) -> None:
+    """Set the store's database and WAL modification times to *ns*."""
+    import os
+    from pathlib import Path
+
+    for path in (_db_of(tier), Path(f"{_db_of(tier)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tie", [False, True], ids=["newest-first", "tie"])
+async def test_the_memory_loop_starts_one_graph_build_per_pass_the_store_written_last_first(
+    env, monkeypatch, tie
+):
+    from kiro_crew import memory_graph_service
+
+    tiers = env.tiers
+    for name in ("", "member-alice", "member-bob"):
+        assert tiers[name].set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    # Bob is open in this gateway; Alice is not, and is built from her path.
+    cached = (("member-bob", tiers["member-bob"]),)
+    times = {"member-alice": 3, "": 2, "member-bob": 1}
+    for name, t in times.items():
+        _written_at(tiers[name], 10**18 if tie else t * 10**18)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, cached)
+    try:
+        # A tie keeps the pass's own order: Global, the open stores, the rest.
+        names = ("", "member-bob", "member-alice") if tie else ("member-alice", "", "member-bob")
+        order = [_db_of(tiers[n]) for n in names]
+        for i in range(3):
+            await one_pass()
+            assert started == order[: i + 1]
+            await one_pass()
+            # The running child holds the next store back.
+            assert started == order[: i + 1]
+            memory_graph_service.graph_for(order[i])._build.proc.kill()
+        await one_pass()
+        assert started == order
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening_it(
+    env, monkeypatch
+):
+    tier = env.tiers["member-alice"]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+
+    async def no_open(*_a, **_kw):
+        raise AssertionError("the graph pass opened a store")
+
+    monkeypatch.setattr("kiro_crew.context._build_store_vectors", no_open)
+    monkeypatch.setattr("kiro_crew.context._open_store_vectors", no_open)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    try:
+        await one_pass()
+        await one_pass()
+        assert started == [_db_of(tier)]
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_skips_a_listed_store_it_cannot_resolve(env, monkeypatch):
+    from kiro_crew import memory_stores
+
+    tier = env.tiers["member-alice"]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    real = memory_stores.resolve_store_path
+
+    def resolve(name):
+        if name == "member-gone":
+            raise memory_stores.UnknownMemoryStore("Memory store 'member-gone' is unavailable")
+        return real(name)
+
+    monkeypatch.setattr(
+        memory_stores, "active_store_names", lambda: ["default", "member-gone", "member-alice"]
+    )
+    monkeypatch.setattr(memory_stores, "resolve_store_path", resolve)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    try:
+        await one_pass()
+        assert started == [_db_of(tier)]
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_starts_no_graph_build_on_a_blank_install(env, monkeypatch):
+    tiers = env.tiers
+    cached = (("member-alice", tiers["member-alice"]), ("member-bob", tiers["member-bob"]))
+    gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, cached)
+    try:
+        await one_pass()
+        await one_pass()
+        assert asked == ["entries", "entries"]
+        assert started == []
+        for tier in tiers.values():
+            assert sorted(_db_of(tier).parent.glob("*graph_layout*")) == []
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["migration", "re-embed"])
+async def test_the_memory_loop_asks_no_store_while_boot_memory_work_runs(env, monkeypatch, busy):
+    tiers = env.tiers
+    assert tiers[""].set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    gateway, one_pass, started, asked, reembedding = _graph_loop(env, monkeypatch, ())
+    migration = asyncio.get_running_loop().create_future()
+    try:
+        if busy == "migration":
+            gateway._auto_migrate_task = migration
+        else:
+            reembedding.active = True
+        await one_pass()
+        assert asked == [] and started == []
+        migration.set_result(None)
+        reembedding.active = False
+        await one_pass()
+        assert asked == ["entries"] and started == [_db_of(tiers[""])]
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_skips_a_store_the_store_resolver_refuses(env, monkeypatch):
+    tiers = env.tiers
+    for name in ("member-alice", "member-bob"):
+        assert tiers[name].set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    cached = (("member-alice", tiers["member-alice"]), ("member-bob", tiers["member-bob"]))
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, cached)
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    def resolve(name, **_kw):
+        if name == "member-alice":
+            raise UnknownMemoryStore("Memory store 'member-alice' is unavailable")
+        return name
+
+    monkeypatch.setattr("kiro_crew.memory_stores.require_memory_store", resolve)
+    try:
+        await one_pass()
+        assert started == [_db_of(tiers["member-bob"])]
+        assert sorted(_db_of(tiers["member-alice"]).parent.glob("*graph_layout*")) == []
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_gateway_ends_the_loops_build_and_removes_its_file(env, monkeypatch):
+    from kiro_crew import memory_graph_service
+
+    tier = env.tiers[""]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    await one_pass()
+    build = memory_graph_service.graph_for(_db_of(tier))._build
+    assert started == [_db_of(tier)] and build.out.exists()
+
+    await asyncio.to_thread(gateway._stop_memory_startup)
+
+    assert build.proc.killed
+    assert not build.out.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_pass_queued_before_the_stop_starts_no_build_after_it(env, monkeypatch):
+    tier = env.tiers[""]
+    # Alice's store is not open in this gateway: the pass would build it by path.
+    for t in (tier, env.tiers["member-alice"]):
+        assert t.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, ())
+    # The stop lands while the pass's build step waits its turn in the executor.
+    gateway._repair_member_memory_once = gateway._memory_repair_stop.set
+    try:
+        await one_pass()
+        assert asked == [] and started == []
+        for t in (tier, env.tiers["member-alice"]):
+            assert sorted(_db_of(t).parent.glob("*graph_layout*")) == []
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_skips_a_store_whose_recovery_failed(env, monkeypatch):
+    tiers = env.tiers
+    for name in ("", "member-alice"):
+        assert tiers[name].set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    cached = (("member-alice", tiers["member-alice"]),)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, cached)
+    # What a failed restore of Global leaves: its old database still readable.
+    gateway._memory_startup.fail_store("default", RuntimeError("restore failed"))
+    try:
+        await one_pass()
+        assert started == [_db_of(tiers["member-alice"])]
+        assert sorted(_db_of(tiers[""]).parent.glob("*graph_layout*")) == []
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_memory_loop_builds_before_the_first_open(env, monkeypatch):
+    tier = env.tiers[""]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, ())
+    try:
+        await one_pass()
+        await one_pass()
+        assert asked == ["entries", "entries"] and started == [_db_of(tier)]
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
+async def test_the_stop_ends_a_build(env, monkeypatch):
+    from kiro_crew import memory_graph_service
+
+    tier = env.tiers[""]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    gateway, _one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    # A first open starts the build.
+    graph = memory_graph_service.graph_for(_db_of(tier))
+    assert graph.refresh(tier) == memory_graph_service.STATUS_BUILDING
+    build = graph._build
+    assert started == [_db_of(tier)]
+
+    await asyncio.to_thread(gateway._stop_memory_startup)
+
+    assert build.proc.killed
+    assert not build.out.exists()
+    memory_graph_service.forget_graphs()

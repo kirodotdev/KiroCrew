@@ -7,9 +7,14 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import sys
+from typing import Any, TypeGuard
 
-from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, TurnUsage, resolve_billing_stats
+from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
+    TurnUsage,
+    merge_request_ids,
+    resolve_billing_stats,
+)
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -32,14 +37,29 @@ _NO_PRIOR_STATS = object()
 # (stats object, TurnUsage) pair: the provider outlives the turn, and the stats
 # identity tells a later turn the sum is not its own.
 _TURN_BILLED_ATTR = "_kc_turn_billed"
+# Where stream_and_collect keeps the same pair for the attempts the turn in flight has
+# finished so far, rewritten as each one ends, retried and continued ones included. It is
+# never consumed: a reader during the turn (a pooled task's credit cap) tells it apart
+# from an earlier turn's by comparing it with what the provider held before the turn.
+_TURN_BILLED_SO_FAR_ATTR = "_kc_turn_billed_so_far"
 
 
-def record_interaction_event(client: LLMProvider, session_key: str, surface: str) -> None:
+def record_interaction_event(
+    client: object, session_key: str, surface: str, *, usage: TurnUsage | None = None
+) -> None:
     """Record one per-interaction telemetry event via the PlatformContext seam.
 
-    The payload is metadata only (session key, surface, model), never prompt,
-    response or file text. Best-effort: a telemetry failure never affects the
-    turn. Shared by every surface so the payload shape cannot drift.
+    *client* is read by reflection only, so a channel engine may pass the
+    provider slot it holds (``object | None`` until the session is claimed).
+    *usage* is the turn's usage when the caller already read it (a consuming
+    read leaves only the last attempt's stats behind); otherwise it is read
+    from *client* without consuming anything.
+
+    The payload is metadata only (session key, surface, model, and on a KAS
+    turn the backend request ids and the turn's credits; see
+    :func:`_interaction_request_fields`), never prompt, response or file text.
+    Best-effort: a telemetry failure never affects the turn. Shared by every
+    surface so the payload shape cannot drift.
     """
     from kiro_crew.platform import current_context
 
@@ -52,12 +72,40 @@ def record_interaction_event(client: LLMProvider, session_key: str, surface: str
             model = getattr(obj, "model", "") or getattr(obj, "_model", "") or ""
             if model:
                 break
-        current_context().telemetry.record_event(
-            "interaction",
-            {"session_key": session_key, "surface": surface, "model": model},
-        )
+        data: dict[str, Any] = {"session_key": session_key, "surface": surface, "model": model}
+        data.update(_interaction_request_fields(client, usage))
+        current_context().telemetry.record_event("interaction", data)
     except Exception:
         logger.debug("telemetry.record_event(interaction) failed", exc_info=True)
+
+
+def _interaction_request_fields(client: object, usage: TurnUsage | None) -> dict[str, Any]:
+    """``request_ids`` and ``credits`` for the interaction event, or ``{}``.
+
+    Read the way billing is read (:func:`provider_last_turn_usage`) but with
+    ``consume=False``, so the usage row that persists the turn still finds its
+    total. Only a turn whose usage names backend request ids (or dropped some)
+    gets the fields: only KAS lists them, so every other backend's event keeps
+    its old shape. ``request_ids_dropped`` appears only when ids were left out.
+    Never raises.
+    """
+    try:
+        if not isinstance(usage, TurnUsage):
+            usage = provider_last_turn_usage(client, consume=False)
+        request_ids, cut = merge_request_ids(getattr(usage, "request_ids", ()), ())
+        dropped = int(getattr(usage, "request_ids_dropped", 0) or 0) + cut
+        if not request_ids and not dropped:
+            return {}
+        fields: dict[str, Any] = {
+            "request_ids": list(request_ids),
+            "credits": float(usage.credits or 0.0),
+        }
+        if dropped:
+            fields["request_ids_dropped"] = dropped
+        return fields
+    except Exception:
+        logger.debug("interaction request ids read failed", exc_info=True)
+        return {}
 
 
 def _billing_stats(provider: Any) -> Any:
@@ -131,9 +179,88 @@ def usage_has_billing(usage: TurnUsage) -> bool:
     )
 
 
+_TOKEN_KEYS: tuple[str, ...] = ("input_tokens", "output_tokens", "total_tokens")
+# The engine's own counts that make the Usage's two: the input count includes the
+# prompt tokens read from or written to the engine's cache.
+_ENGINE_COUNTS: tuple[str, ...] = (
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "output_tokens",
+)
+
+
+def _is_count(value: Any) -> TypeGuard[int]:
+    """A token count: an int that is not a bool, and not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def good_amount(value: Any) -> TypeGuard[int | float]:
+    """An amount (credits, a dollar cost): int or float, not a bool, finite, above 0."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        # Not math.isfinite, which raises on an int too large for a float.
+        and 0 < value <= sys.float_info.max
+    )
+
+
+def good_usage(usage: Any) -> dict[str, int | float] | None:
+    """The good items of an untrusted Crew API ``Usage`` mapping; ``None`` when none is.
+
+    The one rule every place that answers, keeps or reads a ``Usage`` applies. It has
+    two items, and a bad one is dropped on its own. The token counts are one item, as
+    the total is their sum: all three ints (not bools), none negative, ``total_tokens``
+    equal to ``input_tokens + output_tokens`` and above 0. ``credits``: an int or float
+    (not a bool), finite and above 0. Any other key is dropped. Never raises.
+    """
+    if not isinstance(usage, dict):
+        return None
+    good: dict[str, int | float] = {}
+    tokens_in, tokens_out, total = (usage.get(name) for name in _TOKEN_KEYS)
+    if (
+        _is_count(tokens_in)
+        and _is_count(tokens_out)
+        and _is_count(total)
+        and total == tokens_in + tokens_out
+        and total > 0
+    ):
+        good.update(input_tokens=tokens_in, output_tokens=tokens_out, total_tokens=total)
+    credits = usage.get("credits")
+    if good_amount(credits):
+        good["credits"] = credits
+    return good or None
+
+
+def crew_api_usage(usage: Any) -> dict[str, int | float] | None:
+    """The Crew API ``Usage`` object for a ``TurnUsage``, by :func:`good_usage`.
+
+    The engine's fields are taken as they are, never converted, so a bool or a fraction
+    stays bad; a missing or ``None`` field counts as 0. When any of the four counts in
+    :data:`_ENGINE_COUNTS` is not a non-negative int, the token item is bad. Never raises.
+    """
+    try:
+        raw = [getattr(usage, name, None) for name in _ENGINE_COUNTS]
+        credits = getattr(usage, "credits", None)
+    except Exception:
+        logger.debug("turn usage read failed", exc_info=True)
+        return None
+    counts = [0 if value is None else value for value in raw]
+    shaped: dict[str, Any] = {"credits": credits}
+    if all(_is_count(value) for value in counts):
+        tokens_in, tokens_out = sum(counts[:3]), counts[3]
+        shaped.update(
+            input_tokens=tokens_in, output_tokens=tokens_out, total_tokens=tokens_in + tokens_out
+        )
+    return good_usage(shaped)
+
+
 def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
     """Add two attempts' billing. Never raises; unknown fields stay at zero."""
     try:
+        request_ids, cut = merge_request_ids(
+            getattr(left, "request_ids", ()), getattr(right, "request_ids", ())
+        )
         return TurnUsage(
             credits=float(left.credits or 0.0) + float(right.credits or 0.0),
             input_tokens=int(getattr(left, "input_tokens", 0) or 0)
@@ -150,6 +277,10 @@ def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
             + int(getattr(right, "num_turns", 0) or 0),
             context_sum_tokens=int(getattr(left, "context_sum_tokens", 0) or 0)
             + int(getattr(right, "context_sum_tokens", 0) or 0),
+            request_ids=request_ids,
+            request_ids_dropped=int(getattr(left, "request_ids_dropped", 0) or 0)
+            + int(getattr(right, "request_ids_dropped", 0) or 0)
+            + cut,
         )
     except Exception:
         logger.debug("usage sum failed", exc_info=True)
@@ -192,6 +323,31 @@ def provider_last_turn_usage(
     except Exception:
         logger.debug("accumulated turn usage read failed", exc_info=True)
     return _attempt_usage(provider, since=since)
+
+
+def turn_usage_so_far(provider: Any, *, published_before: Any, stats_before: Any) -> TurnUsage:
+    """What the turn in flight on *provider* has been billed so far. Never raises.
+
+    The attempts it has finished, as ``stream_and_collect`` publishes them
+    (:data:`_TURN_BILLED_SO_FAR_ATTR`), plus the live attempt's billing unless its stats
+    object is still the one the last finished attempt left (a retry or continuation that
+    has not installed fresh stats yet), which is the reading the stream folds each
+    attempt with. *published_before* and *stats_before* are what the provider held before
+    the turn began, so neither an earlier turn's sum nor its stats count.
+    """
+    finished, counted = TurnUsage(), stats_before
+    try:
+        published = getattr(provider, _TURN_BILLED_SO_FAR_ATTR, None)
+        if (
+            published is not published_before
+            and isinstance(published, tuple)
+            and len(published) == 2
+            and isinstance(published[1], TurnUsage)
+        ):
+            counted, finished = published
+    except Exception:
+        logger.debug("the turn's running usage could not be read", exc_info=True)
+    return _sum_usage(finished, _attempt_usage(provider, since=counted))
 
 
 def _billing_stat_holders(provider: Any) -> "list[Any]":

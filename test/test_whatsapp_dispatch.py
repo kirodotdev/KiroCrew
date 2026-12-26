@@ -20,6 +20,7 @@ from kiro_crew.messaging.driver import APPROVAL_AUTO
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.whatsapp.commands import (
+    COMPACT_ACCOUNT_CHANGED_TEXT,
     COMPACT_AUTO_TEXT,
     COMPACT_BUSY_TEXT,
     COMPACT_FAILED_TEXT,
@@ -35,6 +36,7 @@ from kiro_crew.whatsapp.transport_dispatch import (
     REACTION_WORKING,
     WhatsAppDispatcher,
 )
+from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 
 # ── fakes ─────────────────────────────────────────────────────────────────────
@@ -133,6 +135,13 @@ class FakeSessions:
     async def try_acquire(self, key: str) -> bool:
         return self._acquirable
 
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
+
     def has_session(self, key: str) -> bool:
         return self._session_exists
 
@@ -228,8 +237,9 @@ class FakeTransport:
         self.pending_verdicts: dict[int, GroupVerdict] = {}
         self.group_gate = FakeGroupGate()
         self.pending_message_id: dict[int, str] = {}
-        self.pending_original: dict[int, tuple[str, int]] = {}
+        self.pending_original: dict[int, tuple[str, tuple[str, ...]]] = {}
         self.pending_voice_note: set[int] = set()
+        self.pending_images: dict[int, tuple[str, ...]] = {}
         #: Text and voice sends in order, so a test can see which landed first.
         self.outbound: list[str] = []
         self.voice: list[tuple[str, bytes, str]] = []
@@ -247,6 +257,10 @@ class FakeTransport:
         self.sent.append((jid, text))
         self.outbound.append("text")
         return "mid-1"
+
+    # The real transport sends an already-converted chunk as it is; this fake
+    # converts nothing either way.
+    send_rendered = send_message
 
     async def send_voice(self, jid: str, data: bytes, mimetype: str) -> str:
         self.voice.append((jid, data, mimetype))
@@ -325,6 +339,28 @@ def test_session_key_is_namespaced_and_stable():
     assert "whatsapp" in k1
 
 
+def test_a_typed_trust_reply_grants_through_the_dispatchers_own_manager():
+    """The reply grants before the request resolves, so it must reach the same
+    manager the decider's ``trusted`` predicate reads, or the next tool asks."""
+    from kiro_crew.messaging import approval, session_trust
+
+    d, _client, sessions, _transport = _make()
+    writes: list[tuple[str, str]] = []
+    sessions.set_approval_policy = lambda key, policy: writes.append((key, policy))
+    key = d._session_key(_DM, is_operator=True)
+
+    async def reply() -> str:
+        approval.open_approval(key, "r1", conversation_id=_DM)
+        return d._consume_approval_reply(_msg("3"))
+
+    try:
+        assert asyncio.run(reply()) == approval.RECEIPT_TRUSTED
+        assert writes == [(key, "auto")]
+    finally:
+        approval.reset_for_tests()
+        session_trust.clear_trusted_sessions()
+
+
 def test_group_scope_uses_forum_chat_type_in_session_key():
     d, _client, _sessions, _transport = _make()
     assert d._session_key(_GROUP) != d._session_key(_DM)
@@ -350,7 +386,7 @@ def test_update_pause_spools_dm_new_before_generation_side_effects(monkeypatch):
     d, _client, sessions, transport = _make(provider=FakeProvider())
     sessions.reserve_inbound_callback = lambda: None
     inbound = _msg("/new")
-    transport.pending_original[id(inbound)] = ("/new", 0)
+    transport.pending_original[id(inbound)] = ("/new", ())
     spooled: list[tuple[str, Any]] = []
 
     async def capture(*, channel_type, route):
@@ -475,6 +511,30 @@ def test_stop_acts_on_the_members_bucket_when_that_is_the_live_one():
     assert [t for _, t in transport.sent] == [STOPPED_TEXT]
 
 
+@pytest.mark.parametrize(
+    "still_held,reply",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the Stop ``stop_turn`` recorded ends it before the prompt goes out.
+        (True, "STOPPED_TEXT"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "STOP_NOTHING_RUNNING_TEXT"),
+    ],
+)
+def test_stop_on_an_idle_outcome_follows_whether_the_session_is_still_held(still_held, reply):
+    from kiro_crew.whatsapp import transport_dispatch as td
+
+    d, _client, sessions, transport = _make(busy=True)
+
+    async def stop_turn(key):
+        sessions._busy = still_held
+        return "idle"
+
+    sessions.stop_turn = stop_turn  # type: ignore[attr-defined]
+    asyncio.run(d._handle_stop(_GROUP))
+    assert [t for _, t in transport.sent] == [getattr(td, reply)]
+
+
 def test_a_repeat_stop_while_compacting_forces_and_keeps_the_shared_queue():
     """The first /stop during a compaction is declined; the second inside the
     window forces. The force keeps the queue: under a unified ``dm_scope`` it
@@ -513,7 +573,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -521,7 +581,94 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, adding that to this reply."]
+
+
+@pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
+def test_only_a_fold_tells_the_running_turn_before_its_receipt(folded):
+    """The answer must land below the follow-up and its receipt, not in the bubble."""
+
+    class Steering(FakeProvider):
+        supports_steer = True
+
+        def has_active_turn(self):
+            return True
+
+        async def steer(self, text, *, origin: str = "user"):
+            return folded
+
+    d, _client, _sessions, transport = _make(provider=Steering(), busy=True)
+
+    class Running:
+        def __init__(self):
+            self.noted_after: list[int] = []
+
+        def note_message_below(self):
+            self.noted_after.append(len(transport.sent))
+
+    running = Running()
+    d._running_renderers[d._session_key(_DM, is_operator=True)] = running  # type: ignore[assignment]
+    asyncio.run(d.handle_message(_msg("more context")))
+    assert len(transport.sent) == 1
+    # Before the receipt: an answer flushing while it posts must not edit the bubble.
+    assert running.noted_after == ([0] if folded else [])
+
+
+def test_a_turn_publishes_its_renderer_only_while_it_holds_the_session():
+    seen: list[object] = []
+    d, _client, sessions, _transport = _make()
+    key = d._session_key(_DM, is_operator=True)
+
+    class Watching(FakeProvider):
+        async def stream(self, message: str):
+            seen.append(d._running_renderers.get(key))
+            async for event in super().stream(message):
+                yield event
+
+    sessions.provider = Watching()
+    asyncio.run(d.handle_message(_msg("hi")))
+    assert len(seen) == 1 and isinstance(seen[0], WhatsAppRenderer)
+    assert d._running_renderers == {}
+
+
+@pytest.mark.parametrize("voice", [False, True], ids=["photo", "voice-note"])
+def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voice):
+    """The transport deletes the media once dispatch returns, before the running
+    turn reads a steer, so a steered path names a deleted file. A voice note's
+    text is its transcript and names no file, so it still folds in."""
+    from kiro_crew.messaging.attachments import IngestResult, append_attachment_context
+    from kiro_crew.whatsapp.transport_dispatch import BUSY_NOTE
+
+    class Steering(FakeProvider):
+        supports_steer = True
+
+        def __init__(self):
+            super().__init__()
+            self.steered: list[str] = []
+
+        def has_active_turn(self):
+            return True
+
+        async def steer(self, text, *, origin: str = "user"):
+            self.steered.append(text)
+            return True
+
+    # Built the way whatsapp/transport.py builds it from the ingest result.
+    if voice:
+        transcript = "[Voice memo transcription]\nuse the other one\n[End of transcription]"
+        result = IngestResult(audio_paths=[str(tmp_path / "note.ogg")], text_blocks=[transcript])
+    else:
+        result = IngestResult(image_paths=[str(tmp_path / "photo.jpg")])
+    text = append_attachment_context("" if voice else "see this", result)
+    inbound = _msg(text)
+    inbound.attachments = list(result.temp_paths)
+    provider = Steering()
+    d, _client, _sessions, transport = _make(provider=provider, busy=True)
+    asyncio.run(d.handle_message(inbound))
+    assert provider.steered == ([text] if voice else [])
+    assert [t for _, t in transport.sent] == (
+        ["Got it, adding that to this reply."] if voice else [BUSY_NOTE]
+    )
 
 
 def test_busy_flips_free_reprocesses_the_message():
@@ -592,7 +739,7 @@ def test_persist_turn_writes_user_and_assistant_rows():
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -605,6 +752,27 @@ def test_persist_turn_writes_user_and_assistant_rows():
     assert ("user", "remember this") in log.rows
     assert ("assistant", "stored") in log.rows
     assert log.title == "remember this"
+
+
+@pytest.mark.parametrize("is_operator,agent", [(True, "kirocrew"), (False, "kirocrew-guest")])
+def test_the_transcript_names_the_agent_the_turn_ran_on(monkeypatch, tmp_path, is_operator, agent):
+    """The dashboard starts the chat's session on it when the owner opens the tab."""
+    import kiro_crew.whatsapp.transport_dispatch as td
+    from kiro_crew.history import ConversationLog
+
+    turns: list[Any] = []
+
+    async def keep(turn, **_kw):
+        turns.append(turn)
+
+    monkeypatch.setattr(td, "drive_turn", keep)
+    d, _client, _sessions, transport = _make()
+    transport._is_operator = is_operator
+    d.conv_log = ConversationLog(base_dir=tmp_path)
+    asyncio.run(d.handle_message(_msg("hello")))
+    [turn] = turns
+    turn.persist("hello", "hello back", True)
+    assert d.conv_log.get_metadata(turn.session_key)["agent"] == agent
 
 
 def test_persist_turn_is_a_noop_without_a_conv_log():
@@ -644,6 +812,37 @@ def test_unprompted_group_silence_delivers_nothing_and_skips_cooldown():
 
     assert transport.sent == []  # sentinel suppressed
     assert transport.group_gate.recorded == []  # no cooldown started
+
+
+@pytest.mark.parametrize("bucket", ["own", "other"])
+def test_an_unprompted_group_message_during_a_turn_posts_no_busy_receipt(bucket):
+    # Nobody addressed the bot, so a "still working" note answers a question no
+    # one asked; an unprompted turn must stay invisible until it has something.
+    provider = FakeProvider()
+    d, _client, sessions, transport = _make(provider=provider)
+    transport._is_operator = False
+    busy_key = d._session_key(_GROUP, is_operator=bucket != "own")
+    sessions.is_busy = lambda key: key == busy_key  # type: ignore[method-assign]
+    inbound = _msg("anyone know python?", conv=_GROUP, user="447711111111")
+    transport.pending_verdicts[id(inbound)] = GroupVerdict(
+        respond=True, unprompted=True, rules="Help with python questions.", may_steer=False
+    )
+    asyncio.run(d.handle_message(inbound))
+    assert provider.prompts == []
+    assert transport.sent == []
+
+
+def test_the_operators_unprompted_follow_up_during_a_turn_still_reaches_the_busy_path():
+    # The operator may steer: an unaddressed follow-up while their own turn runs
+    # is folded in (or receipted), never silently dropped.
+    provider = FakeProvider()
+    d, _client, _sessions, transport = _make(provider=provider, busy=True)
+    inbound = _msg("also cover Y", conv=_GROUP, user="447700900000")
+    transport.pending_verdicts[id(inbound)] = GroupVerdict(
+        respond=True, unprompted=True, rules="Help with python questions.", may_steer=True
+    )
+    asyncio.run(d.handle_message(inbound))
+    assert len(transport.sent) == 1
 
 
 def test_group_command_from_non_operator_is_ignored():
@@ -782,13 +981,14 @@ def test_dm_route_spools_the_pre_ingestion_original_not_the_prompt(monkeypatch):
     d, _client, _sessions, transport = _make()
     inbound = _msg("look at this\n\n/tmp/kc-att/img-1.jpg")
     inbound.attachments = ["/tmp/kc-att/img-1.jpg"]
-    transport.pending_original[id(inbound)] = ("look at this", 1)
+    transport.pending_original[id(inbound)] = ("look at this", ("image.jpg",))
 
     turn = _captured_turn(monkeypatch, d, inbound)
 
     assert turn is not None and turn.inbound_route is not None
     assert turn.inbound_route.text == "look at this", "the ingested prompt was spooled"
     assert turn.inbound_route.attachments_dropped == 1
+    assert turn.inbound_route.attachment_names == ("image.jpg",)
     assert turn.inbound_route.conversation_id == _DM
 
 
@@ -805,7 +1005,7 @@ def test_group_route_is_never_declared(monkeypatch):
     """``may_send_to`` knows nothing of the group roster, so groups are not spooled."""
     d, _client, _sessions, transport = _make()
     inbound = _msg("hi group", conv=_GROUP)
-    transport.pending_original[id(inbound)] = ("hi group", 0)
+    transport.pending_original[id(inbound)] = ("hi group", ())
     transport.pending_verdicts[id(inbound)] = GroupVerdict(respond=True)
 
     turn = _captured_turn(monkeypatch, d, inbound)
@@ -852,7 +1052,7 @@ def test_a_non_operator_cannot_steer_the_running_turn():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 
@@ -874,7 +1074,7 @@ def test_the_operator_can_still_steer():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 
@@ -1013,6 +1213,23 @@ def test_compact_command_on_a_busy_session_asks_for_a_retry():
     assert provider.compacts == 0
     assert [t for _, t in transport.sent] == [COMPACT_BUSY_TEXT]
     assert sessions.released == 0, "nothing was acquired, so nothing may be released"
+
+
+def test_compact_command_on_a_flagged_session_says_the_account_changed():
+    """A session the Kiro account check flagged is refused but stays registered.
+
+    No reply holds it, so the busy receipt would leave the operator retrying a
+    compaction that never comes: the next message restarts the conversation.
+    """
+    provider = FakeProvider()
+    d, _client, sessions, transport = _make(
+        provider=provider, acquirable=False, session_exists=True
+    )
+    sessions.retiring = True
+    asyncio.run(d.handle_message(_msg("/compact")))
+    assert provider.compacts == 0
+    assert [t for _, t in transport.sent] == [COMPACT_ACCOUNT_CHANGED_TEXT]
+    assert sessions.released == 0
 
 
 def test_compact_command_without_a_session_says_there_is_nothing_to_compact():
@@ -1204,8 +1421,10 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     in a group injected their memory, lessons and skills into that shared session,
     and ACP replays native history, so a member's own minimal-context turn could be
     answered out of it. A group turn is therefore minimal for everyone, including
-    the operator.
+    the operator. The group's dashboard tab reads the same answer from the session key.
     """
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
     d, _client, _sessions, transport = _make()
     d.transport.group_gate.verdict = GroupVerdict(respond=True, may_steer=True)
     transport.pending_verdicts.clear()
@@ -1216,6 +1435,7 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     )
     assert turn is not None, "the operator's group turn should have been driven"
     assert turn.minimal_context is True
+    assert is_shared_session_key(turn.session_key) is True
 
 
 # ── restart safety: the generation counter is seeded from disk ──────────────
@@ -1438,3 +1658,23 @@ def test_a_hand_written_false_keeps_the_billed_voice_reply_off():
 
     assert _build_whatsapp_config({"auto_reply_to_voice": "false"}).auto_reply_to_voice is False
     assert _build_whatsapp_config({"auto_reply_to_voice": True}).auto_reply_to_voice is True
+
+
+@pytest.mark.parametrize("conv, warmed", [(_GROUP, [1]), (_DM, [])])
+def test_a_group_message_starts_the_embedding_model_load_itself(monkeypatch, conv, warmed):
+    """A group message is admitted with no route, so admission does not warm the model.
+
+    The dispatcher does it instead (a DM's routed admission already did).
+    """
+    import kiro_crew.whatsapp.transport_dispatch as wa_dispatch
+
+    calls: list[int] = []
+    monkeypatch.setattr(wa_dispatch, "warm_embedder_for_person_soon", lambda: calls.append(1))
+    d, _client, _sessions, transport = _make()
+    inbound = _msg("hi", conv=conv)
+    transport.pending_original[id(inbound)] = ("hi", ())
+    transport.pending_verdicts[id(inbound)] = GroupVerdict(respond=True)
+
+    _captured_turn(monkeypatch, d, inbound)
+
+    assert calls == warmed

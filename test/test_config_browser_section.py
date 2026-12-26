@@ -12,7 +12,7 @@ Pinned:
   (so an operator's values are never captured as "unknown" and dropped);
 * the PATCH route accepts exactly the Settings-contract keys, refuses a value
   outside each closed enum, and holds ``dashboard.browser_local_origins`` to the
-  ``host:port`` loopback shape the Preview tab's allowlist means.
+  ``host:port`` shape the allowlist means (a loopback spelling or a dev name).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from kiro_crew.config.resolution import _KNOWN_CONFIG_SECTIONS
 from kiro_crew.config.schema import SCHEMA_REGISTRY
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
+    BROWSER_ISOLATIONS,
     LIVE_MAX_FPS_CHOICES,
     LIVE_QUALITIES,
     BrowserConfig,
@@ -43,10 +44,12 @@ from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
 SETTINGS_CONTRACT_KEYS = (
     "browser.choice",
+    "browser.isolation",
     "browser.live.enabled",
     "browser.live.quality",
     "browser.live.max_fps",
     "browser.live.mask_passwords",
+    "browser.local_network_access",
     "browser.credentials.enabled",
     "browser.credentials.domains",
     "dashboard.browser_local_origins",
@@ -76,6 +79,23 @@ class TestDefaults:
         assert cfg.live == BrowserLiveConfig(
             enabled=True, quality="auto", max_fps=60, mask_passwords=True
         )
+
+    def test_the_change_report_is_off_by_default_and_reads_as_a_flag(self):
+        assert KiroCrewConfig().browser.report_changes is False
+        assert BrowserConfig.from_raw({"report_changes": True}).report_changes is True
+        assert BrowserConfig.from_raw({"report_changes": "yes please"}).report_changes is False
+
+    def test_the_task_judge_is_off_by_default_and_reads_as_a_flag(self):
+        assert KiroCrewConfig().browser.task_judge is False
+        assert BrowserConfig.from_raw({"task_judge": True}).task_judge is True
+        assert BrowserConfig.from_raw({"task_judge": "yes please"}).task_judge is False
+
+    def test_chats_share_the_browser_unless_isolation_is_per_session(self, caplog):
+        caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
+        assert KiroCrewConfig().browser.isolation == "shared"
+        assert BrowserConfig.from_raw({"isolation": "per_session"}).isolation == "per_session"
+        assert BrowserConfig.from_raw({"isolation": "private"}).isolation == "shared"
+        assert sum("browser.isolation" in r.getMessage() for r in caplog.records) == 1
 
     def test_the_enums_are_the_contract_values(self):
         assert BROWSER_CHOICES == ("auto", "user_chrome", "kiro_chromium", "headless")
@@ -147,6 +167,27 @@ class TestNormalization:
         # anything else is worth a line.
         assert warned is (raw not in ("30", " 15 ", None))
 
+    @pytest.mark.parametrize(
+        "raw",
+        ["\u00b2", "\u2460", "9" * 5000],
+        ids=["superscript-two", "circled-one", "5000-digits"],
+    )
+    def test_a_digit_string_the_int_reader_refuses_reads_as_the_default(self, raw, caplog):
+        caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
+        assert BrowserLiveConfig.from_raw({"max_fps": raw}).max_fps == 60
+        assert SB.live_max_fps_resolution(raw) == 60
+        messages = [r.getMessage() for r in caplog.records]
+        assert sum("browser.live.max_fps" in m for m in messages) == 1
+
+    def test_a_config_file_with_an_unreadable_frame_rate_still_loads(self, cfg_home):
+        cfg_home.write_text(
+            json.dumps({"browser": {"live": {"max_fps": "\u00b2"}}}), encoding="utf-8"
+        )
+        assert KiroCrewConfig.load().browser.live.max_fps == 60
+
+    def test_a_non_ascii_digit_the_int_reader_accepts_still_reads_as_its_number(self):
+        assert BrowserLiveConfig.from_raw({"max_fps": "\u0663\u0660"}).max_fps == 30
+
     def test_a_non_bool_flag_reads_as_its_default(self):
         cfg = BrowserConfig.from_raw({"live": {"enabled": "no", "mask_passwords": 0}})
         assert cfg.live.enabled is True
@@ -156,7 +197,7 @@ class TestNormalization:
         caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
         cfg = BrowserConfig.from_raw({"choice": None, "live": {"quality": None, "max_fps": None}})
         assert cfg == BrowserConfig()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.config.loader"]
 
 
 class TestRoundTrip:
@@ -181,10 +222,16 @@ class TestRoundTrip:
         after = json.loads(cfg_home.read_text(encoding="utf-8"))
         assert after["browser"] == {
             "choice": "kiro_chromium",
+            "isolation": "shared",
+            "report_changes": False,
+            "task_judge": False,
+            "local_network_access": True,
             "live": {"enabled": True, "quality": "medium", "max_fps": 30, "mask_passwords": True},
             # Unset: ``None`` and ``[]`` both mean "follow the edition's default".
             "credentials": {"enabled": None, "domains": []},
             "recording": {"enabled": True, "max_session_mb": 200, "max_total_mb": 1024},
+            "run": {"max_ops": 0, "max_repeats": 0, "max_minutes": 0},
+            "windows": {"max_open": 4, "idle_minutes": 15},
         }
 
     def test_the_retired_first_run_flag_is_dropped_on_save(self, cfg_home):
@@ -217,17 +264,42 @@ class TestLocalOrigins:
         assert spec["type"] == "str_list"
         assert spec["max_items"] == SB_MAX()
         pattern = spec["item_pattern"]
-        for ok in ("localhost:5173", "127.0.0.1:3000", "[::1]:8080"):
+        for ok in (
+            "localhost:5173",
+            "127.0.0.1:3000",
+            "[::1]:8080",
+            "myapp.test:80",
+            "app.lvh.me:3000",
+            "kubernetes.docker.internal:6443",
+            "devbox:8080",
+            "10.0.0.1:80",
+            "172.31.255.254:8443",
+            "192.168.0.1:443",
+        ):
             assert re.fullmatch(pattern, ok), ok
             assert coerce_browser_local_origins([ok]) == [ok]
         for bad in (
             "http://localhost:5173",
             "localhost",
-            "example.com:80",
+            "myapp.test",
+            "*.test:80",
+            "app.localhost:5173",
+            "127.0.0.2:80",
+            "0x7f000001:80",
             "0.0.0.0:80",
             "LOCALHOST:1",
+            "myapp.test:0",
+            "10.0.0.1",
+            "010.0.0.1:80",
+            "10.0.0.256:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "172.32.0.1:80",
+            "8.8.8.8:80",
         ):
             assert not re.fullmatch(pattern, bad), bad
+            if bad == bad.lower():  # the coercer folds case; the PATCH refuses it
+                assert coerce_browser_local_origins([bad]) == [], bad
 
 
 def SB_MAX() -> int:
@@ -249,6 +321,7 @@ class TestPatchRoute:
         for key in SETTINGS_CONTRACT_KEYS:
             assert key in _EDITABLE_CONFIG, key
         assert _EDITABLE_CONFIG["browser.choice"]["values"] == list(BROWSER_CHOICES)
+        assert _EDITABLE_CONFIG["browser.isolation"]["values"] == list(BROWSER_ISOLATIONS)
         assert _EDITABLE_CONFIG["browser.live.quality"]["values"] == list(LIVE_QUALITIES)
         assert _EDITABLE_CONFIG["browser.live.max_fps"]["values"] == list(LIVE_MAX_FPS_CHOICES)
 
@@ -257,10 +330,12 @@ class TestPatchRoute:
         ("path", "value"),
         [
             ("browser.choice", "user_chrome"),
+            ("browser.isolation", "per_session"),
             ("browser.live.enabled", False),
             ("browser.live.quality", "low"),
             ("browser.live.max_fps", 30),
             ("browser.live.mask_passwords", False),
+            ("browser.local_network_access", False),
             ("browser.credentials.enabled", True),
             ("browser.credentials.domains", ["example.com", "intranet.example.org"]),
             ("dashboard.browser_local_origins", ["localhost:5173", "127.0.0.1:3000"]),
@@ -278,6 +353,23 @@ class TestPatchRoute:
         assert node == value
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", [15.0, 30.0])
+    async def test_an_integral_float_frame_rate_is_stored_as_the_choice(
+        self, cfg_home, value
+    ) -> None:
+        """``15.0`` equals the choice ``15``, so the route accepts it; the loader
+        reads only an int, so it must be stored as the choice it matched."""
+        cfg_home.write_text(json.dumps({"dashboard": {}}), encoding="utf-8")
+        async with TestClient(TestServer(_app())) as c:
+            resp = await c.patch(
+                "/api/config/kirocrew", json={"path": "browser.live.max_fps", "value": value}
+            )
+            assert resp.status == 200, await resp.text()
+        stored = json.loads(cfg_home.read_text(encoding="utf-8"))["browser"]["live"]["max_fps"]
+        assert stored == int(value) and type(stored) is int
+        assert KiroCrewConfig.load().browser.live.max_fps == int(value)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("path", "value"),
         [
@@ -286,7 +378,7 @@ class TestPatchRoute:
             ("browser.live.max_fps", 144),
             ("browser.live.max_fps", "60"),
             ("browser.live.enabled", "yes"),
-            ("dashboard.browser_local_origins", ["example.com:80"]),
+            ("dashboard.browser_local_origins", ["*.example.com:80"]),
             ("dashboard.browser_local_origins", ["http://localhost:5173"]),
             ("dashboard.browser_local_origins", "localhost:5173"),
             ("browser.credentials.enabled", "on"),
@@ -362,7 +454,7 @@ class TestRetiredBrowserKeysOnDashboardSaves:
             assert resp.status == 200, await resp.text()
         assert self._assert_dropped(cfg_home)["agent"]["max_subagents"] == 8
 
-    def test_the_helper_touches_only_the_warned_keys(self) -> None:
+    def test_the_helper_keeps_renamed_spellings(self) -> None:
         from kiro_crew.config.resolution import drop_retired_section_keys
 
         data = {

@@ -469,6 +469,67 @@ async def test_a_failed_marker_save_never_refuses_the_turn(tmp_path, monkeypatch
     assert slot._dirty is True
 
 
+@pytest.mark.asyncio
+async def test_a_reader_holding_past_the_budget_defers_the_marker_to_the_next_save(
+    tmp_path, monkeypatch, caplog
+):
+    """A Windows reader that outlasts the rename budget defers the marker, sized and said.
+
+    The admission merge gives up after the transcript budget and the turn goes
+    ahead. The give-up warning names the transcript's size, the marker warning
+    names what waits for the next save, and once the reader has closed that save
+    writes the generation and the prompt copy.
+    """
+    import logging
+
+    from windows_sim import replace_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+    from kiro_crew.testing.clock import ManualClock
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("assistant", "earlier answer", "msg msg-a")
+    assert await _save_off_loop(state, slot)
+    slot.append("user", "the prompt that opens this turn", "msg msg-u")
+    slot._turn_generation = 6
+    slot._dirty = False
+    log = state.conversation_log
+    assert log is not None
+    transcript = log._path("dashboard:chat-1")
+
+    class _AsOnWindows:
+        IS_WINDOWS = True
+
+        def __getattr__(self, name):
+            return getattr(platform_compat, name)
+
+    monkeypatch.setattr(atomic_write, "platform_compat", _AsOnWindows())
+    # The budget's sleeps advance a virtual clock, so the 3 s hold costs no wall time.
+    ManualClock(monotonic_start=0.0).install(monkeypatch, atomic_write)
+
+    generation = _local_turn_generation_for(slot)
+    with caplog.at_level(logging.WARNING):
+        with replace_sharing_violation(match=transcript.name, times=10_000):
+            await _begin_local_turn_marker(state, slot, generation)
+
+    assert slot._turn_in_flight_generation == 6
+    assert slot._dirty is True
+    assert "turn_in_flight_generation" not in log.get_metadata("dashboard:chat-1")
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "giving up" in m and f"({transcript.stat().st_size} bytes)" in m for m in messages
+    ), messages
+    assert any("wait for the next save" in m for m in messages), messages
+
+    # The reader has closed: the next periodic save lands what admission could not.
+    await asyncio.to_thread(state.flush_slot_now, slot)
+
+    meta = log.get_metadata("dashboard:chat-1")
+    assert meta["turn_in_flight_generation"] == 6
+    assert meta["turn_in_flight_prompt"]["content"] == "the prompt that opens this turn"
+
+
 def test_generation_is_bound_before_the_marker_save_is_awaited():
     from kiro_crew.dashboard.state import _ChatSlot
 
@@ -497,8 +558,8 @@ async def test_a_cancel_inside_the_admission_save_still_clears_the_marker(tmp_pa
         "kiro_crew.dashboard.chat_runner", fromlist=["x"]
     )._begin_local_turn_marker
 
-    async def cancelling_begin(st, sl, generation):
-        await real_begin(st, sl, generation)
+    async def cancelling_begin(st, sl, generation, opener=None):
+        await real_begin(st, sl, generation, opener)
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(
@@ -614,6 +675,26 @@ def test_a_second_restart_before_the_save_does_not_duplicate_the_row(tmp_path):
         restored = _rehydrate_slot_from_history(state, "chat-1")
         assert restored is not None
         assert len(_restart_rows(restored.messages)) == 1
+
+
+def test_a_turn_cut_after_a_tool_call_tells_the_person(tmp_path):
+    """A restart that cut a turn after its tool call, before any reply, left
+    ``user -> tool``: the classifier read it as interrupted, so no row was
+    added, and the person saw no reply and no error."""
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "run the long operation", "msg msg-u")
+    slot.append("tool", "trigger-long-running-operation", "tool", meta={"done": False})
+    slot._turn_in_flight_generation = 21
+    assert _save_slot_to_history(state, slot, force=True)
+
+    del state._slots["chat-1"]
+    restored = _rehydrate_slot_from_history(state, "chat-1")
+
+    assert restored is not None
+    assert restored.to_dict()["interrupted"] is True
+    assert len(_restart_rows(restored.messages)) == 1
+    assert restored.messages[-1]["meta"]["kind"] == _RESTART_KIND
 
 
 def test_existing_interruption_evidence_does_not_gain_a_duplicate_error(tmp_path):
@@ -942,6 +1023,46 @@ async def test_admission_carries_the_opening_row_and_the_clear_drops_it(tmp_path
     assert "turn_in_flight_prompt" not in state.conversation_log.get_metadata("dashboard:chat-1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opener", "on_line"),
+    [
+        ("x" * 66_000, False),
+        ("\u4e2d" * 11_000, False),
+        ("x" * 52_000, False),
+        ("x" * 1_000, True),
+    ],
+    ids=["ascii-66k", "cjk-11k", "ascii-52k", "ascii-1k"],
+)
+async def test_a_copy_too_long_for_the_header_readers_stays_off_the_line(tmp_path, opener, on_line):
+    from kiro_crew.pinned_memory import HEADER_MAX_BYTES
+
+    # The line is written with ASCII escapes, so 11,000 CJK characters take
+    # 66,000 bytes there. Past the bounded readers' 64 KiB the whole chat reads
+    # as unreadable to export, pins and /note, and past the pins' 56 KiB a pin is
+    # refused as full, so such a copy stays in memory.
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("assistant", "earlier answer", "msg msg-a")
+    assert await _save_off_loop(state, slot)
+    slot.append("user", opener, "msg msg-u")
+    slot._turn_generation = 3
+    assert state.conversation_log is not None
+    path = state.conversation_log._path("dashboard:chat-1")
+
+    await _begin_local_turn_marker(state, slot, _local_turn_generation_for(slot))
+
+    assert slot._turn_in_flight_prompt["content"] == opener
+    for _ in range(2):  # the admission merge, then a full save mid-turn
+        meta = state.conversation_log.get_metadata("dashboard:chat-1")
+        assert meta["turn_in_flight_generation"] == 3
+        stored = meta.get("turn_in_flight_prompt")
+        assert (stored == slot._turn_in_flight_prompt) if on_line else stored is None
+        with path.open("rb") as fh:
+            assert len(fh.readline()) <= HEADER_MAX_BYTES
+        assert await _save_off_loop(state, slot)
+
+
 def test_prompt_copy_key_is_slot_owned():
     assert "turn_in_flight_prompt" in SLOT_OWNED_META_KEYS
 
@@ -956,6 +1077,84 @@ def test_retire_clears_the_prompt_copy_with_the_generation():
     assert slot._turn_in_flight_prompt is not None
     assert _retire_local_turn_marker(slot, 9) is True
     assert slot._turn_in_flight_prompt is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("meta", "prior", "timed"),
+    [
+        pytest.param({}, False, True, id="direct"),
+        pytest.param({"human": True}, True, True, id="human"),
+        pytest.param({"turnProvenanceRestored": True}, True, True, id="restored-composer"),
+        pytest.param(
+            {"turnProvenanceRestored": True, "relay": {"senderKey": "other"}},
+            True,
+            True,
+            id="restored-other-relay",
+        ),
+        pytest.param(
+            {"turnProvenanceRestored": True, "relay": {"senderKey": "bot"}},
+            False,
+            False,
+            id="restored-matching-relay",
+        ),
+        pytest.param({"delayed_delivery": True}, False, False, id="delayed"),
+        pytest.param(
+            {"send_origin_slot": {"slot": "bot", "tab": "bot-tab"}},
+            False,
+            False,
+            id="queue-address",
+        ),
+        pytest.param({"exclude_from_recap": True}, True, True, id="already-excluded"),
+        pytest.param({"exclude_from_recap": 1}, False, True, id="not-boolean-true"),
+    ],
+)
+async def test_recovered_opener_keeps_the_live_recaps_task_and_time(tmp_path, meta, prior, timed):
+    from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+    from kiro_crew.dashboard.session_control import _SEND_PROVENANCE
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("worker")
+    header = _SEND_PROVENANCE.format(caller="bot", via="session_send")
+    prior_ts, opener_ts = "2026-11-05T09:00:00Z", "2026-11-05T10:05:00Z"
+    slot.append("user", header + "Prior assignment", ts=prior_ts)
+    assert await _save_off_loop(state, slot)
+    opener = slot.append("user", header + "Count the cards.", ts=opener_ts, meta=meta)
+    expected = (
+        ("Prior assignment", prior_ts)
+        if prior
+        else ("Count the cards.", opener_ts if timed else "")
+    )
+    assert _last_task(slot.messages, {"bot", "other"}) == expected
+    await _begin_local_turn_marker(state, slot, 7, opener)
+    log = state.conversation_log
+    assert log is not None
+    key = "dashboard:worker"
+    stored = (await asyncio.to_thread(log.get_metadata, key))["turn_in_flight_prompt"]
+    rows = await asyncio.to_thread(log.read_messages, key)
+    assert [row["content"] for row in rows] == [header + "Prior assignment"]
+    reopened = await rehydrate_slot_from_history_async(_make_state(tmp_path), "worker")
+    assert reopened is not None
+    assert _last_task(reopened.messages, {"bot", "other"}) == expected
+    # Recovery keeps only the display verdicts, never the inputs that established them.
+    kept = stored["meta"]
+    assert kept["mid"] == opener["meta"]["mid"]
+    assert set(kept) <= {"mid", "exclude_from_recap", "delayed_delivery"}
+    assert (kept.get("exclude_from_recap") is True) == prior
+    assert all(v is True for k, v in kept.items() if k != "mid")
+
+
+@pytest.mark.parametrize("key", ["delayed_delivery", "exclude_from_recap"])
+def test_non_boolean_recap_mark_is_dropped_on_both_save_and_restore(key):
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("worker")
+    opener = slot.append("user", "Count the cards.", meta={key: 1})
+    saved = _local_turn_opening_row(slot, opener)
+    assert saved is not None and key not in saved["meta"]
+    restored = _local_turn_prompt({"turn_in_flight_prompt": opener})
+    assert restored is not None and key not in restored["meta"]
 
 
 def test_opening_row_copy_picks_the_newest_unanswered_opener():
@@ -977,8 +1176,8 @@ def test_opening_row_copy_picks_the_newest_unanswered_opener():
     copy = _local_turn_opening_row(slot)
     assert copy is not None
     assert copy["content"] == "second"
-    # Identity and attachments only: no send id, no directive flag.
-    assert set(copy["meta"]) == {"mid", "files", "dirs"}
+    # Identity and attachments only: no directive flag.
+    assert set(copy["meta"]) == {"mid", "files", "dirs", "sendId"}
 
     slot.append("inject", "[Cron notification] tick", "msg msg-u", meta={"injectKind": "cron"})
     copy = _local_turn_opening_row(slot)
@@ -1070,18 +1269,18 @@ def test_a_lost_opening_row_is_restored_before_the_tail_is_judged(tmp_path):
 
     assert restored is not None
     # RED before the copy: the Stop tail read as deliberate, no row, no flag.
-    tail = restored.messages[-1]
+    tail = restored.messages[-2]
     assert tail["role"] == "user"
     assert tail["content"] == "second prompt, never flushed"
     assert tail["ts"] == lost["ts"]
     assert tail["meta"]["mid"] == lost["meta"]["mid"]
     assert restored.to_dict()["interrupted"] is True
-    # The unanswered prompt is the interruption evidence; no second row.
-    assert _restart_rows(restored.messages) == []
+    # The unanswered prompt proves the interruption, and the row says so.
+    assert len(_restart_rows(restored.messages)) == 1
     assert restored._turn_in_flight_generation == 0
     assert restored._turn_in_flight_prompt is None
     assert restored._dirty is True
-    assert restored._disk_window_len == len(restored.messages) - 1
+    assert restored._disk_window_len == len(restored.messages) - 2
 
     # The restored row is written by the next save and survives another restart.
     assert _save_slot_to_history(state, restored, force=True)
@@ -1093,6 +1292,49 @@ def test_a_lost_opening_row_is_restored_before_the_tail_is_judged(tmp_path):
         "second prompt, never flushed",
     ]
     assert "turn_in_flight_prompt" not in state.conversation_log.get_metadata("dashboard:chat-1")
+
+
+def test_the_marker_opener_is_the_dispatchers_row_not_a_row_written_after_it():
+    """A plain dashboard session: a message queued behind the running turn writes
+    its row on arrival, and a steer lands mid-turn. Neither opened the turn being
+    admitted; the dispatcher's own row did, so the marker copies that one."""
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-plain")
+    dispatched = slot.append("user", "fix the build", "msg msg-u")
+    slot.append("user", "also check the docs", "msg msg-u", meta={"steer": True})
+    slot.append("user", "then deploy", "msg msg-u")  # queued behind, written on arrival
+    copy = _local_turn_opening_row(slot, dispatched)
+    assert copy is not None and copy["content"] == "fix the build"
+    assert copy["ts"] == dispatched["ts"]
+    # A dispatcher row outside the window: the walk, as for a direct send.
+    copy = _local_turn_opening_row(slot, {"role": "user", "content": "gone"})
+    assert copy is not None and copy["content"] == "then deploy"
+
+
+def test_a_restore_keeps_the_dispatchers_evidence_after_clearing_the_marker(tmp_path):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "first", "msg msg-u")
+    assert _save_slot_to_history(state, slot, force=True)
+    lost = slot.append("user", "second prompt, never flushed", "msg msg-u")
+    assert state.conversation_log is not None
+    state.conversation_log.update_metadata(
+        "dashboard:chat-1",
+        {"turn_in_flight_generation": 4, "turn_in_flight_prompt": _prompt_copy(lost)},
+    )
+    del state._slots["chat-1"]
+    restored = _rehydrate_slot_from_history(state, "chat-1")
+    assert restored is not None
+    assert restored._turn_in_flight_generation == 0
+    assert restored._restored_turn_marker == {
+        "generation": 4,
+        "ts": lost["ts"],
+        "mid": lost["meta"]["mid"],
+    }
+    # A session whose turn finished keeps none.
+    plain = state.get_or_create_slot("chat-2")
+    assert plain._restored_turn_marker is None
 
 
 def test_an_opening_row_already_on_disk_is_not_restored_twice(tmp_path):
@@ -1237,12 +1479,12 @@ def test_a_restored_copy_carries_only_identity_and_attachments(tmp_path):
     restored = _rehydrate_slot_from_history(state, "chat-1")
 
     assert restored is not None
-    tail = restored.messages[-1]
+    tail = restored.messages[-2]
     assert tail["role"] == "user" and tail["content"] == "lost prompt"
     # A planted ``cls`` is not read; the loader's default is assigned.
     assert tail["cls"] == "msg msg-u"
     # A mixed-type list is dropped whole; the clean one survives.
-    assert tail["meta"] == {"mid": "m-lost", "dirs": ["src"], "injectKind": "cron"}
+    assert tail["meta"] == {"mid": "m-lost", "dirs": ["src"], "injectKind": "cron", "sendId": "s-9"}
     assert restored.to_dict()["interrupted"] is True
 
 
@@ -1452,9 +1694,10 @@ async def test_a_restricted_session_killed_mid_turn_restores_resume(tmp_path, mo
 
     assert restored is not None
     assert restored.memory_mode == mode
-    # The restored opener is itself the unanswered tail, so no extra error row.
-    assert [m["role"] for m in restored.messages] == ["user", "assistant", "user"]
-    assert restored.messages[-1]["content"] == "a private prompt"
+    # The restored opener, then the restart row that tells the person why.
+    assert [m["role"] for m in restored.messages] == ["user", "assistant", "user", "error"]
+    assert restored.messages[-2]["content"] == "a private prompt"
+    assert restored.messages[-1]["meta"]["kind"] == _RESTART_KIND
     assert restored.to_dict()["interrupted"] is True
 
 

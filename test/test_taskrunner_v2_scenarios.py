@@ -124,7 +124,6 @@ class TestBug2RevertOnFailedStep:
         runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
         run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
         run.branch_name = "kirocrew/task/test"
-        # Simulate a previous step's commit
         run.commit_hashes = ["abc123"]
 
         step = Step(index=2, title="Failing step", description="d")
@@ -169,7 +168,7 @@ class TestBug3DoubleCommitOnReviewRetry:
             r.commit_hashes.append(f"sha_{len(commit_calls)}")
             return f"sha_{len(commit_calls)}"
 
-        async def _mock_revert(r):
+        async def _mock_revert(r, _step=None):
             revert_calls.append("revert")
             if r.commit_hashes:
                 r.commit_hashes.pop()
@@ -501,7 +500,7 @@ class TestScenarioReviewWithDiff:
 
         captured_prompt = []
 
-        async def _capture_json(client, prompt):
+        async def _capture_json(client, prompt, **_kw):
             captured_prompt.append(prompt)
             return {"ok": True}
 
@@ -536,7 +535,7 @@ class TestScenarioReviewWithDiff:
 
         captured_prompt = []
 
-        async def _capture_json(client, prompt):
+        async def _capture_json(client, prompt, **_kw):
             captured_prompt.append(prompt)
             return {"ok": True}
 
@@ -691,11 +690,9 @@ class TestScenarioIndexBasedLookup:
         s1 = Step(index=1, title="Original", description="d")
         run.tasks = [s1]
 
-        # Simulate replan adding a step
         s2 = Step(index=2, title="Replanned", description="d")
         run.tasks.append(s2)
 
-        # Execute with index-based lookup
         pending = [s for s in run.tasks if s.status == StepStatus.PENDING]
         groups = TaskRunner._group_parallel_tasks(pending, set())
 
@@ -1159,7 +1156,7 @@ class TestBug5ReviewFailRevertBeforeRetry:
             r.commit_hashes.append(f"sha_{len(commit_calls)}")
             return f"sha_{len(commit_calls)}"
 
-        async def _mock_revert(r):
+        async def _mock_revert(r, _step=None):
             revert_calls.append("revert")
             if r.commit_hashes:
                 r.commit_hashes.pop()

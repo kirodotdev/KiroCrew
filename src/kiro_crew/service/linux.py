@@ -29,7 +29,7 @@ report on, because a health command that sees only the system unit reports a
 running user-scope gateway as ``inactive (dead)``.
 
 Sudo scope: this file escalates ``systemctl``, ``install``, ``mkdir``,
-``rm``, ``rmdir`` and ``test`` directly, and lends its privileged helpers
+``rm``, ``rmdir``, ``test`` and ``loginctl`` directly, and lends its privileged helpers
 to ``service/apparmor.py``, which adds ``apparmor_parser``, ``aa-exec``,
 and — inside ``aa-exec`` — ``setpriv`` plus a trusted system ``python3``.
 
@@ -88,7 +88,13 @@ from kiro_crew.service.common import (
     system_restart_command_hint,
     user_restart_command_hint,
 )
-from kiro_crew.service.linux_systemctl import _stale_unit_line, _systemctl, _unit_state
+from kiro_crew.service.linux_systemctl import (
+    _restart_policy_line,
+    _stale_unit_lines,
+    _systemctl,
+    _unit_state,
+    user_unit_cleanup,
+)
 from kiro_crew.service.linux_uninstall import _first_line
 
 
@@ -98,10 +104,9 @@ def user_unit_installed() -> bool:
     canonical ``Id`` is ours (``loaded``, ``masked``, ``bad-setting`` and
     ``error`` all count; only ``not-found`` does not).
 
-    The one scope question a caller outside this module needs: ``kirocrew logs``
-    reads the USER journal when the gateway is the per-user unit, and that
-    journal exists only if this answers True. An unreachable user scope (root
-    shell, no session bus) is False — there is nothing to read from here.
+    ``kirocrew logs`` reads the USER journal when this answers True, or when
+    :func:`user_unit_active` does. An unreachable user scope (root shell, no
+    session bus) is False — there is nothing to read from here.
     """
     state = _unit_state(user=True)
     return state.installed and state.ours
@@ -113,6 +118,13 @@ def system_unit_is_ours() -> bool:
     return state.load == "loaded" and state.ours
 
 
+def system_unit_runs_without_unit_file() -> bool:
+    """Our system unit still runs after its file was removed and the manager
+    reloaded (:attr:`_UnitState.runs_without_unit_file`). ``kirocrew logs``
+    reads its journal as it does while the file is in place."""
+    return _unit_state(user=False).runs_without_unit_file
+
+
 def user_unit_active() -> bool:
     """Whether the per-user unit is running right now — active, or crash-looping
     through ``activating (auto-restart)``, which is the unit whose journal holds
@@ -120,7 +132,10 @@ def user_unit_active() -> bool:
 
     ``kirocrew logs`` asks this when BOTH scopes hold a unit — a stopped system
     unit left by an earlier install beside the per-user one — so the journal it
-    shows is the running gateway's, not the dead unit's.
+    shows is the running gateway's, not the dead unit's. It also counts a unit of
+    ours the manager still runs after its file was removed (``not-found``), which
+    :func:`user_unit_installed` does not, so ``kirocrew logs`` reads that unit's
+    journal too.
     """
     return _unit_state(user=True).acts_on
 
@@ -257,10 +272,20 @@ def alias_holder() -> AliasHolder | None:
     return None
 
 
-def stop() -> None:
-    """Stop the service in every scope where it runs, without disabling it."""
+def stop() -> list[str]:
+    """Stop the service in every scope where it runs, without disabling it.
+
+    Returns the command to run by hand for each scope whose ``systemctl stop``
+    exited non-zero (sudo refused, polkit denied), empty when every scope
+    stopped. Every scope is still tried after a refusal.
+    """
+    refused: list[str] = []
     for user in _running_scopes():
-        _systemctl("stop", f"{SERVICE_NAME}.service", user=user)
+        res = _systemctl("stop", f"{SERVICE_NAME}.service", user=user)
+        if res.returncode != 0:
+            spelled = "systemctl --user" if user else "sudo systemctl"
+            refused.append(f"{spelled} stop {SERVICE_NAME}")
+    return refused
 
 
 # How long a unit the manager just restarted must stay up before the restart is
@@ -354,6 +379,16 @@ def _confirm_up(*, user: bool) -> tuple[str, str] | None:
         time.sleep(_RESTART_POLL_SECS)
 
 
+def confirm_installed_unit() -> ScopeRestart:
+    """Whether the system unit :func:`install` just started stayed up (:func:`_confirm_up`)."""
+    outcome = _confirm_up(user=False)
+    if outcome is None:
+        return ScopeRestart("system", True)
+    kind, reason = outcome
+    hint = _journal_hint(user=False) if kind == RESTART_NOT_UP else "kirocrew service status"
+    return ScopeRestart("system", False, reason=reason, kind=kind, hint=hint)
+
+
 def _restart_scope(*, user: bool) -> ScopeRestart:
     """``systemctl restart`` the unit in one scope and confirm it came back up.
 
@@ -373,11 +408,18 @@ def _restart_scope(*, user: bool) -> ScopeRestart:
     NOT UP, a hand-run restart fails the same way, and the remedy is its
     journal. A zero exit is only the manager's word that the restart job ran;
     :func:`_confirm_up` decides whether the gateway is up.
+
+    ``reset-failed`` runs first in the same scope, best-effort and without a sudo
+    prompt (a host may allow only the restart without a password): ``StartLimitBurst``
+    counts every start, so planned restarts would otherwise spend the crash-loop
+    budget and the manager would stop a healthy gateway, then refuse to start it.
+    The manager's own ``Restart=`` starts still count, so a crash loop stays capped.
     """
     unit = f"{SERVICE_NAME}.service"
     scope = "user" if user else "system"
     spelled = "systemctl --user" if user else "sudo systemctl"
     restart_hint = user_restart_command_hint() if user else system_restart_command_hint()
+    _systemctl("reset-failed", unit, user=user, prompt=False)
     res = _systemctl("restart", unit, user=user)
     if res.returncode != 0:
         diag = _first_line(res)
@@ -446,13 +488,20 @@ def status() -> str:
     One headline per scope — ``system scope: …`` then ``user scope: …`` — stating
     ``not installed``, ``not reachable from this shell (…)``, or the unit's
     ``ActiveState (SubState)``, followed by the ``systemctl status`` block for
-    each scope that actually has a unit. A scope with no unit never shows
+    each scope that actually has a unit. A unit of ours the manager still counts
+    as running after its file was removed and the manager reloaded
+    (:attr:`_UnitState.runs_without_unit_file`) is one: its headline adds ``its
+    unit file is gone (load state not-found)``. A scope with no unit never shows
     systemd's ``inactive (dead)`` for it: that line, printed for the system
     scope alone, is what makes a running user-scope gateway read as dead. A
-    loaded unit of ours whose manager-loaded ``RestartPreventExitStatus`` does
-    not name :data:`LIVE_HOLDER_EXIT_CODE` gets one more line under its headline
-    naming the directive and the command that adds it (:func:`_stale_unit_line`);
-    nothing is rewritten.
+    loaded unit of ours that lags this build's unit gets one more line under its
+    headline per lag, naming it and the command that fixes it
+    (:func:`_stale_unit_lines`): a ``RestartPreventExitStatus`` that does not name
+    :data:`LIVE_HOLDER_EXIT_CODE`, a start-rate cap other than the unit's, an
+    ``ExecStart`` in the installer's venv after an update moved the stable link,
+    or an ``ExecStart`` inside a Toolbox version dir, which a later Toolbox
+    update removes; and one advisory line for a ``Restart=`` other than ``always``
+    (:func:`_restart_policy_line`); nothing is rewritten.
 
     Status is queryable without sudo. We avoid sudo here so
     ``kirocrew service status`` doesn't prompt for a password just to
@@ -462,10 +511,11 @@ def status() -> str:
     for user in (False, True):
         state = _unit_state(user=user)
         lines = [state.headline()]
-        stale = _stale_unit_line(state)
-        if stale is not None:
-            lines.append(stale)
-        if state.installed:
+        lines += [f"  Warning: {line}" for line in _stale_unit_lines(state)]
+        restart_line = _restart_policy_line(state)
+        if restart_line:
+            lines.append(f"  Warning: {restart_line}")
+        if state.installed or state.runs_without_unit_file:
             res = _systemctl(
                 "status", f"{SERVICE_NAME}.service", "--no-pager", sudo=False, user=user
             )
@@ -474,6 +524,61 @@ def status() -> str:
                 lines.append(block)
         sections.append("\n".join(lines))
     return "\n\n".join(sections)
+
+
+def stale_unit_notes() -> list[str]:
+    """The lines :func:`status` prints under a scope whose loaded unit lags this
+    build's, each naming its scope, for ``kirocrew doctor`` to repeat."""
+    notes: list[str] = []
+    for user in (False, True):
+        state = _unit_state(user=user)
+        notes += [
+            f"{SERVICE_NAME}.service ({state.scope} scope): {line}"
+            for line in _stale_unit_lines(state)
+        ]
+    return notes
+
+
+def restart_policy_notes() -> list[str]:
+    """The advisory :func:`_restart_policy_line` per scope, each naming its scope,
+    for ``kirocrew doctor`` to repeat as a warning that is not an issue."""
+    notes: list[str] = []
+    for user in (False, True):
+        state = _unit_state(user=user)
+        line = _restart_policy_line(state)
+        if line:
+            notes.append(f"{SERVICE_NAME}.service ({state.scope} scope): {line}")
+    return notes
+
+
+def two_scope_unit_note() -> str | None:
+    """One note, for ``kirocrew doctor``, when BOTH scopes hold a unit of ours
+    that runs a gateway now or will at the next boot
+    (:attr:`_UnitState.starts_gateway` in each): the state `service install` now
+    refuses to create, found on a host where an earlier install created it. The
+    first line names the condition; the lines after it are the cleanup of the
+    per-user unit (:func:`user_unit_cleanup`), never run from here. No other way
+    out is named: `kirocrew service uninstall` removes our unit in BOTH scopes, so
+    it is not the command that keeps the user unit.
+    ``None`` when either scope's unit is absent, disabled and stopped, an alias,
+    or unreachable: a unit that waits to be started contends with nothing. Both
+    scopes are read with an unprivileged ``show``.
+    """
+    if not _unit_state(user=False).starts_gateway:
+        return None
+    user_state = _unit_state(user=True)
+    if not user_state.starts_gateway:
+        return None
+    where = f" ({user_state.fragment})" if user_state.fragment else ""
+    return (
+        f"{SERVICE_NAME}.service is installed in both systemd scopes: the system unit "
+        f"and this account's own unit{where}, which is {user_state.active} and "
+        f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
+        f"for the same data home and contend for the gateway lock whenever both are "
+        f"started. To keep the system service, take the user unit out as this account "
+        f"(not under sudo):\n"
+        f"{user_unit_cleanup(user_state)}"
+    )
 
 
 # This module is the facade of the Linux service owners, and every name is reached through
@@ -485,7 +590,8 @@ def status() -> str:
 #
 #   ``linux_unit`` -- The unit and overrides paths, the service account, and render_unit.
 #   ``linux_systemctl`` -- Escalation, systemctl in either scope, one scope's unit state.
-#   ``linux_install`` -- service install: privileged writes, the SELinux refusal, AppArmor.
+#   ``linux_install`` -- service install: privileged writes, the SELinux refusal, AppArmor,
+#     linger.
 #   ``linux_uninstall`` -- service uninstall: which unit is ours, and its scope teardown.
 #
 # This module keeps the verbs that read and drive an installed unit: the user-scope
@@ -512,11 +618,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROBE_CWD,
         _env_file_is_untouched_seed,
         _install_file_via_sudo,
+        _running_gateway_refusal,
         _seed_env_file,
         _sudo_capture,
+        _sudo_install_stdin,
         _sudo_run_checked,
         _user_scope_remedy,
         _write_unit_via_sudo,
+        enable_service_account_linger,
         install,
         install_apparmor_profile,
         install_launcher_profile,
@@ -525,21 +634,31 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         remove_launcher_profile,
         selinux_refusal,
         selinux_start_failure_hint,
+        user_unit_refusal,
     )
     from kiro_crew.service.linux_systemctl import (  # noqa: F401
+        _ENABLED_UNIT_FILE_STATES,
         _SHOW_PROPERTIES,
         _STOPPED_STATES,
+        _UNIT_INTERVAL_SHOWN,
         _UP_STATES,
         ServiceInstallError,
+        _exec_start_line,
+        _loaded_program,
+        _loaded_property,
         _loaded_restart_prevent,
+        _loaded_start_limit,
         _privilege_prefix,
         _require_privilege,
+        _stale_unit_line,
+        _start_limit_line,
         _sudo_run,
+        _toolbox_version_line,
+        _unit_remedy,
         _UnitState,
         _user_scope_unreachable_reason,
     )
     from kiro_crew.service.linux_uninstall import (  # noqa: F401
-        _SYSTEMD_BOOTED_DIR,
         MANAGED_MARKER_LINE,
         OwnedUnit,
         UninstallReport,
@@ -562,8 +681,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.service.linux_unit import (  # noqa: F401
         _ENV_FILE_TEMPLATE,
+        _SYSTEMD_BOOTED_DIR,
         ENV_DIR,
         ENV_FILE_PATH,
+        START_LIMIT_BURST,
+        START_LIMIT_INTERVAL_SECS,
         UNIT_PATH,
         USER_UNIT_SUBDIR,
         _current_group,
@@ -572,6 +694,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _home_for_user,
         _linger_enabled,
         _sd_quote,
+        _unit_program,
         linger_warning_for_service_account,
         render_unit,
         user_unit_file_path,
@@ -579,11 +702,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import logging  # noqa: F401
     import os  # noqa: F401
+    import re  # noqa: F401
     import shlex  # noqa: F401
     import shutil  # noqa: F401
     import subprocess  # noqa: F401
     import sys  # noqa: F401
-    import tempfile  # noqa: F401
+    from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401
         LIVE_HOLDER_EXIT_CODE,
@@ -596,10 +720,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.service import (  # noqa: F401
         apparmor,
+        running_gateway,
         selinux,
     )
     from kiro_crew.service.common import (  # noqa: F401
         kirocrew_bin,
+        service_attach_path,
         service_environment,
         systemctl_user_env,
         systemd_quote,

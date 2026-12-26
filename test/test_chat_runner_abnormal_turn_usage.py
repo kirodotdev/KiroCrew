@@ -24,7 +24,6 @@ lets the seam re-read and re-bill produces a second row and reddens the test.
 import asyncio
 import json
 import threading
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -44,6 +43,8 @@ class _FakeSlot:
         self.model = "pinned-model"
         self.agent = "default"
         self._app = ""
+        # The spawn verdict on the pin, unknown as on a fresh ``_ChatSlot``.
+        self.model_withheld = None
 
 
 @pytest.fixture
@@ -53,11 +54,17 @@ def _isolated_shards(tmp_path, monkeypatch):
 
 
 def _rows(shard_dir):
-    day = datetime.now().astimezone().strftime("%Y-%m-%d")
-    path = shard_dir / f"{day}.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()]
+    """Every row in the isolated shard dir, read from whatever day files it holds.
+
+    No clock read: a run that crosses local midnight writes yesterday's file, and
+    a lookup by today's date would miss it.
+    """
+    return [
+        json.loads(ln)
+        for path in sorted(shard_dir.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl"))
+        for ln in path.read_text().splitlines()
+        if ln.strip()
+    ]
 
 
 def _stub_accessors(monkeypatch, *, usage):
@@ -83,8 +90,10 @@ def _stub_accessors(monkeypatch, *, usage):
 @pytest.mark.asyncio
 async def test_records_credits_for_a_turn_cut_before_event_complete(_isolated_shards, monkeypatch):
     _stub_accessors(monkeypatch, usage=TurnUsage(credits=78.9))
+    slot = _FakeSlot()
+    slot.linked_session_key = "taskrunner:task-1:chat:abc"
     wrote = await chat_runner._persist_abnormal_turn_usage(
-        _FakeSlot(),
+        slot,
         object(),
         "chat-1-abc",
         elapsed_ms=21_600_300,
@@ -100,6 +109,7 @@ async def test_records_credits_for_a_turn_cut_before_event_complete(_isolated_sh
     assert row["provider"] == "acp"
     assert row["agent"] == "kirocrew"
     assert row["stop_reason"] == chat_runner.STOP_REASON_CANCELLED
+    assert row.get("transcript") == "taskrunner:task-1:chat:abc"
 
 
 @pytest.mark.asyncio
@@ -159,6 +169,27 @@ async def test_claude_seam_cost_only_turn_is_still_recorded(_isolated_shards, mo
     (row,) = _rows(_isolated_shards)
     assert row["cost"] == pytest.approx(0.42)
     assert row["stop_reason"] == "timeout: turn ceiling"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_the_row_says_whether_the_cut_turn_streamed_reply_text(
+    _isolated_shards, monkeypatch, delivered
+):
+    # A turn stopped before any reply text is one message, not two, to the
+    # Session Activity counter that reads this field.
+    _stub_accessors(monkeypatch, usage=TurnUsage(cost_usd=0.1))
+    wrote = await chat_runner._persist_abnormal_turn_usage(
+        _FakeSlot(),
+        object(),
+        "chat-1-abc",
+        elapsed_ms=1000,
+        stop_reason=chat_runner.STOP_REASON_CANCELLED,
+        delivered=delivered,
+    )
+    assert wrote is True
+    (row,) = _rows(_isolated_shards)
+    assert row["delivered"] is delivered
 
 
 class _RealStats:
@@ -630,11 +661,15 @@ class TestErrorEndTurnFooter:
         # unanswered one.
         monkeypatch.setattr(td, "native_cancel_ack_timeout_secs", lambda: 30.0)
         # The turn's first-output clock reads a fixed 250 ms, so the footer's
-        # ``ttft_ms`` is a value to compare, not a host timing.
+        # ``ttft_ms`` is a value to compare, not a host timing. Both ends are the
+        # fake's and binary-exact: a host reading plus 0.25 s rounds when the sum
+        # crosses a power of two, and the footer then reads 249.
         monkeypatch.setattr(
             chat_runner,
             "_turn_clock",
-            lambda slot, t0, **_: chat_runner._FirstVisibleClock(t0, clock=lambda: t0 + 0.25),
+            lambda slot, t0, **_: chat_runner._FirstVisibleClock(
+                None if t0 is None else 0.0, clock=lambda: 0.25
+            ),
         )
         # Hold the ceiling's timer and fire it once the reply has streamed: a
         # wall-clock ceiling short enough for a test races the turn's own setup on
@@ -721,8 +756,10 @@ class TestErrorEndTurnFooter:
             assert (
                 stats.get("ttft_ms") == 250
             ), "the cut reply's footer lost the completion's ttft_ms"
+            assert stats.get("first_visible_ms") == 250
         else:
             assert "ttft_ms" not in stats
+            assert "first_visible_ms" not in stats
         assert slot.messages[-1]["meta"]["kind"] == td.TURN_TIMEOUT_KIND
         await async_wait_until(lambda: writes_done)
         # An acknowledged stop is billed by the completion it produced; an

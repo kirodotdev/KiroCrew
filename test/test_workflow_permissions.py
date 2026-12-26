@@ -167,6 +167,7 @@ class TestReleasePermissions:
         assert _permission_block(lines, "  version:") is None
         assert _permission_block(lines, "  resolve-promotion:") == {
             "actions": "read",
+            "checks": "read",
             "contents": "read",
         }
         assert _permission_block(lines, "  record-promotion:") == {
@@ -205,6 +206,14 @@ class TestReleasePermissions:
         # Docker lane: ghcr.io push via GITHUB_TOKEN (packages:write scoped
         # to this job only) + in-lane provenance (see nightly note).
         assert _permission_block(lines, "  publish-docker:") == {
+            "contents": "read",
+            "packages": "write",
+            "id-token": "write",
+            "attestations": "write",
+        }
+        # Helm chart lane: the same ghcr.io push + in-lane provenance shape,
+        # scoped to this caller job, never contents:write.
+        assert _permission_block(lines, "  publish-helm:") == {
             "contents": "read",
             "packages": "write",
             "id-token": "write",

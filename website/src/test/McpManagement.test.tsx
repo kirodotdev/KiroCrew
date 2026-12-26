@@ -18,6 +18,7 @@ import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { CATALOGS } from '../i18n/catalogs'
+import { pressMouse } from './mousePress'
 /** The page's own English copy, so a wording change never breaks a test. */
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 
@@ -98,7 +99,7 @@ function mount() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={qc}>
-        <McpManagement initialAdvancedOpen />
+        <McpManagement />
       </QueryClientProvider>
     </MemoryRouter>,
   )
@@ -121,6 +122,8 @@ beforeEach(() => {
   answerBatchPreviewsPerName()
   // The page-wide switch's confirm turns sharing on.
   vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ok: true, enabled: true, ping_ok: true } as never)
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -210,7 +213,7 @@ describe('McpManagement', () => {
     // ON and unsupported: turning it OFF must stay reachable.
     await waitFor(() => expect((row as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
 
-    const sharing = screen.getByRole('switch', { name: M('hero_title') })
+    const sharing = screen.getByRole('switch', { name: M('share_switch_label') })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
   })
 
@@ -236,7 +239,7 @@ describe('McpManagement', () => {
     vi.spyOn(api, 'mcpGatewayEnable').mockRejectedValue(new Error('apply failed'))
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     const before = statusSpy.mock.calls.length
     fireEvent.click(sharing)
@@ -254,7 +257,7 @@ describe('McpManagement', () => {
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
 
     const { unmount } = mount()
-    const off = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const off = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((off as HTMLButtonElement).disabled).toBe(true), { timeout: 5000 })
     unmount()
     cleanup()
@@ -263,7 +266,7 @@ describe('McpManagement', () => {
     // be escapable, or the operator is stuck with a switch they cannot clear.
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: true }) as never)
     mount()
-    const on = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const on = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     // Poll: the switch mounts before the status query resolves, and until it does
     // the page cannot know the setting is already on.
     await waitFor(() => expect((on as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
@@ -276,7 +279,7 @@ describe('McpManagement', () => {
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(true), { timeout: 5000 })
     const note = document.getElementById(sharing.getAttribute('aria-describedby') as string)
     expect(note?.textContent).toBe(M('unsupported_platform'))
@@ -290,7 +293,7 @@ describe('McpManagement', () => {
     } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -322,7 +325,7 @@ describe('sharing assessment', () => {
     const tab = await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 })
     // Radix's tab trigger activates on mousedown (so a drag off the rail cannot
     // leave the selection half-applied); a bare `.click()` never synthesises it.
-    fireEvent.mouseDown(tab)
+    pressMouse(tab)
   }
 
   it('shows the verdict and its reason instead of only a yes or no', async () => {
@@ -518,6 +521,23 @@ describe('sharing assessment', () => {
     expect((btn as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('counts the rows the gateway says a pass can measure, not every unmeasured row', async () => {
+    // Counting by verdict would give 2 here: the two unmeasured rows the pass never reaches.
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpMeasureProgress').mockResolvedValue(idle as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [
+        withRec({ name: 'other-agent-mcp', measure_due: false }, unknown),
+        withRec({ name: 'panel-mcp', measure_due: false }, unknown),
+        withRec({ name: 'alpha-mcp', measure_due: true }, noObjection),
+      ],
+    } as never)
+    await openAssessment()
+    expect(
+      await screen.findByRole('button', { name: M('assessment.measure_unmeasured', { count: 1 }) }, { timeout: 5000 }),
+    ).toBeTruthy()
+  })
+
   it('starts the pass through the measure endpoint', async () => {
     // A probe pass measures a couple of servers and is not what this promises.
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
@@ -705,7 +725,7 @@ describe('sharing assessment evidence cell', () => {
       ],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
 
     expect(await screen.findByText(M('assessment.reason_all_tools_read_only'), undefined, { timeout: 5000 })).toBeTruthy()
     // The generic line is gone from the cell; the legend still carries the caveat.
@@ -727,7 +747,7 @@ describe('sharing assessment evidence cell', () => {
       ],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
 
     // An empty Evidence cell beside a filled verdict would read as missing data.
     expect(await screen.findByText(M('assessment.reason_no_objection_found'), undefined, { timeout: 5000 })).toBeTruthy()
@@ -837,7 +857,7 @@ describe('stub every server the evidence allows', () => {
       fireEvent.click(screen.getByRole('button', { name: M('share_all_confirm', { count: 2 }) }))
       // Chain: one stub POST per listed server, sent in turn.
       await tickUntil(
-        () => expect(setStub).toHaveBeenCalledWith('late-mcp', true, 'late-mcp-cmd:late-mcp-env', true),
+        () => expect(setStub).toHaveBeenCalledWith('late-mcp', true, 'late-mcp-cmd:late-mcp-env', true, undefined, false, true),
         { timeout: 5000 },
       )
       expect(rows.mock.calls.length).toBeGreaterThan(1)
@@ -874,7 +894,7 @@ describe('stub every server the evidence allows', () => {
       // Chain: servers re-read -> one batched launch read -> the confirm button.
       await tickUntil(() => screen.getByRole('button', { name: M('share_all_confirm', { count: 1 }) }), { timeout: 5000 })
       fireEvent.click(screen.getByRole('button', { name: M('share_all_confirm', { count: 1 }) }))
-      await tickUntil(() => expect(setStub).toHaveBeenCalledWith('fresh-mcp', true, 'fresh-mcp-cmd:fresh-mcp-env', true), { timeout: 5000 })
+      await tickUntil(() => expect(setStub).toHaveBeenCalledWith('fresh-mcp', true, 'fresh-mcp-cmd:fresh-mcp-env', true, undefined, false, true), { timeout: 5000 })
       expect(start).toHaveBeenCalledTimes(1)
       expect(servers.mock.calls.length).toBeGreaterThan(1)
     } finally {
@@ -914,6 +934,35 @@ describe('stub every server the evidence allows', () => {
     expect(screen.getByText(M('enable_all_review_failed_names', { names: 'failed-mcp' }), { exact: false })).toBeTruthy()
   })
 
+  it('names every written server as failed when the one apply after the writes fails', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: true }) as never)
+    vi.spyOn(api, 'mcpMeasureProgress').mockResolvedValue(idleProgress as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [
+        { ...server({ name: 'good-mcp' }), recommendation: declared },
+        { ...server({ name: 'next-mcp' }), recommendation: declared },
+      ],
+    } as never)
+    vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => (
+      { ok: true, name, stub: true, stubbed: [name], skipped: [], apply_deferred: true }
+    )) as never)
+    vi.spyOn(api, 'mcpGatewayApplyStubs').mockRejectedValue(new Error('apply failed'))
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockImplementation((async (name: string) => preview(name)) as never)
+
+    mount()
+    await screen.findByText('good-mcp', undefined, { timeout: 5000 })
+    fireEvent.click(await screen.findByRole('button', { name: M('enable_all') }, { timeout: 5000 }))
+    // Chain: servers re-read -> one batched launch read -> the confirm button.
+    fireEvent.click(await screen.findByRole('button', { name: M('share_all_confirm', { count: 2 }) }, { timeout: 5000 }))
+
+    // Chain: the two deferred writes -> the apply fails -> both named as failed, none counted shared.
+    await waitFor(
+      () => expect(screen.getByText(M('enable_all_review_failed_names', { names: 'good-mcp, next-mcp' }), { exact: false })).toBeTruthy(),
+      { timeout: 5000 },
+    )
+    expect(screen.getByText(M('enable_all_review_result_shared', { count: 0 }), { exact: false })).toBeTruthy()
+  })
+
   it('does not name a server as skipped when another write shared it', async () => {
     // Kiro Crew's own servers follow kirocrew-core: the follower's own write is
     // skipped, but sharing kirocrew-core puts it in the set in effect anyway.
@@ -927,15 +976,13 @@ describe('stub every server the evidence allows', () => {
       ],
     } as never)
     vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => {
-      if (name === 'kirocrew-core') {
-        return {
-          ok: true, name, stub: true, stubbed: [name], skipped: [],
-          stub_servers: ['kirocrew-core', 'kirocrew-dashboard'],
-        }
-      }
-      // A write that stubs nothing carries no `stub_servers`.
+      if (name === 'kirocrew-core') return { ok: true, name, stub: true, stubbed: [name], skipped: [], apply_deferred: true }
       return { ok: true, name, stub: true, stubbed: [], skipped: [{ name, reason: 'evidence_insufficient' }] }
     }) as never)
+    // The set in effect comes from the one apply after the writes.
+    vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({
+      ok: true, applied: true, restart_required: false, stub_servers: ['kirocrew-core', 'kirocrew-dashboard'],
+    } as never)
     vi.spyOn(api, 'mcpGatewayLaunchPreview').mockImplementation((async (name: string) => preview(name)) as never)
 
     mount()
@@ -984,13 +1031,61 @@ describe('stub every server the evidence allows', () => {
       .mockResolvedValue({ ok: true, enabled: true, running: false, ping_ok: false } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     fireEvent.click(await screen.findByRole('button', { name: M('confirm_turn_on') }, { timeout: 5000 }))
 
     await waitFor(() => expect(enable).toHaveBeenCalledWith(true), { timeout: 5000 })
     expect(await screen.findByText(M('sharing_not_live'), { exact: false }, { timeout: 5000 })).toBeTruthy()
+  })
+
+  it('asks for a restart, not reports a fault, when the marked server is shared only from the next start', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: false, stub: ['good-mcp'] }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [{ ...server({ name: 'good-mcp', stub: true, in_allowlist: true }), recommendation: declared }],
+    } as never)
+    const enable = vi
+      .spyOn(api, 'mcpGatewayEnable')
+      .mockResolvedValue({ ok: true, enabled: true, running: false, ping_ok: false, restart_required: true } as never)
+
+    mount()
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
+    await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    fireEvent.click(sharing)
+    fireEvent.click(await screen.findByRole('button', { name: M('confirm_turn_on') }, { timeout: 5000 }))
+
+    await waitFor(() => expect(enable).toHaveBeenCalledWith(true), { timeout: 5000 })
+    // Both notices are set by the same answer, so once one shows the other would too.
+    expect(await screen.findByText(M('stub_restart_required'), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.queryByText(M('sharing_not_live'), { exact: false })).toBeNull()
+  })
+
+  it('asks for a restart, not reports a fault, when turning sharing on shares a server nobody marked yet', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: false }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [{ ...server({ name: 'good-mcp' }), recommendation: declared }],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(preview('good-mcp') as never)
+    // Nothing was marked yet, so no broker runs and the enable itself needs no restart.
+    vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue(
+      { ok: true, enabled: true, running: false, ping_ok: false, restart_required: false } as never,
+    )
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockResolvedValue({
+      ok: true, name: 'good-mcp', stub: true, stubbed: ['good-mcp'], skipped: [], applied: false, restart_required: false, apply_deferred: true,
+    } as never)
+    // The write was deferred; the one apply after it is what needs the restart.
+    vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: false, restart_required: true } as never)
+
+    mount()
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
+    await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    fireEvent.click(sharing)
+    fireEvent.click(await screen.findByRole('button', { name: M('confirm_turn_on') }, { timeout: 5000 }))
+
+    await waitFor(() => expect(setStub).toHaveBeenCalledWith('good-mcp', true, 'good-mcp-cmd:good-mcp-env', true, undefined, false, true), { timeout: 5000 })
+    expect(await screen.findByText(M('stub_restart_required'), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.queryByText(M('sharing_not_live'), { exact: false })).toBeNull()
   })
 
   it('shows the live pass position instead of a counter frozen at zero', async () => {
@@ -1062,7 +1157,7 @@ describe('stub every server the evidence allows', () => {
       servers: [{ ...server({ name: 'good-mcp' }), recommendation: measured }],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
     // An unmapped tier falls back to "not measured", which would read as the
     // measurement having never happened.
     expect(await screen.findByText(M('assessment.strength_measured'), { timeout: 5000 })).toBeTruthy()
@@ -1269,7 +1364,7 @@ describe('state chip honours the rewriter, not just the allowlist', () => {
     } as never)
 
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
     const panel = await screen.findByRole('tabpanel', undefined, { timeout: 5000 })
     const rows = await within(panel).findAllByRole('row')
     const alpha = rows.find(r => r.textContent?.includes('alpha-mcp'))!

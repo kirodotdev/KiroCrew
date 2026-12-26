@@ -8,11 +8,12 @@ tool request, for its own parent and for every ancestor its parent run recorded.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from subagent_helpers import _mock_sessions
+from subagent_helpers import _mock_ctx_builder, _mock_sessions
 
 from kiro_crew.execution_context import execution_for_store
 
@@ -166,6 +167,82 @@ async def test_a_grandchild_loses_auto_once_the_root_is_revoked(child_lineage, e
     assert _answers(provider) == expected
 
 
+def _shared_child(manager, lineage, state: str = "shared") -> None:
+    """The run on ``subagent:kid01``, a child of the root on the root's runtime: its
+    session never enters the store, so only its run holds the trust it read. *state*
+    ``done`` has finished; ``dedicated`` ran on its own process, whose session is gone."""
+    from kiro_crew.subagent import SubagentInfo
+
+    child = SubagentInfo(
+        execution_context=execution_for_store(""), id="kid01", task="t", parent_session_key=ROOT
+    )
+    child._approval_lineage = lineage
+    child._session_sharing = state != "dedicated"
+    child.done = state == "done"
+    manager._agents["kid01"] = child
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("child_lineage", "state", "revoke", "expected"),
+    [
+        (((ROOT, 0),), "shared", False, ([1, 2], [])),
+        (((ROOT, 0),), "shared", True, ([1], [2])),
+        # A grant of a sub-agent's own (its spawn's approval_mode, a setting), here or
+        # on an ancestor on its own process whose session stored it, is not a Trust.
+        ((), "shared", False, ([], [1, 2])),
+        ((("subagent:app01", 0),), "shared", False, ([], [1, 2])),
+        (None, "shared", False, ([], [1, 2])),
+        # Nothing holds the trust any more: the store has no session for it either.
+        (((ROOT, 0),), "done", False, ([], [1, 2])),
+        (((ROOT, 0),), "dedicated", False, ([], [1, 2])),
+    ],
+)
+async def test_a_grandchild_reads_the_trust_its_shared_runtime_parent_run_holds(
+    child_lineage, state, revoke, expected
+) -> None:
+    store = _store(ROOT)
+    manager, info, provider = _child(
+        store, "subagent:kid01", lambda: revoke and store.set_approval_policy(ROOT, "")
+    )
+    _shared_child(manager, child_lineage, state)
+
+    await _run(manager, info)
+
+    assert _answers(provider) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("healthy_host_memory")
+@pytest.mark.parametrize(
+    ("child_lineage", "revoked", "asked"),
+    [(((ROOT, 0),), False, False), (((ROOT, 0),), True, True), (None, False, True)],
+)
+async def test_a_nested_spawn_is_admitted_on_its_shared_runtime_parent_runs_trust(
+    child_lineage, revoked, asked
+) -> None:
+    from kiro_crew.subagent import SubagentManager
+    from kiro_crew.testing.wait import await_until
+
+    store = _store(ROOT)
+    if revoked:
+        store.set_approval_policy(ROOT, "")
+    sessions = _mock_sessions()
+    sessions.get_approval_policy = store.get_approval_policy
+    sessions.approval_revocation = store.approval_revocation
+    approve = AsyncMock(return_value=True)
+    manager = SubagentManager(
+        sessions=sessions, ctx_builder=_mock_ctx_builder(), on_spawn_approval=approve
+    )
+    _shared_child(manager, child_lineage)
+
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("nested", parent_session_key="subagent:kid01")
+        await await_until(manager._tasks[info.id], what="the nested run finishes")
+
+    assert approve.await_count == (1 if asked else 0)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("founder", "expected"),
@@ -195,6 +272,43 @@ async def test_a_continuation_rests_on_its_founders_trust(founder, expected) -> 
     store.set_approval_policy(founder, "")
 
     assert (policy, ask_key, before, revoked is not None and revoked()) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["operators_setting", "spawns_own"])
+@pytest.mark.parametrize("parent_on_trust", [True, False])
+async def test_a_grant_beside_the_parents_trust_does_not_hide_it(grant, parent_on_trust) -> None:
+    """``auto_approve_subagent_tools``, or the spawn's own ``"auto"``, approves without the
+    parent, so it empties the lineage and is no mode. A job on Trust is still one: its
+    sub-agent's first AWS use is answered, until the job is taken off Trust."""
+    from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+    from kiro_crew.subagent_manager import turn_session
+
+    job = "cron:job-1"
+    store = _store(job)
+    if not parent_on_trust:
+        store.set_approval_policy(job, "")
+    manager, info, _ = _child(store, job, lambda: None)
+    if grant == "operators_setting":
+        manager._ctx_builder.hooks.auto_approve_subagent_tools = True
+    else:
+        info.approval_mode = "auto"
+    with patch("kiro_crew.subagent.sel"):
+        policy, ask_key = await turn_session.resolve_parent_policy(manager._run_events, info)
+    assert (policy, info._approval_lineage) == ("auto", ())
+    ladder = manager._run_events._permission_policy(
+        info,
+        spec=TurnSpecHooks([], None, False, False),
+        parent_policy=policy,
+        ask_key=ask_key,
+        consult=MagicMock(),
+        sel=MagicMock(),
+        log=logging.getLogger("kiro_crew.subagent"),
+        parent_revoked=turn_session.parent_trust_revoked(store, info._approval_lineage),
+    )
+    assert ladder.mode() == ("trust" if parent_on_trust else "")
+    store.set_approval_policy(job, "")
+    assert ladder.mode() == ""
 
 
 def test_a_revocation_is_kept_while_evicted_under_either_slack_spelling() -> None:

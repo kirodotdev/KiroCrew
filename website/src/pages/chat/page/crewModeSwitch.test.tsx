@@ -11,23 +11,24 @@ import { createTestStore } from '../../../test/helpers'
 import { setCrewModeCatalog } from '../../../lib/crewMode'
 import type { ChatSlot } from '../../../types'
 import { useCrewModeSwitch } from './crewModeSwitch'
-import { crewModePreviewOn, turnOnCrewModePreview } from '../../../test/crewModePreview'
 import { __resetPanelTabs, dropPanelViews, openPanelView, type ViewKind } from '../../../hooks/usePanelTabs'
 import { closeActivityPanel, openActivityPanel } from '../../../store/chatSlice'
 
 const mobile = vi.hoisted(() => ({ value: false }))
 vi.mock('../../../hooks/useIsMobile', () => ({ useIsMobile: () => mobile.value }))
+const askAppConfirm = vi.hoisted(() => vi.fn<(opts: { title: string; body?: unknown; confirmLabel: string; primary?: boolean }) => Promise<boolean>>())
+vi.mock('../../../lib/appConfirm', () => ({ askAppConfirm }))
 vi.mock('../../../hooks/usePanelTabs', async importOriginal => ({ ...await importOriginal<object>(), dropPanelViews: vi.fn() }))
 
 const plain = (key: string, agent = 'default'): ChatSlot => ({ key, agent, agent_kind: 'template', memory_mode: 'persistent', origin: 'user' } as unknown as ChatSlot)
 
-function setup(openView: (kind: ViewKind) => void = () => {}) {
+function setup(openView: (kind: ViewKind) => void = () => {}, { autoOpenBoard = true }: { autoOpenBoard?: boolean } = {}) {
   const pending: Array<{ resolve: (ok?: boolean) => void }> = []
   const switchAgent = vi.fn((_agent: string) => new Promise<boolean>(resolve => { pending.push({ resolve: (ok = true) => resolve(ok) }) }))
   const store = createTestStore()
   const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
   const hook = renderHook(
-    ({ slot }: { slot: ChatSlot }) => useCrewModeSwitch({ currentSlot: slot, defaultAgent: 'default', hasUserMessage: false, switchAgent, openView }),
+    ({ slot }: { slot: ChatSlot }) => useCrewModeSwitch({ currentSlot: slot, defaultAgent: 'default', hasUserMessage: false, switchAgent, openView, autoOpenBoard }),
     { wrapper, initialProps: { slot: plain('a') } },
   )
   return { hook, pending, switchAgent, store }
@@ -72,11 +73,24 @@ describe('useCrewModeSwitch pending switches', () => {
   })
 })
 
-describe('useCrewModeSwitch turning Ultra Mode off', () => {
+describe('useCrewModeSwitch turning conductor mode on', () => {
+  beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  it('a chip press on a fresh chat opens the panel on the Board and opens no Dashboard tab', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    act(() => { hook.result.current.turnOnCrewMode() })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView.mock.calls).toEqual([['workers']])
+  })
+})
+
+describe('useCrewModeSwitch turning conductor mode off', () => {
   beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear() })
   afterEach(() => setCrewModeCatalog(undefined, undefined))
 
-  // Ultra Mode turned on in a closed panel, so turning it off again closes the panel.
+  // Conductor mode turned on in a closed panel, so turning it off again closes the panel.
   const turnedOn = async () => {
     const s = setup(vi.fn<(kind: ViewKind) => void>())
     act(() => { s.hook.result.current.turnOnCrewMode() })
@@ -86,7 +100,7 @@ describe('useCrewModeSwitch turning Ultra Mode off', () => {
     return s
   }
 
-  it('keeps the Crew and Dashboard tabs and the panel when the switch back fails', async () => {
+  it('keeps the Board tab and the panel when the switch back fails', async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
     await act(async () => { pending[1].resolve(false) })
@@ -95,14 +109,14 @@ describe('useCrewModeSwitch turning Ultra Mode off', () => {
     expect(hook.result.current.crewModeSwitching).toBeNull()
   })
 
-  it('drops both tabs and closes the panel once the switch back lands', async () => {
+  it('drops the Board tab, never a Dashboard tab, and closes the panel once the switch back lands', async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
     // Not before the switch has landed.
     expect(dropPanelViews).not.toHaveBeenCalled()
     expect(store.getState().chat.activityOpen).toBe(true)
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
@@ -111,7 +125,7 @@ describe('useCrewModeSwitch turning Ultra Mode off', () => {
     act(() => { hook.result.current.turnOffCrewMode?.() })
     hook.rerender({ slot: plain('b') })
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
@@ -120,14 +134,14 @@ describe('useCrewModeSwitch turning Ultra Mode off', () => {
     act(() => { hook.result.current.turnOffCrewMode?.() })
     hook.unmount()
     await act(async () => { pending[1].resolve(true) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'])
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
   it("keeps chat B's closed panel to restore when chat A's switch back lands meanwhile", async () => {
     const { hook, pending, store } = await turnedOn()
     act(() => { hook.result.current.turnOffCrewMode?.() })
-    // On chat B, with its panel closed, turn Ultra Mode on before A's switch lands.
+    // On chat B, with its panel closed, turn conductor mode on before A's switch lands.
     hook.rerender({ slot: plain('b') })
     act(() => { store.dispatch(closeActivityPanel()) })
     act(() => { hook.result.current.turnOnCrewMode() })
@@ -140,17 +154,17 @@ describe('useCrewModeSwitch turning Ultra Mode off', () => {
   })
 })
 
-describe('useCrewModeSwitch turning Ultra Mode on fails', () => {
-  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear(); localStorage.clear(); turnOnCrewModePreview(); __resetPanelTabs() })
+describe('useCrewModeSwitch turning conductor mode on fails', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear(); localStorage.clear(); __resetPanelTabs() })
   afterEach(() => setCrewModeCatalog(undefined, undefined))
 
-  it('closes the panel it opened and drops the Crew and Dashboard tabs', async () => {
+  it('closes the panel it opened and drops the Board tab it added', async () => {
     const { hook, pending, store } = setup()
     expect(store.getState().chat.activityOpen).toBe(false)
     act(() => { hook.result.current.turnOnCrewMode() })
     expect(store.getState().chat.activityOpen).toBe(true)
     await act(async () => { pending[0].resolve(false) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'], { focus: null, over: ['workers'] })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'], { focus: null, over: ['workers'] })
     expect(store.getState().chat.activityOpen).toBe(false)
     expect(hook.result.current.crewModeSwitching).toBeNull()
   })
@@ -170,7 +184,7 @@ describe('useCrewModeSwitch turning Ultra Mode on fails', () => {
     act(() => { hook.result.current.turnOnCrewMode() })
     hook.rerender({ slot: plain('b') })
     await act(async () => { pending[0].resolve(false) })
-    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers', 'command-center'], { focus: null, over: ['workers'] })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'], { focus: null, over: ['workers'] })
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
@@ -183,33 +197,210 @@ describe('useCrewModeSwitch turning Ultra Mode on fails', () => {
   })
 })
 
-describe('useCrewModeSwitch entering an Ultra Mode root', () => {
-  beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
+describe('useCrewModeSwitch entering a conductor mode root', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); localStorage.clear() })
   afterEach(() => { setCrewModeCatalog(undefined, undefined); mobile.value = false })
 
-  const enter = () => {
+  // `autoOpenBoard` is Auto-Open Board in Side Panel: `undefined` while the
+  // dashboard config read is still in flight.
+  const enter = (autoOpenBoard: boolean | undefined) => {
     const store = createTestStore()
     const openView = vi.fn()
     const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
-    renderHook(() => useCrewModeSwitch({ currentSlot: plain('root', 'kirocrew-conductor'), defaultAgent: 'default', hasUserMessage: true, switchAgent: vi.fn(), openView }), { wrapper })
-    return { store, openView }
+    const hook = renderHook(
+      ({ autoOpen }: { autoOpen: boolean | undefined }) => useCrewModeSwitch({ currentSlot: plain('root', 'kirocrew-conductor'), defaultAgent: 'default', hasUserMessage: true, switchAgent: vi.fn(), openView, autoOpenBoard: autoOpen }),
+      { wrapper, initialProps: { autoOpen: autoOpenBoard } },
+    )
+    return { store, openView, hook }
   }
 
   it('opens the side panel on the Crew tab on a desktop', () => {
-    const { store, openView } = enter()
+    const { store, openView } = enter(true)
     expect(store.getState().chat.activityOpen).toBe(true)
     expect(openView).toHaveBeenCalledWith('workers')
   })
 
+  it('opens and offers the Board when a live released conductor becomes a root with its birth stamp intact', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    const slot = { ...plain('released', 'kirocrew-conductor'), created_by: 'parent', crew_mode_root: false }
+    hook.rerender({ slot })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+    expect(hook.result.current.openTaskBoard).toBeUndefined()
+
+    hook.rerender({ slot: { ...slot, crew_mode_root: true } })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView.mock.calls).toEqual([['workers']])
+    expect(hook.result.current.openTaskBoard).toBeTypeOf('function')
+  })
+
+  it('does not open or offer the Board to a plain worker on a conductor template', () => {
+    const openView = vi.fn<(kind: ViewKind) => void>()
+    const { hook, store } = setup(openView)
+    hook.rerender({ slot: { ...plain('worker', 'kirocrew-conductor'), created_by: 'parent', crew_mode_root: false } })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+    expect(hook.result.current.openTaskBoard).toBeUndefined()
+  })
+
   it('leaves a phone on the chat', () => {
     mobile.value = true
-    const { store, openView } = enter()
+    const { store, openView } = enter(true)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+
+  it('keeps a panel the person closed in this chat closed on a return', () => {
+    localStorage.setItem('mc-activity-open:root', 'false')
+    const { store, openView } = enter(true)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+
+  it('leaves the tab the person picked in front on a return', () => {
+    localStorage.setItem('mc-activity-open:root', 'true')
+    const { openView } = enter(true)
+    expect(openView).not.toHaveBeenCalled()
+  })
+
+  it('leaves the panel closed with Auto-Open Board in Side Panel off', () => {
+    const { store, openView } = enter(false)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+
+  it('waits for the setting to load, then opens the side panel on the Board', () => {
+    const { store, openView, hook } = enter(undefined)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+    hook.rerender({ autoOpen: true })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView).toHaveBeenCalledWith('workers')
+  })
+
+  it('keeps the panel closed when the setting loads off', () => {
+    const { store, openView, hook } = enter(undefined)
+    hook.rerender({ autoOpen: false })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+
+  it('opens nothing when the setting turns on during the visit', () => {
+    const { store, openView, hook } = enter(false)
+    hook.rerender({ autoOpen: true })
     expect(store.getState().chat.activityOpen).toBe(false)
     expect(openView).not.toHaveBeenCalled()
   })
 })
 
-describe('useCrewModeSwitch turning Ultra Mode on', () => {
+describe('useCrewModeSwitch a new chat created in conductor mode', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); vi.mocked(dropPanelViews).mockClear() })
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  it('closes the panel its entry opened when it is turned off before the first message', async () => {
+    const { hook, pending, store } = setup()
+    expect(store.getState().chat.activityOpen).toBe(false)
+    // Born on the conductor (`dashboard.new_chat_crew_mode`): entered, never pressed.
+    hook.rerender({ slot: plain('a', 'kirocrew-conductor') })
+    expect(store.getState().chat.activityOpen).toBe(true)
+    act(() => { hook.result.current.turnOffCrewMode?.() })
+    await act(async () => { pending[0].resolve(true) })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('keeps a panel that was already open when it is turned off', async () => {
+    const { hook, pending, store } = setup()
+    act(() => { store.dispatch(openActivityPanel()) })
+    hook.rerender({ slot: plain('a', 'kirocrew-conductor') })
+    act(() => { hook.result.current.turnOffCrewMode?.() })
+    await act(async () => { pending[0].resolve(true) })
+    expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('leaves the panel closed when Auto-Open Board in Side Panel is off', () => {
+    const openView = vi.fn()
+    const { hook, store } = setup(openView, { autoOpenBoard: false })
+    hook.rerender({ slot: plain('a', 'kirocrew-conductor') })
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+})
+
+describe('useCrewModeSwitch a new chat on a conductor default agent', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'], 'kirocrew-conductor'); localStorage.clear() })
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  // The chip is not offered (there is no plain agent to go back to), so the
+  // chat is entered on the conductor: the setting alone decides the panel.
+  const enterNew = (autoOpenBoard: boolean) => {
+    const store = createTestStore()
+    const openView = vi.fn()
+    const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
+    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: plain('new', 'kirocrew-conductor'), defaultAgent: 'kirocrew-conductor', hasUserMessage: false, switchAgent: vi.fn(), openView, autoOpenBoard }), { wrapper })
+    expect(hook.result.current.crewModeOn).toBe(true)
+    expect(hook.result.current.crewModeEligible).toBe(false)
+    return { store, openView }
+  }
+
+  it('opens the side panel on the Board with Auto-Open Board in Side Panel on', () => {
+    const { store, openView } = enterNew(true)
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(openView).toHaveBeenCalledWith('workers')
+  })
+
+  it('leaves the panel closed with Auto-Open Board in Side Panel off', () => {
+    const { store, openView } = enterNew(false)
+    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(openView).not.toHaveBeenCalled()
+  })
+})
+
+describe('useCrewModeSwitch leaving a conductor that is the default agent', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); localStorage.clear(); vi.mocked(dropPanelViews).mockClear() })
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  // A new chat born on the conductor, which is the default agent too.
+  const born = (hasUserMessage: boolean, slotHasMore = false, running = false, slotCursorKey = 'a') => {
+    const pending: Array<(ok: boolean) => void> = []
+    const switchAgent = vi.fn((_agent: string, _kind?: string) => new Promise<boolean>(resolve => { pending.push(resolve) }))
+    const store = createTestStore({ chat: { ...createTestStore().getState().chat, activeSlot: 'a', slotCursorKey, slotHasMore } })
+    const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
+    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: { ...plain('a', 'kirocrew-conductor'), running }, defaultAgent: 'kirocrew-conductor', hasUserMessage, switchAgent, openView: () => {}, autoOpenBoard: true }), { wrapper })
+    return { hook, pending, switchAgent, store }
+  }
+
+  it('moves a new root onto the picked template, then drops its Board tab and the panel its entry opened', async () => {
+    const { hook, pending, switchAgent, store } = born(false)
+    expect(hook.result.current.turnOffCrewMode).toBeUndefined()
+    expect(store.getState().chat.activityOpen).toBe(true)
+    act(() => { void hook.result.current.leaveCrewModeTo?.('other-template') })
+    expect(switchAgent).toHaveBeenCalledWith('other-template', 'template')
+    expect(dropPanelViews).not.toHaveBeenCalled()
+    await act(async () => { pending[0](true) })
+    expect(dropPanelViews).toHaveBeenCalledWith('a', ['workers'])
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('offers no way off once the chat has a message', () => {
+    expect(born(true).hook.result.current.leaveCrewModeTo).toBeUndefined()
+  })
+
+  it('offers no way off while the chat page has older rows, which the gateway counts as a message', () => {
+    expect(born(false, true).hook.result.current.leaveCrewModeTo).toBeUndefined()
+  })
+
+  it('offers no way off while a turn runs, since the gateway switches no chat mid-turn', () => {
+    expect(born(false, false, true).hook.result.current.leaveCrewModeTo).toBeUndefined()
+  })
+
+  it('offers no way off while the paging cursor still describes another chat', () => {
+    expect(born(false, false, false, 'b').hook.result.current.leaveCrewModeTo).toBeUndefined()
+  })
+})
+
+describe('useCrewModeSwitch turning conductor mode on', () => {
   beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
   afterEach(() => { setCrewModeCatalog(undefined, undefined); mobile.value = false })
 
@@ -217,7 +408,7 @@ describe('useCrewModeSwitch turning Ultra Mode on', () => {
     const store = createTestStore()
     const openView = vi.fn()
     const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
-    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: plain('fresh'), defaultAgent: 'default', hasUserMessage: false, switchAgent: vi.fn(() => new Promise<void>(() => {})), openView }), { wrapper })
+    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: plain('fresh'), defaultAgent: 'default', hasUserMessage: false, switchAgent: vi.fn(() => new Promise<void>(() => {})), openView, autoOpenBoard: true }), { wrapper })
     act(() => { hook.result.current.turnOnCrewMode() })
     return { store, openView }
   }
@@ -244,7 +435,7 @@ describe("useCrewModeSwitch the welcome page's Board button", () => {
     const store = createTestStore()
     const openView = vi.fn()
     const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
-    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: plain('root', 'kirocrew-conductor'), defaultAgent: 'default', hasUserMessage: true, switchAgent: vi.fn(), openView }), { wrapper })
+    const hook = renderHook(() => useCrewModeSwitch({ currentSlot: plain('root', 'kirocrew-conductor'), defaultAgent: 'default', hasUserMessage: true, switchAgent: vi.fn(), openView, autoOpenBoard: true }), { wrapper })
     store.dispatch(closeActivityPanel())
     openView.mockClear()
     act(() => { hook.result.current.openTaskBoard!() })
@@ -267,5 +458,47 @@ describe("useCrewModeSwitch the welcome page's Board button", () => {
   })
 })
 
-// Last, after the file's own hooks that clear localStorage: Crew Mode is a feature preview.
-crewModePreviewOn()
+describe('useCrewModeSwitch turning conductor mode on in a chat that has messages', () => {
+  beforeEach(() => { setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']); askAppConfirm.mockReset(); localStorage.clear() })
+  afterEach(() => setCrewModeCatalog(undefined, undefined))
+
+  const render = (hasUserMessage: boolean) => {
+    const switchAgent = vi.fn(async (_agent: string, _kind?: 'member' | 'template') => true)
+    const store = createTestStore()
+    const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
+    const hook = renderHook(
+      () => useCrewModeSwitch({ currentSlot: plain('a'), defaultAgent: 'default', hasUserMessage, switchAgent, openView: () => {}, autoOpenBoard: false }),
+      { wrapper },
+    )
+    return { hook, switchAgent }
+  }
+
+  it('asks first in a chat that has a user message', async () => {
+    askAppConfirm.mockResolvedValue(true)
+    const { hook, switchAgent } = render(true)
+    await act(async () => { hook.result.current.turnOnCrewMode() })
+    expect(askAppConfirm).toHaveBeenCalledTimes(1)
+    const opts = askAppConfirm.mock.calls[0][0]
+    expect(opts.title).toBe('Turn on conductor mode for this chat?')
+    expect(opts.confirmLabel).toBe('Turn on conductor mode')
+    // The ordinary primary action, not a destructive one.
+    expect(opts).toMatchObject({ primary: true })
+    expect(switchAgent).toHaveBeenCalledWith('kirocrew-conductor', 'template')
+  })
+
+  it('leaves the chat unchanged on Cancel', async () => {
+    askAppConfirm.mockResolvedValue(false)
+    const { hook, switchAgent } = render(true)
+    await act(async () => { hook.result.current.turnOnCrewMode() })
+    expect(askAppConfirm).toHaveBeenCalledTimes(1)
+    expect(switchAgent).not.toHaveBeenCalled()
+    expect(hook.result.current.crewModeSwitching).toBeNull()
+  })
+
+  it('switches at once in a chat with no message yet: it can still be turned off', async () => {
+    const { hook, switchAgent } = render(false)
+    await act(async () => { hook.result.current.turnOnCrewMode() })
+    expect(askAppConfirm).not.toHaveBeenCalled()
+    expect(switchAgent).toHaveBeenCalledWith('kirocrew-conductor', 'template')
+  })
+})

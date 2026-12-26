@@ -32,6 +32,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from app_token_records import mark_apps_live
 from chat_test_helpers import _make_state
 from off_loop_helpers import off_loop
 from overload_fakes import Clock
@@ -126,8 +127,11 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"owner-gate-history-key")
+    mark_apps_live(monkeypatch)
     monkeypatch.setattr(token_auth, "_state", token_auth.TokenStateManager())
     monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    # The app tokens here stand for owner-enabled apps (the sealed marker).
+    monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", _MANIFESTS.get)
@@ -457,7 +461,11 @@ def test_read_route_list_covers_every_get_registration():
     app["knowledge_pipeline"] = MagicMock()
     kh.setup_knowledge_routes(app)
     registered = {r.resource.canonical for r in app.router.routes() if r.method == "GET"}
-    assert registered == {path for path, _ in READ_ROUTES}
+    # The knowledge tools' scope read takes the internal secret, not the owner gate
+    # (``knowledge_agent_context._internal_only``), so it is not an owner read.
+    internal_only = {"/api/knowledge/agent-scope"}
+    assert registered - internal_only == {path for path, _ in READ_ROUTES}
+    assert internal_only <= registered
 
 
 @pytest.mark.asyncio

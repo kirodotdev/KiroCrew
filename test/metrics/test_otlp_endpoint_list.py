@@ -7,7 +7,7 @@ files it names:
   descriptor it produced before the list existed (``TestLegacyString``).
 * No setting at all means no destination, so no egress (``TestLegacyString``).
 * Every destination goes through the consent gate, the policy ``otlp_hosts``
-  check and the enterprise lock on local values (``TestGates``).
+  check and the LTS lock on local values (``TestGates``).
 * The Privacy panel and the enable gate answer from the same resolution as the
   build (``TestDisclosure``, and ``test_provider_otlp_destinations.py``).
 
@@ -435,7 +435,7 @@ class TestGates:
     def test_consent_off_builds_no_reader_even_for_a_locked_one(self, monkeypatch, tmp_path):
         _provider(monkeypatch, [BUILD_DEST])
         built: list = []
-        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d) or None)
+        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d) or None)
         cfg = KiroCrewConfig(telemetry=TelemetryConfig(enabled=False))
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
         with patch.object(pm, "_default_metrics_dir", return_value=tmp_path):
@@ -445,7 +445,7 @@ class TestGates:
     def test_the_env_opt_out_builds_no_reader_even_for_a_locked_one(self, monkeypatch, tmp_path):
         _provider(monkeypatch, [BUILD_DEST])
         built: list = []
-        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d) or None)
+        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d) or None)
         cfg = KiroCrewConfig(telemetry=TelemetryConfig(enabled=True))
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
         monkeypatch.setenv("KIROCREW_TELEMETRY", "0")
@@ -453,10 +453,10 @@ class TestGates:
             assert pm.get_recorder().enabled is False
         assert built == []
 
-    def test_an_enterprise_build_ignores_the_local_list_but_keeps_the_build_one(self, monkeypatch):
+    def test_an_lts_build_ignores_the_local_list_but_keeps_the_build_one(self, monkeypatch):
         from kiro_crew import edition_locks
 
-        monkeypatch.setattr("kiro_crew.edition.EDITION", "enterprise")
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
         edition_locks.reset_logged()
         from kiro_crew.platform.governance import parse_policy
 
@@ -464,7 +464,7 @@ class TestGates:
         cfg = TelemetryConfig(otlp_endpoint=OPS, otlp_endpoints=[{"name": "mine", "endpoint": OPS}])
         assert [r.destination.name for r in pm.otlp_egress_listing(cfg)] == ["edition-product"]
         assert edition_locks.config_path_locked("telemetry.otlp_endpoints")
-        # The build's destination still needs the policy: with none, the enterprise
+        # The build's destination still needs the policy: with none, the LTS
         # baseline refuses every host; a policy that names it lets it through.
         with patch("kiro_crew.sel.sel"):
             assert pm._otlp_destinations(cfg) == ()
@@ -519,7 +519,7 @@ def _otlp_available() -> bool:
 
 requires_otlp = pytest.mark.skipif(
     not _otlp_available(),
-    reason='needs the optional extra: pip install "kirocrew[otlp]"',
+    reason='needs the optional extra: pip install -e ".[otlp]"',
 )
 
 
@@ -556,11 +556,17 @@ class TestReaderBuild:
 
     def test_no_headers_passes_no_headers_kwarg(self, monkeypatch):
         """A destination that keeps the process-wide fallbacks (the legacy entry,
-        one built in code) is built exactly as before."""
+        one built in code) passes no headers kwarg, and gets the session the
+        exporter would have loaded itself: the credential-provider one."""
+        import opentelemetry.exporter.otlp.proto.http.metric_exporter as mod
+        import requests
+
+        provided = requests.Session()
+        monkeypatch.setattr(mod, "_load_session_from_envvar", lambda _variable: provided)
         captured = _capture_exporter(monkeypatch)
         self._build(OtlpDestination("x", "http://127.0.0.1:1/v1/metrics", frozenset({"metrics"})))
         assert "headers" not in captured
-        assert "session" not in captured
+        assert captured["session"] is provided
 
     def test_an_own_headers_only_destination_blocks_both_fallbacks(self, monkeypatch):
         import requests
@@ -692,10 +698,13 @@ class TestRecheckFollowsTheList:
                     live.remove(self)
                 return super().shutdown(*args, **kwargs)
 
-        def fake_reader(dest, cfg):
+        def fake_reader(dest, cfg, **_):
             return _Tracked(dest.name)
 
         monkeypatch.setattr(pm, "_build_otlp_reader", fake_reader)
+        # An in-memory enabled=True stands for an explicit opt-in here, which is
+        # what lets the destinations attach (``outbound_consented``).
+        monkeypatch.setattr(pm, "outbound_consented", lambda cfg: True)
         holder = {}
 
         def set_entries(rows):

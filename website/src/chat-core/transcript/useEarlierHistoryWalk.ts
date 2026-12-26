@@ -36,9 +36,9 @@
  * the walk only decides WHEN to call `onLoad`, so a failed page parks the walk
  * on the bar's retry and never spins on a dead link.
  */
-import { useEffect, useRef, type MutableRefObject, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type MutableRefObject, type RefObject } from 'react'
 import {
-  EARLIER_BAR_SELECTOR, earlierAffordanceInView, shouldContinueOlderWalk, shouldAutoFillOlder,
+  EARLIER_BAR_SELECTOR, earlierAffordanceInView, inputOnEarlierBar, shouldContinueOlderWalk, shouldAutoFillOlder, OLDER_WALK_MAX_PAGES_PER_INPUT,
   OLDER_TOP_POLL_MS, OLDER_WALK_ACTIVE_MS, OLDER_LANDING_SETTLE_MS, OLDER_FILL_SLACK_PX, REAL_GESTURE_AUTH_MS,
 } from '../../pages/chat/pagination'
 
@@ -66,7 +66,11 @@ export interface EarlierHistoryWalkOptions {
   itemCount: number
 }
 
-export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFollow, getMountedIndices, farmIsMeasured, itemCount }: EarlierHistoryWalkOptions): void {
+/** Returns `noteReaderInput`, a stable callback that counts one real reader
+ *  gesture the scroller itself did not receive, such as a wheel or touch move
+ *  that the pinned prompt card forwards to the transcript; and `loadEarlierByHand`,
+ *  the load the host wires to the earlier-messages bar. */
+export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFollow, getMountedIndices, farmIsMeasured, itemCount }: EarlierHistoryWalkOptions): { noteReaderInput: () => void; loadEarlierByHand: () => void } {
   // Everything the poll reads lives in refs so the interval and the input
   // listeners do not re-arm on ordinary renders: a budget or a "last input"
   // stamp re-created by a render is an authorization nobody gestured for.
@@ -85,6 +89,16 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
   const pagesSinceInputRef = useRef(0)
   const lastLandingAtRef = useRef(0)
 
+  // Real input only. Writing `scrollTop` fires none of the scroller events that
+  // call this, so a landing's own compensation cannot authorize the next page.
+  // The host may also call it for a gesture it forwarded from beside the
+  // scroller (the pinned prompt card): that is the reader's input too, and
+  // without it a flick on the card that reached the top never paged.
+  const noteReaderInput = useCallback(() => {
+    lastRealInputAtRef.current = Date.now()
+    pagesSinceInputRef.current = 0
+  }, [])
+
   // A transcript entry is not a request for history. Clear the outgoing
   // session's intent even when the same scroller stays mounted.
   useEffect(() => {
@@ -98,21 +112,20 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
     const el = scrollerRef.current
     if (!armed || !el) return
 
-    // Real input only. Writing `scrollTop` fires none of these, so a landing's
-    // own compensation cannot authorize the next page. `keydown` is bound to
-    // the SCROLLER, so typing in the composer is not an intent to read history.
-    const noteInput = () => {
-      lastRealInputAtRef.current = Date.now()
-      pagesSinceInputRef.current = 0
-    }
     // Any scroll event, momentum coasting included, marks the scroller as
     // still MOVING; pages land only once it is still.
     let lastScrollAt = 0
     const noteScroll = () => { lastScrollAt = Date.now() }
     let prevLoading = false
 
-    const inputEvents = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
-    for (const ev of inputEvents) el.addEventListener(ev, noteInput, { passive: true })
+    // `keydown` is bound to the SCROLLER, so typing in the composer is not an
+    // intent to read history. A press of the earlier bar (pointer, Enter, Space) is not
+    // climbing either: its click loads the one page asked for (`loadEarlierByHand`).
+    const climbEvents = ['wheel', 'touchmove'] as const
+    const pressEvents = ['keydown', 'pointerdown'] as const
+    const notePress = (e: Event) => { if (!inputOnEarlierBar(e)) noteReaderInput() }
+    for (const ev of climbEvents) el.addEventListener(ev, noteReaderInput, { passive: true })
+    for (const ev of pressEvents) el.addEventListener(ev, notePress, { passive: true })
     el.addEventListener('scroll', noteScroll, { passive: true })
 
     const tick = () => {
@@ -173,8 +186,21 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
     const t = setInterval(tick, OLDER_TOP_POLL_MS)
     return () => {
       clearInterval(t)
-      for (const ev of inputEvents) el.removeEventListener(ev, noteInput)
+      for (const ev of climbEvents) el.removeEventListener(ev, noteReaderInput)
+      for (const ev of pressEvents) el.removeEventListener(ev, notePress)
       el.removeEventListener('scroll', noteScroll)
     }
-  }, [armed, scrollerRef, sessionId])
+  }, [armed, scrollerRef, sessionId, noteReaderInput])
+
+  // The bar's own load, for the host to wire to it. The reader asked for this one
+  // page: it also ends a walk an earlier gesture started, so a Retry after a failed
+  // page brings no pages of its own.
+  const loadEarlierByHand = useCallback(() => {
+    const src = earlierRef.current
+    if (!src || src.loading) return
+    pagesSinceInputRef.current = OLDER_WALK_MAX_PAGES_PER_INPUT
+    src.onLoad()
+  }, [])
+
+  return { noteReaderInput, loadEarlierByHand }
 }

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createConnectedTestStore } from './helpers'
 import RegistryManager from '../components/RegistryManager'
 
 const mockListRegistries = vi.fn()
@@ -17,7 +19,7 @@ vi.mock('../api/client', () => ({
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const Wrapper = ({ children }: { children: React.ReactNode }) => (
-  <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+  <Provider store={createConnectedTestStore()}><QueryClientProvider client={qc}>{children}</QueryClientProvider></Provider>
 )
 
 // A deferred promise so we can assert pending UI before resolving.
@@ -62,6 +64,19 @@ describe('RegistryManager', () => {
     expect(screen.getByPlaceholderText(/app-registry/)).toBeInTheDocument()
   })
 
+  it('gives the add form buttons a resting fill and a strong edge on its tint', async () => {
+    mockListRegistries.mockResolvedValue({ registries: [] })
+    render(<RegistryManager />, { wrapper: Wrapper })
+    await waitFor(() => screen.getByText('Add Registry'))
+    fireEvent.click(screen.getByText('Add Registry'))
+    for (const name of ['Cancel', 'Add Registry']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(button).not.toHaveClass('bg-transparent')
+      expect(button).not.toHaveClass('border-border')
+    }
+  })
+
   it('shows main as the branch placeholder (backend owns the default)', async () => {
     mockListRegistries.mockResolvedValue({ registries: [] })
     render(<RegistryManager />, { wrapper: Wrapper })
@@ -82,6 +97,30 @@ describe('RegistryManager', () => {
     await waitFor(() => {
       expect(screen.getByText('Repo name is required')).toBeInTheDocument()
     })
+  })
+
+  it('clears the required message once a repo is typed, and keeps any other message', async () => {
+    mockListRegistries.mockResolvedValue({ registries: [] })
+    render(<RegistryManager />, { wrapper: Wrapper })
+    // Add stays inert until the list is read, so wait for the read itself.
+    await screen.findByText('No external registries')
+    fireEvent.click(screen.getByText('Add Registry'))
+    const repoInput = screen.getByPlaceholderText(/app-registry/)
+    // Enter in the empty Repo field takes the button's path; the message stays
+    // in the alert banner, so it is read out either way.
+    fireEvent.keyDown(repoInput, { key: 'Enter' })
+    const required = await screen.findByText('Repo name is required')
+    expect(required.closest('[role="alert"]')).not.toBeNull()
+    // A blank repo is still no repo, as the submit check reads it.
+    fireEvent.change(repoInput, { target: { value: ' ' } })
+    expect(screen.getByText('Repo name is required')).toBeInTheDocument()
+    fireEvent.change(repoInput, { target: { value: 'foo; rm' } })
+    expect(screen.queryByText('Repo name is required')).not.toBeInTheDocument()
+
+    fireEvent.keyDown(repoInput, { key: 'Enter' })
+    await screen.findByText(/git URL or an alphanumeric name/)
+    fireEvent.change(repoInput, { target: { value: 'foo; rm -rf' } })
+    expect(screen.getByText(/git URL or an alphanumeric name/)).toBeInTheDocument()
   })
 
   it('rejects junk / shell metacharacters', async () => {

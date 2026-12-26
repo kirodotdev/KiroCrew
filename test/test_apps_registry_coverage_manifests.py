@@ -5,6 +5,7 @@ merging and enriching a manifest with its install status and trust fields.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import time
@@ -15,12 +16,21 @@ import pytest
 from apps_registry_coverage_helpers import _explicit_registry_execution_admission  # noqa: F401
 from apps_registry_coverage_helpers import cache_dir_fixture  # noqa: F401
 from apps_registry_coverage_helpers import _fake_sandbox, _FakeProc
+from stray_line_helpers import too_deep_to_decode
 
 from conftest import requires_symlinks
 from kiro_crew.apps import registry
 from kiro_crew.apps.registry_pipeline import manifests as manifests_mod
 
 # Manifest cache
+
+
+def _no_recursion(fn, *args):
+    """*fn*'s result; a ``RecursionError`` fails the test instead of erroring it."""
+    try:
+        return fn(*args)
+    except RecursionError:
+        pytest.fail(f"{fn.__name__} raised RecursionError on a nested body")
 
 
 class TestManifestCache:
@@ -45,6 +55,20 @@ class TestManifestCache:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("not json", encoding="utf-8")
         assert registry._read_manifest_cache(self._DEMO) is None
+
+    def test_cache_nested_past_the_decoder_stack_reads_none(self, cache_dir):
+        """Nesting deep enough to exhaust the JSON decoder's stack is one more
+        malformed body: it reads as absent instead of raising RecursionError."""
+        path = registry._manifest_cache_path(self._DEMO)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(too_deep_to_decode(), encoding="utf-8")
+        assert _no_recursion(registry._read_manifest_cache, self._DEMO) is None
+
+    def test_external_cache_nested_past_the_decoder_stack_reads_none(self, cache_dir):
+        path = registry._external_registry_cache_path("mine")
+        assert path.parent == cache_dir
+        path.write_text(too_deep_to_decode(), encoding="utf-8")
+        assert _no_recursion(registry._read_external_registry_cache, "mine") is None
 
     def test_write_failure_is_swallowed(self, cache_dir, monkeypatch):
         def _boom(path, data):
@@ -321,12 +345,27 @@ def _tmp_clone_dir(monkeypatch, tmp_path, name: str = "clone") -> Path:
     return target
 
 
+def _lfs_network_keys() -> dict[str, str]:
+    """The password-free proxy and CA variables the local checkout keeps for LFS."""
+    from kiro_crew import platform_compat
+    from kiro_crew.apps.registry_pipeline.subprocess_env import _GIT_NETWORK_ENV_KEYS
+
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if platform_compat.env_key_allowed(key, _GIT_NETWORK_ENV_KEYS)
+    }
+
+
 class TestFetchAppManifest:
     @pytest.mark.asyncio
-    async def test_local_checkout_is_used_when_origin_and_branch_match(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("mark", [b"", codecs.BOM_UTF8], ids=["plain", "bom"])
+    async def test_local_checkout_is_used_when_origin_and_branch_match(
+        self, monkeypatch, tmp_path, mark
+    ):
         src = tmp_path / "app-sources" / "demo"
         src.mkdir(parents=True)
-        (src / "app.json").write_text(json.dumps({"name": "demo"}), encoding="utf-8")
+        (src / "app.json").write_bytes(mark + json.dumps({"name": "demo"}).encode("utf-8"))
         monkeypatch.setattr(registry, "app_source_dir", lambda n: src)
 
         async def _origin_matches(dest, git_url):
@@ -338,8 +377,13 @@ class TestFetchAppManifest:
         monkeypatch.setattr(registry, "_clone_origin_matches", _origin_matches)
         monkeypatch.setattr(registry, "_clone_branch_matches", _branch_matches)
 
+        # No remote: a local read that fails returns None instead of cloning.
         got = await registry._fetch_app_manifest(
-            "o/demo", "main", app_name="demo", git_url="https://github.com/o/demo.git"
+            "o/demo",
+            "main",
+            app_name="demo",
+            git_url="https://github.com/o/demo.git",
+            allow_remote=False,
         )
         assert got == {"name": "demo"}
 
@@ -396,11 +440,12 @@ class TestFetchAppManifest:
         assert got is None
 
     @pytest.mark.asyncio
-    async def test_successful_clone_reads_the_manifest(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("mark", [b"", codecs.BOM_UTF8], ids=["plain", "bom"])
+    async def test_successful_clone_reads_the_manifest(self, monkeypatch, tmp_path, mark):
         monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
         clone = _tmp_clone_dir(monkeypatch, tmp_path)
-        (clone / "app.json").write_text(
-            json.dumps({"name": "demo", "version": "2.0.0"}), encoding="utf-8"
+        (clone / "app.json").write_bytes(
+            mark + json.dumps({"name": "demo", "version": "2.0.0"}).encode("utf-8")
         )
         _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         got = await registry._fetch_app_manifest(
@@ -464,6 +509,9 @@ class TestFetchAppManifest:
         grants: list[str] = []
         monkeypatch.setattr(registry, "_sel_credential_grant", lambda op, url: grants.append(op))
         monkeypatch.setattr(registry, "_context_clone_sandbox_mode", lambda url: "standard")
+        # Read no host git config: a Windows runner's system config names a
+        # ``credential.helper`` that would join the owner subset.
+        monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda *_a, **_kw: [])
         monkeypatch.setattr(registry, "minimal_env", lambda **kw: {"SENTINEL": "owner"})
 
         seen_env: list[dict[str, str]] = []
@@ -483,10 +531,28 @@ class TestFetchAppManifest:
             owner_designated=True,
         )
         assert got == {"name": "demo"}
-        # Exactly the builder's env plus the network entries the git spawn may add.
-        assert seen_env == [
-            registry._git_network_env({"SENTINEL": "owner"}, "https://github.com/o/demo.git")
-        ]
+        # Two spawns now: the network TRANSFER (``clone --no-checkout``) and the
+        # LOCAL checkout that materialises the tree. Only the first is isolated.
+        assert len(seen_env) == 2
+        env = dict(seen_env[0])
+        # Owner-designated keeps the REAL HOME (no isolated temp HOME/XDG overlay) so
+        # a ``credential.helper=store`` or ``.netrc`` the owner configured still
+        # authenticates; ``minimal_env`` carries no HOME here, so none appears. The
+        # builder's env plus the network isolation and the English locale the
+        # private-repo classifier reads in. The owner credential subset is empty
+        # because that mocked env has no HOME, so git reads no global config.
+        assert "HOME" not in env and "XDG_CONFIG_HOME" not in env
+        assert env == {
+            **registry._git_network_env({"SENTINEL": "owner"}, "https://github.com/o/demo.git"),
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+        }
+        # The LOCAL checkout runs under the NORMAL builder env, not the isolated
+        # transfer env: the smudge/filter drivers resolve from the operator's config.
+        assert seen_env[1] == {
+            "SENTINEL": "owner",
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+            **_lfs_network_keys(),
+        }
         assert grants == ["fetch_app_manifest"]
 
     @pytest.mark.asyncio
@@ -514,11 +580,27 @@ class TestFetchAppManifest:
         await registry._fetch_app_manifest(
             "o/demo", "main", git_url="https://github.com/o/demo.git"
         )
-        # Exactly the builder's env plus the network entries the git spawn may add.
-        assert seen_env == [
-            registry._git_network_env({"SENTINEL": "anon"}, "https://github.com/o/demo.git")
-        ]
-        assert modes == ["strict"]
+        # Two spawns now: the network TRANSFER (``clone --no-checkout``) and the
+        # LOCAL checkout that materialises the tree. Only the first is isolated.
+        assert len(seen_env) == 2
+        env = dict(seen_env[0])
+        # The network spawn also runs under an isolated empty HOME/XDG so the user's
+        # git config and credential helpers are out of scope; they are temp dirs.
+        assert "kirocrew-git-home-" in env.pop("HOME")
+        assert "kirocrew-git-xdg-" in env.pop("XDG_CONFIG_HOME")
+        assert env == {
+            **registry._git_network_env({"SENTINEL": "anon"}, "https://github.com/o/demo.git"),
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+        }
+        # The LOCAL checkout runs under the NORMAL (anonymous) env, not isolated.
+        assert seen_env[1] == {
+            "SENTINEL": "anon",
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+            **_lfs_network_keys(),
+        }
+        # Both the network transfer and the local checkout are wrapped strict for
+        # an anonymous fetch (the default posture).
+        assert modes == ["strict", "strict"]
 
 
 # Manifest resolution / merge / enrichment
@@ -811,6 +893,93 @@ class TestManifestNegativeCache:
         assert started == [self._ROW["gitUrl"]]
 
 
+class _RefusedClone(_FakeProc):
+    """A clone that exits 128 with *stderr*."""
+
+    def __init__(self, stderr: bytes) -> None:
+        super().__init__(returncode=128)
+        self._stderr = stderr
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        return b"", self._stderr
+
+
+class TestSshSignInRefusal:
+    """ssh refuses a sign-in before it names a repository, so a listing asks a
+    refusing ssh destination once instead of cloning every app there."""
+
+    @staticmethod
+    def _rows(*urls: str) -> list[dict[str, str]]:
+        return [{"name": f"app{i}", "gitUrl": url} for i, url in enumerate(urls)]
+
+    async def _list(self, monkeypatch, tmp_path, stderr: bytes, rows) -> list[str]:
+        """Resolve *rows* in turn over clones that fail with *stderr*; the cloned URLs."""
+        monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
+        _tmp_clone_dir(monkeypatch, tmp_path)
+        spawned = _fake_sandbox(monkeypatch, [_RefusedClone(stderr) for _ in rows])
+        for row in rows:
+            assert await registry._resolve_manifest(dict(row)) == row
+        return [argv[-2] for argv in spawned]
+
+    @pytest.mark.asyncio
+    async def test_rows_at_a_destination_that_refused_the_sign_in_clone_once(
+        self, cache_dir, monkeypatch, tmp_path
+    ):
+        refusal = (
+            b"git@git.example.com: Permission denied (publickey).\r\n"
+            b"fatal: Could not read from remote repository.\n"
+        )
+        rows = self._rows(
+            *(f"git@git.example.com:acme/app{i}.git" for i in range(4)),
+            "other@git.example.com:acme/app4.git",
+        )
+        cloned = await self._list(monkeypatch, tmp_path, refusal, rows)
+        # The other user at the same host signs in on its own.
+        assert cloned == [rows[0]["gitUrl"], rows[4]["gitUrl"]]
+        assert all(registry._read_manifest_negative_cache(row) for row in rows)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("branch", "echo"),
+        [
+            pytest.param(
+                "main",
+                b"fatal: 'acme/git@git.example.com: Permission denied (publickey).' "
+                b"does not appear to be a git repository\n",
+                id="path",
+            ),
+            pytest.param(
+                "missing\u2028Permission denied (publickey).\u2028missing",
+                "fatal: Remote branch missing\u2028Permission denied (publickey).\u2028"
+                "missing not found in upstream origin\n".encode(),
+                id="branch-with-line-separators",
+            ),
+            pytest.param(
+                "missing\nPermission denied (publickey).\nmissing",
+                b"fatal: Remote branch missing\nPermission denied (publickey).\n"
+                b"missing not found in upstream origin\n",
+                id="branch-spanning-lines",
+            ),
+        ],
+    )
+    async def test_index_text_git_echoes_that_spells_the_refusal_is_not_one(
+        self, cache_dir, monkeypatch, tmp_path, branch, echo
+    ):
+        # git echoes the index-chosen path and branch in its own errors; only ssh's
+        # whole line counts.
+        rows = self._rows(*(f"git@git.example.com:acme/app{i}.git" for i in range(2)))
+        rows[0]["branch"] = branch
+        assert await self._list(monkeypatch, tmp_path, echo, rows) == [r["gitUrl"] for r in rows]
+
+    @pytest.mark.asyncio
+    async def test_refresh_asks_a_refusing_destination_again(self, monkeypatch):
+        monkeypatch.setitem(registry._SSH_SIGN_IN_REFUSED, "git@git.example.com", time.monotonic())
+        monkeypatch.setattr(registry, "_effective_registries", lambda: [])
+        monkeypatch.setattr(registry, "list_registry", AsyncMock(return_value=[]))
+        await registry.refresh_registries()
+        assert registry._SSH_SIGN_IN_REFUSED == {}
+
+
 class TestMergeManifest:
     def test_display_fields_come_from_the_manifest(self):
         merged = registry._merge_manifest(
@@ -852,6 +1021,11 @@ class TestMergeManifest:
         )
         assert merged["manifest"]["setup"] == {"onInstall": "echo hi"}
         assert merged["manifest"]["openCommand"] == "open"
+
+    def test_the_desktop_declaration_reaches_the_trust_prompt(self):
+        desktop = {"windows": [{"id": "pet", "entry": "pet.mjs", "kind": "background"}]}
+        merged = registry._merge_manifest({"name": "demo", "repo": "o/demo"}, {"desktop": desktop})
+        assert merged["manifest"]["desktop"] == desktop
 
     def test_no_manifest_key_means_no_manifest_block(self):
         merged = registry._merge_manifest({"name": "demo", "repo": "o/demo"}, {})

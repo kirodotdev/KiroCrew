@@ -23,6 +23,7 @@ from kiro_crew.sel import sel
 
 from .dedup import SCHEDULED_FUZZY_BUCKET_CAP, dedup_sweep
 from .embedder import embedder_signature
+from .extractor import _is_harness_refusal
 from .folder_watcher import FolderWatcher, folder_chunk_budget
 from .ingestion import (
     FileTooLargeError,
@@ -31,11 +32,16 @@ from .ingestion import (
     rebuild_embeddings,
     start_rebuild_job,
 )
+from .readers import open_shared
 from .store import KnowledgeStore
 
 logger = logging.getLogger(__name__)
 
 FOLDER_SOURCE_TYPES = {"local_folder", "obsidian_vault"}
+
+# sync_status values the sweep leaves alone, for folders and single files alike:
+# the owner paused the source, or has not confirmed it yet.
+_UNSWEPT_STATUSES = ("paused", "pending_confirmation")
 
 # Stale-item count at which the watcher's self-heal rebuild logs a prominent
 # warning before starting: a count this large usually means an embedder
@@ -86,6 +92,22 @@ class KnowledgeWatcher:
 
     async def stop(self):
         self._stop_event.set()
+        # The self-heal re-embed runs as a detached task that can embed a whole
+        # corpus "for a while on a large knowledge base". Without cancelling it
+        # here, a stop() -- the reconfigure path drops this watcher for a new one
+        # (dashboard.handlers.knowledge_lifecycle) -- leaves it running orphaned,
+        # holding the bulk pool and the db write lock, and a fresh watcher's
+        # rebuild then contends with it. _run_reembed_job already handles the
+        # cancel (it finalizes the job row so the single-flight guard frees),
+        # so await it to let that finalize land.
+        task = self._reembed_task
+        self._reembed_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
         logger.info("Source watcher stopped")
 
     async def _store_rows(self, sql: str, params: tuple = ()) -> list:
@@ -101,8 +123,39 @@ class KnowledgeWatcher:
         return await asyncio.to_thread(
             lambda: self.store.db.execute(sql, params).fetchall())
 
+    async def _remove_auto_registered_folders(self) -> None:
+        """Remove the folders an older Kiro Crew added itself that nobody touched.
+
+        On the sweep rather than at store open, so the write lock it takes never
+        sits on the startup path. The store's maintenance window and the deletes
+        both run on the worker thread, never on the loop; with nothing to remove,
+        the pass is the window plus one read of the walking sources at
+        ``pending_confirmation``. One audit line per removed source, beside the
+        scan funnel's ``knowledge.source.scan_denied``, written on the worker
+        thread right after that source's delete commits.
+        """
+        def audit(source: dict) -> None:
+            logger.info(
+                "Removed knowledge source %s (%s, %d items): an older Kiro Crew "
+                "registered it by itself and nobody confirmed it",
+                source["id"], source["uri"], source["items"],
+            )
+            sel().log_tool_invocation(
+                session_key="watcher", agent="folder-watcher",
+                tool_name="knowledge.source.auto_registered_removed",
+                outcome="success",
+                resources=f"source_id={source['id']} items={source['items']}",
+            )
+
+        await asyncio.to_thread(self.store.remove_auto_registered_folders, audit)
+
     async def _scan(self):
         """Check all watched sources for changes."""
+        try:
+            await self._remove_auto_registered_folders()
+        except Exception:
+            # Never blocks the sweep; the next sweep runs the pass again.
+            logger.exception("Removing auto-registered knowledge folders failed")
         # Global sweep budget: caps total extraction calls across ALL sources in
         # one sweep. Read live so the knob takes effect without a restart.
         sweep_budget = self._sweep_chunk_budget()
@@ -124,18 +177,46 @@ class KnowledgeWatcher:
             )
         sweep_budget = battery_budget
         sweep_chunks_used = 0
+        sweep_started = datetime.now().isoformat()
+
+        def _attempt_order_key(row) -> tuple:
+            # ``sweep_attempted_at`` lives in the properties JSON, which
+            # ``store.import_bundle`` accepts verbatim from external content —
+            # so its type is untrusted. A non-string value degrades to the
+            # ``last_synced`` fallback (a typed TEXT column) rather than
+            # poisoning the mixed-type sort and crashing the whole sweep.
+            stamped = self._parse_props(row["properties"]).get("sweep_attempted_at")
+            if not isinstance(stamped, str):
+                stamped = None
+            key = stamped or row["last_synced"] or ""
+            # A key later than this sweep (an imported bundle's clock, or any
+            # string sorting past a timestamp) counts as never attempted: it
+            # would otherwise sort behind every local stamp, and a row that is
+            # never served is never re-stamped.
+            if not isinstance(key, str) or key > sweep_started:
+                key = ""
+            return (key, row["id"])
 
         async def _scan_folder_sources() -> None:
             nonlocal sweep_chunks_used
 
-            # Folder sources (local_folder, obsidian_vault)
+            # Folder sources (local_folder, obsidian_vault), least-recently-
+            # ATTEMPTED first, by the single-file loop's order key: the loop
+            # stops once the shared budget is spent, so a busy folder served
+            # first on every sweep would starve the folders behind it. A folder
+            # is stamped only when its scan charged chunks, one that then
+            # reported an error included. An idle scan, or one that raised
+            # before charging, starves no one and is not stamped: stamping it
+            # would rewrite its sources row (and move ``updated_at``, which
+            # orders the sources list) on every sweep.
             folder_rows = await self._store_rows(
-                "SELECT id, uri, source_type, properties, sync_status FROM sources "
-                "WHERE source_type IN ({})".format(
+                "SELECT id, uri, source_type, properties, sync_status, last_synced "
+                "FROM sources WHERE source_type IN ({})".format(
                     ",".join("?" for _ in FOLDER_SOURCE_TYPES)
                 ),
                 tuple(FOLDER_SOURCE_TYPES),
             )
+            folder_rows = sorted(folder_rows, key=_attempt_order_key)
             for row in folder_rows:
                 # Global budget exhausted — defer remaining sources to next sweep.
                 if sweep_budget and sweep_chunks_used >= sweep_budget:
@@ -152,7 +233,7 @@ class KnowledgeWatcher:
                     # inside the properties JSON instead would let a pause recorded
                     # only in the column keep walking and delete-reconciling the
                     # whole folder every sweep.
-                    if source.get("sync_status") in ("paused", "pending_confirmation"):
+                    if source.get("sync_status") in _UNSWEPT_STATUSES:
                         continue
                     # Every folder source is one the user added by hand, and it is
                     # paced: the whole folder still arrives -- newest files first,
@@ -169,13 +250,20 @@ class KnowledgeWatcher:
                         else:
                             budget = min(budget, remaining)
 
-                    stats = await self._folder_watcher.scan_source(
-                        source,
-                        chunk_budget=budget,
-                        embed_priority=PRIORITY_BULK,
-                    )
-                    # Track consumed chunks against global budget.
-                    sweep_chunks_used += stats.get("chunks_ingested", 0)
+                    charged = 0
+                    try:
+                        stats = await self._folder_watcher.scan_source(
+                            source,
+                            chunk_budget=budget,
+                            embed_priority=PRIORITY_BULK,
+                        )
+                        charged = stats.get("chunks_ingested", 0)
+                        # Charged before the stamp, whose write can raise on a
+                        # locked database, so a spent scan is never left uncharged.
+                        sweep_chunks_used += charged
+                    finally:
+                        if charged:
+                            await self._stamp_attempt(source["id"])
                     if stats.get("error"):
                         logger.warning("Folder scan error for %s: %s", source["uri"], stats["error"])
                     elif any(stats.get(k, 0) for k in ("new", "changed", "deleted")):
@@ -207,23 +295,17 @@ class KnowledgeWatcher:
                 "SELECT id, uri, properties, sync_status, last_synced FROM sources "
                 "WHERE source_type = 'local_file'"
             )
-
-            def _attempt_order_key(row) -> tuple:
-                # ``sweep_attempted_at`` lives in the properties JSON, which
-                # ``store.import_bundle`` accepts verbatim from external content —
-                # so its type is untrusted. A non-string value degrades to the
-                # ``last_synced`` fallback (a typed TEXT column) rather than
-                # poisoning the mixed-type sort and crashing the whole sweep.
-                stamped = self._parse_props(row["properties"]).get("sweep_attempted_at")
-                if not isinstance(stamped, str):
-                    stamped = None
-                return (stamped or row["last_synced"] or "", row["id"])
-
             rows = sorted(rows, key=_attempt_order_key)
 
             deferred = 0
+            harness_refused = False
             for row in rows:
                 try:
+                    # The folder loop's gate, on the same column. First, so the
+                    # file of a paused or unconfirmed source is not even stat-ed
+                    # and a pause is not replaced by the 'missing' marker below.
+                    if row["sync_status"] in _UNSWEPT_STATUSES:
+                        continue
                     uri = row["uri"]
                     if not uri or uri.startswith(("upload://", "code://", "http://", "https://")):
                         continue
@@ -256,8 +338,9 @@ class KnowledgeWatcher:
                     # from it. This gate is what bounds the loop: without it a
                     # library with many changed local_file sources re-ingests all
                     # of them in one unpaced burst -- the burst the sweep budget
-                    # exists to spread.
-                    if sweep_budget and sweep_chunks_used >= sweep_budget:
+                    # exists to spread. A harness refusal defers the rest the same
+                    # way: no file can be extracted until the harness is fixed.
+                    if harness_refused or (sweep_budget and sweep_chunks_used >= sweep_budget):
                         deferred += 1
                         continue
 
@@ -270,7 +353,7 @@ class KnowledgeWatcher:
                     # an mtime that never advanced, so the gate reports 'unchanged'
                     # about a file it has not read. Deletion is exactly the event
                     # that breaks the mtime heuristic, so read the content instead.
-                    if mtime > stored_mtime or row["sync_status"] == "missing":
+                    if mtime != stored_mtime or row["sync_status"] == "missing":
                         # The gate is held from the hash hop through the pipeline
                         # call: those awaits are where an itemless row with a
                         # terminal status ('missing', or 'error' from an earlier
@@ -281,11 +364,15 @@ class KnowledgeWatcher:
                             # sweep, read outside the hold; the orphan sweep can
                             # take it in between. Re-read it under the hold and
                             # leave a row that is gone alone, so the ingest below
-                            # cannot re-create items for a deleted source.
-                            if await self._store_rows(
-                                "SELECT id FROM sources WHERE id = ?", (row["id"],)
-                            ) == []:
+                            # cannot re-create items for a deleted source. A row
+                            # paused since the snapshot is left alone the same way.
+                            current = await self._store_rows(
+                                "SELECT sync_status FROM sources WHERE id = ?", (row["id"],)
+                            )
+                            if not current:
                                 logger.info("Source %s removed before its sync; skipping", row["id"])
+                                continue
+                            if current[0]["sync_status"] in _UNSWEPT_STATUSES:
                                 continue
                             # Check content hash to avoid re-ingesting touched-but-unchanged files
                             content_hash = await asyncio.get_running_loop().run_in_executor(
@@ -338,6 +425,7 @@ class KnowledgeWatcher:
                                         on_committed=_record_committed,
                                         on_duplicate=_record_refused,
                                         count_toward_import_budget=False,
+                                        keep_edited_group=True,
                                     )
                                 except FileTooLargeError:
                                     # Warning already logged by the pipeline (names the file
@@ -347,9 +435,14 @@ class KnowledgeWatcher:
                                     # (config is read live) then recovers it automatically.
                                     # Stamped as an attempt below, so the oversized row
                                     # rotates to the back instead of being re-hashed at
-                                    # the front of every sweep.
+                                    # the front of every sweep. ``if_sync_status``
+                                    # because the size guard writes no status of its
+                                    # own: a row paused while its file was hashed
+                                    # keeps the pause.
                                     await asyncio.to_thread(
-                                        self.store.update_source, row["id"], sync_status="error")
+                                        self.store.update_source, row["id"],
+                                        sync_status="error",
+                                        if_sync_status=current[0]["sync_status"])
                                     await self._stamp_attempt(row["id"])
                                     continue
                                 except Exception:
@@ -409,13 +502,22 @@ class KnowledgeWatcher:
                         await asyncio.to_thread(
                             self.store.update_source, row["id"],
                             sync_status="synced", if_sync_status="missing")
-                except Exception:
+                except Exception as exc:
+                    if _is_harness_refusal(exc):
+                        # The refusal says nothing about the file: one warning for the
+                        # sweep, and the rows after this one wait for the next one.
+                        harness_refused = True
+                        logger.warning(
+                            "Knowledge extraction refused for %s; the remaining single-file "
+                            "sources wait for the next sweep: %s", row["uri"] or row["id"], exc,
+                        )
+                        continue
                     # sqlite3.Row has no .get(): the previous spelling raised
                     # AttributeError from inside the handler, which replaced the real
                     # error with a confusing one AND escaped the loop, abandoning
                     # every source after this one for the rest of the sweep.
                     logger.exception("Error checking source %s", row["uri"] or row["id"])
-            if deferred:
+            if deferred and not harness_refused:
                 logger.info(
                     "Sweep chunk budget exhausted (%d/%d); deferred %d local_file "
                     "source(s) to next sweep", sweep_chunks_used, sweep_budget, deferred,
@@ -623,12 +725,6 @@ class KnowledgeWatcher:
         stale = await asyncio.to_thread(count_stale_items, self.store, sig)
         if not stale:
             return
-        if stale >= _LARGE_REBUILD_WARN_THRESHOLD:
-            logger.warning(
-                "Watcher self-heal: %d items have a stale embedding sig (likely an "
-                "embedder signature change) — starting a full background re-embed. "
-                "This may take a while on a large knowledge base.", stale,
-            )
         # Atomically claim the single-flight slot (sweeps crashed leftovers, guards
         # against racing the dashboard trigger). None -> a rebuild is already running.
         # Offloaded: the BEGIN IMMEDIATE write-lock acquisition (busy_timeout up to
@@ -636,9 +732,22 @@ class KnowledgeWatcher:
         job_id = await asyncio.to_thread(start_rebuild_job, self.store)
         if job_id is None:
             return
-        logger.info(
-            "Watcher self-heal: %d items with stale embedding sig, rebuild job %s", stale, job_id
-        )
+        # Logged only once the slot is claimed: a pass that finds a rebuild still
+        # in flight (one a restart cut off, whose row is inside the staleness
+        # window) starts nothing, and a warning there reads as a second rebuild.
+        # The count is items with no vector at all as well as items from another
+        # embedding setup, so the line names both.
+        if stale >= _LARGE_REBUILD_WARN_THRESHOLD:
+            logger.warning(
+                "Watcher self-heal: re-embedding %d items whose vector is missing or "
+                "from another embedding setup (rebuild job %s). This may take a while "
+                "on a large knowledge base.", stale, job_id,
+            )
+        else:
+            logger.info(
+                "Watcher self-heal: %d items with stale embedding sig, rebuild job %s",
+                stale, job_id,
+            )
         self._reembed_task = asyncio.create_task(self._run_reembed_job(embedder, job_id))
 
     async def _run_reembed_job(self, embedder, job_id: str) -> None:
@@ -732,7 +841,7 @@ class KnowledgeWatcher:
         if is_sensitive_path(str(path)):
             raise PermissionError(f"Refusing to hash sensitive path: {path}")
         h = hashlib.sha256()
-        with open(path, "rb") as f:
+        with open_shared(path) as f:
             for chunk in iter(lambda: f.read(8192), b""):
                 h.update(chunk)
         return h.hexdigest()

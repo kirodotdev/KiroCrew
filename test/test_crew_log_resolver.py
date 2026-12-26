@@ -18,6 +18,7 @@ import pytest
 from crew_log_drain import assert_drained
 
 from kiro_crew.crew_log import crew_log_path, emit, resolve
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SESSION = "acp-sid-1"
 
@@ -403,29 +404,71 @@ def test_a_background_call_with_no_owner_or_no_kind_resolves_no_owner():
     assert sessions.calls == [], "an unnamed call must not even resolve a session"
 
 
-def test_a_background_owner_is_resolved_before_the_call_not_after_it():
-    """The resolver answers "now", so resolving in the teardown is the wrong now.
+def _unit_files(session_id: str) -> dict[str, int]:
+    """Every file directly in a unit's directory (log segments, cuts), by size."""
+    from kiro_crew.crew_log.store_paths import crew_log_dir
 
-    A slot reset, switch or compaction during the model call cold-starts a NEW ACP
-    session id. Resolving at teardown would hand this call's spend to the successor
-    -- a session that never incurred it -- silently, in an append-only file. So the
-    owner is pinned before the call and the teardown writes to that pin.
+    directory = crew_log_dir("session", session_id)
+    return {p.name: p.stat().st_size for p in directory.iterdir() if p.is_file()}
+
+
+def test_a_reset_during_a_background_call_writes_to_the_newest_unit_for_the_pinned_one():
+    """The owner is pinned before the call; the entry lands in the slot's newest unit.
+
+    A slot reset, switch or compaction during the model call starts a NEW unit. A
+    crew log is append-only and an older unit never grows (a write there retires the
+    savepoints beside the newest unit), so the teardown writes into the successor and
+    counts it in that unit's usage.
     """
+    from kiro_crew.llm_helpers import _background_crew_log_owner, _record_background_crew_log
+
+    _open_session()
+    successor = "successor-sid"
+    sessions = _Sessions({"dashboard:chat-7": _Provider(SESSION)})
+    owner = _background_crew_log_owner(sessions, "dashboard:chat-7", "title")
+    assert owner == SESSION
+    # The slot is reset mid-call: the registry now serves a new unit.
+    emit.on_session_opened(
+        successor, agent="kirocrew", slot="chat-7", model="m", cwd="/w", owner="default"
+    )
+    sessions._providers["dashboard:chat-7"] = _Provider(successor)
+    assert_drained()
+    before = _unit_files(SESSION)
+    _record_background_crew_log(
+        owner,
+        "title",
+        _Usage(credits=1.0),
+        model="m",
+        provider="acp",
+        elapsed_ms=1,
+        sessions=sessions,
+        crew_log_session_key="dashboard:chat-7",
+    )
+    assert_drained()
+    assert _unit_files(SESSION) == before, "the superseded unit did not grow"
+    (entry,) = [e for e in _body(successor) if e["type"] == "background/completed"]
+    assert entry["data"]["kind"] == "title"
+
+
+def test_a_background_call_with_no_reset_writes_to_the_pinned_unit():
     from kiro_crew.llm_helpers import _background_crew_log_owner, _record_background_crew_log
 
     _open_session()
     sessions = _Sessions({"dashboard:chat-7": _Provider(SESSION)})
     owner = _background_crew_log_owner(sessions, "dashboard:chat-7", "title")
-    assert owner == SESSION
-    # The slot is reset mid-call: the registry now serves a different unit.
-    sessions._providers["dashboard:chat-7"] = _Provider("successor-sid")
     _record_background_crew_log(
-        owner, "title", _Usage(credits=1.0), model="m", provider="acp", elapsed_ms=1
+        owner,
+        "title",
+        _Usage(credits=1.0),
+        model="m",
+        provider="acp",
+        elapsed_ms=1,
+        sessions=sessions,
+        crew_log_session_key="dashboard:chat-7",
     )
     assert_drained()
-    assert _entries(SESSION), "the spend stayed with the session that incurred it"
-    assert _of("background/completed")[0]["kind"] == "title"
-    assert _entries("successor-sid") == [], "and did not follow the successor"
+    (data,) = _of("background/completed")
+    assert data["kind"] == "title"
 
 
 def test_both_background_helpers_pin_the_owner_before_their_first_await():
@@ -888,6 +931,8 @@ async def test_a_run_whose_memory_binding_cannot_be_persisted_records_no_spawn(m
     emit.remember_child_origin(failed.id, SESSION, 3)
     try:
         mgr._log_spawned(failed)
+        # The folder write runs off the loop; its outcome is recorded once it lands.
+        await mgr._await_spawn_record(failed)
         assert failed.error.startswith("memory_unavailable:"), failed.error
         assert_drained()
         assert _of("subagent/spawned") == [], "a run that never started has no opener"
@@ -897,6 +942,7 @@ async def test_a_run_whose_memory_binding_cannot_be_persisted_records_no_spawn(m
         started = SubagentInfo(id="folder-ok-1", task="t", agent="", parent_session_key="web-1")
         emit.remember_child_origin(started.id, SESSION, 4)
         mgr._log_spawned(started)
+        await mgr._await_spawn_record(started)
         assert_drained()
         assert [e["agent_id"] for e in _of("subagent/spawned")] == ["folder-ok-1"]
     finally:
@@ -918,7 +964,7 @@ def test_a_plan_id_is_redacted_like_every_other_field_the_agent_authored(monkeyp
         SESSION,
         2,
         items=[
-            {"id": "ghp_" + "a" * 36, "text": "read the token", "completed": False},
+            {"id": github_classic(seed=162), "text": "read the token", "completed": False},
             {"id": "task-7", "text": "keep going", "completed": True},
         ],
     )

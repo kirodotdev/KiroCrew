@@ -19,7 +19,7 @@ from members_dm_thread_helpers import CREW, OTHER, _make_members_app
 
 from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.members import DM_SLOT_MODE, dm_binding_path, read_dm_binding
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, default_timeout
 
 
 async def _finished(coro, what: str, *, timeout: float | None = None):
@@ -153,7 +153,7 @@ async def test_reopen_bound_private_thread_preserves_active_turn(
                     return "member-other"
                 if fault.startswith("race_"):
                     loop.call_soon_threadsafe(change_identity)
-                    assert raced.wait(timeout=5)
+                    assert raced.wait(default_timeout())
             return read_private_session_store(key)
 
         monkeypatch.setattr(
@@ -222,7 +222,7 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
     tmp_path, monkeypatch, fault
 ):
     """A completed owner change must invalidate an in-flight, read-only reopen."""
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
     from kiro_crew.dashboard.handlers import agents
     from kiro_crew.member_memory_auth import read_private_session_store
     from kiro_crew.memory_stores import memory_stores_root, provision_member_memory
@@ -263,7 +263,7 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
             assigned = read_private_session_store(key)
             if key == session_key:
                 loop.call_soon_threadsafe(entered.set)
-                assert resume.wait(timeout=5), "reopen read was not released"
+                assert resume.wait(default_timeout()), "reopen read was not released"
             return assigned
 
         def change_ownership():
@@ -273,7 +273,13 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
             elif fault == "store_rebound":
                 current.agents[CREW].memory_store = "default"
             elif fault == "store_missing":
-                del current.memory_stores[store]
+                # An ordinary save refuses to drop the only named store.
+                def drop_store(data):
+                    del data["memory_stores"][store]
+                    return data
+
+                update_config_locked(mutate=drop_store, allow_bot_loss=True)
+                return
             elif fault == "store_version":
                 current.memory_stores[store].memory_version = 1
             elif fault == "store_owner":

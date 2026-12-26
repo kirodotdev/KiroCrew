@@ -9,6 +9,7 @@ const {
   windowsListenPids,
   windowsProcessCommand,
   windowsTaskkill,
+  windowsTaskkillTree,
 } = require("../windows-port");
 const {
   classifyPortOwner,
@@ -126,7 +127,7 @@ test("windowsListenPids queries both address families with a bounded timeout", a
   assert.deepStrictEqual(invocation, {
     command: TEST_TOOLS.netstat,
     args: ["-ano"],
-    options: { timeout: 1234 },
+    options: { timeout: 1234, windowsHide: true },
   });
 });
 
@@ -154,6 +155,57 @@ test("windowsProcessCommand prefers PowerShell command-line output", async () =>
   assert.strictEqual(calls[0].command, TEST_TOOLS.powershell);
   assert.match(calls[0].args.at(-1), /ProcessId = 4242/);
   assert.match(calls[0].args.at(-1), /ExecutablePath/);
+});
+
+test("windowsProcessCommand asks PowerShell for UTF-8 output without a BOM", async () => {
+  const calls = [];
+  const execFileFn = (command, args, options, callback) => {
+    calls.push({ command, args });
+    callback(null, '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway\r\n');
+  };
+  const command = await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
+  const script = calls[0].args.at(-1);
+  assert.match(
+    script,
+    /^\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\); /,
+    "the encoding is set before anything is written",
+  );
+  assert.strictEqual(command, '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway');
+});
+
+test("windowsProcessCommand's PowerShell script runs no cmdlet", async () => {
+  // A cmdlet makes Windows PowerShell load modules from PSModulePath first,
+  // which an inherited PowerShell 7 path stretches past the probe budget.
+  const calls = [];
+  const execFileFn = (command, args, options, callback) => {
+    calls.push({ args });
+    callback(null, '"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway\r\n');
+  };
+  await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
+  // The whole script is pinned: PowerShell names are case-insensitive and
+  // have aliases, so no pattern can prove a cmdlet is absent.
+  assert.strictEqual(
+    calls[0].args.at(-1),
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+      + "foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process "
+      + "WHERE ProcessId = 4242').Get()) { "
+      + "if ($p.ExecutablePath) { "
+      + "[Console]::Out.Write(('\"' + $p.ExecutablePath + '\" ' + $p.CommandLine).Trim()) } }"
+  );
+});
+
+test("a non-ASCII install path is ours only when it matches exactly", () => {
+  // The output encoding changes how the path is READ, never which path is
+  // trusted: identity stays an exact match against the resolver's own paths.
+  const ours = "C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe";
+  const options = { trustedExecutablePaths: [ours] };
+  assert.ok(isKirocrewCommand(`"${ours}" gateway`, options));
+  // One letter off, the same name in another profile, and the replacement
+  // character the OEM code page produced: all foreign.
+  assert.ok(!isKirocrewCommand(`"${ours.replace("José", "Jose")}" gateway`, options));
+  assert.ok(!isKirocrewCommand('"C:\\Users\\Zoë\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway', options));
+  assert.ok(!isKirocrewCommand(`"${ours.replace("José", "Jos\uFFFD")}" gateway`, options));
+  assert.ok(!isKirocrewCommand('"C:\\Temp\\Ünïcode\\kirocrew.exe" gateway', options));
 });
 
 test("windowsProcessCommand falls back to WMIC and unwraps its value", async () => {
@@ -365,7 +417,7 @@ test("windowsTaskkill revalidates identity before using force on the PID", async
   assert.deepStrictEqual(invocation, {
     command: TEST_TOOLS.taskkill,
     args: ["/T", "/F", "/PID", "4242"],
-    options: { timeout: 2345 },
+    options: { timeout: 2345, windowsHide: true },
   });
 });
 
@@ -474,4 +526,19 @@ test("Windows process tools reject invalid numeric identifiers", async () => {
   assert.throws(() => parseNetstatListenPids("", 0), /port must be a positive integer/);
   await assert.rejects(windowsProcessCommand("4; Stop-Process", {}), /pid must be a positive integer/);
   await assert.rejects(windowsTaskkill(-1, {}), /pid must be a positive integer/);
+  await assert.rejects(windowsTaskkillTree(-1, {}), /pid must be a positive integer/);
+});
+
+test("windowsTaskkillTree tree-kills the pid without an identity read", async () => {
+  const invocations = [];
+  const execFileFn = (command, args, options, callback) => {
+    invocations.push({ command, args, options });
+    callback(null, "SUCCESS");
+  };
+  await windowsTaskkillTree(4242, { execFileFn, timeoutMs: 2345, tools: TEST_TOOLS });
+  assert.deepStrictEqual(invocations, [{
+    command: TEST_TOOLS.taskkill,
+    args: ["/T", "/F", "/PID", "4242"],
+    options: { timeout: 2345, windowsHide: true },
+  }]);
 });

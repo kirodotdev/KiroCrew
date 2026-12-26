@@ -151,6 +151,9 @@ def test_gate_preserves_scope_workers_and_baseline_on_black_result(
     baseline = tmp_path / "baseline.txt"
     original = "# unchanged\nsrc/known.py\n"
     baseline.write_text(original, encoding="utf-8")
+    (tmp_path / "src" / "known.py").write_text("x = 1\n", encoding="utf-8")
+    # The prune checks only the listed files; the direct call checks the roots.
+    paths = ["src", "test"] if black_exit in (0, 1) else ["src/known.py"]
     monkeypatch.setenv("BLACK_NUM_WORKERS", "2")
     calls = []
 
@@ -165,8 +168,7 @@ def test_gate_preserves_scope_workers_and_baseline_on_black_result(
             "--check",
             "--target-version",
             "py310",
-            "src",
-            "test",
+            *paths,
         ]
         assert "env" not in kwargs  # Inherits BLACK_NUM_WORKERS, no override.
         assert os.environ["BLACK_NUM_WORKERS"] == "2"
@@ -487,7 +489,12 @@ def test_real_spawn_recycles_and_propagates_failures(tmp_path, monkeypatch, fail
         "def probe(src, *args):\n"
         "    global calls\n"
         "    calls += 1\n"
-        "    Path(src).with_suffix('.calls').write_text(str(calls))\n"
+        # A broken pool terminates sibling workers mid-write; the rename keeps
+        # a killed writer from leaving an empty counter for the read below.
+        "    counter = Path(src).with_suffix('.calls')\n"
+        "    partial = counter.with_suffix('.partial')\n"
+        "    partial.write_text(str(calls))\n"
+        "    os.replace(partial, counter)\n"
         f"    if Path(src).stem == '23' and {failure!r} != 'none':\n"
         f"        if {failure!r} == 'death': os._exit(7)\n"
         f"        if {failure!r} == 'memory': bytearray(launcher.MEMORY_BYTES)\n"

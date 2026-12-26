@@ -25,9 +25,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.discord import commands as dcmd
-from kiro_crew.discord import transport_dispatch as dtd
 from kiro_crew.discord.session_resume import RoutingDecision
 from kiro_crew.discord.transport import DISCORD_CAPABILITIES
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher
@@ -183,7 +183,7 @@ class _Resume:
         self.pickers: dict[str, Any] = {}
         self.dashboard_state = None
 
-    async def route(self, channel_id: str) -> RoutingDecision:
+    async def route(self, channel_id: str, user_id: str) -> RoutingDecision:
         return RoutingDecision()
 
     def resumed_session(self, channel_id: str) -> str | None:
@@ -231,7 +231,7 @@ def permitted(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _permitted(_channel_type: str) -> bool:
         return True
 
-    monkeypatch.setattr(dtd, "channel_inbound_permitted", _permitted)
+    monkeypatch.setattr(D, "channel_inbound_permitted", _permitted)
 
 
 @pytest.mark.asyncio
@@ -454,6 +454,7 @@ def _turn(renderer: Any, persisted: list[tuple[str, str, bool]]) -> ChannelTurn:
         user_text="ping",
         renderer=renderer,
         approval_mode="auto",
+        owner="",
         persist=lambda user_text, reply, is_new: persisted.append((user_text, reply, is_new)),
     )
 
@@ -492,7 +493,9 @@ async def test_a_hook_reply_is_redacted_before_it_reaches_the_channel(
 ) -> None:
     """This path skips TurnDriver, which is what redacts everything else."""
     _patch_pipeline(monkeypatch)
-    leaked = "key AKIAIOSFODNN7EXAMPLE here"
+    # A GitHub token with a valid checksum is redacted; an AWS key ID stays visible.
+    secret = github_classic(seed=141)
+    leaked = f"key {secret} here"
     renderer = _PipelineRenderer()
     persisted: list[tuple[str, str, bool]] = []
 
@@ -502,9 +505,9 @@ async def test_a_hook_reply_is_redacted_before_it_reaches_the_channel(
         ctx_builder=_CtxBuilder(HookResult.reply(leaked)),
     )
 
-    assert renderer.chunks and "AKIAIOSFODNN7EXAMPLE" not in renderer.chunks[0]
+    assert renderer.chunks and secret not in renderer.chunks[0]
     # And the transcript records what was shown, not the raw credential.
-    assert "AKIAIOSFODNN7EXAMPLE" not in persisted[0][1]
+    assert secret not in persisted[0][1]
 
 
 @pytest.mark.asyncio

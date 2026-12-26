@@ -56,7 +56,7 @@ function stubElectron() {
       created.push(this);
     }
     loadURL(u) { this.loadedUrl = u; }
-    setVisibleOnAllWorkspaces() {}
+    setVisibleOnAllWorkspaces(...args) { (this.allWorkspaces ||= []).push(args); }
     setAlwaysOnTop() {}
     once(name, fn) { this.events[name] = fn; }
     on(name, fn) { this.events[name] = fn; }
@@ -159,6 +159,16 @@ test("the panel is a non-activating panel on macOS only", () => {
     // the panel IS reachable off macOS via the toggle shortcut.
     assert.strictEqual(type, undefined);
   }
+});
+
+test("the panel goes on every Space without changing the process type", () => {
+  const { mod, ipcHandlers, created } = loadModule();
+  mod.bindPanelIpc(BASE);
+  ipcHandlers["mochi-pet:open-chat"]();
+
+  // Without skipTransformProcessType, Electron on macOS runs its Dock show here, and an
+  // active app hands activation to the Dock and takes it back a moment later.
+  assert.deepStrictEqual(created[0].allWorkspaces, [[true, { skipTransformProcessType: true }]]);
 });
 
 test("open-memories opens the panel and shows the memories view", () => {
@@ -525,6 +535,21 @@ test("open-external accepts http(s) only", () => {
  * the display. Nothing errors in that state — the rail is simply not visible —
  * so the geometry is pinned here.
  */
+test("the panel stays on the gateway origin, compared as a parsed origin", () => {
+  const { mod, openedExternal } = loadModule();
+  const win = openVisible(mod);
+  const navigate = (url) => {
+    const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    win.webContents.emit("will-navigate", e, url);
+    return e.defaultPrevented;
+  };
+  assert.strictEqual(navigate(`${BASE}/app-windows/mochi/panel.html`), false);
+  for (const url of [`${BASE}@evil.example/`, `${BASE}0/`, `${BASE}.evil.example/`, "https://evil.example/"]) {
+    assert.strictEqual(navigate(url), true, url);
+  }
+  assert.ok(openedExternal.includes(`${BASE}@evil.example/`), "an off-origin http link opens in the browser");
+});
+
 test("panelLeftForWidth pulls a growing panel back inside the work area", () => {
   const { mod } = loadModule();
   const wa = { x: 0, y: 0, width: 1440, height: 900 };

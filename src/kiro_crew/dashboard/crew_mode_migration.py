@@ -49,19 +49,26 @@ _pending: set[str] = set()
 _failed: dict[str, str] = {}
 
 #: Refusals that clear on their own once the root is idle again: a turn, attached
-#: subagents (a conductor between turns), a binding that moved mid-switch, a
-#: metadata write that failed.
+#: subagents (a conductor between turns), a background job still running (the move's
+#: reset would stop it), a binding that moved mid-switch, a metadata write that failed.
 #: ``crew_mode_locked`` too: the configured name moved on while this pass ran, so
 #: the task that owns the new name moves the root, and no notice is owed.
 RETRYABLE: frozenset[str] = frozenset(
     {
         "turn_in_flight",
         "slot_subagents_running",
+        "background_jobs_running",
         "session_rebound",
         "history_unavailable",
         "crew_mode_locked",
     }
 )
+
+#: The configured name last reported as unable to run Crew Mode, so the idle loop
+#: does not log, audit and notify it again on every tick. ``crew_mode.set_unusable``
+#: cannot stand for that: it records nothing when the name is its own fallback (the
+#: shipped default, with no conductor applied yet).
+_reported_unusable: str | None = None
 
 #: One migration at a time: the config watcher, the idle retry loop and the start
 #: pass all call :func:`migrate`, and two of them on one idle root would reset its
@@ -152,9 +159,28 @@ def _audit(slot_key: str, before: str, after: str, outcome: str, error: str = ""
         logger.debug("crew mode migration audit failed", exc_info=True)
 
 
-def _notify(state: Any, title: str, body: str) -> None:
+#: Each note's English, by the dashboard copy it names (notifMeta.tsx), so the
+#: bell reads in the dashboard's language. The catalog writes ``{{name}}`` and
+#: ``{{productName}}`` where these write ``{name}`` and the product name.
+NOTE_COPY = {
+    "crew_mode_chats_not_moved": (
+        "A conductor mode chat did not move",
+        "These chats stay on their own agent instead of {target}: {names}. "
+        "Kiro Crew tries again after the next config change or restart.",
+    ),
+    "crew_mode_agent_unusable": (
+        "Conductor mode agent not changed",
+        "agent.crew_mode_agent names {configured}, which is not an agent "
+        "template ({why}). Conductor mode chats stay on {fallback} until it is "
+        "installed or the setting changes.",
+    ),
+}
+
+
+def _notify(state: Any, copy_id: str, **params: str) -> None:
+    title, body = NOTE_COPY[copy_id]
     try:
-        state.notify("agent", title, body)
+        state.notify("agent", title, body.format(**params), i18n={"id": copy_id, "params": params})
     except Exception:
         logger.debug("crew mode migration notice failed", exc_info=True)
 
@@ -170,6 +196,7 @@ def _usable(target: str) -> str:
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.config.loader_agents import resolve_agent_bindings
+    from kiro_crew.config.loader_snapshots import refresh_materialized_agents
     from kiro_crew.validation_parts.input_bounds import is_registered_agent_name
 
     if not is_registered_agent_name(target):
@@ -184,6 +211,12 @@ def _usable(target: str) -> str:
         bindings = resolve_agent_bindings(
             cfg, target, None, validate_memory_files=False, selection_kind="template"
         )
+        if not bindings.requested_resolved:
+            # The snapshot may lack a template whose file is on disk.
+            refresh_materialized_agents()
+            bindings = resolve_agent_bindings(
+                cfg, target, None, validate_memory_files=False, selection_kind="template"
+            )
     except Exception:
         return "agent_unresolved"
     return "" if bindings.requested_resolved else "agent_not_found"
@@ -278,12 +311,7 @@ async def migrate(
             _failed.pop(key, None)
         if newly_failed:
             names = ", ".join(f"{k} ({c})" for k, c in sorted(newly_failed.items()))
-            _notify(
-                state,
-                "An Ultra Mode chat did not move",
-                f"These chats stay on their own agent instead of {target}: {names}. "
-                "Kiro Crew tries again after the next config change or restart.",
-            )
+            _notify(state, "crew_mode_chats_not_moved", target=target, names=names)
         if (
             not _pending
             and not _failed
@@ -348,7 +376,7 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
         return None
     from kiro_crew import crew_mode
 
-    global _unreadable_logged
+    global _unreadable_logged, _reported_unusable
 
     configured = crew_mode.configured_crew_mode_agent()
     try:
@@ -370,9 +398,10 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
         why = await asyncio.to_thread(_usable, configured)
         if why:
             fallback = applied or crew_mode.DEFAULT_CREW_MODE_AGENT
-            first = crew_mode.crew_mode_agent() == configured
+            first = _reported_unusable != configured
             crew_mode.set_unusable(configured, fallback)
             if first:
+                _reported_unusable = configured
                 logger.error(
                     "agent.crew_mode_agent names %r, which cannot run Crew Mode (%s); "
                     "Crew Mode chats stay on %r",
@@ -383,12 +412,13 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
                 _audit("*", fallback, configured, "denied", why)
                 _notify(
                     state,
-                    "Crew Mode conductor not changed",
-                    f"agent.crew_mode_agent names {configured}, which is not an agent "
-                    f"template ({why}). Crew Mode chats stay on {fallback} until it is "
-                    "installed or the setting changes.",
+                    "crew_mode_agent_unusable",
+                    configured=configured,
+                    why=why,
+                    fallback=fallback,
                 )
             return None
+    _reported_unusable = None
     crew_mode.clear_unusable()
     target = crew_mode.crew_mode_agent()
     if applied is None:
@@ -433,6 +463,7 @@ def _closed_roots(log: Any) -> list[str]:
         try:
             meta = log.get_metadata(key)
         except Exception:
+            # A row whose metadata cannot be read is left out; one bad row must not stop the rest.
             continue
         if isinstance(meta, dict) and crew_mode.saved_row_is_root(meta):
             found.append(history_slot_key(key))
@@ -517,7 +548,7 @@ async def run(state: Any, *, start_delay: float = 2.0) -> None:
     """The dashboard's background task, started once its restore has rebuilt the slot
     set: the start pass, then retry busy roots. A headless gateway never starts it.
 
-    It first reads the Ultra Mode pause file off-loop, so the sidebar and the sends
+    It first reads the conductor mode pause file off-loop, so the sidebar and the sends
     that consult it find it in memory.
     """
     from kiro_crew import crew_pause

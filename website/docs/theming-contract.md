@@ -30,7 +30,7 @@ with the theme CSS custom properties or Tailwind classes mapped to them,
 <div className="bg-[var(--card)] text-[var(--card-fg)]" />
 ```
 
-The 60 CSS variables are the single source of truth for color. They are the
+The 61 CSS variables are the single source of truth for color. They are the
 customization surface a theme (built-in, custom, or installed) can set.
 
 **Fills are flat.** The brand system is flat: a new decorative gradient fill
@@ -42,7 +42,7 @@ bands under every social platform's re-encode. Functional gradients are not
 fills and are fine: `mask-image` scroll-edge fades, loading shimmer, and the
 streaming glow. So are the shipped gradient mechanisms — the appstore gradient
 art in `components/appstore/gradient.ts` (which reads as content, not chrome)
-and the session `'gradient'` color mode. So is the **crew gradient** (`.crew-grad`, `--aim` to `--info`) on Ultra Mode's own surfaces -- the ULTRA MODE session row, the Ultra Mode filter chip, the composer chip, the Crew panel's crew cards -- which the maintainer decision `docs/decisions/2026-10-28-the-crew-gradient-marks-crew-mode-surfaces.md` admits as the one mark of a chat run by a crew; it is not a style for anything else. The UX review lane
+and the session `'gradient'` color mode. So is what remains of the **crew gradient** that the maintainer decision `docs/decisions/2026-10-28-the-crew-gradient-marks-crew-mode-surfaces.md` admits as the one mark of a chat run by a crew: a purple-to-blue (`--aim` to `--info`) TEXT gradient on conductor mode's welcome title (`.conductor-mode-title-text`) and on the pressed composer chip's label, plus the transient turn-on effect (`ConductorModeEffect`), all in `src/styles/crew-mode.css`. Conductor mode's fills are flat: the ghost badge (`.crew-grad`) is a solid `--aim` disc and the current crew card (`.crew-card`) a flat `--aim` tint. The gradient is not a style for anything else. The UX review lane
 (`.github/workflows/ux-review.yml` and its fork variant) applies this rule.
 Theme blocks in `src/styles/design-tokens.css` and `src/styles/theme-palettes.css` also set a few non-color properties that are
 deliberately NOT on the allowlist: the font tokens (`--font-body`, `--mono`)
@@ -90,7 +90,8 @@ the page is not a hover at all in this theme; hover states use `bg-bg-hover`.
 **Polarity-fixed variables are not roles.** A few `src/styles/liquid-glass.css` variables are read
 from `data-mode` (the polarity `useTheme` paints), not from the theme, and a pack
 cannot override them: `--glass-tint`, `--glass-band` (and its plain base
-`--glass-band-plain`),
+`--glass-band-plain`, the one glass token a pack MAY set in `variables.json`: its
+default stays polarity-fixed, and every other glass token stays pack-proof),
 `--glass-edge` and `--glass-hairline` — the fill, the top/bottom light bands, the
 side-line / in-pane-divider hairline, and the half-pixel dark sliver outside each
 lit band (none has a focus form: a pane looks the same whether or not a control
@@ -117,13 +118,54 @@ The three hue modifiers also mix the same hue, at the same share, into
 `--glass-band-plain` (the polarity's plain band) and set `--glass-band`, so the
 lit top and bottom edges of a tinted pane are lit in its hue; a white band on
 an accent pane read as a white frame in light mode and a grey edge in dark.
-And
-the `--tile-*` set behind the Settings section icons. They are fixed on purpose —
-the glass must read as a lit pane on any light palette and as smoked glass on any
-dark one, and a section's tile is an identity mark that must look the same in
-every theme — the same reasoning as the neutral `glass-shadow` rest shadow. Adding one
-of these takes a `:root` line plus a `[data-mode="light"]` line and no allowlist
-work; adding a color a pack should be able to change takes the role path below.
+They are fixed on purpose — the glass must read as a lit pane on any light
+palette and as smoked glass on any dark one — the same reasoning as the neutral
+`glass-shadow` rest shadow. Adding one of these takes a `:root` line plus a
+`[data-mode="light"]` line and no allowlist work; adding a color a pack should be
+able to change takes the role path below.
+
+**Settings icon tiles are fixed unless a pack opts in.** The `--tile-*` set
+behind the Settings section icons (`src/styles/liquid-glass.css`) is not on the
+allowlist. It is fixed on purpose: a section's tile is an identity mark, so by
+default it is the same system hue, with one white glyph ink, in every theme,
+custom ones included. An installed pack may opt in to its own palette with one
+`theme.json` key:
+
+```json
+"settingsTiles": "palette"
+```
+
+The default is `"fixed"`, and install refuses any other value. In a pack that
+opts in, each hue reads a palette role instead, and its glyph reads that role's
+own `-fg` ink, so the rail follows the roles the pack already sets.
+`buildCustomThemeCss` emits that mapping only for such a pack, on the tile
+element itself (`[data-icon-tile]`, set by `SidePanelLayout`), so a `--tile-*`
+hue read anywhere else keeps its fixed value: the global-memory avatar
+(`MemoryStoreCard`) paints `--tile-blue` in every theme. An editor theme has no
+`theme.json` and keeps the fixed hues.
+
+The opt-in mapping (`SETTINGS_TILE_ROLES` in `src/hooks/themeCss.ts`):
+
+| Tile hue | Fill | Glyph |
+|---|---|---|
+| gray | `--muted` | `--muted-fg` |
+| blue, teal | `--info` | `--info-fg` |
+| green | `--ok` | `--ok-fg` |
+| indigo | `--accent` | `--accent-fg` |
+| orange | `--warn` | `--warn-fg` |
+| pink, purple | `--aim` | `--aim-fg` |
+| red | `--danger` | `--danger-fg` |
+
+The glyph's contrast is the role pair's. A role the pack omits keeps the `:root`
+pair. An ink the pack omits is derived (above): black or white on a saturated
+fill, which clears 4.5:1 on any opaque fill, and `--bg` on the gray tile's
+`--muted`, which reads as well as the pack's own secondary text does on its page.
+An ink the pack declares is used as written, as it already is on that role's
+filled buttons. `src/test/SidePanelLayout.iconTile.test.tsx` pins that every hue
+the Settings tabs use maps onto an allowlisted role and that role's own ink, that
+sparse packs declaring no ink clear 4.5:1 on every tile, that a pack without the
+key gets no mapping, and that no stylesheet rule reassigns a `--tile-*` hue for
+a custom theme.
 
 ## Adding a new color role
 
@@ -133,6 +175,9 @@ parity (a parity test guards drift), then define it in **every** built-in theme:
 - Frontend: `ALLOWED_CSS_VARS` in `src/hooks/themeCss.ts`
 - Backend: `_THEME_CSS_VARS_SET` (built from `_THEME_CSS_VARS`) in
   `src/kiro_crew/dashboard/theme_validate.py`
+
+`--glass-band-plain` is allowlisted but its default comes from `liquid-glass.css`'s
+two polarity lines, not from per-theme blocks.
 
 Never introduce a one-off literal instead of a variable.
 
@@ -202,11 +247,11 @@ about MCP apps. Do not copy the three-dep spelling into a new site.
 
 **Where each wash comes from is not symmetric, and follows the dashboard.**
 `--ok-subtle`, `--warn-subtle` and `--danger-subtle` are stored per theme and are
-read directly. `--info` has no stored companion in the 60 — `bg-info-subtle` is
+read directly. `--info` has no stored companion in the 61 — `bg-info-subtle` is
 derived in `src/tailwind-theme.css` as
 `color-mix(in srgb, var(--info) 12%, transparent)` — so `COLOR_TOKEN_MAP` derives
 `--color-background-info` the same way, from `INFO_WASH` of the resolved
-`--info`, rather than adding a 57th variable to the customization surface. One
+`--info`, rather than adding a 62nd variable to the customization surface. One
 wash, one definition: an app's info fill and the dashboard's own
 `bg-info-subtle` surfaces cannot drift into two visibly different washes of one
 hue, and `mcpAppTheme.test.ts` parses `src/tailwind-theme.css` to keep the two
@@ -219,8 +264,8 @@ cannot shrink.
 
 | Tier | Surface |
 |---|---|
-| **L0 Color** | the 60 CSS vars (dark + light) |
-| **L1 Brand** | logo, favicon, welcome image, wordmark, botName, fonts, code scheme, scoped `overrides.css` |
+| **L0 Color** | the 61 CSS vars (dark + light) |
+| **L1 Brand** | logo, favicon, welcome image, desktop splash art, wordmark, botName, fonts, code scheme, scoped `overrides.css` |
 | **L2 Experience** | sandboxed overlays, topbar, audio, persona |
 
 Out of contract: app structure/routing, functional-control behavior, security
@@ -231,7 +276,7 @@ allowlist.
 shell's own stacking context, strictly below the top bar (`OVERLAY_Z_MAX` in
 `src/lib/themeDecorLayer.ts`, derived from the header's z-indexes), whatever
 `zIndex` the manifest asks for — so a `fullscreen` overlay decorates the chat
-surface but never paints over the header's controls (#7377). The `topbar` asset
+surface but never paints over the header's controls. The `topbar` asset
 is the opposite by design: it is branding laid OVER the header strip and stays
 above it. The `body::before` / `body::after` idiom in `overrides.css` is not
 covered by this rule: it paints at the document root and therefore over the
@@ -262,6 +307,7 @@ packaged asset names:
 branding/logo.svg       # left command-palette mark
 branding/favicon.svg    # browser-tab icon
 branding/welcome.svg    # brand mark on a new chat's welcome screen
+branding/splash.svg     # desktop app's boot splash, while the gateway starts
 branding/wordmark.svg   # reserved brand artwork for supporting surfaces
 ```
 
@@ -269,7 +315,10 @@ branding/wordmark.svg   # reserved brand artwork for supporting surfaces
 `welcome` accepts `.svg`, `.png`, `.webp`, or `.gif` (256 KB), and an animated
 WebP/GIF/SVG plays in place; under `prefers-reduced-motion: reduce` it holds its
 first frame, like the loader art. The welcome screen shows `welcome`, else `logo`,
-else the stock ghost, in the 48px hero slot.
+else the stock ghost, in the 48px hero slot. `splash` accepts `.svg` or `.png`
+(512 KB) and takes the place of the ghosts on the desktop app's next boot
+splash, over the theme accent; under `prefers-reduced-motion: reduce` an
+animated SVG holds still on one frame. Without it the stock splash stays.
 The backend serves only validated files from the installed pack, and the label is
 trimmed to 48 printable characters. When an asset or label is absent, the shell
 falls back independently to its configured Kiro Crew branding. Compiled edition
@@ -294,7 +343,7 @@ Files live under `styles/fonts/` as `.woff2` or `.ttf`, at most
 `_THEME_MAX_FONTS` faces across both roles, each within the per-file cap.
 
 Each role fills a token — `--theme-font-sans`, `--theme-font-mono` — and
-Settings → Display → **Font Family** reads through them:
+Settings → Display → Appearance → **Font Family** reads through them:
 
 | Option | Resolves to |
 |---|---|
@@ -302,11 +351,13 @@ Settings → Display → **Font Family** reads through them:
 | Mono | the pack's `mono` face, else Kiro Crew's own monospace stack |
 | System | the OS face — no token, so a pack cannot reach the body font here |
 | OpenDyslexic | the bundled OpenDyslexic stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
+| Atkinson Hyperlegible | the bundled Atkinson Hyperlegible Next / Mono stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
 | Custom | the family the user types (`resolveCustomFontFamily`), bypassing the pack's sans token |
 
 `--mono` reads the mono token too, so code blocks, inline code and diffs follow a
 pack's monospace face without the user having to switch the whole UI to
-monospace. That applies under every option except OpenDyslexic, System included —
+monospace. That applies under every option except OpenDyslexic and Atkinson
+Hyperlegible, System included —
 System governs the body font, not the code font. The terminal is separate: it reads its family from a
 Settings field, not from CSS, so a pack never changes it.
 
@@ -358,7 +409,7 @@ rule aimed at anything else never reaches the document.
 | `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`) |
 | `message-bubble` | a user or assistant turn (`pages/chat/UserMessage.tsx`, `pages/chat/AssistantMessage.tsx`), the pinned card that stands in for a user turn (`pages/chat/PinnedPrompt.tsx`), and a Bot's live typing bubble (`components/chat/CrewmateLiveActivity.tsx`) |
 | `input-area` | the composer (`ChatInput.tsx`) |
-| `code-block` | a rendered fenced block (`components/CodeBlock.tsx`), the same block while it is edited (`components/EditableCodeBlock.tsx`), and a fenced block shown with a credential masked (`RedactedCodeBlock` in `components/RedactionCards.tsx`) |
+| `code-block` | a rendered fenced block (`components/CodeBlock.tsx`) and a fenced block shown with a credential masked (`RedactedCodeBlock` in `components/RedactionCards.tsx`) |
 
 Do not rename or drop one of these classes when refactoring the component that
 carries it. There is no compiler reference to break, so the only signal is a
@@ -544,6 +595,57 @@ Authoring a compiled (edition) theme end to end — CSS specificity against the
 core palette, module resolution, typechecking — is covered in
 [extension-seams § Authoring an edition](extension-seams.md#authoring-an-edition-the-build-pitfalls).
 
+## Adopted apps' utilities
+
+A former built-in that installs from its own repository
+([app-kit-platform § 33](../../docs/system-specs/modules/app-kit-platform.md#33-former-built-in-adoption))
+ships a UI bundle with no stylesheet. Its Tailwind classes resolve against this
+dashboard's compiled sheet, and that sheet holds only the utilities `src/index.css`
+finds in its `@source` scan of `src/`. While core still carries the app's wheel
+copy under `src/apps/<name>/`, the copy is what keeps those utilities compiled.
+Deleting it would drop every one that nothing else in core uses, and the adopted
+app would render unstyled on every host, including a host that runs a pin no
+later release can replace.
+
+`src/tailwind-adopted-app-classes.css` is the seam that keeps them. Each line is
+one `@source inline("<class>");`, and `index.css` imports the file in its
+Tailwind header, so the sheet emits every listed class whether or not any file
+under `src/` uses it. The file is generated: `npm run gen:adopted-app-classes`
+(`scripts/gen-adopted-app-classes.mjs`, networked) reads every row of
+`src/kiro_crew/apps/adoption-pins.json` and scans
+
+- the pinned tree's `ui/src/`, read out of the row's codeload archive once its
+  SHA-256 matches `archiveSha256`. This is the source of the bundle a host runs,
+  so it still answers after the copy is gone, and it covers an app whose copy
+  never lived under `src/apps/<name>/`;
+- the wheel copy under `src/apps/<name>/`, while one exists.
+
+Test files are skipped in both, and a candidate is kept only when Tailwind emits
+a rule for it, asked through the phantom-classes gate's oracle
+(`emittedClasses` in `scripts/check-phantom-classes.mjs`). Core names no app
+here: the pin table is the only input.
+
+- **Append-only.** A class stays once it is listed, even when no scan finds it
+  any more: the copy it came from may be gone, and a host may still run the pin
+  that uses it. The generator never removes a line; never remove one by hand.
+- **Regenerate when the pin table changes.** The file records the pin commits it
+  was generated against, so a pin PR runs `npm run gen:adopted-app-classes` and
+  commits the result.
+- **What it costs.** The sheet grows only by the listed classes nothing else in
+  `src/` uses; every other line compiles to a rule the sheet already holds.
+
+`src/test/adoptedAppClassSafelist.test.ts` fails when a pinned app's wheel copy
+uses a utility the list lacks, when the list drops a class the base branch held
+(read through `I18N_BASE_REF`, which the unit-test job sets), when the recorded
+commits differ from the pin table, when a listed class stops emitting a rule
+(a Tailwind upgrade that drops a utility an adopted bundle uses), or when
+`index.css` stops importing the file.
+
+Out of scope: CSS that is not a Tailwind utility, such as a stylesheet an app
+imports itself or a plain class a core partial defines. The long-term path for an
+adopted app's styling is a stylesheet the app ships with its bundle; this list
+keeps the existing pins styled until then.
+
 ## Checkers
 
 Two are blocking, in the `eslint src/ --max-warnings 0` CI gate through
@@ -560,13 +662,16 @@ The literal checker below covers what those rules do not read: `#hex` /
 
 ```bash
 npm run lint:theme-colors          # report raw literals in src/ (exit 0)
-node scripts/check-theme-colors.mjs --strict   # exit 1 if any (future ratchet)
+node scripts/check-theme-colors.mjs --strict   # exit 1 if any
+node scripts/check-theme-colors.mjs --json     # {file: literal lines}
 ```
 
 The checker excludes the files where a raw literal is legitimate
 (`src/hooks/useTheme.tsx`, `src/components/themeEditor.tsx`, `src/index.css` and
 the partials it imports from `src/styles/`,
 `src/lib/cssSanitize.ts`, `src/utils/sessionColors.ts`), plus tests, generated
-code, and type declarations. It is **advisory** (the existing tree has legitimate
-literals in themes, icons and palettes) and is **not** wired into the blocking CI
-gate; `--strict` becomes a CI gate once the baseline is burned down.
+code, and type declarations. Its report is advisory (the existing tree has
+legitimate literals in themes, icons and palettes). The blocking half is
+`src/test/themeColorsRatchet.test.ts`: it holds each file to its count in
+`src/test/themeColors.baseline.json`, so a new literal fails and a removed one
+lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.

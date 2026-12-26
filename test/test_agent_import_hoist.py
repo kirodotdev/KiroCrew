@@ -35,6 +35,7 @@ _HOISTED_FILES = (
     "kiro_crew/dashboard/handlers/mcp_probe.py",
     "kiro_crew/dashboard/handlers/hooks.py",
     "kiro_crew/dashboard/handlers/hooks_scripts.py",
+    "kiro_crew/dashboard/handlers/hooks_webhook_admission.py",
     "kiro_crew/dashboard/handlers/hooks_webhook_intake.py",
     "kiro_crew/dashboard/handlers/hooks_webhooks.py",
     "kiro_crew/session.py",
@@ -120,7 +121,7 @@ def test_no_function_local_agent_imports_remain() -> None:
             offenders[rel] = len(hits)
     assert not offenders, (
         f"function-local kiro_crew.agent imports reintroduced: {offenders}; "
-        f"import at module scope instead (no cycle exists — see issue #1050)"
+        f"import at module scope instead (no cycle exists)"
     )
 
 

@@ -23,6 +23,7 @@ from crew_log_core_helpers import (
     _split_into_segments,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
 from kiro_crew import sandbox
 from kiro_crew.config import paths
@@ -30,6 +31,7 @@ from kiro_crew.config.paths import data_home, ensure_data_home
 from kiro_crew.crew_log import CrewLog, lease, store
 from kiro_crew.security.paths import is_sensitive_path
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.testing.links import make_dir_link
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _isolated_home = crew_log_core_helpers._isolated_home
@@ -38,7 +40,7 @@ _isolated_home = crew_log_core_helpers._isolated_home
 # containment
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@requires_symlinks
 def test_an_id_that_symlinks_out_of_its_root_is_refused():
     # The shape gate cannot see this one: the id has no separator, the ESCAPE is
     # in the filesystem. Containment is re-checked on the resolved path.
@@ -196,7 +198,7 @@ def test_a_kind_root_resolving_outside_the_data_home_is_refused(tmp_path):
         for child in sorted(logs.rglob("*"), reverse=True):
             child.unlink() if child.is_file() else child.rmdir()
         logs.rmdir()
-    logs.symlink_to(outside, target_is_directory=True)
+    make_dir_link(logs, outside)
 
     with _raises(lg.CODE_BAD_ROOT) as exc:
         lg.crew_log_dir(lg.KIND_SESSION, "ancestor-victim")

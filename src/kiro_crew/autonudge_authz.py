@@ -51,11 +51,13 @@ from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MONITOR_REPLACE_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MonitorCreationSurface,
     MonitorState,
 )
 from kiro_crew.platform import PlatformCompositionError
+from kiro_crew.remote_turn import is_turn
 from kiro_crew.security import (
     is_sensitive_path,
     redact_credentials,
@@ -164,7 +166,7 @@ def admits_member_default_patrol(
         and message == conductor_patrol.PATROL_MESSAGE
         and idle_secs == conductor_patrol.PATROL_INTERVAL_SECS
         and max_cycles == conductor_patrol.PATROL_MAX_CYCLES
-        and max_runtime_secs == conductor_patrol.PATROL_MAX_RUNTIME_SECS
+        and max_runtime_secs == conductor_patrol.patrol_max_runtime_secs()
         and is_self_arm(slot_key, attested_caller_slot_key)
     )
 
@@ -190,9 +192,14 @@ def loop_hosting_refusal(slot: Any) -> str:
     The ONE predicate for the memory-mode rule. Every authorizer path and the
     in-band preflight call it, so the check that refuses an arm and the reading
     that warns about the refusal cannot disagree.
+
+    The session of a remote credential's turn hosts none either: a later wake would
+    run in the Bot's own mode, and a revoke of the credential would not stop it.
     """
     if str(getattr(slot, "memory_mode", "persistent")) != "persistent":
         return LOOP_HOSTING_REFUSED_ERROR
+    if is_turn(getattr(slot, "key", "")):
+        return "a remote credential's turn cannot start an automation loop"
     return ""
 
 
@@ -518,8 +525,13 @@ async def authorize_and_stop_monitor(
     source: str,
     caller: str = "",
     user_reason: str = "",
+    by_agent: bool = False,
 ) -> tuple[Any | None, str | None, int]:
-    """Audit before retaining one ownership-resolved user-stop outcome."""
+    """Audit before retaining one ownership-resolved user-stop outcome.
+
+    *by_agent* is True only for the session's own stop tool, so the record says
+    the agent stopped it (``agent_stop``) rather than a person.
+    """
 
     async def _audit(outcome: str, error: str = "", *, critical: bool = False) -> bool:
         try:
@@ -546,7 +558,10 @@ async def authorize_and_stop_monitor(
     if not await _audit("invoked", critical=True):
         return None, "audit log unavailable — monitor not stopped", 503
     try:
-        loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
+        if by_agent:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason, by_agent=True)
+        else:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
     except NudgeAdmissionRefused as exc:
         return await _deny(str(exc), admission_refusal_status(exc))
     if loop is None:
@@ -808,6 +823,13 @@ async def authorize_and_update_nudge(
     #: its watch through a metadata edit would look armed and observe nothing.
     watch: Any = None,
     expect_fingerprint: Any = None,
+    #: Why a pause stops the loop, recorded as its ``stopped_reason``; only with
+    #: ``active=False``. ``None`` lets the service record ``manual``. An app reaches this
+    #: only through ``AppNudges.update``, which prefixes its marker with its own name.
+    stopped_reason: str | None = None,
+    #: Re-taken by the service on the live row under its lock (``svc.update``); when
+    #: it fails there nothing is written and the update is refused 409.
+    precondition: Callable[[Any], bool] | None = None,
     source: str,
     caller: str = "",
 ) -> tuple[Any | None, str | None, int]:
@@ -973,6 +995,10 @@ async def authorize_and_update_nudge(
     # unattended.
     if active is not None and not isinstance(active, bool):
         return _deny("active must be a boolean", 400)
+    if stopped_reason is not None and (
+        active is not False or not isinstance(stopped_reason, str) or not stopped_reason
+    ):
+        return _deny("stopped_reason is recorded only on a pause (active false)", 400)
 
     def _critical_invoked_audit() -> None:
         sel().log_tool_invocation(
@@ -993,6 +1019,7 @@ async def authorize_and_update_nudge(
                         ("active", active),
                         ("banner", banner),
                         ("watch", watch),
+                        ("stopped_reason", stopped_reason),
                     )
                     if v is not None
                 ),
@@ -1018,6 +1045,8 @@ async def authorize_and_update_nudge(
             judge=judge,
             watch=watch,
             expect_fingerprint=expect_fingerprint,
+            stopped_reason=stopped_reason,
+            precondition=precondition,
         )
     except AutoNudgeStaleBaseline:
         # Refused under the store's own lock, so the newer goal is still there. 409 rather
@@ -1032,6 +1061,8 @@ async def authorize_and_update_nudge(
         _audit("error", f"svc.update failed: {type(exc).__name__}")
         raise
     if loop is None:
+        if precondition is not None:
+            return _deny("the loop changed before the update; nothing was applied", 409)
         return _deny("loop not found", 404)
     _audit("success", session_key=loop.slot_key)
     return loop, None, 200
@@ -1388,7 +1419,7 @@ async def authorize_and_add_nudge(
             and not displaces_default
         ):
             return _deny(
-                "existing monitor cannot be replaced while a wake is in flight",
+                MONITOR_REPLACE_IN_FLIGHT,
                 409,
             )
     stale_default_sentinel: Path | None = None
@@ -1618,9 +1649,12 @@ async def authorize_and_add_nudge(
                 "cadence_secs": monitor.cadence_secs,
                 "budgets": monitor.budgets,
                 "wake_instructions": monitor_wake_instructions,
+                "wake_on_terminal": monitor.wake_on_terminal,
                 "admission_check": admission_check,
                 "creation_surface": creation_surface,
             }
+            if monitor.also_wake_on:
+                add_monitor_kwargs["also_wake_on"] = list(monitor.also_wake_on)
             if not replace_existing:
                 add_monitor_kwargs["replace_existing"] = False
             if replace_stopped:

@@ -14,13 +14,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
+from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.validation import MODEL_NAME_HINT
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
@@ -33,8 +35,18 @@ def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeyp
         lambda: ("Asia/Tokyo", ZoneInfo("Asia/Tokyo")),
     )
 
-    assert _format_schedule(schedule) == "at 2026-01-01 09:00 JST"
-    assert _format_schedule(schedule, tz_name="America/New_York") == "at 2025-12-31 19:00 EST"
+    assert _format_schedule(schedule) == "at 2026-01-01 09:00 Asia/Tokyo"
+    assert (
+        _format_schedule(schedule, tz_name="America/New_York")
+        == "at 2025-12-31 19:00 America/New_York"
+    )
+
+
+def test_cron_schedule_names_the_zone_as_the_schedule_page_does():
+    # The Schedule page captions a job with its IANA zone; `cron list` names the same one.
+    schedule = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+
+    assert _format_schedule(schedule, tz_name="Asia/Seoul") == "At 9:00 AM Asia/Seoul"
 
 
 def _ns(**overrides) -> argparse.Namespace:
@@ -83,6 +95,8 @@ def home(tmp_path, monkeypatch):
     root = tmp_path / "home"
     monkeypatch.setenv("KIROCREW_HOME", str(root))
     (config_dir() / "crons").mkdir(parents=True)
+    # No gateway in these tests: a --model is not judged against a model list.
+    monkeypatch.setattr(cli_models, "_fetch", lambda port: (None, "no gateway in this test"))
     return root
 
 
@@ -216,6 +230,20 @@ class TestSingleTransaction:
             assert kwargs["minimal_context"] is True
             assert kwargs["hide_in_chat"] is True
 
+    def test_strict_schedule_is_stored_on_the_new_job(self, home):
+        job = _stored_after_add(_ns(cron_expr="0 9 * * *", strict_schedule=True))
+        assert job.strict_schedule is True
+
+    def test_an_add_without_strict_schedule_keeps_the_call_shape(self, home):
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            svc = svc_cls.return_value
+            svc.add_job.return_value = _mock_job()
+            _cron(_ns(cron_expr="0 9 * * *", strict_schedule=False))
+            assert "strict_schedule" not in svc.add_job.call_args.kwargs
+
     def test_agent_job_keeps_the_store_defaults(self, home):
         with (
             patch("kiro_crew.cli_commands.CronService") as svc_cls,
@@ -321,6 +349,26 @@ class TestOneShot:
             svc_cls.return_value.add_job.assert_not_called()
         assert "resolved time 2020-06-01 09:00 AM JST is in the past" in err
 
+    def test_past_local_time_is_refused_in_utc_on_a_host_with_no_zone_data(
+        self, home, capsys, monkeypatch
+    ):
+        # With no zone data every ZoneInfo lookup fails, UTC included.
+        def no_zone(key):
+            raise ZoneInfoNotFoundError(f"No time zone found with key {key}")
+
+        monkeypatch.setattr("kiro_crew.cli_commands.ZoneInfo", no_zone)
+        monkeypatch.setattr("kiro_crew.cron_service.schedule.ZoneInfo", no_zone)
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            try:
+                err = _refused(_ns(at="2020-06-01 09:00", timezone="local"), capsys)
+            except ZoneInfoNotFoundError as exc:
+                pytest.fail(f"cron add raised {exc!r}")
+            svc_cls.return_value.add_job.assert_not_called()
+        assert "resolved time 2020-06-01 09:00 AM UTC is in the past" in err
+
     def test_huge_relative_time_is_refused_without_parsing(self, home, capsys):
         with (
             patch("kiro_crew.cli_commands.CronService") as svc_cls,
@@ -356,6 +404,18 @@ class TestOneShot:
             err = _refused(_ns(at="next blue moon"), capsys)
             svc_cls.return_value.add_job.assert_not_called()
         assert "could not parse time" in err
+        assert "'2026-11-22T05:20:00Z'" in err
+
+    def test_iso_utc_time_is_accepted(self, home):
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            svc = svc_cls.return_value
+            svc.add_job.return_value = _mock_job()
+            _cron(_ns(at="2099-11-22T05:20:00Z", timezone="Pacific/Kiritimati"))
+            kwargs = svc.add_job.call_args.kwargs
+        assert kwargs["at_ts"] == datetime(2099, 11, 22, 5, 20, tzinfo=ZoneInfo("UTC")).timestamp()
 
     def test_timezone_with_at_reads_the_time_in_that_zone(self, home, monkeypatch):
         # --timezone is the zone the --at clock time is read in, exactly as
@@ -426,9 +486,12 @@ class TestRefusals:
             ),
             (
                 {"every": 300, "shell_command": "ls", "timeout": 3000},
-                "--timeout 3000 plus cleanup exceeds the 1800s wake budget",
+                "timeout_secs (wake budget) must cover the command/script subprocess timeout",
             ),
-            ({"every": 300, "channel": "not a channel"}, "invalid channel ID format"),
+            (
+                {"every": 300, "channel": "not a channel"},
+                "invalid channel ID format: a Slack channel ID starts with C, D, G or W",
+            ),
             ({"every": 300, "model": "bad model!"}, f"invalid model format ({MODEL_NAME_HINT})"),
             (
                 {"every": 300, "model": "x" * 501},
@@ -842,7 +905,7 @@ class TestRealStore:
         out = capsys.readouterr().out
         assert out.startswith("Added job: ")
         job_id = out.split()[2]
-        records = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+        records = json.loads((config_dir() / _CRONS_FILE).read_text(encoding="utf-8"))
         jobs = records["jobs"] if isinstance(records, dict) else records
         (row,) = [j for j in jobs if j["id"] == job_id]
         assert row["script"] == f"{str(Path(script).resolve())}:run"
@@ -907,15 +970,22 @@ class TestArgparse:
         assert args.hide_in_chat is False
         assert args.at is None and args.script == "" and args.shell_command == ""
 
+    def test_agent_parses_with_script_so_a_bot_can_be_named(self, monkeypatch):
+        # _cron_add, not argparse, decides: a Bot binds the job, a template is refused.
+        args = self._main_with(
+            ["n", "", "--every", "300", "--agent", "ops", "--script", "a.py:run"], monkeypatch
+        )
+        assert args is not None
+        assert (args.agent, args.script) == ("ops", "a.py:run")
+
     @pytest.mark.parametrize(
         "argv",
         [
             ["n", "m", "--every", "300", "--cron", "0 9 * * *"],
             ["n", "m", "--every", "300", "--at", "5pm"],
             ["n", "", "--every", "300", "--script", "a.py:run", "--command", "ls"],
-            ["n", "m", "--every", "300", "--agent", "ops", "--script", "a.py:run"],
         ],
-        ids=["every+cron", "every+at", "script+command", "agent+script"],
+        ids=["every+cron", "every+at", "script+command"],
     )
     def test_exclusive_groups_are_a_parse_error(self, argv, monkeypatch, capsys):
         with pytest.raises(SystemExit) as exc:
@@ -976,3 +1046,67 @@ class TestArgparse:
         rows = [ln for ln in spec.read_text(encoding="utf-8").splitlines() if "cron add" in ln]
         assert len(rows) == 1, rows
         return rows[0]
+
+
+class TestEveryBelowTheMinimum:
+    @pytest.mark.parametrize("every", [5, -5])
+    def test_a_raised_interval_is_named_on_stderr(self, home, capsys, every):
+        job = _stored_after_add(_ns(every=every))
+        out, err = capsys.readouterr()
+        assert job.schedule.every_secs == 60
+        assert out.startswith("Added job: ")
+        assert (
+            f"Warning: an interval of {every}s is below the 60s minimum, "
+            "so this job runs every 60s"
+        ) in err
+
+    def test_an_interval_at_or_above_the_minimum_warns_nothing(self, home, capsys):
+        job = _stored_after_add(_ns(every=60))
+        assert job.schedule.every_secs == 60
+        assert "minimum" not in capsys.readouterr().err
+
+
+_OFFERED = [{"model_name": "auto"}, {"model_name": "fake-model-fast"}]
+
+
+class TestModelTheBackendOffers:
+    """An agent job's ``--model`` is judged against the running gateway's list."""
+
+    def test_an_unoffered_model_exits_1_with_nothing_stored(self, home, capsys, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        err = _refused(_ns(every=300, model="fake-model-fats"), capsys)
+        assert "fake-model-fats is not a model this backend offers" in err
+        assert "fake-model-fast" in err
+        assert CronService(base_dir=config_dir()).list_jobs(include_disabled=True) == []
+
+    def test_an_offered_model_is_stored(self, home, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        assert _stored_after_add(_ns(every=300, model="fake-model-fast")).model == "fake-model-fast"
+
+    def test_a_member_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+        from kiro_crew.memory_stores import provision_member_memory
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["Mira"] = KiroCrewAgentConfig(kiro_agent="mira-template", triggers="mira")
+        provision_member_memory(cfg, "Mira")
+        cfg.save()
+        job = _stored_after_add(_ns(every=300, agent="Mira", model="no-such-model"))
+        assert job.member_id and job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_a_script_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        script = _write_script()
+        job = _stored_after_add(
+            _ns(message="", every=3600, script=f"{script}:run", model="no-such-model")
+        )
+        assert job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_with_no_readable_list_the_job_is_stored_as_before(self, home):
+        assert _stored_after_add(_ns(every=300, model="no-such-model")).model == "no-such-model"

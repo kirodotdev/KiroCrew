@@ -129,6 +129,31 @@ async def test_the_observer_tells_the_user_a_loop_is_held() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, active, stalled, settled",
+    [
+        ("resumed", True, False, True),
+        ("removed", False, False, True),
+        ("fired", True, True, False),
+        ("expired", False, False, False),
+    ],
+)
+async def test_a_loop_that_runs_or_is_gone_settles_its_note(
+    monkeypatch: pytest.MonkeyPatch, event: str, active: bool, stalled: bool, settled: bool
+) -> None:
+    settle = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.inbox_settle.settle_loop", settle)
+    orch = _orchestrator()
+    wired = await _wire(orch)
+    loop = _loop("slack:111.222")
+    loop.active, loop.approval_stalled = active, stalled
+
+    wired.observer(event, loop)
+
+    assert [call.args[1] for call in settle.call_args_list] == ([loop.slot_key] if settled else [])
+
+
+@pytest.mark.asyncio
 async def test_the_monitor_tick_reaches_the_controller() -> None:
     orch = _orchestrator()
     wired = await _wire(orch)
@@ -140,7 +165,63 @@ async def test_the_monitor_tick_reaches_the_controller() -> None:
     assert wired.controller.tick.await_args.args == (loop,)
 
 
+@pytest.mark.asyncio
+async def test_work_ledger_patrol_reads_session_owned_work() -> None:
+    orch = _orchestrator()
+    slot = SimpleNamespace(
+        key="worker",
+        linked_session_key="",
+        turn_running=False,
+        running=False,
+    )
+    workflow = SimpleNamespace(
+        registry=SimpleNamespace(has_pending_work_for=lambda key: key == "dashboard:worker")
+    )
+    orch.dashboard_state = SimpleNamespace(
+        get_slot=lambda key: slot if key == "worker" else None,
+        subagents=None,
+        workflow_service=workflow,
+    )
+    wired = await _wire(orch)
+
+    assert wired.service_kwargs["worker_running"]("worker") is True
+
+
+@pytest.mark.asyncio
+async def test_the_reconciler_reads_the_slot_the_fire_path_refuses() -> None:
+    """``slot_running`` is the slot's own ``running``; a missing slot reads idle."""
+    orch = _orchestrator()
+    slots = {"busy": SimpleNamespace(running=True), "idle": SimpleNamespace(running=False)}
+    orch.dashboard_state = SimpleNamespace(get_slot=slots.get)
+    wired = await _wire(orch)
+    slot_running = wired.service_kwargs["slot_running"]
+
+    assert [slot_running(key) for key in ("busy", "idle", "gone")] == [True, False, False]
+    orch.dashboard_state = None
+    assert slot_running("busy") is False
+
+
+@pytest.mark.asyncio
+async def test_the_patrol_pull_answers_whether_the_board_needed_one() -> None:
+    """The service marks a remote patrol by this answer; no dashboard answers False."""
+    orch = _orchestrator()
+    orch.dashboard_state = SimpleNamespace()
+    wired = await _wire(orch)
+    pull = wired.service_kwargs["pull_remote_reports"]
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    with patch.object(remote_puller, "on_patrol_tick", AsyncMock(return_value=True)) as tick:
+        assert await pull("chat-1") is True
+    tick.assert_awaited_once_with(orch.dashboard_state, "chat-1")
+    orch.dashboard_state = None
+    assert await pull("chat-1") is False
+
+
 # ── the wake judge's evidence collector ──────────────────────────────────────
+
+
+#: The targets a tick hands the collector: one session and one pull request.
+_TARGETS = ["chat-9", "org/repo#7"]
 
 
 @pytest.mark.asyncio
@@ -149,7 +230,8 @@ async def test_the_collector_reads_nothing_without_a_dashboard() -> None:
     orch.dashboard_state = None
     wired = await _wire(orch)
 
-    assert await wired.service_kwargs["collect_judge_evidence"](_loop("chat-1")) == ([], 0, {})
+    collected = await wired.service_kwargs["collect_judge_evidence"](_loop("chat-1"), _TARGETS)
+    assert collected == ([], 0, {})
 
 
 def _judge_seams(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> dict[str, Any]:
@@ -163,13 +245,7 @@ def _judge_seams(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> dict[str,
         seen["pr"] = await read_pr("org/repo#7")
         return [{"evidence": True}], 1
 
-    def _parse_targets(spec: Any, message: str, *, watched: str) -> list[str]:
-        return ["chat-9", "org/repo#7"]
-
     defaults: dict[str, Any] = {
-        "parse_targets": _parse_targets,
-        "spec_of": lambda loop: {},
-        "watched_pr_subject": lambda loop: "",
         "collect_evidence": _collect,
         "pr_target_is_unread": lambda observed: False,
         "pr_observation_is_about": lambda target, **kw: True,
@@ -202,9 +278,12 @@ async def test_the_collector_reads_the_session_page_the_judge_retains(
     loop = _loop("chat-1", monitor=monitor, judge_cursors={"chat-9": 4, "departed": 2})
     wired = await _wire(orch)
 
-    evidence, dropped, cursors = await wired.service_kwargs["collect_judge_evidence"](loop)
+    evidence, dropped, cursors = await wired.service_kwargs["collect_judge_evidence"](
+        loop, _TARGETS
+    )
 
     assert (evidence, dropped) == ([{"evidence": True}], 1)
+    assert seen["targets"] == _TARGETS, "it reads the targets the tick handed it"
     # Cursors are pruned to the targets this tick reads, and returned, not stored.
     assert cursors == {"chat-9": 4}
     assert seen["cursors_in"] == {"chat-9": 4}
@@ -220,6 +299,33 @@ async def test_the_collector_reads_the_session_page_the_judge_retains(
     ]
     # The pull-request reading is the monitor's own, aged by its sibling field.
     assert seen["pr"] == {"status": "open", "observed_at": 120.5}
+
+
+@pytest.mark.asyncio
+async def test_the_collector_primes_app_reach_before_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read gate reads only primed app verdicts, so each read follows a prime."""
+    orch = _orchestrator()
+    orch.dashboard_state = MagicMock()
+    order: list[str] = []
+
+    async def _prime(state: Any) -> None:
+        assert state is orch.dashboard_state
+        order.append("prime")
+
+    def _read_messages(state: Any, **kwargs: Any) -> dict[str, Any]:
+        order.append("read")
+        return {"messages": [], "next_since": None}
+
+    monkeypatch.setattr(session_control, "prewarm_app_reach", _prime)
+    monkeypatch.setattr(session_control, "read_messages", _read_messages)
+    _judge_seams(monkeypatch)
+    wired = await _wire(orch)
+
+    await wired.service_kwargs["collect_judge_evidence"](_loop("chat-1"), _TARGETS)
+
+    assert order == ["prime", "read"]
 
 
 @pytest.mark.parametrize(
@@ -249,7 +355,7 @@ async def test_the_pr_reader_counts_an_unusable_reading_as_unread(
         )
     wired = await _wire(orch)
 
-    await wired.service_kwargs["collect_judge_evidence"](_loop("chat-1", monitor=monitor))
+    await wired.service_kwargs["collect_judge_evidence"](_loop("chat-1", monitor=monitor), _TARGETS)
 
     assert seen["pr"] is None
     # An empty page keeps the reader's own cursor and reports no total.

@@ -7,9 +7,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass, replace
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ _overflow_refusals = 0
 #: folded into the next emitted line. This matches the "a bound bounds every
 #: field it retains" invariant — the signal is as bounded as the state it reports.
 _OVERFLOW_LOG_WINDOW_SECONDS = 60.0
-#: monotonic time the last overflow warning was emitted; -inf so the first fires.
+#: deadline-clock time the last overflow warning was emitted; -inf so the first fires.
 _overflow_last_logged_at = float("-inf")
 #: Overflow refusals coalesced since the last emitted warning, reported in the next.
 _overflow_suppressed = 0
@@ -197,7 +198,7 @@ def mint_for_approved_call(
         digest = request_digest(_request_arguments(tool_args))
     except (TypeError, ValueError, OverflowError):
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     grant = _Grant(
         session_key=session_key,
         tool_call_id=tool_call_id,
@@ -281,13 +282,25 @@ class ApprovalMint:
     whatever optional withdrawal check the caller did or did not pass.
     """
 
-    __slots__ = ("_connection_token", "_gate_event", "_generation", "_session_key", "_token")
+    __slots__ = (
+        "_aws_token",
+        "_connection_token",
+        "_gate_event",
+        "_generation",
+        "_owner",
+        "_session_key",
+        "_token",
+    )
 
-    def __init__(self, session_key: str, gate_event: Any) -> None:
+    def __init__(self, session_key: str, gate_event: Any, owner: Any = None) -> None:
         self._session_key = session_key
         self._gate_event = gate_event
+        # The session's own transport object, which an AWS access approval keeps
+        # so a later hand-out can check the session is still on its process.
+        self._owner = owner
         self._token = ""
         self._connection_token = ""
+        self._aws_token = ""
         self._generation = _cancel_generation_of(session_key) if session_key else 0
 
     @property
@@ -297,7 +310,13 @@ class ApprovalMint:
         Every other approval mints nothing, so a transport hands it no extra
         write check and its answer is sent exactly as before.
         """
-        return self._is_mediated() or self._is_connection()
+        return self._is_mediated() or self._is_connection() or self._is_aws_access()
+
+    def _is_aws_access(self) -> bool:
+        """The AWS access tool (``aws_vend``), by the transport's trusted identity."""
+        from kiro_crew.aws_vend import state as aws_state
+
+        return self._gate_event is not None and aws_state.is_access_call(self._gate_event)
 
     def _is_mediated(self) -> bool:
         event = self._gate_event
@@ -307,19 +326,36 @@ class ApprovalMint:
             and getattr(event, "tool_name", None) == _TOOL_NAME
         )
 
+    @property
+    def for_connection(self) -> bool:
+        """Whether this approval is for a Crew-owned Connection's tool."""
+        return self._is_connection()
+
+    @property
+    def once_only(self) -> bool:
+        """Whether the harness is answered allow-once whatever was pressed.
+
+        A Crew-owned Connection's tool and the AWS access tool: an allow-always
+        would stop the harness asking, and the next call would then reach a route
+        that refuses it for want of an approval.
+        """
+        return self.for_connection or self._is_aws_access()
+
     def _is_connection(self) -> bool:
         """A tool of a Crew-owned Connection this session reaches through its bridge.
 
-        Always False unless ``connections.crew_oauth`` projected a bridge for it.
+        Always False unless ``dashboard.feature_previews.crew_oauth`` projected a bridge for it.
         """
         event = self._gate_event
         if event is None or not self._session_key:
             return False
         from kiro_crew.connections import crew_oauth_proxy
 
-        return crew_oauth_proxy.is_connection_server(
-            self._session_key, getattr(event, "mcp_server_name", None) or ""
-        )
+        # The stated server, else pi's envelope owner: a match only ever adds the
+        # allow-once downgrade and a mint attempt, which ``note_approval`` gates.
+        server = getattr(event, "mcp_server_name", None) or ""
+        server = server or crew_oauth_proxy.connection_identity(event)[0]
+        return crew_oauth_proxy.is_connection_server(self._session_key, server)
 
     def mint(self) -> None:
         if not self.applies or _cancel_generation_of(self._session_key) != self._generation:
@@ -331,6 +367,18 @@ class ApprovalMint:
             self._connection_token = crew_oauth_proxy.note_approval(
                 self._session_key, self._gate_event
             )
+            return
+        if self._is_aws_access():
+            from kiro_crew.aws_vend import state as aws_state
+
+            # Recorded only for a call the hold saw (``aws_vend.hold``), so an
+            # approval a rung wrote without asking it authorizes nothing.
+            self._aws_token = aws_state.note_approval(
+                self._session_key, self._gate_event, self._owner
+            )
+            if self._aws_token and _cancel_generation_of(self._session_key) != self._generation:
+                aws_state.revoke_approval(self._aws_token)
+                self._aws_token = ""
             return
         token = mint_for_gate_event(self._session_key, self._gate_event)
         if not token:
@@ -348,6 +396,10 @@ class ApprovalMint:
             from kiro_crew.connections import crew_oauth_proxy
 
             crew_oauth_proxy.revoke_approval(self._connection_token)
+        if self._aws_token and not sent:
+            from kiro_crew.aws_vend import state as aws_state
+
+            aws_state.revoke_approval(self._aws_token)
         # A token is only ever minted from a non-None gate event.
         if self._token and not sent:
             revoke_minted(self._session_key, self._gate_event.tool_call_id, self._token)
@@ -373,6 +425,10 @@ def invalidate_call(session_key: str, tool_call_id: str) -> None:
         for tok, grant in list(_active.items()):
             if grant.session_key == session_key and grant.tool_call_id == tool_call_id:
                 _active.pop(tok, None)
+    # Outside the lock: the AWS hand-out state has its own.
+    from kiro_crew.aws_vend import state as aws_state
+
+    aws_state.invalidate_call(session_key, tool_call_id)
 
 
 def invalidate_session(session_key: str) -> None:
@@ -400,9 +456,11 @@ def invalidate_session(session_key: str) -> None:
         for tok in [t for t, g in _active.items() if g.session_key == session_key]:
             _active.pop(tok, None)
     # Outside the lock: the connection proxy has its own.
+    from kiro_crew.aws_vend import state as aws_state
     from kiro_crew.connections import crew_oauth_proxy
 
     crew_oauth_proxy.invalidate_session(session_key)
+    aws_state.invalidate_session(session_key)
 
 
 def _cancel_generation_of(session_key: str) -> int:
@@ -416,8 +474,8 @@ def claim(session_key: str, tool_call_id: str, tool_args: dict[str, Any]) -> str
         digest = request_digest(tool_args)
     except (TypeError, ValueError, OverflowError):
         return ""
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         stale = _pending.get((session_key, tool_call_id))
         if stale is not None and stale.expires_at <= now:
             # Named apart from a no-match so an operator can tell an approval that
@@ -446,8 +504,8 @@ def consume(session_key: str, token: str, tool_args: dict[str, Any]) -> bool:
         digest = request_digest(tool_args)
     except (TypeError, ValueError, OverflowError):
         return False
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         _prune(now)
         grant = _active.pop(token, None)
         return bool(

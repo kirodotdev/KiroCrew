@@ -72,6 +72,7 @@ import ast
 import configparser
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +109,16 @@ PRAGMA = "# cwd-ok:"
 _EXCLUDED_PARTS = frozenset({"_vendor", "node_modules", "__pycache__", ".git"})
 
 
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
 def repo_top_level(root: Path) -> set[str]:
     """The repository's own top-level entries, read from the repository.
 
@@ -116,17 +127,19 @@ def repo_top_level(root: Path) -> set[str]:
     checkout without ``.git`` (a source archive) offers.
     """
     try:
+        # `-z` prints each name verbatim: line output C-quotes a name holding a
+        # quote, a backslash, a control character or a non-ASCII byte. Bytes, decoded
+        # below: text mode turns a CR inside a name into a newline.
         completed = subprocess.run(
-            ["git", "ls-tree", "--name-only", "HEAD"],
+            _git_names().git_argv("ls-tree", "-z", "--name-only", "HEAD"),
             cwd=root,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             check=True,
+            env=_git_names().git_env(),
         )
     except (OSError, subprocess.CalledProcessError):
         return {entry.name for entry in root.iterdir()} - _EXCLUDED_PARTS
-    entries = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
+    entries = {name for name in completed.stdout.decode("utf-8").split("\0") if name}
     return entries - _EXCLUDED_PARTS
 
 
@@ -225,18 +238,43 @@ def _rooted_literal(node: ast.AST, bound: dict[str, str]) -> str | None:
     return None
 
 
+def _binding_sites(tree: ast.AST) -> Counter[str]:
+    """How many places in the file bind each name: targets, parameters, imports."""
+    sites: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            sites[node.id] += 1
+        elif isinstance(node, ast.arg):
+            sites[node.arg] += 1
+        elif isinstance(node, ast.alias):
+            sites[(node.asname or node.name).split(".")[0]] += 1
+    return sites
+
+
 def names_bound_to_relative_paths(tree: ast.AST) -> dict[str, str]:
     """``P = Path("src/x")`` -> ``{"P": "src/x"}``, so a later ``P.read_text()`` is seen.
 
     File-wide rather than per-scope: a module-level constant accessed inside a
     method is the shape this pattern actually takes.
+
+    A join or ``.resolve()`` chain (``P = Path("src") / "x"``) is followed only when
+    nothing else in the file binds ``P`` or the name the chain starts from. With no
+    scope model, a second binding could be the one a read sees; this keeps the chain
+    from adding a false positive to a merge-blocking gate, at the cost of missing a
+    chain-bound name that is bound twice.
     """
+    sites = _binding_sites(tree)
     bound: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
+            if not isinstance(target, ast.Name):
+                continue
             literal = _path_literal(node.value)
-            if isinstance(target, ast.Name) and literal is not None:
+            if literal is None and sites[target.id] == 1:
+                unique = {name: value for name, value in bound.items() if sites[name] == 1}
+                literal = _rooted_literal(node.value, unique)
+            if literal is not None:
                 bound[target.id] = literal
     return bound
 
@@ -325,6 +363,11 @@ _PROBES: tuple[tuple[str, str, bool], ...] = (
     (
         "a relative path bound to a name first",
         'from pathlib import Path\nP = Path("src/kiro_crew/x.py")\nP.read_text()\n',
+        True,
+    ),
+    (
+        "a join bound to a name first",
+        'from pathlib import Path\nP = Path("src/kiro_crew") / "x.py"\nP.read_text()\n',
         True,
     ),
     (

@@ -37,18 +37,23 @@ to mean "this shipped in the product".
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard_templates.manifest import (
+    MAX_FIELDS,
     ManifestError,
     TemplateManifest,
     load_template,
 )
+from kiro_crew.dashboard_templates.shown import shown
 
 __all__ = [
     "BUILTIN_SOURCE",
@@ -190,6 +195,50 @@ def page_sink(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+#: A digest of the left-out field names last logged, per template directory, so a
+#: folder scanned on every call logs a manifest's left-out fields once per manifest
+#: change. Bounded by the template directories on disk: :func:`_scan` drops the
+#: entries of a root's directories it does not see.
+_left_out_logged: dict[str, str] = {}
+#: Guards :data:`_left_out_logged`: :func:`_scan` runs in worker threads, and two
+#: scans of one root can overlap.
+_left_out_lock = threading.Lock()
+
+
+def _log_left_out(directory: Path, left_out: tuple[str, ...], count: int) -> None:
+    """Log, once per manifest change, the fields a template declares past the ceiling.
+
+    *left_out* is the manifest's sample of their names and *count* how many there are.
+    """
+    key = str(directory)
+    text = f"{count}\n" + "\n".join(left_out)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    with _left_out_lock:
+        if not count:
+            _left_out_logged.pop(key, None)
+            return
+        if _left_out_logged.get(key) == digest:
+            return
+        _left_out_logged[key] = digest
+    named = ", ".join(left_out)
+    if count > len(left_out):
+        named += f" and {count - len(left_out)} more"
+    logger.info(
+        "dashboard template %s: %d fields past the %d-field limit are left out: %s",
+        directory.name,
+        count,
+        MAX_FIELDS,
+        named,
+    )
+
+
+def _forget_left_out_under(root: Path, seen: set[str]) -> None:
+    """Drop the logged entries of *root*'s directories that this scan did not see."""
+    with _left_out_lock:
+        for key in [k for k in _left_out_logged if Path(k).parent == root and k not in seen]:
+            _left_out_logged.pop(key, None)
+
+
 def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, str]]]:
     """Load every template directory under *root*. Never raises for a bad member."""
     entries: list[CatalogEntry] = []
@@ -204,7 +253,9 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
         # than raised for the same reason a bad member is.
         if root.exists():
             logger.warning("dashboard templates: cannot list %s", root, exc_info=True)
+        _forget_left_out_under(root, set())
         return entries, problems
+    _forget_left_out_under(root, {str(d) for d in children})
     for directory in children:
         name = directory.name
         if origin == USER_SOURCE:
@@ -219,6 +270,7 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
         except ManifestError as exc:
             problems.append((name, str(exc)))
             continue
+        _log_left_out(directory, manifest.left_out, manifest.left_out_count)
         if manifest.id != name:
             problems.append(
                 (name, f"manifest id {manifest.id!r} does not match its directory name")
@@ -239,10 +291,69 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
             sink = page_sink(html)
             if sink is not None:
                 problems.append(
-                    (name, f"template.html uses {sink!r}; write values with textContent")
+                    (name, f"template.html uses {shown(sink)}; write values with textContent")
                 )
                 continue
         entries.append(CatalogEntry(manifest, html, directory, origin))
+    return entries, problems
+
+
+#: A file stamped this recently can still be rewritten in the same timestamp tick at the
+#: same size, so its stat proves nothing yet (git's racy-stat rule, with the window
+#: ``agent_discovery_parts.dir_revision`` uses): a scan that saw one is not kept.
+_RACY_WINDOW_NS: Final[int] = 2_000_000_000
+#: The names in a template directory that ``load_template`` reads or checks.
+#: ``helpers/`` moves when a helper file is added, removed or renamed.
+_STAMPED_NAMES: Final[tuple[str, ...]] = ("manifest.json", "template.html", "helpers")
+
+_Stamp = tuple[object, ...]
+#: The stamp of the shipped folder and the scan taken under it, or ``None``.
+_builtin_memo: tuple[_Stamp, tuple[CatalogEntry, ...], tuple[tuple[str, str], ...]] | None = None
+
+
+def _builtin_stamp(root: Path) -> _Stamp | None:
+    """Every name and stat a shipped scan of *root* reads, or ``None`` when it proves nothing.
+
+    mtime, size and inode, never ctime: ``st_ctime`` is creation time on Windows.
+    """
+    try:
+        children = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return None
+    now = time.time_ns()
+    stamp: list[object] = [str(root)]
+    for directory in children:
+        for name in _STAMPED_NAMES:
+            try:
+                st = (directory / name).stat()
+            except FileNotFoundError:
+                stamp.append((directory.name, name))
+                continue
+            except OSError:
+                return None
+            if now - st.st_mtime_ns < _RACY_WINDOW_NS:
+                return None
+            stamp.append((directory.name, name, st.st_mtime_ns, st.st_size, st.st_ino))
+    return tuple(stamp)
+
+
+def _builtin_scan() -> tuple[list[CatalogEntry], list[tuple[str, str]]]:
+    """:func:`_scan` of the shipped folder, kept while the stamp taken before it holds.
+
+    The shipped pages change only with an upgrade or a checkout edit, and a Bot turn or
+    a Dashboard read each consult the registry, so a repeat call would otherwise read
+    every shipped page again. The stamp is taken BEFORE the scan, so a change that lands
+    during it moves the stamp the next call compares.
+    """
+    global _builtin_memo
+    root = builtin_dir()
+    stamp = _builtin_stamp(root)
+    memo = _builtin_memo
+    if stamp is not None and memo is not None and memo[0] == stamp:
+        return list(memo[1]), list(memo[2])
+    entries, problems = _scan(root, BUILTIN_SOURCE)
+    if stamp is not None:
+        _builtin_memo = (stamp, tuple(entries), tuple(problems))
     return entries, problems
 
 
@@ -254,12 +365,15 @@ def list_templates() -> Catalog:
     only directories, so the two never collide. A built-in id always wins: an operator
     page with the same id is reported, never served in its place.
 
-    ``agent_panel`` is imported at call time, as ``instance.lock_path`` does, because it
-    pulls in more of the tree than this module needs at import.
+    The shipped half is read again only when a stamp of its files moves
+    (:func:`_builtin_scan`); the operator folder is read on every call.
+
+    ``agent_panel`` is imported at call time, as ``instance._page_snapshot_path`` does,
+    because it pulls in more of the tree than this module needs at import.
     """
     from kiro_crew.agent_panel import TEMPLATES_DIRNAME, PanelError, override_templates_dir
 
-    entries, problems = _scan(builtin_dir(), BUILTIN_SOURCE)
+    entries, problems = _builtin_scan()
     try:
         root = override_templates_dir()
     except PanelError as exc:
@@ -280,7 +394,8 @@ def load_one(template_id: str) -> CatalogEntry:
     """The template *template_id* names, or :class:`UnknownTemplate`.
 
     Goes through :func:`list_templates` rather than opening the directory the id spells.
-    That costs a scan and buys two things: a directory whose manifest fails any of the
+    That costs a scan of the operator folder (the shipped half is kept while its files are
+    unchanged) and buys two things: a directory whose manifest fails any of the
     scan's checks is unknown here rather than served by a path that skipped them, and
     "unknown" can say what IS known.
     """
@@ -290,5 +405,5 @@ def load_one(template_id: str) -> CatalogEntry:
     except KeyError:
         known = sorted(catalog.by_id)
         raise UnknownTemplate(
-            f"no dashboard template {template_id!r}; available: {known}"
+            f"no dashboard template {shown(template_id)}; available: {known}"
         ) from None

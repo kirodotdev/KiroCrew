@@ -88,6 +88,33 @@ class TestValidation:
         m = AppManifest.from_dict(_valid_manifest(config_keys=["secretary", ""]))
         assert "config_keys entries must be non-empty strings" in m.validate()
 
+    @pytest.mark.parametrize("invalid", [5, True, ["x"], "ab"])
+    def test_mcp_servers_non_object_raises_one_value_error(self, invalid):
+        # A genuinely non-object ``mcpServers`` made ``dict(...)`` raise: TypeError
+        # on a scalar/bool, ValueError on a non-empty list/string -- which escaped
+        # install/discovery as a 500. from_dict now turns both into ONE clear
+        # ValueError. A raise keeps readers that skip ``validate`` fail-closed
+        # (get_app_manifest returns None), the same as before this guard existed.
+        with pytest.raises(ValueError, match="mcpServers must be an object"):
+            AppManifest.from_dict(_valid_manifest(mcpServers=invalid))
+
+    @pytest.mark.parametrize("empty", [{}, [], ""])
+    def test_mcp_servers_empty_forms_main_accepted_stay_empty(self, empty):
+        # ``dict([])`` and ``dict("")`` returned ``{}`` on main, so a manifest with
+        # ``"mcpServers": []`` or ``""`` parsed and installed cleanly (the signed
+        # body omits an empty mcpServers). Those forms must keep parsing to an empty
+        # map, never a new rejection -- back-compat: no value main accepts is newly
+        # refused.
+        m = AppManifest.from_dict(_valid_manifest(mcpServers=empty))
+        assert m.mcpServers == {}
+        assert m.validate() == []
+
+    def test_mcp_servers_object_round_trips(self):
+        servers = {"files": {"command": "uvx", "args": ["mcp-server-files"]}}
+        m = AppManifest.from_dict(_valid_manifest(mcpServers=servers))
+        assert m.validate() == []
+        assert m.mcpServers == servers
+
     def test_config_keys_accepts_exact_count_bound(self):
         keys = [f"key-{index}" for index in range(_MAX_CONFIG_KEYS)]
         m = AppManifest.from_dict(_valid_manifest(config_keys=keys))
@@ -114,36 +141,23 @@ class TestValidation:
             in m.validate()
         )
 
-    def test_missing_name(self):
-        m = AppManifest.from_dict(_valid_manifest(name=""))
+    @pytest.mark.parametrize(
+        ("fields", "needle"),
+        [
+            pytest.param({"name": ""}, "name", id="missing_name"),
+            pytest.param({"version": ""}, "version", id="missing_version"),
+            pytest.param({"displayName": ""}, "displayName", id="missing_display_name"),
+            pytest.param({"description": ""}, "description", id="missing_description"),
+            pytest.param({"name": "Not_Kebab"}, "kebab-case", id="invalid_name_format"),
+            # The system.* notification namespace stays un-shadowable.
+            pytest.param({"name": "system"}, "reserved", id="reserved_name_rejected"),
+            pytest.param({"version": "not-semver"}, "semver", id="invalid_version_format"),
+        ],
+    )
+    def test_a_bad_field_is_reported(self, fields, needle):
+        m = AppManifest.from_dict(_valid_manifest(**fields))
         errors = m.validate()
-        assert any("name" in e for e in errors)
-
-    def test_missing_version(self):
-        m = AppManifest.from_dict(_valid_manifest(version=""))
-        errors = m.validate()
-        assert any("version" in e for e in errors)
-
-    def test_missing_display_name(self):
-        m = AppManifest.from_dict(_valid_manifest(displayName=""))
-        errors = m.validate()
-        assert any("displayName" in e for e in errors)
-
-    def test_missing_description(self):
-        m = AppManifest.from_dict(_valid_manifest(description=""))
-        errors = m.validate()
-        assert any("description" in e for e in errors)
-
-    def test_invalid_name_format(self):
-        m = AppManifest.from_dict(_valid_manifest(name="Not_Kebab"))
-        errors = m.validate()
-        assert any("kebab-case" in e for e in errors)
-
-    def test_reserved_name_rejected(self):
-        """The system.* notification namespace stays un-shadowable."""
-        m = AppManifest.from_dict(_valid_manifest(name="system"))
-        errors = m.validate()
-        assert any("reserved" in e for e in errors)
+        assert any(needle in e for e in errors)
 
     @pytest.mark.parametrize("name", ["registry", "registries", "blob", "install", "register"])
     def test_literal_route_segment_name_rejected(self, name):
@@ -206,42 +220,27 @@ class TestValidation:
         errors = m.validate()
         assert any("kebab-case" in e for e in errors), (name, errors)
 
-    def test_invalid_version_format(self):
-        m = AppManifest.from_dict(_valid_manifest(version="not-semver"))
-        errors = m.validate()
-        assert any("semver" in e for e in errors)
-
-    def test_path_traversal_agents(self):
-        m = AppManifest.from_dict(_valid_manifest(agents=["../evil.json"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_skills(self):
-        m = AppManifest.from_dict(_valid_manifest(skills=["../../etc"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_ui_entry(self):
-        m = AppManifest.from_dict(
-            _valid_manifest(
-                ui={"pages": [{"route": "/x", "label": "X", "entryPoint": "../bad.js"}]}
-            )
-        )
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_backend_entrypoint(self):
-        m = AppManifest.from_dict(_valid_manifest(backend={"entryPoint": "../../etc/evil.py"}))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_absolute_path_agents(self):
-        m = AppManifest.from_dict(_valid_manifest(agents=["/etc/passwd"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_absolute_backend_entrypoint(self):
-        m = AppManifest.from_dict(_valid_manifest(backend={"entryPoint": "/tmp/evil.py"}))
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param({"agents": ["../evil.json"]}, id="path_traversal_agents"),
+            pytest.param({"skills": ["../../etc"]}, id="path_traversal_skills"),
+            pytest.param(
+                {"ui": {"pages": [{"route": "/x", "label": "X", "entryPoint": "../bad.js"}]}},
+                id="path_traversal_ui_entry",
+            ),
+            pytest.param(
+                {"backend": {"entryPoint": "../../etc/evil.py"}},
+                id="path_traversal_backend_entrypoint",
+            ),
+            pytest.param({"agents": ["/etc/passwd"]}, id="absolute_path_agents"),
+            pytest.param(
+                {"backend": {"entryPoint": "/tmp/evil.py"}}, id="absolute_backend_entrypoint"
+            ),
+        ],
+    )
+    def test_an_escaping_path_is_reported(self, fields):
+        m = AppManifest.from_dict(_valid_manifest(**fields))
         errors = m.validate()
         assert any("path traversal" in e for e in errors)
 
@@ -377,15 +376,17 @@ class TestValidation:
         assert m.validate() == []
         assert m.crons[0].enabled is True
 
-    def test_ui_page_missing_route(self):
-        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [{"label": "X"}]}))
+    @pytest.mark.parametrize(
+        ("page", "needle"),
+        [
+            pytest.param({"label": "X"}, "route", id="route"),
+            pytest.param({"route": "/x"}, "label", id="label"),
+        ],
+    )
+    def test_ui_page_missing(self, page, needle):
+        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [page]}))
         errors = m.validate()
-        assert any("route" in e for e in errors)
-
-    def test_ui_page_missing_label(self):
-        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [{"route": "/x"}]}))
-        errors = m.validate()
-        assert any("label" in e for e in errors)
+        assert any(needle in e for e in errors)
 
     def test_ui_page_icon_inactive_url_roundtrips(self):
         # The optional INACTIVE-state icon variant (a muted/dark image the sidebar
@@ -1089,15 +1090,6 @@ class TestRequiresDesktopApp:
         assert manifest.platform.requiresDesktopApp is True
         assert AppManifest.from_dict(manifest.to_dict()).platform.requiresDesktopApp is True
 
-    def test_mochi_builtin_declares_it(self):
-        """Mochi is the first consumer: its panel needs the Electron shell."""
-
-        import kiro_crew.apps.builtins as builtins_pkg
-
-        app_json = Path(builtins_pkg.__file__).parent / "mochi" / "app.json"
-        manifest = AppManifest.from_dict(json.loads(app_json.read_text()))
-        assert manifest.platform.requiresDesktopApp is True
-
     def test_windows_is_expressible(self):
         """Kiro Crew runs natively on Windows, so a manifest must be able to say so.
 
@@ -1191,10 +1183,10 @@ def _overlay_manifest(*overlays) -> AppManifest:
 
 
 def test_overlay_parses_and_round_trips():
-    decl = {"id": "command-bar", "replaces": "quick-search"}
+    decl = {"id": "launcher", "replaces": "quick-search"}
     m = _overlay_manifest(decl)
     assert len(m.ui.overlays) == 1
-    assert m.ui.overlays[0].id == "command-bar"
+    assert m.ui.overlays[0].id == "launcher"
     assert m.ui.overlays[0].replaces == "quick-search"
     assert m.validate() == []
     # Round-trip must preserve the declaration, or the frontend stops seeing the slot.
@@ -1341,8 +1333,8 @@ def test_a_null_platform_os_reads_as_unset():
     [
         ({"replaces": "quick-search"}, "ui overlay missing required field: id"),
         (
-            {"id": "Command-Bar", "replaces": "quick-search"},
-            "ui overlay id must be kebab-case: 'Command-Bar'",
+            {"id": "Launcher", "replaces": "quick-search"},
+            "ui overlay id must be kebab-case: 'Launcher'",
         ),
         ({"id": "-lead", "replaces": "quick-search"}, "ui overlay id must be kebab-case: '-lead'"),
         ({"id": "a/b", "replaces": "quick-search"}, "ui overlay id must be kebab-case: 'a/b'"),
@@ -1385,25 +1377,6 @@ def test_overlay_builtins_must_not_ship_a_ui_bundle():
         "builtins declaring both ui.overlays and ui.entry (origin is downgraded to "
         f"'local' on restart, so the slot is refused): {offenders}"
     )
-
-
-def test_command_bar_builtin_is_overlay_only_and_default_on():
-    """The shipped Command Bar app is the first overlay-only builtin.
-
-    No page, no backend entry point (enabling spawns no process), and default-ON, as
-    declared in ``manager._DEFAULT_ON_BUILTINS``.
-    """
-    raw = json.loads(
-        (_REPO_ROOT / "src/kiro_crew/apps/builtins/command_bar/app.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    m = AppManifest.from_dict(raw)
-    assert m.validate() == []
-    assert raw["defaultEnabled"] is True
-    assert m.ui.pages == []
-    assert not m.backend.entryPoint
-    assert [(o.id, o.replaces) for o in m.ui.overlays] == [("command-bar", "quick-search")]
 
 
 class TestShippedManifestsAreWellFormedJson:

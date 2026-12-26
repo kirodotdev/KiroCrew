@@ -42,8 +42,8 @@ const cfgMock = vi.hoisted(() => ({ loadChatConfig: vi.fn(() => ({ confirmCloseS
 vi.mock('../pages/chat/ChatSettings', () => cfgMock)
 
 import { store } from '../store'
-import { ApiError } from '../api/apiError'
-import { sseSlots, sseSlotPatch, markSlotUnread, updateSlotPin } from '../store/dashboardSlice'
+import { ApiError, statusErrText } from '../api/apiError'
+import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom, updateSlotPin } from '../store/dashboardSlice'
 import { useSessionActions, pinMutationKeysInFlight } from '../hooks/useSessionActions'
 import { recordError, __resetErrorJournalForTests } from '../utils/errorReport'
 import { stubAppConfirm, confirmText } from './appConfirmStub'
@@ -257,6 +257,16 @@ describe('useSessionActions', () => {
     expect(unread()).toBe(true)
   })
 
+  it('toggleRead on a chat whose reply was marked unread forgets the reply too', () => {
+    seed()
+    store.dispatch(markSlotUnreadFrom({ slot: SLOT, ts: '2026-12-14T09:00:00+00:00', mid: 'm-2' }))
+    expect(unread()).toBe(true)
+    const a = renderActions()
+    act(() => a.current.toggleRead(SLOT))          // Mark as read on the chat
+    expect(unread()).toBe(false)
+    expect(store.getState().dashboard.unreadFrom[SLOT]).toBeUndefined()
+  })
+
   it('togglePin optimistically pins then rolls back when setSlotPin rejects', async () => {
     mocks.setSlotPin.mockRejectedValueOnce(new Error('boom'))
     mocks.chatSlots.mockResolvedValue([
@@ -394,10 +404,10 @@ describe('useSessionActions', () => {
     await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
     expect(alertSpy.mock.calls[0][0]).toBe(`Couldn't duplicate this session. ${signIn}`)
     expect(alertSpy.mock.calls[0][0]).not.toContain('Try again in a moment')
-    // The shared text names the sign-in as what lapsed. "Session expired" right
-    // after "Couldn't duplicate this session." reads as the chat session having
-    // died, which sends the reader to History instead of to sign in again.
-    expect(alertSpy.mock.calls[0][0]).toContain('Your sign-in is no longer valid.')
+    // The shared text names signing in as the step to take. "Session expired"
+    // right after "Couldn't duplicate this session." reads as the chat session
+    // having died, which sends the reader to History instead of to sign in.
+    expect(alertSpy.mock.calls[0][0]).toContain('To sign in, run kirocrew token')
     expect(alertSpy.mock.calls[0][0]).not.toMatch(/session expired/i)
   })
 
@@ -463,6 +473,22 @@ describe('useSessionActions', () => {
     act(() => a.current.duplicate(SLOT))
     await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
     expect(alertSpy.mock.calls[0][0]).toBe("Couldn't duplicate this session. Reason: Rate limited. Try again in a moment.")
+  })
+
+  it('duplicate says "Try again" once when the reason is a proxy 502 page', async () => {
+    // The transport names a proxy's HTML 502 page as a temporary outage; the
+    // subject template already adds the retry advice, so the reason must not.
+    const page = '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>'
+    mocks.forkChatSlot.mockRejectedValueOnce(refusal(502, page, statusErrText(502, page)))
+    const alertSpy = vi.fn()
+    vi.stubGlobal('alert', alertSpy)
+    seed()
+    const a = renderActions()
+    act(() => a.current.duplicate(SLOT))
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
+    expect(alertSpy.mock.calls[0][0]).toBe(
+      "Couldn't duplicate this session. Reason: The server is temporarily unavailable (HTTP 502). Try again in a moment.",
+    )
   })
 
   it('duplicate wraps the server reason in the subject template on a non-429 ApiError', async () => {

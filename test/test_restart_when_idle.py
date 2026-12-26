@@ -2,57 +2,28 @@
 
 A Remote Crew "Update" or "Restart" must not stop the crew's running turns and
 subagents. The remote job runs ``restart --when-idle``, which asks the crew's own gateway
-(``POST /api/restart/when-idle`` -> ``GatewayOrchestrator._restart_gate_when_idle``)
-whether a restart would interrupt work, using the census the gateway's own
-scheduled update waits on. These tests pin the gate, its route and the CLI.
+(``POST /api/restart/when-idle``) whether a restart would interrupt work. The route
+READS the one quiescence census: no pause, no hold, no restart. These tests pin the
+route and the CLI.
 """
 
 from __future__ import annotations
 
-import asyncio
 import io
 import json
-import sys
 import urllib.error
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 
 from kiro_crew import cli_restart_idle as idle_cli
+from kiro_crew import cli_server, cli_server_stop, quiescence, restart_admission
 from kiro_crew.dashboard.handlers import restart_gate
-from kiro_crew.session_parts import claims as _claims
+from kiro_crew.dashboard.token_auth import token_auth_middleware
+from kiro_crew.service import controller as service_controller
 from kiro_crew.slack import gateway
-
-
-class _Sessions:
-    """The admission half of ``SessionManager`` the gate drives."""
-
-    def __init__(self, *, closed: bool = False) -> None:
-        self.admission_closed = closed
-        self.update_restart_fenced = False
-        self.paused = 0
-        self.resumed = 0
-
-    async def pause_turn_admission_for_update(self) -> bool:
-        self.paused += 1
-        self.admission_closed = True
-        return True
-
-    async def resume_turn_admission_after_update(self) -> bool:
-        self.resumed += 1
-        self.admission_closed = False
-        return True
-
-
-def _orchestrator(counts: tuple[int, int], sessions: _Sessions | None) -> object:
-    orch = object.__new__(gateway.GatewayOrchestrator)
-    orch.sessions = sessions
-    orch._background_tasks = set()
-    orch._restart_gate_hold = None
-    orch._in_flight_work_counts = lambda: counts
-    orch._schedule_inbound_replay = MagicMock()
-    return orch
 
 
 @pytest.fixture(autouse=True)
@@ -62,363 +33,182 @@ def _no_shutdown():
     gateway.shutdown_event.clear()
 
 
-@pytest.mark.asyncio
-class TestGate:
-    async def test_busy_reopens_admission_and_reports_the_counts(self):
-        sessions = _Sessions()
-        orch = _orchestrator((2, 3), sessions)
-
-        assert await orch._restart_gate_when_idle() == (False, 2, 3)
-
-        assert (sessions.paused, sessions.resumed) == (1, 1)
-        assert sessions.admission_closed is False
-        orch._schedule_inbound_replay.assert_called_once_with()
-        assert orch._restart_gate_hold is None
-
-    async def test_a_dashboard_policy_apply_in_flight_is_busy(self, monkeypatch):
-        """The restart's shutdown would cancel that installer mid-install."""
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        installer = SimpleNamespace(done=lambda: False)
-        updates = SimpleNamespace(policy_applies_in_flight=lambda: [installer])
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard.handlers.updates", updates)
-
-        assert await orch._restart_gate_when_idle() == (False, 0, 1)
-
-        assert sessions.admission_closed is False
-        assert orch._restart_gate_hold is None
-
-    async def test_idle_keeps_admission_paused_for_the_restart(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-
-        assert await orch._restart_gate_when_idle() == (True, 0, 0)
-
-        assert (sessions.paused, sessions.resumed) == (1, 0)
-        assert sessions.admission_closed is True
-        assert orch._restart_gate_hold in orch._background_tasks
-        orch._restart_gate_hold.cancel()
-
-    async def test_a_restart_that_never_comes_reopens_admission(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._RESTART_GATE_HOLD_SECS = 0.0
-
-        await orch._restart_gate_when_idle()
-        await orch._restart_gate_hold
-
-        assert sessions.resumed == 1
-        assert sessions.admission_closed is False
-
-    async def test_a_hold_an_update_restart_fenced_is_left_alone(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._RESTART_GATE_HOLD_SECS = 0.0
-
-        await orch._restart_gate_when_idle()
-        sessions.update_restart_fenced = True
-        await orch._restart_gate_hold
-
-        assert sessions.resumed == 0
-
-    async def test_asking_again_while_a_restart_is_approved_is_busy_and_keeps_the_hold(self):
-        sessions = _Sessions()
-        counts = [(0, 0)]
-        orch = _orchestrator((0, 0), sessions)
-        orch._in_flight_work_counts = lambda: counts[0]
-        await orch._restart_gate_when_idle()
-        first = orch._restart_gate_hold
-        # A turn queued after the first answer: a second ask sees it.
-        counts[0] = (1, 0)
-
-        assert await orch._restart_gate_when_idle() == (False, 1, 0)
-
-        # The approval stands: same hold, admission still paused, nothing reopened.
-        assert orch._restart_gate_hold is first and not first.done()
-        assert sessions.admission_closed is True and sessions.resumed == 0
-        assert sessions.paused == 1
-        first.cancel()
-        await asyncio.gather(first, return_exceptions=True)
-
-    async def test_an_update_apply_waits_out_a_restart_the_gate_approved(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._mandatory_update_deferred_at = None
-        orch._mandatory_update_deferred_key = None
-        orch._update_apply_deferred = False
-        await orch._restart_gate_when_idle()
-        hold = orch._restart_gate_hold
-
-        assert await orch._prepare_auto_update_apply(mandatory=False) is False
-
-        # Deferred without releasing the gate's pause or its hold.
-        assert orch._update_apply_deferred is True
-        assert orch._restart_gate_hold is hold and not hold.done()
-        assert sessions.resumed == 0 and sessions.admission_closed is True
-        assert orch._update_pause_holder == "restart_gate"
-        hold.cancel()
-        await asyncio.gather(hold, return_exceptions=True)
-
-    async def test_a_gate_ask_that_queues_behind_an_apply_answers_busy(self):
-        """The gate read admission open, then the apply took the pause first."""
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._mandatory_update_deferred_at = None
-        orch._mandatory_update_deferred_key = None
-        real_pause = sessions.pause_turn_admission_for_update
-
-        async def _apply_wins_the_lock():
-            sessions.pause_turn_admission_for_update = real_pause
-            assert await orch._prepare_auto_update_apply(mandatory=False) is True
-            return await real_pause()
-
-        sessions.pause_turn_admission_for_update = _apply_wins_the_lock
-
-        assert await orch._restart_gate_when_idle() == (False, 0, 0)
-
-        # The apply's pause is left alone and no hold was started.
-        assert sessions.resumed == 0 and sessions.admission_closed is True
-        assert orch._update_pause_holder == "auto_update"
-        assert orch._restart_gate_hold is None
-
-    async def test_an_apply_that_queues_behind_the_gate_defers(self):
-        """The apply waited for the lock while the gate paused and answered idle."""
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._mandatory_update_deferred_at = None
-        orch._mandatory_update_deferred_key = None
-        real_pause = sessions.pause_turn_admission_for_update
-        verdicts = []
-
-        async def _gate_wins_the_lock():
-            sessions.pause_turn_admission_for_update = real_pause
-            verdicts.append(await orch._restart_gate_when_idle())
-            return await real_pause()
-
-        sessions.pause_turn_admission_for_update = _gate_wins_the_lock
-
-        assert await orch._prepare_auto_update_apply(mandatory=False) is False
-
-        assert verdicts == [(True, 0, 0)]
-        assert orch._update_pause_holder == "restart_gate"
-        assert sessions.resumed == 0
-        orch._restart_gate_hold.cancel()
-        await asyncio.gather(orch._restart_gate_hold, return_exceptions=True)
-
-    async def test_an_update_apply_runs_once_the_hold_is_over(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        orch._mandatory_update_deferred_at = None
-        orch._mandatory_update_deferred_key = None
-        orch._RESTART_GATE_HOLD_SECS = 0.0
-        await orch._restart_gate_when_idle()
-        await orch._restart_gate_hold
-
-        assert await orch._prepare_auto_update_apply(mandatory=False) is True
-
-    async def test_a_pause_someone_else_holds_is_busy_and_untouched(self):
-        sessions = _Sessions(closed=True)
-        orch = _orchestrator((0, 1), sessions)
-
-        assert await orch._restart_gate_when_idle() == (False, 0, 1)
-
-        assert (sessions.paused, sessions.resumed) == (0, 0)
-        assert sessions.admission_closed is True
-
-    async def test_a_stop_under_way_is_busy(self):
-        sessions = _Sessions()
-        orch = _orchestrator((0, 0), sessions)
-        gateway.shutdown_event.set()
-
-        assert await orch._restart_gate_when_idle() == (False, 0, 0)
-        assert sessions.paused == 0
-
-
-class _RealAdmission:
-    """``SessionManager``'s own update pause and resume, on just the state they use.
-
-    The fake above counts calls; this one keeps the real re-entrant semantics,
-    so a test can tell whether one resume reopens a pause taken twice.
-    """
-
-    pause_turn_admission_for_update = _claims.pause_turn_admission_for_update
-    resume_turn_admission_after_update = _claims.resume_turn_admission_after_update
-
-    def __init__(self) -> None:
-        self._lock = asyncio.Lock()
-        self._closing = False
-        self._update_pause_owned = False
-        self.update_restart_fenced = False
-
-    @property
-    def admission_closed(self) -> bool:
-        return self._closing
-
-
-def _apply_ready(orch) -> None:
-    orch._mandatory_update_deferred_at = None
-    orch._mandatory_update_deferred_key = None
-    orch._update_apply_deferred = False
-    orch._update_pause_holder = None
-    orch.dashboard_state = None
-
-
-@pytest.mark.asyncio
-class TestSharedPause:
-    """The idle gate and an automatic apply share one pause (``_update_pause_holder``)."""
-
-    async def test_one_resume_reopens_a_pause_taken_twice(self):
-        sessions = _RealAdmission()
-
-        assert await sessions.pause_turn_admission_for_update() is True
-        assert await sessions.pause_turn_admission_for_update() is True
-        assert await sessions.resume_turn_admission_after_update() is True
-
-        assert sessions.admission_closed is False
-        # A second resume has nothing left to release.
-        assert await sessions.resume_turn_admission_after_update() is False
-
-    async def test_a_deferred_apply_then_an_idle_gate_wait_leaves_admission_open(self):
-        sessions = _RealAdmission()
-        counts = [(1, 2)]
-        orch = _orchestrator((0, 0), sessions)
-        orch._in_flight_work_counts = lambda: counts[0]
-        orch._RESTART_GATE_HOLD_SECS = 0.0
-        _apply_ready(orch)
-
-        # A mandatory apply defers for the running work, and the gate asks while
-        # it is still running: both release the pause they took.
-        assert await orch._prepare_auto_update_apply(mandatory=True) is False
-        assert orch._update_apply_deferred is True
-        assert sessions.admission_closed is False
-        assert await orch._restart_gate_when_idle() == (False, 1, 2)
-        assert sessions.admission_closed is False
-        # The work ends; the gate answers idle, and no restart comes.
-        counts[0] = (0, 0)
-        assert await orch._restart_gate_when_idle() == (True, 0, 0)
-        assert sessions.admission_closed is True
-        await orch._restart_gate_hold
-
-        assert sessions.admission_closed is False
-        assert sessions._update_pause_owned is False
-        assert orch._update_pause_holder is None
-
-    @pytest.mark.parametrize("gate_counts", [(1, 0), (0, 0)])
-    async def test_a_gate_pause_queued_inside_a_deferring_apply(self, gate_counts):
-        """The gate's re-entrant pause lands between the apply's busy census and its resume.
-
-        The lock is FIFO: the apply's pause, then the gate's (which read admission
-        open before the apply took it), then the apply's resume. The pause is
-        still the apply's when the gate's returns, so the gate answers busy and
-        leaves it, and the apply's one resume reopens admission.
-        """
-        sessions = _RealAdmission()
-        census = iter([(1, 0), gate_counts])
-        orch = _orchestrator((0, 0), sessions)
-        orch._in_flight_work_counts = lambda: next(census)
-        _apply_ready(orch)
-
-        await sessions._lock.acquire()
-        apply = asyncio.create_task(orch._prepare_auto_update_apply(mandatory=True))
-        await asyncio.sleep(0)
-        gate = asyncio.create_task(orch._restart_gate_when_idle())
-        await asyncio.sleep(0)
-        sessions._lock.release()
-        deferred, verdict = await asyncio.gather(apply, gate)
-
-        assert deferred is False
-        assert verdict == (False, *gate_counts)
-        assert orch._restart_gate_hold is None
-        assert sessions.admission_closed is False
-        assert sessions._update_pause_owned is False
-        assert orch._update_pause_holder is None
-
-    async def test_a_gate_pause_queued_inside_another_gate_asks_resume_is_busy(self):
-        """Two overlapping asks: the first is busy, the work ends before the second counts."""
-        sessions = _RealAdmission()
-        census = iter([(1, 0), (0, 0)])
-        orch = _orchestrator((0, 0), sessions)
-        orch._in_flight_work_counts = lambda: next(census)
-        _apply_ready(orch)
-
-        await sessions._lock.acquire()
-        first = asyncio.create_task(orch._restart_gate_when_idle())
-        await asyncio.sleep(0)
-        second = asyncio.create_task(orch._restart_gate_when_idle())
-        await asyncio.sleep(0)
-        sessions._lock.release()
-        verdicts = await asyncio.gather(first, second)
-
-        # The second must not answer idle on a pause the first is reopening.
-        assert verdicts == [(False, 1, 0), (False, 0, 0)]
-        assert orch._restart_gate_hold is None
-        assert sessions.admission_closed is False
-        assert orch._update_pause_holder is None
-
-    async def test_an_apply_pause_queued_inside_a_busy_gate_answer_defers(self):
-        """The mirror: the apply's pause lands between the gate's busy census and its resume."""
-        sessions = _RealAdmission()
-        census = iter([(0, 1), (0, 0)])
-        orch = _orchestrator((0, 0), sessions)
-        orch._in_flight_work_counts = lambda: next(census)
-        _apply_ready(orch)
-
-        await sessions._lock.acquire()
-        gate = asyncio.create_task(orch._restart_gate_when_idle())
-        await asyncio.sleep(0)
-        apply = asyncio.create_task(orch._prepare_auto_update_apply(mandatory=False))
-        await asyncio.sleep(0)
-        sessions._lock.release()
-        verdict, ran = await asyncio.gather(gate, apply)
-
-        # Not admitted to run while the gate's resume reopens admission under it.
-        assert verdict == (False, 0, 1)
-        assert ran is False and orch._update_apply_deferred is True
-        assert sessions.admission_closed is False
-        assert sessions._update_pause_owned is False
-        assert orch._update_pause_holder is None
+def _census(**counts) -> quiescence.Quiescence:
+    return quiescence.Quiescence(**counts)
 
 
 def _request(
-    gate, *, remote: str = "127.0.0.1", internal: bool = True, body: object = None
+    probe, *, remote: str = "127.0.0.1", internal: bool = True, body: object = None
 ) -> MagicMock:
     req = MagicMock()
     req.remote = remote
     req.transport = None
+    req.headers = {}
     req.can_read_body = body is not None
     req.json = AsyncMock(return_value=body)
     # A bare MagicMock.get is truthy and would pass the auth-mark check vacuously.
     req.get = ({"internal_auth": True} if internal else {"user": "member"}).get
-    req.app = {"state": SimpleNamespace(_restart_idle_gate=gate)}
+    req.app = {"state": SimpleNamespace(_quiescence_probe=probe)}
     return req
+
+
+def _no_identity_ask() -> str:
+    raise AssertionError(
+        "the service manager is asked only for a service-only ask without the marker"
+    )
 
 
 @pytest.mark.asyncio
 class TestRoute:
-    @pytest.mark.parametrize("managed", [True, False])
-    async def test_answers_the_gates_verdict(self, monkeypatch, managed):
-        async def _gate():
-            return False, 1, 2
+    """The route READS the census: it pauses nothing, holds nothing and restarts nothing."""
 
-        monkeypatch.setattr(restart_gate, "launched_as_managed_service", lambda: managed)
+    async def test_an_idle_gateway_answers_idle_and_pauses_nothing(self):
+        probe = MagicMock(return_value=_census())
 
-        resp = await restart_gate.api_restart_when_idle(_request(_gate))
+        resp = await restart_gate.api_restart_when_idle(_request(probe))
 
         assert resp.status == 200
-        assert json.loads(resp.body) == {
-            "idle": False,
-            "turns": 1,
-            "background": 2,
-            "service_managed": managed,
-        }
+        body = json.loads(resp.body)
+        assert (body["idle"], body["turns"], body["background"]) == (True, 0, 0)
+        probe.assert_called_once_with(quiet_window_secs=0.0)
 
-    async def test_a_service_only_ask_is_answered_without_the_gate_off_the_service(
+    async def test_a_settle_after_busy_work_does_not_refuse_an_idle_gateway(self):
+        probe = MagicMock(return_value=_census(settle_remaining_secs=45.0))
+
+        resp = await restart_gate.api_restart_when_idle(_request(probe))
+
+        body = json.loads(resp.body)
+        assert (body["idle"], body["turns"], body["background"]) == (True, 0, 0)
+
+    async def test_a_busy_gateway_answers_the_counts_with_queued_work_folded_in(self):
+        probe = MagicMock(
+            return_value=_census(turns=2, background=1, queued_messages=3, pending_approvals=1)
+        )
+
+        resp = await restart_gate.api_restart_when_idle(_request(probe))
+
+        body = json.loads(resp.body)
+        assert (body["idle"], body["turns"], body["background"]) == (False, 2, 5)
+
+    async def test_a_busy_gateway_names_what_the_counts_are_to_its_own_host(self):
+        script = quiescence.Holder("script", "nightly-sync", 21.4)
+        probe = MagicMock(return_value=_census(background=1, holders=(script,)))
+
+        body = json.loads((await restart_gate.api_restart_when_idle(_request(probe))).body)
+
+        assert body["holders"] == [
+            {"kind": "script", "name": "nightly-sync", "since_secs": 21, "count": 1}
+        ]
+        assert body["holders_more"] == 0
+        idle = MagicMock(return_value=_census())
+        assert "holders" not in json.loads(
+            (await restart_gate.api_restart_when_idle(_request(idle))).body
+        )
+
+    async def test_a_commit_ask_takes_the_restart_admission_unforced(self, monkeypatch):
+        probe = MagicMock(return_value=_census())
+        admit = AsyncMock(return_value=restart_admission.RestartAdmission(True, "", _census()))
+        req = _request(probe, body={"commit": True})
+        req.app["state"]._restart_admission = admit
+        req.app["state"]._restart_release = AsyncMock()
+        try:
+            resp = await restart_gate.api_restart_when_idle(req)
+
+            assert json.loads(resp.body)["idle"] is True
+            admit.assert_awaited_once_with(force=False)
+            probe.assert_not_called()
+            # The hold it armed lets go on release, and only then.
+            released = await restart_gate.api_restart_when_idle(
+                _request(probe, body={"release": True})
+            )
+            assert json.loads(released.body)["released"] is False
+            req.app["state"]._restart_release.assert_not_awaited()
+            req2 = _request(probe, body={"release": True})
+            req2.app["state"] = req.app["state"]
+            released = await restart_gate.api_restart_when_idle(req2)
+            assert json.loads(released.body)["released"] is True
+            req.app["state"]._restart_release.assert_awaited_once()
+        finally:
+            restart_gate._cancel_commit_hold(req.app["state"])
+
+    async def test_a_commit_ask_refused_for_work_answers_busy_with_the_counts(self):
+        probe = MagicMock(return_value=_census())
+        census = _census(turns=2, background=1)
+        admit = AsyncMock(
+            return_value=restart_admission.RestartAdmission(
+                False, restart_admission.REASON_BUSY, census
+            )
+        )
+        req = _request(probe, body={"commit": True})
+        req.app["state"]._restart_admission = admit
+
+        resp = await restart_gate.api_restart_when_idle(req)
+
+        body = json.loads(resp.body)
+        assert (body["idle"], body["turns"], body["background"]) == (False, 2, 1)
+        assert getattr(req.app["state"], "_restart_commit_hold", None) is None
+
+    async def test_a_commit_ask_without_an_admission_seam_is_503(self):
+        probe = MagicMock(return_value=_census())
+
+        resp = await restart_gate.api_restart_when_idle(_request(probe, body={"commit": True}))
+
+        assert resp.status == 503
+
+    async def test_a_commit_answer_counts_claimed_cron_runs_and_leaves_idle_alone(self):
+        # A claimed run waiting out its jitter and an unfinished fire: the census
+        # leaves both out, so `idle` stays true and only the new field counts them.
+        done = MagicMock(done=MagicMock(return_value=True))
+        running = MagicMock(done=MagicMock(return_value=False))
+        orch = SimpleNamespace(
+            cron_svc=SimpleNamespace(claimed_run_count=lambda: 1),
+            _cron_fires_in_flight={running, done},
+            _cron_runs_holding=set(),
+        )
+        state = SimpleNamespace()
+        restart_admission.wire(state, orch)
+        # Only the cron seam is the wired one; the census and admission are stubs.
+        state._quiescence_probe = MagicMock(return_value=_census())
+        state._restart_admission = AsyncMock(
+            return_value=restart_admission.RestartAdmission(True, "", _census())
+        )
+        state._restart_release = AsyncMock()
+        req = _request(state._quiescence_probe, body={"commit": True})
+        req.app["state"] = state
+        try:
+            body = json.loads((await restart_gate.api_restart_when_idle(req)).body)
+            assert (body["idle"], body["cron_claims"]) == (True, 2)
+            plain = _request(state._quiescence_probe)
+            plain.app["state"] = state
+            assert "cron_claims" not in json.loads(
+                (await restart_gate.api_restart_when_idle(plain)).body
+            )
+        finally:
+            restart_gate._cancel_commit_hold(state)
+
+    async def test_a_recent_chat_with_no_running_work_reads_idle_for_the_explicit_ask(self):
+        probe = MagicMock(return_value=_census(since_input_secs=10.0))
+
+        resp = await restart_gate.api_restart_when_idle(_request(probe))
+
+        assert json.loads(resp.body)["idle"] is True
+
+    async def test_running_work_holds_the_ask_even_after_a_long_quiet_spell(self):
+        probe = MagicMock(return_value=_census(turns=1, since_input_secs=3600.0))
+
+        resp = await restart_gate.api_restart_when_idle(_request(probe))
+
+        body = json.loads(resp.body)
+        assert (body["idle"], body["turns"]) == (False, 1)
+
+    async def test_a_service_only_ask_is_answered_without_the_census_off_the_service(
         self, monkeypatch
     ):
-        async def _gate():
-            raise AssertionError("no admission pause for a restart that goes elsewhere")
+        def _gate(**_kw):
+            raise AssertionError("no census for a restart that goes elsewhere")
 
         monkeypatch.setattr(restart_gate, "launched_as_managed_service", lambda: False)
+        monkeypatch.setattr(restart_gate, "service_identity", lambda: "other")
 
         resp = await restart_gate.api_restart_when_idle(
             _request(_gate, body={"service_managed_only": True})
@@ -430,35 +220,24 @@ class TestRoute:
             "turns": 0,
             "background": 0,
             "service_managed": False,
+            "service_identity": "other",
         }
-
-    async def test_a_service_only_ask_reaches_the_gate_on_the_service(self, monkeypatch):
-        async def _gate():
-            return True, 0, 0
-
-        monkeypatch.setattr(restart_gate, "launched_as_managed_service", lambda: True)
-
-        resp = await restart_gate.api_restart_when_idle(
-            _request(_gate, body={"service_managed_only": True})
-        )
-
-        assert json.loads(resp.body)["idle"] is True
 
     @pytest.mark.parametrize(
         "body", [[], {"service_managed_only": 1}, {"other": True}, {"service_managed_only": "yes"}]
     )
-    async def test_a_malformed_body_is_400_before_the_gate(self, body):
-        async def _gate():
-            raise AssertionError("the gate must not run for a malformed body")
+    async def test_a_malformed_body_is_400_before_the_census(self, body):
+        def _gate(**_kw):
+            raise AssertionError("the census must not be read for a malformed body")
 
         resp = await restart_gate.api_restart_when_idle(_request(_gate, body=body))
 
         assert resp.status == 400
         assert json.loads(resp.body)["code"] == "invalid_body"
 
-    async def test_a_caller_off_the_host_is_refused_before_the_gate(self):
-        async def _gate():
-            raise AssertionError("the gate must not run for a remote caller")
+    async def test_a_caller_off_the_host_is_refused_before_the_census(self):
+        def _gate(**_kw):
+            raise AssertionError("the census must not be read for a remote caller")
 
         resp = await restart_gate.api_restart_when_idle(
             _request(_gate, remote="10.0.0.9", internal=False)
@@ -468,8 +247,8 @@ class TestRoute:
         assert json.loads(resp.body)["code"] == "restart_gate_not_local"
 
     async def test_a_loopback_cookie_caller_without_the_secret_is_refused(self):
-        async def _gate():
-            raise AssertionError("the gate must not run without the internal secret")
+        def _gate(**_kw):
+            raise AssertionError("the census must not be read without the internal secret")
 
         resp = await restart_gate.api_restart_when_idle(_request(_gate, internal=False))
 
@@ -481,6 +260,46 @@ class TestRoute:
 
         assert resp.status == 503
         assert json.loads(resp.body)["code"] == "restart_gate_unavailable"
+
+
+class _Reservation:
+    def release(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_an_envelope_that_is_not_a_person_typing_does_not_refill_the_typing_window():
+    """Slack admits every raw envelope (reactions, bot traffic) before knowing the sender."""
+    from kiro_crew.messaging.dispatch_admission import admit_inbound_callback
+
+    sessions = SimpleNamespace(reserve_inbound_callback=_Reservation)
+
+    assert await admit_inbound_callback(
+        sessions, channel_type="slack", route=None, human_input=False
+    )
+    ledger = quiescence._ledger(sessions, create=False)
+    assert ledger is None or ledger.last_input_at is None
+
+    assert await admit_inbound_callback(sessions, channel_type="slack", route=None)
+    ledger = quiescence._ledger(sessions, create=False)
+    assert ledger is not None and ledger.last_input_at is not None
+
+
+def test_the_slack_socket_listener_admits_envelopes_without_counting_them_as_typing():
+    import ast
+    import inspect
+
+    from kiro_crew.slack import events
+
+    calls = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(events)))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "admit_inbound_callback"
+    ]
+    assert calls
+    for call in calls:
+        flag = {k.arg: k.value for k in call.keywords}.get("human_input")
+        assert isinstance(flag, ast.Constant) and flag.value is False
 
 
 def test_the_route_is_a_strict_internal_path():
@@ -502,7 +321,6 @@ class _Clock:
 @pytest.fixture
 def cli(monkeypatch):
     """Drive ``_restart_when_idle`` with scripted gate answers and a fake clock."""
-    from kiro_crew import cli_server
 
     clock = _Clock()
     answers: list[idle_cli._Verdict] = []
@@ -512,21 +330,128 @@ def cli(monkeypatch):
     monkeypatch.setattr(idle_cli, "resolve_client_port", lambda port: port or 5476)
     asks: list[bool] = []
 
-    def _ask(port, *, service_only=False):
+    commits: list[bool] = []
+    releases: list[int] = []
+
+    def _ask(port, *, service_only=False, commit=False, release=False):
+        if release:
+            releases.append(port)
+            return idle_cli._Verdict("busy")
         asks.append(service_only)
-        return answers.pop(0)
+        commits.append(commit)
+        # The last scripted answer repeats: an idle answer is asked a second time
+        # before the restart, and most tests script one.
+        return answers.pop(0) if len(answers) > 1 else answers[0]
 
     monkeypatch.setattr(idle_cli, "_ask_gate", _ask)
     # No probe of the host's real service manager from a unit test.
     monkeypatch.setattr(idle_cli, "_service_scopes_running", lambda: 0)
     monkeypatch.setattr(idle_cli, "_service_active", lambda: False)
+    monkeypatch.setattr(service_controller, "service_alias_holder", lambda: None)
+    monkeypatch.setattr(cli_server_stop, "desktop_app_supervisor", lambda *a, **k: None)
     monkeypatch.setattr(cli_server, "_restart", lambda port: restarts.append(port))
-    return SimpleNamespace(clock=clock, answers=answers, restarts=restarts, asks=asks)
+    return SimpleNamespace(
+        clock=clock,
+        answers=answers,
+        restarts=restarts,
+        asks=asks,
+        commits=commits,
+        releases=releases,
+    )
 
 
 class TestCli:
     def test_waits_while_busy_and_restarts_once_idle(self, cli):
         cli.answers.extend([idle_cli._Verdict("busy", 1, 0), idle_cli._Verdict("idle")])
+
+        idle_cli._restart_when_idle(None)
+
+        assert cli.restarts == [None]
+        assert cli.clock.sleeps == [idle_cli.POLL_SECS]
+
+    def test_a_busy_wait_says_which_work_it_waits_on(self, cli, capsys, monkeypatch):
+        monkeypatch.setattr(idle_cli, "_stdout_is_terminal", lambda: True)
+        cli.answers.append(idle_cli._Verdict("busy", 0, 1, waiting_on="nightly-sync script (21 s)"))
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None, max_wait_secs=0)
+
+        assert exc.value.code == idle_cli.EXIT_BUSY
+        out = capsys.readouterr().out
+        assert "0 chat turn(s) and 1 background task(s) (nightly-sync script (21 s))" in out
+        # The marker a remote caller parses carries the counts only, as before.
+        assert out.splitlines()[-1] == idle_cli.busy_marker(0, 1)
+
+    def test_a_turn_admitted_after_the_idle_answer_is_not_restarted_over(self, cli):
+        """The census is a snapshot: the idle answer is asked again before the restart."""
+        cli.answers.extend([idle_cli._Verdict("idle"), idle_cli._Verdict("busy", 1, 0)])
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None, max_wait_secs=0)
+
+        assert exc.value.code == idle_cli.EXIT_BUSY
+        assert cli.restarts == []
+        assert len(cli.asks) == 2
+
+    def test_only_the_confirming_ask_takes_the_pause_and_fence(self, cli):
+        cli.answers.append(idle_cli._Verdict("idle"))
+
+        idle_cli._restart_when_idle(None, max_wait_secs=0)
+
+        assert cli.commits == [False, True]
+        assert cli.releases == []
+
+    def test_a_legacy_gateway_rejecting_the_commit_ask_falls_back_to_one_step(
+        self, cli, monkeypatch
+    ):
+        """A gateway older than the two-step check answers 400 to the committing ask."""
+        cli.answers.append(idle_cli._Verdict("idle"))
+        inner = idle_cli._ask_gate
+
+        def _legacy(port, *, service_only=False, commit=False, release=False):
+            if commit:
+                raise idle_cli._CommitUnsupported()
+            return inner(port, service_only=service_only, commit=commit, release=release)
+
+        monkeypatch.setattr(idle_cli, "_ask_gate", _legacy)
+
+        idle_cli._restart_when_idle(None, max_wait_secs=0)
+
+        assert cli.restarts == [None]
+        # Whatever the ask may have taken is released, and a restart that then
+        # succeeds is not released again.
+        assert cli.releases == [5476]
+
+    def test_a_restart_that_fails_after_the_commit_reopens_admission(self, cli, monkeypatch):
+        cli.answers.append(idle_cli._Verdict("idle"))
+
+        def _refused(_port):
+            raise SystemExit(1)
+
+        monkeypatch.setattr(cli_server, "_restart", _refused)
+
+        with pytest.raises(SystemExit):
+            idle_cli._restart_when_idle(7000, max_wait_secs=0)
+
+        assert cli.releases == [7000]
+
+    def test_a_restart_that_succeeds_does_not_release(self, cli, monkeypatch):
+        cli.answers.append(idle_cli._Verdict("idle"))
+
+        def _done(_port):
+            raise SystemExit(0)
+
+        monkeypatch.setattr(cli_server, "_restart", _done)
+
+        with pytest.raises(SystemExit):
+            idle_cli._restart_when_idle(7000, max_wait_secs=0)
+
+        assert cli.releases == []
+
+    def test_a_turn_admitted_after_the_idle_answer_is_waited_on(self, cli):
+        cli.answers.extend(
+            [idle_cli._Verdict("idle"), idle_cli._Verdict("busy", 1, 0), idle_cli._Verdict("idle")]
+        )
 
         idle_cli._restart_when_idle(None)
 
@@ -583,6 +508,49 @@ class TestCli:
         assert exc.value.code == idle_cli.EXIT_GATE_REFUSED
         assert cli.restarts == [] and cli.clock.sleeps == []
 
+    def test_a_gateway_the_service_manager_says_is_another_process_is_refused(
+        self, cli, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
+        cli.answers.append(
+            idle_cli._Verdict("busy", service_managed=False, service_identity="other")
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None)
+
+        assert exc.value.code == idle_cli.EXIT_GATE_REFUSED
+        assert cli.restarts == []
+        assert "is not the running kirocrew service's gateway" in capsys.readouterr().out
+
+    def test_an_idle_legacy_unit_gateway_is_restarted_with_a_hint(self, cli, monkeypatch, capsys):
+        """A unit from before the marker: nothing shows another process runs, so it restarts."""
+        monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
+        cli.answers.append(
+            idle_cli._Verdict("idle", service_managed=False, service_identity="unknown")
+        )
+
+        idle_cli._restart_when_idle(None, max_wait_secs=0)
+
+        assert cli.restarts == [None]
+        out = capsys.readouterr().out
+        assert "kirocrew service install" in out
+        assert "not the running kirocrew service's gateway" not in out
+
+    def test_a_busy_legacy_unit_gateway_is_waited_on_not_refused(self, cli, monkeypatch):
+        monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
+        cli.answers.extend(
+            [
+                idle_cli._Verdict("busy", 1, 0, service_identity="unknown"),
+                idle_cli._Verdict("idle", service_identity="unknown"),
+            ]
+        )
+
+        idle_cli._restart_when_idle(None)
+
+        assert cli.restarts == [None]
+        assert cli.clock.sleeps == [idle_cli.POLL_SECS]
+
     def test_the_idle_service_gateway_is_restarted(self, cli, monkeypatch):
         monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
         cli.answers.append(idle_cli._Verdict("idle", service_managed=True))
@@ -590,14 +558,58 @@ class TestCli:
         idle_cli._restart_when_idle(None)
 
         assert cli.restarts == [None]
-        assert cli.asks == [True]
+        assert cli.asks == [True, True]
+
+    def test_a_desktop_app_gateway_is_refused_before_the_gate_pauses_turns(
+        self, cli, monkeypatch, capsys
+    ):
+        """``_restart`` refuses it, so an idle answer would pause turns for nothing.
+
+        Refused the way ``_restart`` refuses it (exit 1, no gate marker), so a
+        remote caller reads a failed restart, not an idle check to force past.
+        """
+        monkeypatch.setattr(cli_server_stop, "desktop_app_supervisor", lambda *a, **k: (11, 22))
+        monkeypatch.setattr(cli_server, "sel", MagicMock())
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(7000)
+
+        assert exc.value.code == 1
+        assert idle_cli.REFUSED_MARKER not in capsys.readouterr().out
+        assert cli.asks == [] and cli.restarts == []
+
+    def test_an_aliased_service_name_is_refused_before_the_gate_pauses_turns(
+        self, cli, monkeypatch, capsys
+    ):
+        holder = SimpleNamespace(unit_id="other.service", scope="user")
+        monkeypatch.setattr(service_controller, "service_alias_holder", lambda: holder)
+        monkeypatch.setattr(cli_server, "sel", MagicMock())
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None)
+
+        assert exc.value.code == 1
+        assert idle_cli.REFUSED_MARKER not in capsys.readouterr().out
+        assert cli.asks == [] and cli.restarts == []
+
+    def test_a_running_service_is_restarted_despite_an_alias_elsewhere(self, cli, monkeypatch):
+        """``_restart`` restarts the service before it reaches either refusal."""
+        holder = SimpleNamespace(unit_id="other.service", scope="system")
+        monkeypatch.setattr(service_controller, "service_alias_holder", lambda: holder)
+        monkeypatch.setattr(cli_server_stop, "desktop_app_supervisor", lambda *a, **k: (11, 22))
+        monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
+        cli.answers.append(idle_cli._Verdict("idle", service_managed=True))
+
+        idle_cli._restart_when_idle(None)
+
+        assert cli.restarts == [None]
 
     def test_without_a_service_the_ask_is_unrestricted(self, cli):
         cli.answers.append(idle_cli._Verdict("idle"))
 
         idle_cli._restart_when_idle(None)
 
-        assert cli.asks == [False]
+        assert cli.asks == [False, False]
 
     def test_an_explicit_port_needs_no_service_proof(self, cli, monkeypatch):
         monkeypatch.setattr(idle_cli, "_service_active", lambda: True)
@@ -687,12 +699,6 @@ class TestCli:
         assert exc.value.code == idle_cli.EXIT_GATE_REFUSED
         assert cli.restarts == []
 
-    def test_the_default_wait_is_the_gateways_mandatory_deferral_ceiling(self):
-        assert (
-            idle_cli.DEFAULT_MAX_WAIT_SECS
-            == gateway.GatewayOrchestrator._MANDATORY_UPDATE_MAX_DEFER_SECS
-        )
-
 
 class _Resp(io.BytesIO):
     def __enter__(self):
@@ -732,6 +738,21 @@ class TestAskGate:
             monkeypatch, {"idle": True, "turns": 0, "background": 0, "service_managed": True}
         )
         assert idle_cli._ask_gate(5476).service_managed is True
+        assert idle_cli._ask_gate(5476).service_identity is None
+        self._answer(
+            monkeypatch,
+            {"idle": True, "turns": 0, "background": 0, "service_identity": "unknown"},
+        )
+        assert idle_cli._ask_gate(5476).service_identity == "unknown"
+
+    def test_reads_the_work_a_busy_gateway_names(self, monkeypatch):
+        busy = {"idle": False, "turns": 0, "background": 1}
+        named = [{"kind": "script", "name": "nightly-sync", "since_secs": 21, "count": 1}]
+        self._answer(monkeypatch, {**busy, "holders": named, "holders_more": 2})
+        assert idle_cli._ask_gate(5476).waiting_on == "nightly-sync script (21 s), +2 more"
+        # An answer whose holders are not a list of entries reads as none named.
+        self._answer(monkeypatch, {**busy, "holders": "nightly-sync"})
+        assert idle_cli._ask_gate(5476).waiting_on == ""
 
     def test_the_body_says_whether_only_the_service_may_answer(self, monkeypatch):
         sent: list = []
@@ -746,6 +767,21 @@ class TestAskGate:
     def test_an_older_gateway_is_unsupported(self, monkeypatch, status):
         self._answer(monkeypatch, _http_error(status, {"error": "Token required"}))
         assert idle_cli._ask_gate(5476).state == "unsupported"
+
+    @pytest.mark.parametrize("status", [400, 404])
+    def test_the_commit_ask_rejected_by_a_legacy_gateway_is_commit_unsupported(
+        self, monkeypatch, status
+    ):
+        sent: list = []
+        self._answer(monkeypatch, _http_error(status, {"error": "bad body"}), sent)
+        with pytest.raises(idle_cli._CommitUnsupported):
+            idle_cli._ask_gate(5476, commit=True)
+        assert sent == [{"commit": True}]
+
+    def test_a_400_to_the_plain_ask_still_fails(self, monkeypatch):
+        self._answer(monkeypatch, _http_error(400, {"error": "bad body"}))
+        with pytest.raises(idle_cli._GateFailed):
+            idle_cli._ask_gate(5476)
 
     def test_the_gates_own_refusal_fails(self, monkeypatch):
         self._answer(monkeypatch, _http_error(403, {"code": "restart_gate_not_local"}))
@@ -933,3 +969,236 @@ def test_the_service_check_is_the_one_restart_service_gates_on(
     monkeypatch.setattr(macos, "is_active", lambda: not mac_loaded)
 
     assert idle_cli._service_active() is expected
+
+
+# -- who is told the names -------------------------------------------------------------
+
+_GATE_PATH = "/api/restart/when-idle"
+_GATE_SECRET = "internal-secret-for-the-idle-check"
+
+
+class _OwnedSlot:
+    def __init__(self, app: str = "") -> None:
+        self._app = app
+        self.linked_session_key = ""
+
+
+def _owned_job(job_id: str, created_by: str = "") -> SimpleNamespace:
+    return SimpleNamespace(id=job_id, created_by=created_by)
+
+
+async def _ask_as(session_key: str | None) -> web.Response:
+    """One busy idle check through the real token middleware, as *session_key* (or none)."""
+    script = quiescence.Holder("script", "zebra-cron-name", 21.0)
+    turn = quiescence.Holder("turn", "quokka-slot", 240.0, turn=True)
+    census = _census(turns=1, background=1, holders=(turn, script))
+    store: dict = {"peer_verified": True}
+    req = MagicMock(spec=web.Request)
+    req.path = _GATE_PATH
+    req.method = "POST"
+    req.query = {}
+    req.cookies = {}
+    req.remote = "127.0.0.1"
+    req.transport = None
+    req.can_read_body = False
+    req.headers = {"X-Internal-Secret": _GATE_SECRET}
+    if session_key is not None:
+        req.headers["X-Session-Key"] = session_key
+    req.__setitem__.side_effect = store.__setitem__
+    req.__getitem__.side_effect = store.__getitem__
+    req.__contains__.side_effect = store.__contains__
+    req.get.side_effect = store.get
+    req.app = {
+        "state": SimpleNamespace(
+            _quiescence_probe=lambda *, quiet_window_secs: census,
+            _slots={"app-slot": _OwnedSlot("mochi"), "my-slot": _OwnedSlot()},
+            crons=SimpleNamespace(_jobs=[_owned_job("app-job", "app:mochi"), _owned_job("my-job")]),
+            subagents=SimpleNamespace(_agents={"abc123": SimpleNamespace(app="mochi")}),
+        )
+    }
+    middleware = token_auth_middleware(
+        internal_paths=frozenset({_GATE_PATH}), internal_secret=_GATE_SECRET
+    )
+    return await middleware(req, restart_gate.api_restart_when_idle)
+
+
+@pytest.mark.asyncio
+class TestWhoIsToldTheNames:
+    """The secret proves the call came from inside, not who made it."""
+
+    async def test_the_cli_on_the_host_declares_no_session_and_is_told(self):
+        body = json.loads((await _ask_as(None)).body)
+
+        assert (body["turns"], body["background"]) == (1, 1)
+        assert [h["name"] for h in body["holders"]] == ["quokka-slot", "zebra-cron-name"]
+
+    @pytest.mark.parametrize(
+        "session_key",
+        [
+            "cron:app-job",  # an app's script cron
+            "cron:my-job",  # the person's own script cron
+            "dashboard:app-slot",  # an app agent's tool call
+            "dashboard:my-slot",  # an ordinary agent's tool call
+            "subagent:abc123",  # an app's sub-agent
+            "slack:C123:169.1",  # a channel session's tool call
+        ],
+    )
+    async def test_a_caller_acting_for_a_session_gets_the_counts_alone(self, session_key):
+        resp = await _ask_as(session_key)
+        text = resp.body.decode()
+
+        assert "zebra" not in text and "quokka" not in text
+        if resp.status == 200:
+            body = json.loads(text)
+            assert (body["idle"], body["turns"], body["background"]) == (False, 1, 1)
+            assert "holders" not in body and "holders_more" not in body
+
+    async def test_a_caller_whose_own_record_is_gone_is_told_nothing(self):
+        resp = await _ask_as("cron:deleted-job")
+
+        assert "zebra" not in resp.body.decode() and "quokka" not in resp.body.decode()
+
+    @pytest.mark.parametrize(
+        "claim", [{"app": "mochi"}, {"is_dashboard_user": False}, {"app": "mochi", "x": 1}]
+    )
+    async def test_an_app_claim_alone_withholds_the_names(self, claim):
+        script = quiescence.Holder("script", "zebra-cron-name", 21.0)
+        probe = MagicMock(return_value=_census(background=1, holders=(script,)))
+        req = _request(probe)
+        req.get = {"internal_auth": True, **claim}.get
+
+        body = json.loads((await restart_gate.api_restart_when_idle(req)).body)
+
+        assert body["background"] == 1 and "holders" not in body
+
+
+_NIGHTLY = {"kind": "script", "name": "nightly-sync", "since_secs": 21, "count": 1}
+# A made-up PEM header, split so the source holds no key marker.
+_PEM_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+
+
+def _named_busy(*holders, more=0):
+    from kiro_crew.work_holders import describe
+
+    return idle_cli._Verdict(
+        "busy",
+        0,
+        len(holders),
+        waiting_on=describe(list(holders), more),
+        holders=tuple(holders),
+        holders_more=more,
+    )
+
+
+def _hub_reads(out: str):
+    """What the hub reads from *out* through its own stdout pipeline."""
+    from kiro_crew.instances.remote_update import read_gate_answer
+    from kiro_crew.instances.token_mint import _redacted_output_tail, _with_stdout_tail
+
+    return read_gate_answer(idle_cli.EXIT_BUSY, _with_stdout_tail("", _redacted_output_tail(out)))
+
+
+def test_the_verdict_keeps_the_entries_a_busy_gateway_named(monkeypatch):
+    busy = {"idle": False, "turns": 0, "background": 1, "holders": [_NIGHTLY], "holders_more": 2}
+    monkeypatch.setattr(
+        idle_cli,
+        "_owner_verified_secret_urlopen",
+        lambda req, port, timeout, *, operation: _Resp(json.dumps(busy).encode()),
+    )
+
+    verdict = idle_cli._ask_gate(5476)
+
+    assert (verdict.holders, verdict.holders_more) == ((_NIGHTLY,), 2)
+
+
+class TestCapturedBusyNames:
+    """A captured busy exit names the work on one stdout line before the marker."""
+
+    @pytest.fixture(autouse=True)
+    def _captured_host_cli(self, _floor_monkeypatch):
+        from kiro_crew.cloud import aws
+
+        # A host CLI: no agent marker and no agent confinement, stdout captured.
+        for name in aws._AGENT_ENV_MARKERS:
+            _floor_monkeypatch.delenv(name, raising=False)
+        _floor_monkeypatch.setattr(aws, "_agent_confinement", lambda: False)
+        _floor_monkeypatch.setattr(idle_cli, "_stdout_is_terminal", lambda: False)
+
+    def _busy_exit(self, cli, capsys, verdict):
+        cli.answers.append(verdict)
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None, max_wait_secs=0)
+        assert exc.value.code == idle_cli.EXIT_BUSY
+        return capsys.readouterr()
+
+    def test_the_names_line_sits_just_before_the_unchanged_marker_on_stdout_only(self, cli, capsys):
+        captured = self._busy_exit(cli, capsys, _named_busy(_NIGHTLY, more=2))
+
+        lines = captured.out.splitlines()
+        assert lines[-1] == 'kirocrew-restart-busy {"turns":0,"background":1}'
+        assert lines[-2] == (
+            'kirocrew-restart-holders {"holders":[{"kind":"script","name":"nightly-sync",'
+            '"since_secs":21,"count":1}],"holders_more":2}'
+        )
+        # The human sentence of a captured run keeps the counts alone.
+        assert "nightly-sync" not in "\n".join(lines[:-2])
+        assert captured.err.splitlines() == [lines[-1]]
+
+    @pytest.mark.parametrize("marker", ["KIROCREW_SESSION_KEY", "KIROCREW_RUNTIME_AGENT"])
+    def test_a_run_acting_for_an_agent_session_prints_the_counts_alone(
+        self, cli, capsys, monkeypatch, marker
+    ):
+        monkeypatch.setenv(marker, "cron:probe")
+
+        captured = self._busy_exit(cli, capsys, _named_busy(_NIGHTLY))
+
+        assert "nightly-sync" not in captured.out + captured.err
+        assert captured.out.splitlines()[-1] == idle_cli.busy_marker(0, 1)
+
+    def test_a_terminal_run_prints_no_names_line(self, cli, capsys, monkeypatch):
+        monkeypatch.setattr(idle_cli, "_stdout_is_terminal", lambda: True)
+
+        captured = self._busy_exit(cli, capsys, _named_busy(_NIGHTLY))
+
+        assert idle_cli.HOLDERS_MARKER not in captured.out
+        assert "(nightly-sync script (21 s))" in captured.out
+        assert captured.out.splitlines()[-1] == idle_cli.busy_marker(0, 1)
+
+    def test_long_names_are_dropped_from_the_end_until_the_hubs_tail_keeps_the_line(
+        self, cli, capsys
+    ):
+        holders = [{**_NIGHTLY, "name": f"{i}-" + "n" * 62} for i in range(5)]
+
+        captured = self._busy_exit(cli, capsys, _named_busy(*holders, more=3))
+
+        names, marker = captured.out.splitlines()[-2:]
+        body = json.loads(names.removeprefix(idle_cli.HOLDERS_MARKER + " "))
+        kept = body["holders"]
+        assert 0 < len(kept) < 5
+        assert kept == holders[: len(kept)]
+        assert body["holders_more"] == 3 + (5 - len(kept))
+        assert len(f"{names}\n{marker}") <= 300
+        answer = _hub_reads(captured.out)
+        assert (answer.outcome, answer.background) == ("busy", 5)
+        assert list(answer.holders) == kept
+
+    def test_an_armour_shaped_name_is_dropped_so_the_hub_still_reads_busy(self, cli, capsys):
+        armour = {**_NIGHTLY, "name": _PEM_BEGIN}
+
+        captured = self._busy_exit(cli, capsys, _named_busy(_NIGHTLY, armour))
+
+        assert "BEGIN" not in captured.out
+        answer = _hub_reads(captured.out)
+        assert (answer.outcome, answer.turns, answer.background) == ("busy", 0, 2)
+        assert [h["name"] for h in answer.holders] == ["nightly-sync"]
+        assert answer.holders_more == 1
+
+    def test_an_armour_shaped_first_name_prints_no_names_line(self, cli, capsys):
+        from kiro_crew.instances.remote_update import GateAnswer
+
+        armour = {**_NIGHTLY, "name": _PEM_BEGIN}
+
+        captured = self._busy_exit(cli, capsys, _named_busy(armour, _NIGHTLY))
+
+        assert idle_cli.HOLDERS_MARKER not in captured.out
+        assert _hub_reads(captured.out) == GateAnswer("busy", 0, 2)

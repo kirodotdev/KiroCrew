@@ -25,9 +25,10 @@ from collections.abc import AsyncIterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
-from kiro_crew.hooks import TOOL_DENY, HookManager
+from kiro_crew.hooks import TOOL_DENY
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission, stream_and_collect
 from kiro_crew.platform.tool_paths import mcp_document_body_keys, split_document_bodies
 from kiro_crew.providers.base import (
@@ -94,7 +95,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, list[dict]]:
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, rows
 
@@ -236,7 +237,7 @@ class TestTheChildStillMeetsTheRule:
         # A sub-agent that acts on the brief issues its own shell call; the
         # child's permission ladder consults this same hook gate, whose deny
         # tier judges the recovered command.
-        verdict = HookManager().on_tool_call(
+        verdict = manager_with_builtins_on().on_tool_call(
             f"Running: {_DENIED_STEP}", command=_DENIED_STEP, is_shell=True
         )
         assert verdict.action == TOOL_DENY
@@ -256,7 +257,8 @@ class TestTheRefusalNamesTheRule:
             "q",
             approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
             retry_transient=False,
-            on_tool_gate=lambda t, a, b, r: seen.append((t, a, b, r)),
+            hooks=manager_with_builtins_on(),
+            on_tool_gate=lambda t, a, b, r, _h: seen.append((t, a, b, r)),
         )
         assert len(seen) == 1
         _title, approved, blocked, reason = seen[0]
@@ -297,6 +299,7 @@ _PROSE_FIELDS = [
     (_CORE, "monitor_update", "message", {}, "target"),
     (_CORE, "learn_add", "rule", {}, "category"),
     (_CORE, "learn_add", "negative", {"rule": "r"}, "repo_scope"),
+    (_CORE, "learn_update", "rule", {"current": "always", "applies": "on_topic"}, "repo_scope"),
     (_CORE, "artifact_post_comment", "text", {"slug": "s"}, "slug"),
     (_CORE, "artifact_reply_comment", "text", {"slug": "s", "parent_id": "p"}, "parent_id"),
 ]

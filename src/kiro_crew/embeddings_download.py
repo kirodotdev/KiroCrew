@@ -27,6 +27,7 @@ from kiro_crew.embeddings_model import (
     embedding_model_is_custom,
     model_file_present,
 )
+from kiro_crew.embeddings_ollama import ollama_backend_selected
 from kiro_crew.embeddings_settings import (
     _DEFAULT_MODEL_URL,
     _DOWNLOAD_BACKOFF_BASE_SECS,
@@ -55,7 +56,7 @@ async def _run_download_on_daemon_thread(fn: "Callable[[], tuple[bool, str]]") -
     ``ThreadPoolExecutor`` use non-daemon threads that are joined at interpreter
     exit — an in-flight 610MB download would hang a Ctrl-C or a finished
     one-shot CLI for up to the HTTP timeout. A daemon thread is abandoned at
-    exit instead (the orphaned staging file is unlinked on the next attempt).
+    exit instead (a later sweep removes its orphaned HTTPS staging file).
     Cancelling the awaiting task detaches from — but does not interrupt — the
     thread; the manager's asyncio lock prevents a second concurrent download.
     """
@@ -158,6 +159,20 @@ class ModelDownloadManager:
     def model_ready(self) -> bool:
         return model_file_present(self._target)
 
+    def remove_stale_staging(self) -> None:
+        """Remove what HTTPS transfers that ended mid-way left beside the model.
+
+        The staging name carries the writing process's pid (:meth:`_download_via_https`),
+        so no later transfer reuses it and a process that ends mid-transfer leaves it.
+        """
+        prefix, suffix = f".{self._target.name}.http.", ".tmp"
+
+        def _is_staging(name: str) -> bool:
+            pid = name.removeprefix(prefix).removesuffix(suffix)
+            return name == f"{prefix}{pid}{suffix}" and pid.isascii() and pid.isdigit()
+
+        asset_downloader.sweep_stale_staging(self._target.parent, _is_staging)
+
     async def ensure_model(self, attempts: int = 1) -> bool:
         """Download the model if absent. Returns True when the file is in place.
 
@@ -177,7 +192,10 @@ class ModelDownloadManager:
             # not using, and would imply the custom one had been replaced.
             msg = "a custom embedding model is configured (memory.embed_model_path)"
             logger.info("Skipping default model download — %s", msg)
-            self.status = {"step": "custom_model", "error": "", "attempt": 0}
+            # A download already running holds the lock and owns ``status``
+            # until it ends: writing custom_model over it hides its progress.
+            if self._lock is None or not self._lock.locked():
+                self.status = {"step": "custom_model", "error": "", "attempt": 0}
             return False
         if os.environ.get(_SKIP_DOWNLOAD_ENV) == "1":
             logger.info("%s=1 — skipping embedding model download", _SKIP_DOWNLOAD_ENV)
@@ -315,6 +333,7 @@ class ModelDownloadManager:
                 "attempt": self.status.get("attempt", 0),
             }
 
+        self.remove_stale_staging()
         return asset_downloader.download_to(
             self._target,
             url,
@@ -363,20 +382,36 @@ def reset_download_manager() -> None:
 def start_background_model_download() -> "asyncio.Task[bool] | None":
     """Kick the default-on background model download. Returns the task or None.
 
-    Called from gateway/server startup. Returns None when a custom model is
-    configured (the bundled model must never overwrite or compete with it —
-    this is what makes a custom model survive a default-model version bump),
-    when the model is already present (nothing to do), or when downloads are
-    skipped via env. Idempotent: a second call while a download is in flight
-    returns the existing task instead of spawning another.
+    Called from gateway/server startup. Returns None when an Ollama server
+    backend is selected (nothing would load the bundled model), when a custom
+    model is configured (the bundled model must never overwrite or compete with
+    it — this is what makes a custom model survive a default-model version
+    bump), when the model is already present (nothing to do), or when downloads
+    are skipped via env. Idempotent: a second call while a download is in
+    flight returns the existing task instead of spawning another.
     """
     global _download_task
+    if ollama_backend_selected(_read_memory_config()):
+        logger.info("Ollama embedding backend selected — skipping the default model download")
+        return None
     if embedding_model_is_custom():
         logger.info("Custom embedding model configured — skipping the default model download")
+        return None
+    from kiro_crew import embedding_source_governance as source_gov
+
+    if not source_gov.source_permitted(source_gov.BUNDLED):
+        # Nothing could load it (LTS policy); always permitted on oss.
+        logger.info("The bundled embedding model is not allowed — skipping its download")
         return None
     mgr = model_download_manager()
     if mgr.model_ready():
         mgr.status = {"step": "ready", "error": "", "attempt": 0}
+        # No download follows, and a retry soon after a cut-off one kept its young file.
+        # This runs on the loop at gateway boot, so the sweep's filesystem calls go to a
+        # daemon thread: a slow data home stalls neither the loop nor an exit.
+        threading.Thread(
+            target=mgr.remove_stale_staging, name="kc-model-staging-sweep", daemon=True
+        ).start()
         return None
     if os.environ.get(_SKIP_DOWNLOAD_ENV) == "1":
         return None

@@ -1,15 +1,18 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import {
   loadSoundSettings,
   saveSoundSettings,
   playPreset,
   presetForKind,
+  isSoundMuted,
   useNotificationSound,
+  SMART_SOUND,
   SOUND_PRESETS,
   __resetForTests,
   type SoundSettings,
 } from '../hooks/useNotificationSound'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 import { MC_SOUND_SETTINGS_CHANGED_EVENT, MC_NOTIFICATION_EVENT } from '../hooks/notificationEvent'
 
 const STORAGE_KEY = 'mc-notification-sound'
@@ -99,6 +102,27 @@ describe('loadSoundSettings', () => {
     const s = loadSoundSettings()
     expect(s.perCategory.all).toBe('ding')
     expect((s.perCategory as Record<string, unknown>).bogusCategory).toBeUndefined()
+  })
+
+  it('keeps a valid sound schedule, switched off or on, and drops one that is not', () => {
+    const days = [{ from: 480, to: 1080 }, null, null, null, null, null, { from: 0, to: 1440 }]
+    const load = (schedule: unknown) => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ schedule }))
+      return loadSoundSettings().schedule
+    }
+    expect(load({ on: true, days })).toEqual({ on: true, days })
+    expect(load({ on: false, days })).toEqual({ on: false, days })
+    // Switched off, a Tuesday 3:00 outside its hours still sounds.
+    expect(isSoundMuted({ enabled: true, volume: 0.35, perCategory: {}, schedule: { on: false, days } }, new Date(2026, 10, 24, 3, 0).getTime())).toBe(false)
+    for (const bad of [
+      { on: true, days: days.slice(1) },
+      { on: true, days: [{ from: 600, to: 600 }, ...days.slice(1)] },
+      { on: true, days: [{ from: 480, to: 1441 }, ...days.slice(1)] },
+      { on: true, days: [{ from: 7.5, to: 1080 }, ...days.slice(1)] },
+      { on: 'yes', days },
+    ]) {
+      expect(load(bad)).toBeUndefined()
+    }
   })
 
   it('ignores non-string preset values', () => {
@@ -216,6 +240,42 @@ describe('presetForKind', () => {
 })
 
 // -- playPreset ---------------------------------------------------------------
+describe("Smart notification's own sound", () => {
+  const base: SoundSettings = { enabled: true, volume: 0.35, perCategory: { all: 'chime' } }
+  beforeEach(() => localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1'))
+
+  it('is what every notification plays, approvals and finished turns too, but not dictation that stopped', () => {
+    for (const kind of ['approval', 'turn', 'agent', 'cron', 'unknown', undefined]) {
+      expect(presetForKind(kind, base)).toBe(SMART_SOUND)
+    }
+    expect(presetForKind('dictation', base)).toBe('chime')
+  })
+
+  it('plays only while Smart notification is on', () => {
+    localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+    expect(presetForKind('approval', base)).toBe('pulse')
+    expect(presetForKind('agent', base)).toBe('chime')
+  })
+
+  it("yields to a category's own sound, to the switch, and to all=none", () => {
+    expect(presetForKind('cron', { ...base, perCategory: { all: 'chime', cron: 'pop' } })).toBe('pop')
+    expect(presetForKind('cron', { ...base, enabled: false })).toBe('none')
+    expect(presetForKind('cron', { ...base, perCategory: { all: 'none' } })).toBe('none')
+  })
+
+  it('is short, and no overlap drives it past full scale', () => {
+    playPreset(SMART_SOUND, 1)
+    const oscs = mockCtx.createOscillator.mock.results.map(r => r.value as MockOsc)
+    const steps = oscs.map(o => ({ start: o.start.mock.calls[0][0] as number, stop: o.stop.mock.calls[0][0] as number }))
+    expect(Math.max(...steps.map(s => s.stop))).toBeLessThan(0.5)
+    const peaks = mockCtx.createGain.mock.results.map(r => (r.value.gain.setValueCurveAtTime.mock.calls[0][0] as Float32Array).at(-1)!)
+    for (const at of steps) {
+      const loud = steps.reduce((sum, s, i) => (s.start <= at.start && at.start < s.stop ? sum + peaks[i] : sum), 0)
+      expect(loud).toBeLessThanOrEqual(1.1)
+    }
+  })
+})
+
 describe('playPreset', () => {
   it('no-ops for "none"', () => {
     playPreset('none', 0.5)
@@ -380,6 +440,51 @@ describe('useNotificationSound', () => {
     expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(oscsBefore)
 
     perf.mockRestore()
+    unmount()
+  })
+
+  it('a timed mute silences notifications, approvals included, until it runs out', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const start = 1_700_000_000_000
+    vi.setSystemTime(start)
+    saveSoundSettings({ enabled: true, volume: 0.35, perCategory: { all: 'chime' }, mutedUntil: start + 60_000 })
+    const { unmount } = renderHook(() => useNotificationSound())
+    const before = mockCtx.createOscillator.mock.calls.length
+    const dispatch = () => window.dispatchEvent(new CustomEvent(MC_NOTIFICATION_EVENT, { detail: { kind: 'approval' } }))
+
+    dispatch()
+    expect(mockCtx.createOscillator.mock.calls.length).toBe(before)
+
+    vi.setSystemTime(start + 60_000)
+    dispatch()
+    expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(before)
+    unmount()
+  })
+
+  it('weekly sound hours silence notifications outside the day\'s hours, approvals included', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    // Clear of the 300 ms cooldown, which reads performance.now(), not Date.
+    vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    const workday = { from: 8 * 60, to: 18 * 60 }
+    // Monday first: Monday to Friday 8:00-18:00, no sound at the weekend.
+    saveSoundSettings({ enabled: true, volume: 0.35, perCategory: { all: 'chime' }, schedule: { on: true, days: [workday, workday, workday, workday, workday, null, null] } })
+    const { unmount } = renderHook(() => useNotificationSound())
+    const plays = () => mockCtx.createOscillator.mock.calls.length
+    const dispatchAt = (at: Date) => {
+      vi.setSystemTime(at)
+      window.dispatchEvent(new CustomEvent(MC_NOTIFICATION_EVENT, { detail: { kind: 'approval' } }))
+    }
+    const before = plays()
+
+    dispatchAt(new Date(2026, 10, 28, 10, 0)) // Saturday 10:00
+    dispatchAt(new Date(2026, 10, 24, 19, 0)) // Tuesday 19:00
+    dispatchAt(new Date(2026, 10, 24, 18, 0)) // Tuesday 18:00, the end is not included
+    expect(plays()).toBe(before)
+
+    dispatchAt(new Date(2026, 10, 24, 10, 0)) // Tuesday 10:00
+    expect(plays()).toBeGreaterThan(before)
     unmount()
   })
 

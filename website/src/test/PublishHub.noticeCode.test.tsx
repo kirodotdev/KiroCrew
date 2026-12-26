@@ -15,12 +15,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { publishNoticeKey } from '../components/PublishHub'
+import { publishNoticeKey } from '../lib/publishHelpers'
 import en from '../i18n/locales/en.manual.json'
 
 const KEYS = {
   rolling_out: 'rolling_out.key',
   distribution_disabled: 'distribution_disabled.key',
+  origin_mismatch: 'origin_mismatch.key',
   notice_generic: 'notice_generic.key',
 }
 
@@ -33,6 +34,11 @@ describe('publishNoticeKey', () => {
 
   it('keeps the rolling-out line for the case that is genuinely rolling out', () => {
     expect(publishNoticeKey(KEYS, 'rolling_out')).toBe(KEYS.rolling_out)
+  })
+
+  it('gives an origin mismatch its different-content warning and remedy', () => {
+    expect(publishNoticeKey(KEYS, 'origin_mismatch')).toBe(KEYS.origin_mismatch)
+    expect(publishNoticeKey(KEYS, 'origin_mismatch')).not.toBe(KEYS.notice_generic)
   })
 
   it('never promises a time for a code it does not recognise', () => {
@@ -60,6 +66,18 @@ describe('publish notice copy', () => {
     }
   })
 
+  it('states the different-content risk and origin remedy for an origin mismatch', () => {
+    for (const s of [
+      hub.published_origin_mismatch,
+      detail.publication_origin_mismatch,
+      en.pages.artifactsPage.published_origin_mismatch,
+    ]) {
+      expect(s).toMatch(/different content/i)
+      expect(s).toMatch(/distribution origin/i)
+      expect(s).toMatch(/AWS console/i)
+    }
+  })
+
   it('the generic notice promises no time either', () => {
     for (const s of [hub.published_notice_generic, detail.publication_notice_generic]) {
       expect(s).not.toMatch(/few minutes/i)
@@ -75,7 +93,8 @@ describe('publish notice copy', () => {
     // "stays public until you delete the artifact" was a promise the code cannot keep.
     expect(s).toMatch(/withdraw/i)
     expect(s).not.toMatch(/until you delete/i)
-    // "make it private" and "unpublish" are NOT reachable: their API calls have no callers.
+    // "make it private" has no control, and the copy does not promise "unpublish" either:
+    // the Publish panel's Unpublish (#54400) is a withdrawal the destination can refuse.
     expect(s).not.toMatch(/unpublish/i)
     expect(s).not.toMatch(/make it private/i)
   })

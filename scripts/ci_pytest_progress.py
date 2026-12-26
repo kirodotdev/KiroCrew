@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import platform
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +18,59 @@ _KEY = pytest.StashKey()
 _PROPERTY = "kirocrew_ci_progress"
 _CONSOLE_INTERVAL = 30.0
 _COMPONENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,99}\Z")
+
+
+def _cpu_times(path="/proc/stat"):
+    """The host's stolen and total CPU ticks from Linux's ``/proc/stat``, or None.
+
+    The first line's fields are user, nice, system, idle, iowait, irq, softirq,
+    steal, then guest time, which ``user`` already counts, so the total is the
+    first eight.
+    """
+    try:
+        with open(path, encoding="ascii") as handle:
+            fields = handle.readline().split()
+        if len(fields) < 9 or fields[0] != "cpu":
+            return None
+        ticks = [int(value) for value in fields[1:9]]
+    except (OSError, ValueError):
+        return None
+    return ticks[7], sum(ticks)
+
+
+def _cpu_model(cpuinfo="/proc/cpuinfo"):
+    """The CPU's name, at most 100 printable ASCII characters; never runs a process."""
+    name = ""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+            ) as key:
+                name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0])
+        except OSError:
+            name = platform.processor()  # PROCESSOR_IDENTIFIER on Windows
+    else:
+        try:
+            with open(cpuinfo, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    key, sep, value = line.partition(":")
+                    if sep and key.strip() == "model name":
+                        name = value
+                        break
+        except OSError:
+            pass
+    name = " ".join("".join(c for c in name if " " <= c <= "~").split())[:100]
+    return name or platform.machine() or "unknown"
+
+
+def _usable_cpus():
+    """The cores this process may run on, as ``nproc`` counts them."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 0
 
 
 def pytest_addoption(parser):
@@ -37,8 +93,6 @@ def pytest_unconfigure(config):
 
 class Progress:
     def __init__(self, config, directory):
-        import os
-
         self.config = config
         self.root = Path(config.rootpath).resolve()
         self.worker = getattr(config, "workerinput", {}).get("workerid", "controller")
@@ -50,6 +104,8 @@ class Progress:
         self.sources = {}
         self.identities = {}
         self.started = time.perf_counter()
+        # Steal is counted from here, so the controller's share covers the whole run.
+        self.cpu_ticks = _cpu_times() if sys.platform == "linux" else None
         self.console_at = self.started - _CONSOLE_INTERVAL
         self.slowest = None
         self.last_completed = None
@@ -136,6 +192,13 @@ class Progress:
             identity["test"] = declarations.get(line, "dynamic")
         return identity
 
+    def pytest_sessionstart(self, session):
+        # Before collection, so a run killed at its time limit still names its machine.
+        machine = {"cpu_model": _cpu_model(), "cpus": _usable_cpus()}
+        self.emit("machine", **machine)
+        if not hasattr(self.config, "workerinput"):
+            self.notice({"event": "machine", **machine})
+
     def pytest_collection(self, session):
         self.collection_started = time.perf_counter()
         self.emit("collection_start", run=self.run)
@@ -209,8 +272,36 @@ class Progress:
             {"event": "worker_collected", "worker": self.worker_label(node), "selected": len(ids)}
         )
 
+    def channel_fields(self):
+        """On an xdist worker, whether its channel had stopped receiving.
+
+        A worker's loop ends cleanly on a shutdown command or on its channel
+        closing; this tells the two apart. The flag is private to execnet, which
+        pyproject.toml pins beside pytest-xdist; a missing one records nothing
+        rather than failing the run.
+        """
+        for plugin in self.config.pluginmanager.get_plugins():
+            if type(plugin).__name__ == "WorkerInteractor":
+                closed = getattr(plugin.channel, "_receiveclosed", None)
+                return {} if closed is None else {"channel_closed": closed.is_set()}
+        return {}
+
+    def steal_fields(self):
+        """The stolen part of the host's CPU time since this recorder started, on Linux.
+
+        Stolen time is what the hypervisor gave to another tenant while a vCPU was
+        ready to run. Unreadable counters record nothing rather than failing the run.
+        """
+        end = _cpu_times() if self.cpu_ticks is not None else None
+        if end is not None:
+            steal, total = (after - before for after, before in zip(end, self.cpu_ticks))
+            if total > 0 and steal >= 0:
+                return {"steal_share": round(steal / total, 4)}
+        return {}
+
     def pytest_sessionfinish(self, session, exitstatus):
-        self.emit("session_end", exitstatus=int(exitstatus))
+        end = {"exitstatus": int(exitstatus), **self.steal_fields()}
+        self.emit("session_end", **end, **self.channel_fields())
         if not hasattr(self.config, "workerinput"):
-            self.notice({"event": "session_end", "exitstatus": int(exitstatus)})
+            self.notice({"event": "session_end", **end})
         self.close()

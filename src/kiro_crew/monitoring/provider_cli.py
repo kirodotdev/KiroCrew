@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import subprocess
@@ -21,6 +22,8 @@ from kiro_crew.github_runner import (
     agent_writable_roots,
     apply_session_bus_address,
     provider_executable_candidates,
+    resolve_gh,
+    strict_provider_bins,
     validate_provider_executable,
 )
 from kiro_crew.sandbox import (
@@ -34,7 +37,7 @@ _PASSTHROUGH = {
     "glab": frozenset({"GLAB_CONFIG_DIR", "GITLAB_TOKEN"}),
     "az": frozenset({"AZURE_CONFIG_DIR", "AZURE_DEVOPS_EXT_PAT", "AZURE_EXTENSION_DIR"}),
 }
-_RESOLVABLE_PROVIDER_CLIS = frozenset(_PASSTHROUGH)
+_MONITOR_PROVIDER_CLIS = frozenset({"gh", *_PASSTHROUGH})
 _NETWORK_ENV = frozenset(
     {
         "HTTP_PROXY",
@@ -75,10 +78,52 @@ class _OutputTooLarge(ValueError):
     """A provider CLI pipe exceeded its byte bound."""
 
 
+#: Provider CLIs the setting can relax: the maintainer's recorded decision on
+#: monitor CLIs (``docs/decisions/``) names these three; every other monitor CLI
+#: keeps the strict rule.
+_RELAXABLE_MONITOR_CLIS = frozenset({"gh", "glab", "az"})
+
+
+def monitors_require_system_cli() -> bool:
+    """Whether the pull request monitors run only a system-installed provider CLI.
+
+    The one decision for every monitor's ``gh``, ``glab`` and ``az``
+    (:data:`_RELAXABLE_MONITOR_CLIS`). Off, the
+    default, a monitor runs the copy the gateway user could run in a terminal,
+    under the rule the dashboard's provider surfaces use. On, it runs only a
+    root-owned, symlink-free copy unwritable by this account (the strict branch of
+    :func:`validate_provider_executable`). ``monitoring.require_system_cli`` turns
+    it on, and so does ``KIROCREW_PROVIDER_BIN_STRICT``. A config that cannot be
+    read in full answers on, so a saved On is never lost to a read error.
+    """
+    if strict_provider_bins():
+        return True
+    try:
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        if cfg._base_unreadable or cfg._overlay_unreadable or "monitoring" in cfg.degraded_sections:
+            return True
+        return bool(cfg.monitoring.require_system_cli)
+    except Exception:
+        logger.warning("could not read monitoring.require_system_cli; using on", exc_info=True)
+        return True
+
+
 def resolve_provider_cli(executable: str) -> str:
-    """Resolve one allowlisted provider CLI through the shared trust policy."""
-    if executable not in _RESOLVABLE_PROVIDER_CLIS:
+    """Resolve the provider CLI a monitor runs, under one rule.
+
+    The rule is :func:`monitors_require_system_cli` for a CLI it may relax, and the
+    strict rule for any other. With the rule off, ``gh`` resolves exactly as every
+    other ``gh`` caller does (:func:`resolve_gh`) and ``glab`` and ``az`` take
+    the same relaxed check through the loop below.
+    """
+    if executable not in _MONITOR_PROVIDER_CLIS:
         raise SetupError("unsupported provider CLI", reason="unsupported_provider")
+    strict = executable not in _RELAXABLE_MONITOR_CLIS or monitors_require_system_cli()
+    if executable == "gh" and not strict:
+        return resolve_gh()
     override_name = PROVIDER_CLI_OVERRIDE_ENV[executable]
     override = os.environ.get(override_name)
     candidates = (override,) if override is not None else provider_executable_candidates(executable)
@@ -92,7 +137,7 @@ def resolve_provider_cli(executable: str) -> str:
             last_error = "empty override"
             continue
         try:
-            return validate_provider_executable(candidate, require_protected=True)
+            return validate_provider_executable(candidate, require_protected=strict)
         except ValueError as exc:
             last_error = str(exc)
             if last_error != "path does not exist":
@@ -102,6 +147,11 @@ def resolve_provider_cli(executable: str) -> str:
         f"no usable `{executable}` CLI found{detail}",
         reason="executable_untrusted" if untrusted else "executable_not_found",
     )
+
+
+def resolve_monitor_gh() -> str:
+    """The ``gh`` a GitHub monitor runs: :func:`resolve_provider_cli` for ``gh``."""
+    return resolve_provider_cli("gh")
 
 
 def provider_cli_env(
@@ -192,6 +242,10 @@ def run_provider_cli(
 ) -> subprocess.CompletedProcess[str]:
     """Run a validated provider CLI with bounded time, memory, and credentials."""
     try:
+        if executable not in _PASSTHROUGH:
+            # ``gh`` resolves here for the GitHub monitor but runs through
+            # ``github_runner.run_gh``, which owns its environment.
+            raise SetupError("unsupported provider CLI", reason="unsupported_provider")
         binary = resolve_provider_cli(executable)
     except SetupError as exc:
         # CLI trust resolution is itself a permission decision. Record the
@@ -260,6 +314,7 @@ def run_provider_cli(
                 )
             assert proc.stdout is not None
             assert proc.stderr is not None
+            group = _provider_group(proc)
             readers = ThreadPoolExecutor(max_workers=2)
             try:
                 stdout_future = readers.submit(
@@ -267,23 +322,25 @@ def run_provider_cli(
                     proc.stdout,
                     _MAX_STDOUT_BYTES,
                     proc,
+                    group,
                 )
                 stderr_future = readers.submit(
                     _read_limited,
                     proc.stderr,
                     _MAX_STDERR_BYTES,
                     proc,
+                    group,
                 )
                 try:
                     returncode = proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    _stop_provider_process(proc)
+                    _stop_provider_process(proc, group)
                     raise
                 try:
                     stdout = stdout_future.result(timeout=_PIPE_JOIN_TIMEOUT_SECS)
                     stderr = stderr_future.result(timeout=_PIPE_JOIN_TIMEOUT_SECS)
                 except FutureTimeoutError as exc:
-                    _stop_provider_process(proc)
+                    _stop_provider_process(proc, group)
                     raise SetupError("provider CLI pipes did not close") from exc
             finally:
                 readers.shutdown(wait=False, cancel_futures=True)
@@ -304,8 +361,8 @@ def run_provider_cli(
         decoded = subprocess.CompletedProcess(
             args,
             returncode,
-            stdout=stdout.decode("utf-8"),
-            stderr=stderr.decode("utf-8"),
+            stdout=_decode_output(executable, stdout),
+            stderr=_decode_output(executable, stderr),
         )
     except UnicodeDecodeError as exc:
         _audit_provider_cli(executable, "failed", reason="output_not_utf8")
@@ -317,10 +374,30 @@ def run_provider_cli(
     return decoded
 
 
+def _decode_output(executable: str, raw: bytes) -> str:
+    """Decode one provider CLI pipe as UTF-8, or Windows ``az`` output as the ANSI code page.
+
+    The Windows installer's ``az`` starts its bundled Python with ``-I``, which
+    ignores ``PYTHONUTF8`` and ``PYTHONIOENCODING``, so on a pipe it writes the
+    ANSI code page (cp1252 on a Western European install). ``locale.getencoding``
+    names that page even when this process runs in UTF-8 mode. Output that is
+    valid UTF-8 reads as UTF-8 first. ``glab`` is a Go program that writes UTF-8,
+    so it gets no fallback. A monitor parses stdout as JSON, so a byte neither
+    decode can read raises ``UnicodeDecodeError`` instead of being replaced.
+    """
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if executable != "az" or not platform_compat.IS_WINDOWS:
+            raise
+    return raw.decode(locale.getencoding())
+
+
 def _read_limited(
     stream: IO[bytes],
     maximum: int,
     proc: subprocess.Popen[bytes],
+    group: int | None = None,
 ) -> bytes:
     """Drain one child pipe while terminating the process at the byte ceiling."""
     output = bytearray()
@@ -330,12 +407,35 @@ def _read_limited(
             return bytes(output)
         output.extend(chunk)
         if len(output) > maximum:
-            _kill_provider_tree(proc)
+            _kill_provider_tree(proc, group)
             raise _OutputTooLarge("provider CLI output exceeds the monitor bound")
 
 
-def _kill_provider_tree(proc: subprocess.Popen[bytes]) -> None:
-    """Terminate the sandbox wrapper and provider descendants without orphaning."""
+def _provider_group(proc: subprocess.Popen[bytes]) -> int | None:
+    """The process group the sandbox wrapper leads, or ``None`` off POSIX.
+
+    ``start_new_session`` makes the wrapper a session leader, so its pid is its
+    group id from the moment it starts. The kernel refuses a session leader both
+    ``setpgid`` and ``setsid``, so the wrapper cannot leave that group and its
+    group id needs no read-back. Recording it here, rather than reading it when
+    the probe is torn down, keeps the group addressable after the wrapper exits:
+    a provider CLI can leave a background child that still holds the output
+    pipes, and that child stays in this group.
+    """
+    return proc.pid if platform_compat.IS_POSIX else None
+
+
+def _kill_provider_tree(proc: subprocess.Popen[bytes], group: int | None = None) -> None:
+    """Terminate the sandbox wrapper and provider descendants without orphaning.
+
+    *group* is signalled even when the wrapper has already exited. Its id
+    cannot name another group while any member of this one is alive, and
+    ``pgroup_exists`` is checked first, so an emptied group is left alone.
+    """
+    if group is not None:
+        with suppress(OSError, ValueError):
+            if platform_compat.pgroup_exists(group):
+                platform_compat.kill_process_group(group, platform_compat.SIGKILL)
     if proc.poll() is not None:
         return
     try:
@@ -345,9 +445,9 @@ def _kill_provider_tree(proc: subprocess.Popen[bytes]) -> None:
             proc.kill()
 
 
-def _stop_provider_process(proc: subprocess.Popen[bytes]) -> None:
+def _stop_provider_process(proc: subprocess.Popen[bytes], group: int | None = None) -> None:
     """Bound process-tree termination and unblock both pipe readers."""
-    _kill_provider_tree(proc)
+    _kill_provider_tree(proc, group)
     for stream in (proc.stdout, proc.stderr):
         if stream is not None:
             with suppress(OSError, ValueError):

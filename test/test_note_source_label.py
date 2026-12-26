@@ -32,6 +32,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_note
 from kiro_crew.dashboard.slot_buffers import (
@@ -39,6 +40,9 @@ from kiro_crew.dashboard.slot_buffers import (
     serialize_deferred_notes,
 )
 from kiro_crew.dashboard.state import DashboardState
+
+# A GitHub token with a valid checksum, which the redactor masks.
+_TOKEN = github_classic(seed=45)
 
 
 @web.middleware
@@ -171,7 +175,7 @@ class TestImmediatePath:
             == held
         )
         slot.task = None
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
         row = _note_row(slot)
         assert "appLabel" not in row["meta"]
 
@@ -188,12 +192,12 @@ class TestImmediatePath:
         async with _client(state) as client:
             resp = await client.post(
                 "/api/chat/slots/s4/note",
-                json={"content": "token AKIAIOSFODNN7EXAMPLE here"},
+                json={"content": f"token {_TOKEN} here"},
                 headers={"X-Test-App": "cron"},
             )
             assert resp.status == 200
         row = _note_row(slot)
-        assert "AKIAIOSFODNN7EXAMPLE" not in row["content"]
+        assert _TOKEN not in row["content"]
 
     @pytest.mark.asyncio
     async def test_zwj_emoji_content_survives_admission(self, tmp_path: Path, monkeypatch):
@@ -269,7 +273,7 @@ class TestDeferredPath:
         # The hold carries the AUTHENTICATED identity, not the body source.
         assert slot._deferred_notes[-1]["source"] == "cron"
         slot.task = None
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
         row = _note_row(slot)
         assert row["meta"]["appLabel"] == "cron"
 
@@ -294,7 +298,7 @@ class TestDeferredPath:
                 slot.task.cancel()
         assert slot._deferred_notes[-1]["source"] == ""
         slot.task = None
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
         row = _note_row(slot)
         assert "appLabel" not in row["meta"]
 

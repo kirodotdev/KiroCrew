@@ -20,8 +20,13 @@ Three routes, split the way the change cards are:
 * ``POST /api/agents/detail/{name}/mcp-additions`` and
   ``DELETE /api/agents/detail/{name}/mcp-additions/{server}`` -- the browser half,
   owner-only cookie auth, hooked by the card engine. The POST is a card step
-  only (it records the card it ran under); the DELETE is that card's Undo, and
+  (it records the card it ran under); the DELETE is that card's Undo, and
   with a ``card_id`` removes the addition only when that card recorded it.
+  Settings > Developer is the one other caller, with no card: it records the
+  opt-in sets in :data:`MANAGED_MOUNT_ONLY_SETS` on the default agent, sending no
+  ``entry`` because the browser cannot know the managed launch line and the
+  gateway builds it. The record keeps :data:`SETTINGS_CARD_ID` as its card id, and
+  the Settings Remove is its DELETE without one.
 
 After either write the agent specs are rebuilt (the installers merge the record)
 and running sessions pick the change up live where every live process can
@@ -46,7 +51,45 @@ logger = logging.getLogger(__name__)
 #: ``request_server`` operation name, in :data:`handlers.guide._USER_TURN_OPERATIONS`.
 OP_REQUEST_SERVER = "cards.request_server"
 
-_BODY_KEYS = frozenset({"server", "source", "registry_id", "reason"})
+_BODY_KEYS = frozenset(
+    {"server", "source", "registry_id", "reason", "action", "entry", "uses_chat_folder", "target"}
+)
+
+#: The opt-in managed sets an owner may mount on the default agent with no
+#: ``entry`` in the body, each with the ``mcp-*`` subcommand it runs. The gateway
+#: builds the entry (``agent._managed_opt_in_entry``), which pre-approves nothing.
+#: A closed list: every other server still names its own entry.
+MANAGED_MOUNT_ONLY_SETS: dict[str, str] = {
+    "kirocrew-dashboard": "mcp-dashboard",
+    "kirocrew-debug": "mcp-debug",
+}
+#: The ``card_id`` Settings > Developer records those sets under.
+SETTINGS_CARD_ID = "settings:default-mcp-sets"
+
+
+def _is_settings_write(template: str, body: Any) -> bool:
+    """Whether *body* is the Settings write: a managed set, mount-only, no entry."""
+    return (
+        template == _additions.DEFAULT_TEMPLATE
+        and isinstance(body, dict)
+        and set(body) == {"server", "mount_only"}
+        and body.get("mount_only") is True
+        and isinstance(body.get("server"), str)
+        and body["server"] in MANAGED_MOUNT_ONLY_SETS
+    )
+
+
+def _managed_set_entry(template: str, server: Any, *, mount_only: bool) -> dict[str, Any] | None:
+    """The gateway-built entry for a managed set on the default agent, else ``None``."""
+    if not mount_only or template != _additions.DEFAULT_TEMPLATE:
+        return None
+    subcommand = MANAGED_MOUNT_ONLY_SETS.get(server) if isinstance(server, str) else None
+    if subcommand is None:
+        return None
+    from kiro_crew.agent import _managed_opt_in_entry  # circular import
+
+    return _managed_opt_in_entry(subcommand)
+
 
 #: What each caller refusal tells the agent: the reason, in this tool's words, so
 #: it can tell the user plainly instead of retrying from a turn nobody sees.
@@ -82,27 +125,37 @@ def _caller_refusal(exc: GuideError) -> web.Response:
 # ── who is asking, and for which template ──
 
 
-def _caller_template(state: Any, slot_key: str, sk: str) -> tuple[str, str, str]:
+#: The ``crewmate_caller`` refusal: a Bot asks for its servers with its own tool.
+_CREWMATE_REFUSAL = "a Bot asks for its worker's servers with request_capabilities"
+#: The same refusal to a Bot's own chat on Codex, where that tool reaches the chat only
+#: as the kirocrew-core stub's follower (providers spec, "Codex dashboard session mount").
+_CODEX_BOT_CHAT_REFUSAL = (
+    f"{_CREWMATE_REFUSAL}; on Codex a Bot's chat has that tool only while Share is on for "
+    "kirocrew-core, so if this chat lacks it, ask the user to turn on Share for "
+    "kirocrew-core under Customize > MCP Servers > Sharing > Per-server sharing (the row "
+    "then reads direct, which is enough), restart Kiro Crew if the page says to, then "
+    "start a new chat with this Bot; its tools can take one message to appear"
+)
+
+
+def _caller_template(state: Any, slot_key: str, sk: str, backend: str) -> tuple[str, str, str]:
     """``(template, code, message)``: the template the caller runs on, or why there is none.
 
-    Blocking (reads the session's execution record).
+    *backend* is the caller's (:func:`_caller_backend`). Blocking (reads the
+    session's execution record).
     """
     from kiro_crew import mate_worker, members
+    from kiro_crew.acp_backends import ACP_BACKEND_CODEX
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
     from kiro_crew.execution_context import read_session_execution
 
     slot = state.get_slot(slot_key)
-    if (
-        is_crewmate_thread(slot)
-        or members.is_crewmate_worker_session(slot_key)
-        or members.is_crewmate_worker_session(sk)
-    ):
-        return (
-            "",
-            "crewmate_caller",
-            "a Bot asks for its worker's servers with request_capabilities",
-        )
+    worker = members.is_crewmate_worker_session(slot_key) or members.is_crewmate_worker_session(sk)
+    if worker or is_crewmate_thread(slot):
+        # A worker never mounts request_capabilities, so only the Bot's chat is told.
+        codex_chat = backend == ACP_BACKEND_CODEX and not worker
+        return "", "crewmate_caller", _CODEX_BOT_CHAT_REFUSAL if codex_chat else _CREWMATE_REFUSAL
     try:
         execution = read_session_execution(slot_history_key(slot))
     except Exception:  # noqa: BLE001 - an unreadable record names no template
@@ -116,11 +169,7 @@ def _caller_template(state: Any, slot_key: str, sk: str) -> tuple[str, str, str]
             "this session runs on no agent template a server can be added to",
         )
     if mate_worker.is_mate_owned_agent(template):
-        return (
-            "",
-            "crewmate_caller",
-            "a Bot asks for its worker's servers with request_capabilities",
-        )
+        return "", "crewmate_caller", _CREWMATE_REFUSAL
     return template, "", ""
 
 
@@ -141,13 +190,19 @@ async def _caller_backend(state: Any, sk: str) -> str:
         if isinstance(caps, SessionCapabilities) and caps.backend is not None:
             return str(caps.backend)
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        # A crewmate's own pin is checked first (H17); crewmate callers are refused
-        # before this, so a pin that cannot start reads as the default harness.
+        from kiro_crew.members import session_backend_pick
+
+        # A crewmate's own pin is checked first (H17); a pin that cannot start raises
+        # and reads as the default harness, so a crewmate caller keeps the plain
+        # refusal. A session created on a harness outranks the pin, as at allocation.
+        pick = session_backend_pick(sk)
         backend = select_provider_backend(
             sk,
             cfg.agent.member_acp_backend,
             cfg.agent.acp_backend,
-            crew_backend=crewmate_backend_pin(cfg, sk),
+            backend_override=pick,
+            crew_backend=crewmate_backend_pin(cfg, sk) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - unknown is treated as the default harness
         logger.debug("request_server: backend unreadable for %s", sk, exc_info=True)
@@ -273,6 +328,20 @@ def template_declares(template: str, server: str) -> bool:
     return False
 
 
+def _users_own_server(name: str) -> bool:
+    """Whether a user's own MCP config file declares *name* and no app mints it. Blocking.
+
+    An app's ``<app>:<server>`` key lives only in the rendered spec the gateway
+    lookup reads first, and a template's copy would not follow the app's install.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.mcp_discovery import _load_mcp_json_by_source
+
+    specs = [scope.get(name) for scope in _load_mcp_json_by_source().values()]
+    declared = any(isinstance(s, dict) and agent_mod._declares_server(s) for s in specs)
+    return declared and name not in agent_mod._app_owned_mcp_keys()
+
+
 # ── the default agent and the worker: a mount-only card ──
 
 #: Templates whose servers are the MCP page's: the default agent carries every
@@ -295,7 +364,11 @@ async def api_cards_agent_request_server(request: web.Request) -> web.Response:
     from kiro_crew import template_mcp_additions as additions
     from kiro_crew.change_card_catalog import KIND_TEMPLATE_MCP_SERVER
     from kiro_crew.dashboard.handlers.change_cards import propose_for_caller
-    from kiro_crew.dashboard.handlers.member_capability_catalog import resolve_server
+    from kiro_crew.dashboard.handlers.member_capability_catalog import (
+        gateway_entry_behind,
+        masks_settings,
+        resolve_server,
+    )
     from kiro_crew.mate_capability_catalog import AdditionError as CatalogAdditionError
 
     try:
@@ -305,20 +378,34 @@ async def api_cards_agent_request_server(request: web.Request) -> web.Response:
         return _caller_refusal(exc)
     unknown = sorted(set(body) - _BODY_KEYS)
     if unknown:
-        # A command, url, template or session is never the caller's to give.
+        # A template or session is never the caller's to give, and a launch line
+        # only for a server on the MCP page (``entry``, shown in full on its card).
         _audit(sk, OP_REQUEST_SERVER, "denied", "unknown_field")
         return _deny(400, "invalid_body", f"unknown field '{unknown[0][:64]}'")
+    from kiro_crew.dashboard.handlers import request_server_page
+
+    if request_server_page.is_page_request(body):
+        # A server on the MCP page, added with its entry, changed or removed.
+        return await request_server_page.request_page_change(request, slot_key, sk, body)
+    if "entry" in body or "uses_chat_folder" in body:
+        # A gateway or registry server's entry is the gateway's to build.
+        _audit(sk, OP_REQUEST_SERVER, "denied", "unknown_field")
+        return _deny(400, "invalid_body", "entry is only for source 'custom'")
+    if "target" in body:
+        _audit(sk, OP_REQUEST_SERVER, "denied", "unknown_field")
+        return _deny(400, "invalid_body", "target is only for source 'custom'")
     state = request.app["state"]
-    template, code, message = await asyncio.to_thread(_caller_template, state, slot_key, sk)
+    backend = await _caller_backend(state, sk)
+    template, code, message = await asyncio.to_thread(
+        _caller_template, state, slot_key, sk, backend
+    )
     if not template:
         _audit(sk, OP_REQUEST_SERVER, "denied", code)
         return _deny(403 if code == "crewmate_caller" else 409, code, message)
     mount_only = template in MCP_PAGE_TEMPLATES
     if mount_only:
         template = MOUNT_ONLY_TEMPLATE
-    support = additions.addition_support(
-        template, await _caller_backend(state, sk), mount_only=mount_only
-    )
+    support = additions.addition_support(template, backend, mount_only=mount_only)
     if not support.supported:
         _audit(sk, OP_REQUEST_SERVER, "denied", "unsupported")
         return _deny(409, "unsupported", support.reason)
@@ -331,11 +418,33 @@ async def api_cards_agent_request_server(request: web.Request) -> web.Response:
         )
     except CatalogAdditionError as exc:
         _audit(sk, OP_REQUEST_SERVER, "denied", exc.code)
-        return _deny(400, exc.code, exc.message)
+        message = exc.message
+        if (
+            exc.code == "crew_server"
+            and mount_only
+            and body.get("server") in MANAGED_MOUNT_ONLY_SETS
+        ):
+            # The owner's Settings switch mounts these two on the default agent.
+            message += (
+                ", or ask the user to turn it on for this agent under "
+                "Settings > Developer > Agent MCP servers"
+            )
+        return _deny(400, exc.code, message)
+    if ":" in name and not await asyncio.to_thread(_users_own_server, name):
+        _audit(sk, OP_REQUEST_SERVER, "denied", "app_server")
+        return _deny(
+            400,
+            "app_server",
+            f"{name} can't be added to an agent template: a name with ':' must be a server "
+            "the user's own MCP config declares, and an installed app's server is not",
+        )
     try:
         if transport is None:
             raise additions.AdditionError("entry_not_object")
         entry = additions.validate_entry(transport)
+        if masks_settings(entry):
+            # Apply records the gateway's real values, so they must pass too.
+            additions.validate_entry(await asyncio.to_thread(gateway_entry_behind, name, entry))
     except additions.AdditionError as exc:
         _audit(sk, OP_REQUEST_SERVER, "denied", "entry_not_recordable")
         return _deny(
@@ -500,39 +609,83 @@ _NOT_REWRITTEN = (
 
 
 async def api_template_mcp_addition_add(request: web.Request) -> web.Response:
-    """POST /api/agents/detail/{name}/mcp-additions — ``{server, entry}``, a card step only."""
+    """POST /api/agents/detail/{name}/mcp-additions — ``{server, entry[, mount_only]}``.
+
+    A card step, plus the one Settings write: ``{server, mount_only: true}`` with no
+    ``entry`` for a :data:`MANAGED_MOUNT_ONLY_SETS` server on the default agent.
+    """
     from kiro_crew import template_mcp_additions as additions
     from kiro_crew.dashboard.handlers.change_cards import HEADER_CARD_ID
+    from kiro_crew.dashboard.handlers.member_capability_catalog import (
+        gateway_entry_behind,
+        masks_settings,
+    )
 
     operation = "template_mcp_addition_add"
     denied = await _owner_only(request, operation)
     if denied is not None:
         return denied
     card_id = (request.headers.get(HEADER_CARD_ID) or "").strip()
-    if not card_id:
-        # Not an authorization check (``_owner_only`` above is that): the card id
-        # is what the record keeps for Undo, so a write with none could never be
-        # taken back by its card.
-        return _deny(403, "card_required", "an agent's servers are added from a change card")
     try:
         body = await request.json()
     except Exception:
+        body = None
+    if not card_id:
+        # Not an authorization check (``_owner_only`` above is that): the card id
+        # is what the record keeps for Undo, so a write with none could never be
+        # taken back by its card. The Settings write is the one exception: it has
+        # no card (the card middleware binds a card id to a stored card), records
+        # under SETTINGS_CARD_ID, and its Undo is the Settings Remove.
+        if not _is_settings_write(request.match_info["name"], body):
+            return _deny(403, "card_required", "an agent's servers are added from a change card")
+        card_id = SETTINGS_CARD_ID
+    if body is None:
         return _deny(400, "invalid_json", "invalid JSON body")
     if not isinstance(body, dict) or set(body) not in (
         {"server", "entry"},
         {"server", "entry", "mount_only"},
+        {"server", "mount_only"},
     ):
         return _deny(400, "invalid_body", "body is {server, entry[, mount_only]}")
     mount_only = body.get("mount_only", False)
     if not isinstance(mount_only, bool):
         return _deny(400, "invalid_body", "'mount_only' must be a boolean")
     template = request.match_info["name"]
+    if "entry" in body:
+        entry = body["entry"]
+        if masks_settings(entry):
+            if not isinstance(body["server"], str):
+                # The same answer ``add_addition`` gives a non-string name on the
+                # unmasked path; the config lookup below needs a string.
+                return _deny(400, "addition_refused", "server_invalid")
+            # The card showed the entry masked; the values recorded are
+            # this gateway's own, read now, never the body's.
+            entry = await asyncio.to_thread(gateway_entry_behind, body["server"], entry)
+            if entry is None:
+                return _deny(
+                    409,
+                    "entry_changed",
+                    "this server's entry on the gateway changed or was switched off "
+                    "since the card was raised; nothing changed, ask for it again",
+                )
+    else:
+        # Only a managed set on the default agent omits its entry: the gateway
+        # builds it, and every other server still names the launch line it adds.
+        entry = await asyncio.to_thread(
+            functools.partial(_managed_set_entry, template, body["server"], mount_only=mount_only)
+        )
+        if entry is None:
+            return _deny(
+                400,
+                "invalid_body",
+                "only a mount-only managed set on the default agent omits its entry",
+            )
     try:
         added = await asyncio.to_thread(
             additions.add_addition,
             template,
             body["server"],
-            body["entry"],
+            entry,
             approved_by=str(request.get("user") or "owner"),
             card_id=card_id,
             # Decided under the record lock: another card may have approved this

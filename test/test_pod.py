@@ -14,6 +14,7 @@ fence, the platform guard and the user bus) and ``test_pod_boot_settings.py``.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -288,12 +289,15 @@ class TestPathOverridesAreAnchoredNotCwdRelative:
 
         anchored = ntpath.abspath("/tmp/sub/../pods")
 
-        assert ntpath.isabs(anchored)
+        # ``ntpath.isabs`` reads a rooted path with no drive as absolute up to CPython
+        # 3.12 and as relative to the current drive from 3.13. Windows adds the drive
+        # here and a POSIX host has none to add; rooted is what holds on every one.
+        drive, root, _ = ntpath.splitroot(anchored)
+        assert ntpath.isabs(anchored) is (bool(drive) or sys.version_info < (3, 13))
+        assert root == "\\"
         assert anchored.endswith(r"\tmp\pods"), f"not normalised under Windows rules: {anchored!r}"
 
-    @pytest.mark.skipif(
-        not platform_compat.IS_POSIX, reason="symlink creation needs elevation on Windows"
-    )
+    @requires_symlinks
     def test_dot_segments_are_normalised_but_symlinks_are_not_rewritten(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -920,7 +924,9 @@ class TestPortAllocation:
         port, _ = rt.allocate_port(c, "mine")  # the real assertion: no traceback
         assert port == rt.derive_port(c, "mine")
 
-    @pytest.mark.parametrize("stem", ["-leading", "has space", "a" * 70, "", "..", "a/b"])
+    @pytest.mark.parametrize(
+        "stem", ["-leading", "has space", "a" * 70, "", "..", "a/b", "trailing-newline\n"]
+    )
     def test_only_legal_pod_names_are_treated_as_peers(self, tmp_path, monkeypatch, stem) -> None:
         # The precondition stated as a rule rather than as a list of crashes: peers are
         # pods, so a stem that `validate_name` would reject claims nothing.
@@ -1032,14 +1038,26 @@ class TestPortAllocation:
 
 
 class TestNameValidation:
-    @pytest.mark.parametrize("bad", ["", "../x", "a/b", "x" * 70, "-leading", "a b"])
+    @pytest.mark.parametrize(
+        "bad", ["", "../x", "a/b", "x" * 70, "-leading", "a b", "ok\n", "x" * 61 + "\n"]
+    )
     def test_rejects(self, bad: str) -> None:
         with pytest.raises(rt.PodError):
             rt.validate_name(bad)
 
-    @pytest.mark.parametrize("good", ["command-palette", "a.b_c-d", "x", "A1"])
+    @pytest.mark.parametrize("stem", ["nul", "NUL", "Con", "aux", "prn", "com1", "lpt9", "nul.dev"])
+    def test_a_new_pod_cannot_take_a_windows_device_stem(self, stem: str) -> None:
+        with pytest.raises(rt.PodError, match="invalid pod name"):
+            rt.validate_new_name(stem)
+        # A pod made under that name before the rule stays addressable, so it can be stopped.
+        assert rt.validate_name(stem) == stem
+
+    @pytest.mark.parametrize(
+        "good", ["command-palette", "a.b_c-d", "x", "A1", "com10", "nulx", "null", "con-1"]
+    )
     def test_accepts(self, good: str) -> None:
         assert rt.validate_name(good) == good
+        assert rt.validate_new_name(good) == good
 
 
 class TestEnvFileAndPin:
@@ -1057,6 +1075,43 @@ class TestEnvFileAndPin:
         c = PodConfig.load()
         rt.pin_checkout(c, "x", Path("/abs/co"))
         assert rt.read_env_file(c, "x")["CHECKOUT"] == str(Path("/abs/co"))
+
+    def test_env_file_lands_in_an_owner_only_pods_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A relocated pod folder is locked before the env file is created in it.
+
+        On Windows a new file takes its folder's inherited ACL, so another account
+        with write access to a relocated ``KIROCREW_POD_ENV_DIR`` could edit
+        ``APPROVAL`` or ``CHECKOUT``. The lock must come BEFORE the file exists.
+        """
+        pods = tmp_path / "shared-pods"
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(pods))
+        c = PodConfig.load()
+        seen: list[tuple[Path, bool]] = []
+        monkeypatch.setattr(
+            platform_compat,
+            "restrict_dir_to_owner",
+            lambda p: seen.append((Path(p), c.env_file("x").exists())),
+        )
+        rt.write_env_file(c, "x", {"APPROVAL": "default"})
+        rt.write_env_file(c, "x", {"CHECKOUT": "/a"})
+        assert seen == [(pods, False), (pods, True)]
+        assert rt.read_env_file(c, "x") == {"APPROVAL": "default", "CHECKOUT": "/a"}
+
+    def test_env_file_write_fails_closed_when_the_lock_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "shared-pods"))
+        c = PodConfig.load()
+
+        def refuse(_p: object) -> None:
+            raise OSError("cannot set ACL")
+
+        monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", refuse)
+        with pytest.raises(OSError, match="cannot set ACL"):
+            rt.write_env_file(c, "x", {"CHECKOUT": "/a"})
+        assert not c.env_file("x").exists()
 
 
 class TestWorktreeResolution:

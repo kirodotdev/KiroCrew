@@ -16,6 +16,13 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+import pytest
+from git_maintenance_helpers import git_global_config_text
+from refusing_git_hook_helpers import refusing_hooks_config
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCRIPT_PATH = os.path.join(_REPO_ROOT, "scripts", "check_focus_cue.py")
@@ -42,6 +49,7 @@ def _git(repo: str, *args: str) -> str:
         encoding="utf-8",
         errors="replace",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 
@@ -68,6 +76,51 @@ class TestSelfTest:
         # that raced git's background repack would surface here as an OSError
         # rather than a return code.
         assert gate.self_test() == 0
+
+    def test_self_test_ignores_a_host_hook_that_refuses_commits(self, tmp_path) -> None:
+        """The probe repo's commits must not run the caller's global hooks, which CI never has."""
+        config = tmp_path / "host.gitconfig"
+        config.write_text(
+            git_global_config_text() + refusing_hooks_config(tmp_path), encoding="utf-8"
+        )
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(config)}
+        result = subprocess.run(
+            [sys.executable, _SCRIPT_PATH, "--test"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=tmp_path,
+            env=env,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    @pytest.mark.parametrize("source", ["config-count", "config-parameters", "template-dir"])
+    def test_self_test_ignores_a_host_hook_from_any_git_env_source(
+        self, tmp_path: Path, source: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hook the caller's environment names, however it names it, stays out of the probe."""
+        refusing_hooks_config(tmp_path)
+        hooks = (tmp_path / "hooks").as_posix()
+        if source == "config-count":
+            monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+            monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+            monkeypatch.setenv("GIT_CONFIG_VALUE_0", hooks)
+        elif source == "config-parameters":
+            monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.hookspath'='{hooks}'")
+        else:
+            # git copies a template's hooks/ into every repository it initialises.
+            monkeypatch.setenv("GIT_TEMPLATE_DIR", tmp_path.as_posix())
+        assert gate.self_test() == 0
+
+    def test_self_test_leaves_a_callers_git_dir_untouched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An inherited ``GIT_DIR`` (a gate run from a hook) must not become the probe's repository."""
+        caller_git_dir = tmp_path / "caller.git"
+        monkeypatch.setenv("GIT_DIR", str(caller_git_dir))
+        assert gate.self_test() == 0
+        assert not caller_git_dir.exists()
 
 
 class TestProbeRepoCleanup:

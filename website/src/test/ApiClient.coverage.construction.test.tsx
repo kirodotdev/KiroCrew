@@ -150,7 +150,8 @@ describe('query-string builders', () => {
     await api.chatSlotDetail('chat 1')
     expect(call().url).toBe('/api/chat/slots/chat%201?')
     await api.chatSlotDetail('chat-1', 50, 0)
-    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0')
+    // A bounded page also asks for the prompt above it (api/promptAbove).
+    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0&prompt_above=1')
   })
 
   it('suggestions can force regeneration', async () => {
@@ -219,33 +220,46 @@ describe('query-string builders', () => {
     expect(call(2).url).toBe('/api/mcp/active')
     await api.mcpActive('kirocrew')
     expect(call(3).url).toBe('/api/mcp/active?agent=kirocrew')
+    await api.mcpActive('kirocrew', 'chat 1')
+    expect(call(4).url).toBe('/api/mcp/active?agent=kirocrew&slot=chat+1')
+    await api.mcpActive(undefined, 'chat-1')
+    expect(call(5).url).toBe('/api/mcp/active?slot=chat-1')
   })
 
   it('browse/project helpers encode the path they were handed', async () => {
     await api.browseDirs()
-    expect(call().url).toBe('/api/browse-dirs')
+    expect(call().url).toBe('/api/browse-dirs?deadline=1')
     await api.browseDirs('/a b/c')
-    expect(call(1).url).toBe('/api/browse-dirs?path=%2Fa%20b%2Fc')
+    expect(call(1).url).toBe('/api/browse-dirs?path=%2Fa%20b%2Fc&deadline=1')
     await api.browseFiles('/a b')
-    expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b')
+    expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&deadline=1')
     await api.projectGit('/repo x')
     expect(call(3).url).toBe('/api/project/git?path=%2Frepo%20x')
     await api.fileDiff('/repo/a b.ts')
     expect(call(4).url).toBe('/api/file-diff?path=%2Frepo%2Fa%20b.ts')
   })
 
+  it('a listing the gateway cut short rejects as the read timing out, not as a complete folder', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], truncated: true }))
+    await expect(api.browseDirs('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [], truncated: true }))
+    await expect(api.browseFiles('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [] }))
+    await expect(api.browseFiles('/a')).resolves.toMatchObject({ path: '/a' })
+  })
+
   it('the two Files listings ask for hidden files only while the toggle is on', async () => {
     localStorage.removeItem(SHOW_HIDDEN_FILES_KEY)
     try {
       await api.browseFiles('/a b')
-      expect(call().url).toBe('/api/browse-files?path=%2Fa%20b')
+      expect(call().url).toBe('/api/browse-files?path=%2Fa%20b&deadline=1')
       await api.projectTree('/r', 'src')
       expect(call(1).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src')
       localStorage.setItem(SHOW_HIDDEN_FILES_KEY, '1')
       await api.browseFiles('/a b')
-      expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&hidden=1')
+      expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&hidden=1&deadline=1')
       await api.browseFiles()
-      expect(call(3).url).toBe('/api/browse-files?hidden=1')
+      expect(call(3).url).toBe('/api/browse-files?hidden=1&deadline=1')
       await api.projectTree('/r', 'src')
       expect(call(4).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src&hidden=1')
     } finally {
@@ -310,9 +324,23 @@ describe('query-string builders', () => {
     expect(call(1).url).toBe('/api/autocomplete?q=a%26b')
   })
 
+  it('knowledgeSearch names the chat it searches for, an empty one for a chat not opened yet', async () => {
+    await api.knowledgeSearch('q', 'dashboard:a/b')
+    expect(call().url).toBe('/api/knowledge/search-for-context?q=q&slot=dashboard%3Aa%2Fb')
+    await api.knowledgeSearch('q', null)
+    expect(call(1).url).toBe('/api/knowledge/search-for-context?q=q&slot=')
+  })
+
   it('agentResolvedModel resolves the configured default for an empty agent', async () => {
     await api.agentResolvedModel('')
     expect(call().url).toBe('/api/agents/resolved-model?agent=')
+  })
+
+  it('agentResolvedModel names the namespace a chat was stamped in only when it has one', async () => {
+    await api.agentResolvedModel('worker', undefined, 'template')
+    expect(call().url).toBe('/api/agents/resolved-model?agent=worker&kind=template')
+    await api.agentResolvedModel('worker', 'my-app', '')
+    expect(call(1).url).toBe('/api/agents/resolved-model?agent=worker&app=my-app')
   })
 })
 
@@ -378,6 +406,11 @@ describe('path encoding', () => {
     expect(call(5).method).toBe('PATCH')
   })
 
+  it('asks for the comments an app wrote, which this client labels and never submits', async () => {
+    await api.artifactComments('s')
+    expect(call().url).toBe('/api/artifacts/s/comments?include_app_comments=1')
+  })
+
   it('percent-encodes provider-native remote ids, which may contain slashes', async () => {
     await api.remoteArtifactDetail('quip', 'folder/doc')
     expect(call().url).toBe('/api/remote-artifacts/quip/folder%2Fdoc')
@@ -417,6 +450,20 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call().body).toEqual({ agent: 'a', agent_kind: 'member', memory_mode: 'persistent' })
   })
 
+  it('createChatSlot sends the Sessions New row only when one is named', async () => {
+    const row = { app: 'ws', id: 'new-workspace' }
+    await api.createChatSlot(
+      undefined, undefined, undefined, '', 'persistent', undefined, undefined, undefined,
+      undefined, true, undefined, false, undefined, false, '/mnt/ws', undefined, row,
+    )
+    expect(call().body).toEqual({
+      memory_mode: 'persistent', no_session_folder: true, project: '/mnt/ws',
+      session_create_item: row,
+    })
+    await api.createChatSlot(undefined, undefined, undefined, '', 'persistent')
+    expect(call(1).body).toEqual({ memory_mode: 'persistent' })
+  })
+
   it('sessionStorageRestore adds the uid list only for a partial restore', async () => {
     await api.sessionStorageRestore('b1')
     expect(call().body).toEqual({ batch_id: 'b1' })
@@ -432,6 +479,8 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ at_message_index: 0, prompt: 'why', mode: 'plan', direction: 'down' })
     await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', 'row-42')
     expect(call(2).body).toEqual({ at_message_index: 7, at_message_id: 'row-42', direction: 'head' })
+    await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', undefined, 'incognito')
+    expect(call(3).body).toEqual({ at_message_index: 7, direction: 'head', memory_mode: 'incognito' })
   })
 
   it('slackLink sends no body at all when it is only asking for the existing link', async () => {
@@ -439,6 +488,11 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call().init?.body).toBeUndefined()
     await api.slackLink('chat-1', 'C123', '1699.1')
     expect(call(1).body).toEqual({ channel: 'C123', thread_ts: '1699.1' })
+    await api.slackLink('chat-1', 'C123', '1699.1', '1699.2')
+    expect(call(2).body).toEqual({ channel: 'C123', thread_ts: '1699.1', msg_ts: '1699.2' })
+    // msg_ts means nothing without the thread it is a reply in.
+    await api.slackLink('chat-1', 'C123', undefined, '1699.2')
+    expect(call(3).body).toEqual({ channel: 'C123' })
   })
 
   it('channelClearContext narrows to one agent only in agent scope', async () => {
@@ -533,6 +587,14 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ agent: '', label: 'legacy', require_signature: false })
   })
 
+  it('createWebhookConnection sends the place and instruction, and a rotation its overlap', async () => {
+    await api.createWebhookConnection({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    expect(call().body).toEqual({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    await api.rotateWebhookToken('wht/1', 3600)
+    expect(call(1).url).toContain('wht%2F1/rotate')
+    expect(call(1).body).toEqual({ overlap_seconds: 3600 })
+  })
+
   it('addUserDeniedCommand defaults the operator note to empty', async () => {
     await api.addUserDeniedCommand('rm -rf /')
     expect(call().body).toEqual({ pattern: 'rm -rf /', note: '' })
@@ -554,6 +616,10 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash' })
     await api.mcpGatewaySetStubMany(['fs', 'git'], false)
     expect(call(2).body).toEqual({ names: ['fs', 'git'], stub: false })
+    await api.mcpGatewaySetStub('fs', true, 'command-hash:env-hash', true, undefined, false, true)
+    expect(call(3).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash', resolve_eligibility: true, defer_apply: true })
+    await api.mcpGatewayApplyStubs()
+    expect(call(4).body).toEqual({ apply: true })
   })
 
   it('createTagColumn/updateTagColumn pass the filter mode straight through', async () => {

@@ -24,6 +24,8 @@ import pytest
 from source_corpus import parsed_candidates
 
 import kiro_crew.session_map as session_map_mod
+from kiro_crew import session_map_store
+from kiro_crew.messaging.link import ChannelLink, legacy_dashboard_mirror_key
 from kiro_crew.session_map import SESSION_MAP_FILENAME, SessionMap
 
 SRC = Path(session_map_mod.__file__).resolve().parent
@@ -270,6 +272,49 @@ class TestLockFreeReadsSeeWholeStructures:
             sys.setswitchinterval(previous_interval)
         assert misses == []
 
+    def test_a_binding_read_between_two_writer_steps_answers_before_or_after(self, session_map):
+        """``get_mirror_link`` and ``get_slack_link`` read without the lock.
+
+        So a read that lands between two steps of a writer must answer the binding as
+        it was before the write or after it: never the legacy row a clear exposes
+        while it pops the canonical one, never a thread paired with the old channel.
+        """
+        reads: list[object] = []
+        probe: list = []
+
+        class Observed(dict):
+            """A map row that reads the binding after each change, as another thread can."""
+
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                reads.append(probe[0]())
+
+            def pop(self, *args):
+                value = super().pop(*args)
+                reads.append(probe[0]())
+                return value
+
+            def update(self, *args, **kwargs):
+                super().update(*args, **kwargs)
+                reads.append(probe[0]())
+
+        chan, legacy = "discord:chan-1", legacy_dashboard_mirror_key("discord:chan-1")
+        superseded = ChannelLink("discord", channel_id="superseded")
+        session_map.set_mirror_link(chan, ChannelLink("discord", channel_id="live"))
+        live = session_map.get_mirror_link(chan)
+        session_map._data[chan] = Observed(session_map._data[chan])
+        session_map._data[legacy] = Observed({"sid": "", "mirror": superseded.to_dict()})
+        probe[:] = [lambda: session_map.get_mirror_link(chan)]
+        assert session_map.clear_mirror_link(chan) is True
+        assert reads and all(read in (live, None) for read in reads), reads
+
+        reads.clear()
+        session_map.set_slack_link("dashboard:chat-1", "ts-1", "C1")
+        session_map._data["dashboard:chat-1"] = Observed(session_map._data["dashboard:chat-1"])
+        probe[:] = [lambda: session_map.get_slack_link("dashboard:chat-1")]
+        session_map.set_slack_link("dashboard:chat-1", "ts-2", "C2")
+        assert reads and all(read in (("ts-1", "C1"), ("ts-2", "C2")) for read in reads), reads
+
 
 class TestLockHoldIsBounded:
     """A caller can WAIT now, so what runs under the lock must stay bounded."""
@@ -283,21 +328,25 @@ class TestLockHoldIsBounded:
         for i in range(300):
             session_map.set(f"dashboard:seed-{i}", f"sid-{i}")
 
-        real_read = Path.read_text
+        # ``_load`` reads through ``read_bytes_with_retry`` (the Windows
+        # sharing-violation retry), so that is the seam made slow. Patching the
+        # name ``session_map_store`` imported pins that ``_load`` uses it: a
+        # read that bypassed the helper would never park here.
+        real_read = session_map_store.read_bytes_with_retry
         reading = threading.Event()
         release = threading.Event()
 
-        def slow_read(self, *a, **kw):
-            if self.name == SESSION_MAP_FILENAME:
+        def slow_read(path, *a, **kw):
+            if Path(path).name == SESSION_MAP_FILENAME:
                 reading.set()
                 release.wait(timeout=10)
-            return real_read(self, *a, **kw)
+            return real_read(path, *a, **kw)
 
         loop_side_done = threading.Event()
 
         def worker() -> None:
             with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
-                with patch.object(Path, "read_text", slow_read):
+                with patch.object(session_map_store, "read_bytes_with_retry", slow_read):
                     SessionMap()
 
         t = threading.Thread(target=worker)
@@ -336,16 +385,31 @@ class TestLockHoldIsBounded:
             if "_guarded" not in decorators:
                 continue
             for node in ast.walk(fn):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                if isinstance(func, ast.Attribute) and func.attr in {"read_text", "loads", "load"}:
-                    offenders.append(f"{fn.name} -> {func.attr}")
+                name = _called_name(node)
+                if name in _MAP_FILE_READERS:
+                    offenders.append(f"{fn.name} -> {name}")
         assert offenders == [], (
             f"guarded methods read/parse the map file: {offenders}. Reading the "
             "file is the one unbounded step in this class; holding the lock "
             "across it lets an off-loop construction stall every gateway task."
         )
+
+    def test_load_reads_the_map_file_through_the_retry_helper(self):
+        """`_load` reads via `read_bytes_with_retry`, never a bare `Path` read.
+
+        The helper rides out a transient Windows sharing violation; a bare read
+        would turn one into the refuse-writes state until a restart. It is also
+        the seam the construction test above makes slow.
+        """
+        load = next(
+            fn
+            for fn in _session_map_class().body
+            if isinstance(fn, ast.FunctionDef) and fn.name == "_load"
+        )
+        called = {_called_name(node) for node in ast.walk(load)} - {None}
+        assert "read_bytes_with_retry" in called
+        bare = called & {"read_text", "read_bytes", "open"}
+        assert bare == set(), f"_load reads the map file without the retry helper: {bare}"
 
     def test_load_runs_only_from_init(self):
         """`_load`'s safety rests on the instance being unpublished.
@@ -369,6 +433,23 @@ class TestLockHoldIsBounded:
             f"_load is called from {callers}; it is unguarded ONLY because the "
             "instance is not yet shared with any other thread."
         )
+
+
+#: Calls that read or parse the map file, by the name they are called through.
+_MAP_FILE_READERS = frozenset(
+    {"read_text", "read_bytes", "read_bytes_with_retry", "loads", "load", "loads_user_json"}
+)
+
+
+def _called_name(node: ast.AST) -> str | None:
+    """The bare name a call is made through: ``f(...)`` and ``x.f(...)`` both give ``f``."""
+    if not isinstance(node, ast.Call):
+        return None
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return None
 
 
 def _owner_trees() -> list[ast.Module]:

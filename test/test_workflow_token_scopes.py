@@ -37,6 +37,9 @@ ACKNOWLEDGED_UNKNOWN = {
     # Two GraphQL reads of merged pull requests and default-branch history; the
     # workflow grants contents and pull-requests, which cover both.
     ("add-contributor.yml", "gh api graphql"),
+    # One GraphQL read of an issue's cross-referenced pull requests; the
+    # workflow grants issues and pull-requests read, which cover it.
+    ("issue-gate-retrigger.yml", "gh api graphql"),
 }
 
 
@@ -121,7 +124,7 @@ class TestTheOverrideHandlerReadsItsIssue:
             assert scope in used or scope == "checks", scope
 
     def test_without_the_scope_the_derived_check_fails(self) -> None:
-        # The check has teeth: the block this PR first shipped, minus issues,
+        # The check has teeth: the original block, minus issues,
         # is reported against the issue read.
         workflow, job = self._record()
         shipped = {k: v for k, v in effective_permissions(workflow, job).items() if k != "issues"}
@@ -146,6 +149,15 @@ class TestTheDeferralCheckStillCoversItsReads:
         }
         assert [n.call for n in needs if not grants(granted, n)] == []
 
+    @pytest.mark.parametrize("job_name", ["validate-deferral", "validate-fixed-pin"])
+    def test_each_job_writes_to_pull_requests_only(self, job_name: str) -> None:
+        # The reply is a comment on a pull request; issues: write alone gets a 403 there.
+        workflow = load_workflow(WORKFLOWS / "disposition-deferral-check.yml")
+        granted = effective_permissions(workflow, workflow["jobs"][job_name])
+
+        assert granted is not None
+        assert {s for s, level in granted.items() if level == "write"} == {"pull-requests"}
+
 
 class TestTheReviewPublishersCoverTheirWrites:
     @pytest.mark.parametrize(
@@ -158,6 +170,7 @@ class TestTheReviewPublishersCoverTheirWrites:
             ("fork-security-scope-review.yml", "publish"),
             ("pr-size-override.yml", "record"),
             ("sensitive-change-review-comment.yml", "rerun"),
+            ("issue-gate-retrigger.yml", "retrigger"),
         ],
     )
     def test_the_job_holds_what_its_calls_derive(self, name: str, job_name: str) -> None:

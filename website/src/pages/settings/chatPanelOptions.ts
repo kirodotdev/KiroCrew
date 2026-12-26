@@ -6,6 +6,7 @@
 import type { MemoryMode } from '../chat/ChatSettings'
 import { ROLE_SLUGS, TECH_SLUGS } from '../../lib/profileOptions'
 import { i18nT } from '../../i18n/t'
+import { AUTO_LANGUAGE, SUPPORTED_LANGUAGES, languageLabel } from '../../i18n/languages'
 
 /**
  * Option labels are FUNCTIONS, not module-level arrays.
@@ -54,6 +55,25 @@ export function clampAutocompactPct(n: number): number {
   return Math.min(AUTOCOMPACT_PCT_MAX, Math.max(AUTOCOMPACT_PCT_MIN, n))
 }
 
+/** Bounds of `session.idle_compaction_min_context_pct`, the same pair the loader
+ *  clamps to (IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN/MAX in config/sections_limits.py).
+ *  The write path clamps a value outside them and returns a clamp notice, so the
+ *  field sends what was typed and shows what was saved. */
+export const IDLE_COMPACTION_MIN_PCT_MIN = 40
+export const IDLE_COMPACTION_MIN_PCT_MAX = 90
+export const IDLE_COMPACTION_MIN_PCT_DEFAULT = 50
+
+// The order of `config.sections.COMPACTION_METHODS`; the backend's PATCH
+// allowlist accepts exactly these values. Each label is one catalog value
+// (Native's carries its own default marker), so no translation is glued together.
+export const COMPACTION_METHOD_OPTIONS = ['native', 'soft']
+export function compactionMethodLabels(): string[] {
+  return [
+    i18nT('pages.settings.chatPanel.compaction_method_native'),
+    i18nT('pages.settings.chatPanel.compaction_method_soft'),
+  ]
+}
+
 // About You — slugs shared with onboarding step 2 and context.py's prompt maps.
 export const ROLE_OPTIONS = ['', ...ROLE_SLUGS]
 export function roleLabels(): string[] {
@@ -90,8 +110,29 @@ export const TURN_LIMIT_DEFAULT = 14400
 /** `dashboard.title_refresh_every_turns`: 0 is the built-in schedule, any other
  *  value is MIN..MAX (config/sections.py TITLE_REFRESH_EVERY_TURNS_MIN / _MAX). */
 export const TITLE_REFRESH_PATH = 'dashboard.title_refresh_every_turns'
+export const TITLE_REFRESH_ENABLED_PATH = 'dashboard.title_refresh_enabled'
+export const BACKGROUND_COMPACTION_PATH = 'session.background_compaction'
 export const TITLE_REFRESH_MIN = 4
 export const TITLE_REFRESH_MAX = 1000
+
+/** `dashboard.title_instructions`: how a dashboard chat's auto-title should read,
+ *  `''` for the built-in instructions. The gateway serves the built-in text and
+ *  the length cap. */
+export const TITLE_INSTRUCTIONS_PATH = 'dashboard.title_instructions'
+
+/** `session.max_per_creator` bounds and default, mirroring
+ *  config/sections_limits.py MAX_PER_CREATOR_MIN / _MAX and the field default. */
+export const SESSIONS_PER_CREATOR_PATH = 'session.max_per_creator'
+export const SESSIONS_PER_CREATOR_MIN = 10
+export const SESSIONS_PER_CREATOR_MAX = 450
+export const SESSIONS_PER_CREATOR_DEFAULT = 50
+
+/** `agent.optimizer_instructions`: Optimize prompt's rewrite instructions, `''` for the
+ *  built-in ones. The gateway serves the built-in text and the length cap. */
+export const OPTIMIZER_INSTRUCTIONS_PATH = 'agent.optimizer_instructions'
+
+/** The agent Optimize prompt's session starts on (`dashboard/handlers/optimizer.py`). */
+export const OPTIMIZER_AGENT = 'kirocrew-lite'
 
 /** The loader's own reading of a cadence: zero or below is the built-in schedule,
  *  1-3 rises to the minimum, anything above the ceiling is capped. A save sends
@@ -148,6 +189,27 @@ export function asVerbosity(value: unknown): VerbosityLevel {
     ? (value as VerbosityLevel)
     : 'default'
 }
+/**
+ * `dashboard.preferred_language` choices: `''` (auto, reply in the user's
+ * language) and then the dashboard's own UI languages, so each option reuses
+ * that language's endonym. The backend accepts exactly these codes
+ * (`config.sections.PREFERRED_LANGUAGES`); the dev-only pseudolocale is not a
+ * language anyone replies in, so it is never offered.
+ */
+export const PREFERRED_LANGUAGE_OPTIONS: string[] = [
+  AUTO_LANGUAGE,
+  ...SUPPORTED_LANGUAGES.filter(l => !l.devOnly).map(l => l.code),
+]
+export function preferredLanguageLabels(): string[] {
+  return PREFERRED_LANGUAGE_OPTIONS.map(code =>
+    code === AUTO_LANGUAGE ? i18nT('pages.settings.chatPanel.preferred_language_auto') : languageLabel(code),
+  )
+}
+/** Narrow a persisted `dashboard.preferred_language` to an option this Select can
+ *  render; anything else (a hand-edited value, a non-string) reads as auto. */
+export function asPreferredLanguage(value: unknown): string {
+  return typeof value === 'string' && PREFERRED_LANGUAGE_OPTIONS.includes(value) ? value : AUTO_LANGUAGE
+}
 export function completionKeepLabels(): string[] {
   return [
     i18nT('pages.settings.chatPanel.head_preserve_start_of_stream'),
@@ -165,13 +227,22 @@ export type ClampNotice = { requested: number; stored: number; min: number; max:
 
 /** Shape of the kirocrewConfig query payload this panel reads and patches. */
 export type KirocrewConfigShape = {
-  session?: { autocompact_pct?: number; compact_wait_secs?: number }
+  session?: {
+    autocompact_pct?: number
+    background_compaction?: boolean
+    compact_wait_secs?: number
+    max_per_creator?: number
+    idle_compaction?: boolean
+    idle_compaction_min_context_pct?: number
+    compaction_method?: string
+  }
   session_summary?: { enabled?: boolean }
   agent?: {
     acp_backend?: string
     model?: string
-    role_models?: { background?: string; subagent?: string }
-    role_efforts?: { background?: string; subagent?: string }
+    role_models?: { background?: string; subagent?: string; optimizer?: string }
+    role_efforts?: { background?: string; subagent?: string; optimizer?: string }
+    optimizer_instructions?: string
     reasoning_effort?: string
     soft_stop_budget_secs?: number
     chat_turn_timeout_secs?: number
@@ -180,5 +251,5 @@ export type KirocrewConfigShape = {
     fallback_model?: string
     refusal_fallback_model?: string
   }
-  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; title_refresh_every_turns?: number }
+  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_enabled?: boolean; title_refresh_every_turns?: number; title_instructions?: string }
 }

@@ -119,6 +119,32 @@ class TestVaultProbe:
         assert "access token expired" in line and "NOT usable" in line
         assert not line.endswith("-> usable")
 
+    def test_describe_dates_a_lapsed_client_registration(self, data_home):
+        """SSO-OIDC refuses a refresh past the client registration's expiry with a
+        bare invalid_client, so doctor names the date and does not call it usable,
+        before the refusal and after it; a registration still in date changes nothing."""
+        store = TokenStore(data_home)
+        tok = _token(identity="builder_id", provider="BuilderId", client_id="c", client_secret="s")
+        tok.client_secret_expires_at = int(
+            datetime(2026, 1, 31, 12, tzinfo=timezone.utc).timestamp()
+        )
+        store.save(tok)
+        line = describe_vault_identity()
+        assert line is not None
+        assert "client registration expired on 2026-01-31" in line
+        assert line.endswith("-> cannot renew -- sign in again from the dashboard or sign out")
+        store.mark_refresh_rejected("builder_id")
+        line = describe_vault_identity()
+        assert line is not None and "client registration expired on 2026-01-31" in line
+        assert line.endswith("-> sign-in expired -- sign in again from the dashboard or sign out")
+        tok.client_secret_expires_at = int(
+            (datetime.now(timezone.utc) + timedelta(days=30)).timestamp()
+        )
+        store.save(tok)
+        line = describe_vault_identity()
+        assert line is not None and line.endswith("-> usable")
+        assert "client registration" not in line
+
     def test_describe_reports_issuer_rejection_without_changing_the_spawn_verdict(self, data_home):
         """A refresh the issuer refused is a diagnosis for the user, not a demotion:
         doctor says so and names the remedy, while the spawn-time predicate still
@@ -148,6 +174,56 @@ class TestVaultProbe:
             assert vault_holds_identity() is True
         assert "Crew-owned" in caplog.text
         assert "kas logout" in caplog.text
+
+    def test_describe_names_a_vault_it_cannot_read(self, data_home):
+        """The spawn stays Crew-owned on a vault it cannot read, so the doctor line
+        says the vault could not be read instead of printing nothing."""
+        TokenStore(data_home).save(_token())
+        with patch(
+            "kiro_crew.auth.store.TokenStore.resolve",
+            side_effect=TokenStoreError("refusing linked token-store directory"),
+        ):
+            assert vault_holds_identity() is True
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+
+    def test_describe_keeps_the_store_records_for_a_vault_it_cannot_read(self, data_home, caplog):
+        """The line is added to the store's own records for an unreadable vault, not put
+        in their place: the read that logs them still runs first."""
+        store = TokenStore(data_home)
+        store.save(_token())
+        store._vault._store_path.write_bytes(b"not a vault")
+        with caplog.at_level("WARNING", logger="kiro_crew.auth.store"):
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+        assert any(
+            r.name == "kiro_crew.auth.store" and "failed to read KAS token" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_only_the_spawn_probe_beside_a_stored_entry_reads_kiro_clis_store(
+        self, data_home, monkeypatch
+    ):
+        """kiro-cli's store cannot change the verdict, and each read of it writes an
+        SEL row: a timer probe never reads it, and the spawn-time probe reads it only
+        beside a stored entry, for the two-accounts warning."""
+        from kiro_crew import lts_sign_in
+
+        reads: list[str] = []
+
+        def _read_store():
+            reads.append("read")
+            return None
+
+        monkeypatch.setattr(lts_sign_in, "_read_kiro_cli_entry", _read_store)
+        assert vault_holds_identity(warn=False) is False
+        assert vault_holds_identity() is False
+        assert reads == []
+        TokenStore(data_home).save(_token())
+        assert vault_holds_identity(warn=False) is True
+        assert reads == []
+        assert vault_holds_identity() is True
+        assert reads == ["read"]
 
     def test_unexpected_error_degrades_to_no_identity(self, data_home):
         with patch("kiro_crew.auth.store.TokenStore.resolve", side_effect=RuntimeError("boom")):

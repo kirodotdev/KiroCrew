@@ -41,8 +41,6 @@ from types import ModuleType
 import pytest
 
 from kiro_crew import cloud, crew_log, skill_providers
-from kiro_crew.apps.builtins.papyrus import backend as papyrus_backend
-from kiro_crew.apps.builtins.papyrus.backend import gitops, store
 from kiro_crew.cloud import config as cloud_config
 from kiro_crew.cloud import ec2, fargate_engine, login_target, ssm
 from kiro_crew.cloud.fargate import identity, runtask, taskdef
@@ -54,16 +52,15 @@ from kiro_crew.skill_providers import github as skill_provider_github
 #: The structural walk imports every module in each -- recursively, so a
 #: sub-package (``cloud/fargate/``) and any package added under a registered
 #: root later are covered without editing this file.
-_REQUEST_PATH_PACKAGES = (papyrus_backend, cloud, skill_providers, crew_log)
+_REQUEST_PATH_PACKAGES = (
+    cloud,
+    skill_providers,
+    crew_log,
+)
 
 #: (pattern, canonical valid input) for every request-path validator. The
 #: behavioral half of the contract runs each through accept and reject cases.
-#: GIT_URL_RE gets one entry per regex ALTERNATION (the URL form and the
-#: scp-like form each carry their own anchor), not one per transport.
 _VALIDATORS = (
-    pytest.param(gitops.GIT_URL_RE, "https://example.com/group/paper.git", id="git-url-url-form"),
-    pytest.param(gitops.GIT_URL_RE, "git@example.com:group/paper.git", id="git-url-scp-form"),
-    pytest.param(store.PROJECT_NAME_RE, "paper", id="project-name"),
     pytest.param(cloud_config._TAG_RE, "my-crew-1", id="cloud-config-tag"),
     pytest.param(ec2._TAG_RE, "my-crew-1", id="cloud-ec2-tag"),
     pytest.param(ec2._REGION_RE, "us-east-1", id="cloud-ec2-region"),
@@ -175,8 +172,6 @@ class TestTrailingNewlineContract:
         vacuously -- so assert the walk still reaches the known validator
         modules."""
         walked = {m.__name__ for p in _REQUEST_PATH_PACKAGES for m in _package_modules(p)}
-        assert gitops.__name__ in walked
-        assert store.__name__ in walked
         assert ec2.__name__ in walked
         assert identity.__name__ in walked
         assert skill_provider_github.__name__ in walked

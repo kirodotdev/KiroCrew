@@ -32,14 +32,21 @@ def _make_job(*, enabled: bool = True, last_status: str = "ok") -> CronJob:
 class TestHandleCronListNextRun:
     """Verify cron list keyword includes next run info."""
 
-    def test_includes_next_run(self, cron_service: CronService) -> None:
+    @pytest.mark.parametrize(
+        "delay, pattern",
+        [
+            pytest.param(7200, r"⏭ in \d+h", id="includes_next_run"),
+            pytest.param(1800, r"⏭ in \d+m", id="next_run_minutes"),
+        ],
+    )
+    def test_next_run(self, cron_service: CronService, delay, pattern) -> None:
         cron_service._jobs = [_make_job()]
         now = time.time()
-        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + 7200):
+        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + delay):
             result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
         assert result is not None
         assert "⏭ in" in result
-        assert re.search(r"⏭ in \d+h", result)
+        assert re.search(pattern, result)
 
     def test_no_next_run_for_disabled(self, cron_service: CronService) -> None:
         cron_service._jobs = [_make_job(enabled=False)]
@@ -55,15 +62,6 @@ class TestHandleCronListNextRun:
             result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
         assert result is not None
         assert "⏭ in 3d" in result
-
-    def test_next_run_minutes(self, cron_service: CronService) -> None:
-        cron_service._jobs = [_make_job()]
-        now = time.time()
-        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=now + 1800):
-            result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
-        assert result is not None
-        assert "⏭ in" in result
-        assert re.search(r"⏭ in \d+m", result)
 
     def test_next_run_less_than_one_minute(self, cron_service: CronService) -> None:
         cron_service._jobs = [_make_job()]
@@ -89,10 +87,17 @@ class TestHandleCronListNextRun:
         # credential scanners internally and returns a plain str), so the assertion
         # is that the message went THROUGH it and the secret is gone — not the order
         # of two inner calls the module does not make.
-        with patch("kiro_crew.messaging.commands.compute_next_run_ts", return_value=None), \
-             patch("kiro_crew.messaging.commands.redact",
-                   return_value="[REDACTED]") as mock_redact:
-            result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
+        with (
+            patch(
+                "kiro_crew.messaging.commands.compute_next_run_ts", return_value=None
+            ),
+            patch(
+                "kiro_crew.messaging.commands.redact", return_value="[REDACTED]"
+            ) as mock_redact,
+        ):
+            result = asyncio.run(
+                _handle_cron_command("cron list", cron_service, "C123", "t123")
+            )
         mock_redact.assert_any_call(job.message)
         assert result is not None
         assert "[REDACTED]" in result
@@ -104,11 +109,12 @@ class TestHandleCronListNextRun:
         # Unmocked, so it exercises the real scanner rather than a stub that
         # returns whatever the test wanted.
         job = _make_job()
-        job.message = "token=AKIA" + "IOSFODNN7EXAMPLE"
+        secret = "Qh4Tm2Vx9KpRc/Z8Nw3Hd/" + "Jf1Lb5Gs0Ye9Ua2WkE"
+        job.message = "aws_secret_access_key=" + secret
         cron_service._jobs = [job]
         result = asyncio.run(_handle_cron_command("cron list", cron_service, "C123", "t123"))
         assert result is not None
-        assert "AKIA" + "IOSFODNN7EXAMPLE" not in result
+        assert secret not in result
         assert "REDACTED" in result
 
     def test_remove_all_redacts_name(self, cron_service: CronService) -> None:

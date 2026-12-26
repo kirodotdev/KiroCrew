@@ -13,7 +13,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from kiro_crew import work_preview
+from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.session_ledger import _store_name
 from kiro_crew.work_ledger_records import (
@@ -22,6 +22,7 @@ from kiro_crew.work_ledger_records import (
     CODE_DEPTH_EXCEEDED,
     CODE_DUPLICATE_ITEM,
     CODE_GOAL_CONCURRENCY_CAP_REACHED,
+    CODE_HOST_MEMORY_CRITICAL,
     CODE_INVALID_ACTION,
     CODE_INVALID_STATUS,
     CODE_INVALID_VALUE,
@@ -36,7 +37,6 @@ from kiro_crew.work_ledger_records import (
     MAX_EVENT_TEXT_CHARS,
     MAX_GOAL_CHARS,
     MAX_GOAL_CONCURRENCY_CAP,
-    MAX_GOAL_ITEM_CAP,
     MAX_ITEMS_PER_CONDUCTOR,
     MAX_SUMMARY_CHARS,
     MAX_TITLE_CHARS,
@@ -49,6 +49,7 @@ from kiro_crew.work_ledger_records import (
     _as_str,
     _now_iso,
     _settle_goal_base,
+    coerce_guidance,
     logger,
 )
 from kiro_crew.work_ledger_rules import (
@@ -56,8 +57,12 @@ from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
+    _require_discussion,
     _require_pr,
     _require_text,
+    _require_wake_at,
+    _require_wake_time,
     depth_cap_hint,
     is_acceptance_concrete,
     may_conduct,
@@ -86,7 +91,17 @@ from kiro_crew.work_ledger_store import (
     read_conductor,
     read_work_item,
 )
-from kiro_crew.work_vocab import WORK_REASON_STATUSES, worker_statuses
+from kiro_crew.work_vocab import (
+    WORK_ASK_LABEL_CHARS,
+    WORK_ASK_MAX_OPTIONS,
+    WORK_ASK_OUTCOME_CHARS,
+    WORK_ASK_WHAT_CHARS,
+    WORK_ASK_WHY_CHARS,
+    WORK_REASON_STATUSES,
+    merge_deliverables,
+    verdict_after_report,
+    worker_statuses,
+)
 
 # Bindings: one file per worker, replaced whole only by ``bind`` under the worker's
 # binding lock, so two conductors cannot both believe they bound it.
@@ -104,7 +119,7 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
         return None
     conductor = _as_str(raw.get("conductor_slot_key"))
     item_id = _as_str(raw.get("item_id"))
-    if not conductor or not _ITEM_ID_RE.match(item_id):
+    if not conductor or not _ITEM_ID_RE.fullmatch(item_id):
         return None
     return conductor, item_id
 
@@ -187,7 +202,8 @@ def ensure_conductor(
 ) -> ConductorRecord:
     """Create *slot_key*'s ledger if absent, and return the record either way.
 
-    Idempotent; never overwrites an existing goal, round or depth. Use
+    Idempotent; never overwrites an existing goal, round or depth. A header that is
+    present but unreadable is refused ``no_ledger``, not replaced. Use
     ``apply_conductor_action(slot_key, "goal", ...)`` to change the goal.
 
     *depth* and *parent_item* are server-owned (from :func:`child_depth`, never a
@@ -209,6 +225,9 @@ def ensure_conductor(
         existing = read_conductor(slot_key, strict=True)
         if existing is not None:
             return existing
+        # A strict read answers None for torn, empty or oversized content too.
+        if (directory / _CONDUCTOR_FILE).exists():
+            return _header_under_lock(slot_key, "it was not recreated")
         record = ConductorRecord(
             slot_key=slot_key,
             goal=checked_goal,
@@ -217,7 +236,9 @@ def ensure_conductor(
             parent_item=parent_item,
             created_at=_now_iso(),
             generation=secrets.token_hex(8),
+            goal_id=secrets.token_hex(8),
         )
+        record.round_started_at = record.created_at
         _write_record(directory / _CONDUCTOR_FILE, record.to_dict())
         try:
             atomic_write(directory / _KEY_FILE, slot_key + "\n", mode=0o600)
@@ -240,9 +261,10 @@ def apply_conductor_action(
     goal: Any = None,
     round_number: Any = None,
     fails: Any = None,
-    item_cap: Any = None,
     concurrency_cap: Any = None,
     new_goal: Any = None,
+    pending_wake_at: Any = None,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -252,13 +274,17 @@ def apply_conductor_action(
 
     Actions and their fields:
 
-    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id.
+    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
+                ``guidance`` is the server's own ``{name, path, hash}`` record of a
+                ``work_dispatch``'s worker guidance, never a model's value.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
-    ``verdict`` ``item_id``, ``verdict``, optional ``fails``.
-    ``close``   ``item_id``, ``state``, optional ``decision`` — stamps ``closed_at``.
-    ``goal``    ``goal``, optional ``round_number``, ``item_cap``,
-                ``concurrency_cap`` and ``new_goal`` — the conductor record only.
+    ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
+                ``pending_wake_at`` (every verdict replaces it).
+    ``close``   ``item_id``, ``state``, optional ``decision`` — stamps ``closed_at``;
+                ``accepted`` only on an item whose ``verdict`` is ``pass``.
+    ``goal``    ``goal``, optional ``round_number``, ``concurrency_cap`` and
+                ``new_goal`` — the conductor record only.
 
     Returns ``{"conductor", "item", "event"}``; ``item`` and ``event`` are ``None``
     for ``goal``. Raises :class:`WorkLedgerError` with a ``code`` from the ``CODE_*``
@@ -282,7 +308,6 @@ def apply_conductor_action(
                 record,
                 goal,
                 round_number,
-                item_cap,
                 new_goal,
                 concurrency_cap=concurrency_cap,
             ),
@@ -290,7 +315,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
     return _write_item_action(
         slot_key,
         record,
@@ -302,6 +327,7 @@ def apply_conductor_action(
         state=state,
         round_number=round_number,
         fails=fails,
+        pending_wake_at=pending_wake_at,
     )
 
 
@@ -340,7 +366,6 @@ def _write_goal(
     record: ConductorRecord,
     goal: Any,
     round_number: Any,
-    item_cap: Any = None,
     new_goal: Any = None,
     *,
     concurrency_cap: Any = None,
@@ -357,13 +382,6 @@ def _write_goal(
     """
     checked_goal = None if goal is None else _require_text(goal, MAX_GOAL_CHARS, "goal")
     checked_round = None if round_number is None else _require_count(round_number, "round")
-    checked_cap = None if item_cap is None else _require_count(item_cap, "item_cap")
-    if checked_cap is not None and not 1 <= checked_cap <= MAX_GOAL_ITEM_CAP:
-        raise WorkLedgerError(
-            f"item_cap must be between 1 and {MAX_GOAL_ITEM_CAP}; got {checked_cap}",
-            code=CODE_INVALID_VALUE,
-            field="item_cap",
-        )
     checked_concurrency = (
         None if concurrency_cap is None else _require_count(concurrency_cap, "concurrency_cap")
     )
@@ -397,12 +415,16 @@ def _write_goal(
             # before the counter starts the goal's count after its records.
             current.created_total = len(_stored_item_ids(slot_key))
         _settle_goal_base(current)
+        if new_goal or not current.goal_id:
+            # A goal of its own: its rounds share this id (see ConductorRecord.goal_id).
+            current.goal_id = secrets.token_hex(8)
+            current.round_started_at = _now_iso()
         if new_goal:
             current.goal_items_base = current.created_total
         if checked_round is not None:
+            if checked_round != current.round:
+                current.round_started_at = _now_iso()
             current.round = checked_round
-        if checked_cap is not None:
-            current.item_cap = checked_cap
         if checked_concurrency is not None:
             current.concurrency_cap = checked_concurrency
         current.goal_version += 1
@@ -416,13 +438,12 @@ def _create_item(
     title: Any,
     acceptance: Any,
     round_number: Any,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
 
-    The caps are checked by :func:`_admit_create_locked`. The goal's
-    :attr:`ConductorRecord.item_cap` refuses nothing (it is reported as
-    :attr:`ConductorRecord.cap_exceeded`), and nothing bounds a board's lifetime
-    creates, since the ``work`` fold forgets old closed items.
+    The caps are checked by :func:`_admit_create_locked`. Nothing bounds a
+    board's lifetime creates, since the ``work`` fold forgets old closed items.
 
     The header (with ``created_total`` bumped) is written FIRST, then the item, and
     restored if the item write raises. A failure between them over-counts, the safe
@@ -447,6 +468,7 @@ def _create_item(
         )
     with _existing_conductor_lock(slot_key):
         live = _admit_create_locked(slot_key)
+        _refuse_if_host_critical()
         if checked_round is None:
             checked_round = live.round
         item_id = mint_item_id()
@@ -459,6 +481,7 @@ def _create_item(
             state="open",
             round=checked_round,
             created_at=_now_iso(),
+            guidance=coerce_guidance(guidance),
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.
@@ -497,26 +520,56 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     open_items = [
         item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
     ]
+    # The conductor's next move on either refusal. Both caps bound parallel work
+    # only, so the answer is a seat, never a smaller plan.
+    wait_for_a_seat = (
+        "Queue this work and wait for a seat: each item that closes frees one, then "
+        "create it again. If two open lines of work have stopped being two, merge "
+        "them: close one line's items and reseed the surviving worker with the rest."
+    )
     if len(open_items) >= MAX_ITEMS_PER_CONDUCTOR:
         raise WorkLedgerError(
             f"conductor holds {len(open_items)} open items; the cap is "
-            f"{MAX_ITEMS_PER_CONDUCTOR}",
+            f"{MAX_ITEMS_PER_CONDUCTOR}, so nothing was created. {wait_for_a_seat} "
+            "This cap is fixed",
             code=CODE_ITEM_CAP_EXCEEDED,
             field="items",
         )
     # The goal's own fan-out bound, only on a board that recorded a goal (a queue
-    # board never does). A person decides past it.
+    # board never does). A bound below the store's is one the user set.
     if live.goal_version > 0 and len(open_items) >= live.concurrency_cap:
         raise WorkLedgerError(
             f"this goal holds {len(open_items)} open items and its concurrency cap "
-            f"is {live.concurrency_cap}. Dispatch nothing new until one lands; to "
-            "run more at once, ask the user, and if they agree raise the cap with "
-            "work_ledger_record action=goal concurrency_cap=<new cap> "
+            f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
+            "Do not ask to raise it. Only a bound the user sets changes "
+            "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
             f"(at most {MAX_GOAL_CONCURRENCY_CAP})",
             code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
             field="concurrency_cap",
         )
     return live
+
+
+def _refuse_if_host_critical() -> None:
+    """Refuse a create while host memory is critical. Writes nothing.
+
+    rfc-work-ledger-resource-pressure §3.5 (the part not withdrawn), under the admission
+    contract: critical refuses; tight, unknown and ``agent.admission_gate: false``
+    admit. The conductor checks ``resource_status`` before dispatch; this refusal is
+    the only code backstop. A live probe, not the cached
+    verdict: that cache refreshes only when asked, so the first create after memory
+    recovered would be judged on a stale refusal. This runs off the loop (the route
+    calls the store through ``asyncio.to_thread``) and the probe is one memory read.
+    Checked after the caps, so a board at a cap still hears about the cap.
+    """
+    decision = resource_status.admission_check()
+    if not decision.admitted:
+        raise WorkLedgerError(
+            f"create refused: {decision.reason}. Dispatch nothing new until memory is "
+            "no longer critical",
+            code=CODE_HOST_MEMORY_CRITICAL,
+            field="host_memory",
+        )
 
 
 def create_bound_item(
@@ -595,6 +648,7 @@ def _write_item_action(
     state: Any,
     round_number: Any,
     fails: Any,
+    pending_wake_at: Any,
 ) -> dict[str, Any]:
     """``bind``, ``decide``, ``verdict`` and ``close``, each one item lock deep.
 
@@ -609,6 +663,7 @@ def _write_item_action(
     checked_state: str | None = None
     checked_fails: int | None = None
     checked_round: int | None = None
+    checked_pending_wake_at: str | None = None
 
     if action == "bind":
         checked_worker = _require_text(worker_session_key, 512, "worker_session_key")
@@ -624,6 +679,8 @@ def _write_item_action(
         checked_verdict = _require_choice(verdict, VERDICTS, "verdict", CODE_INVALID_VALUE)
         if fails is not None:
             checked_fails = _require_count(fails, "fails")
+        if pending_wake_at is not None:
+            checked_pending_wake_at = _require_wake_time(pending_wake_at, "pending_wake_at")
     else:  # close
         checked_state = _require_choice(state, ITEM_STATES, "state", CODE_INVALID_VALUE)
         if checked_state == "open":
@@ -671,6 +728,9 @@ def _write_item_action(
                 _write_binding(checked_worker, slot_key, checked_id)
                 try:
                     item.worker_session_key = checked_worker
+                    # The new worker has not reported; a wake_at here was left by a
+                    # released worker (apply_local_release keeps it).
+                    item.wake_at = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)
@@ -679,6 +739,8 @@ def _write_item_action(
             assert checked_decision is not None
             item.decision = checked_decision
             item.decided_at = _now_iso()
+            # A decision answers the question the ask record explained.
+            item.ask = None
             event = _commit_item_locked(slot_key, item, "decision", checked_decision)
         elif action == "verdict":
             assert checked_verdict is not None
@@ -689,15 +751,76 @@ def _write_item_action(
                 item.pending_since = None
             elif not item.pending_since:
                 item.pending_since = _now_iso()
+            # Every verdict replaces the recheck time, and only a pending one holds it.
+            item.pending_wake_at = checked_pending_wake_at if checked_verdict == "pending" else None
             event = _commit_item_locked(slot_key, item, "verdict", checked_verdict)
         else:
             assert checked_state is not None
+            if checked_state == "accepted" and item.verdict != "pass":
+                raise WorkLedgerError(
+                    f"item {checked_id!r} cannot close accepted: its verdict is "
+                    f"{item.verdict or 'not recorded'}, and only a pass verdict closes it "
+                    "accepted. Record accept_eval's verdict (for a human_approval bar, the "
+                    "person's answer) with action=verdict, or close it rejected or abandoned",
+                    code=CODE_INVALID_VALUE,
+                    field="state",
+                )
             item.state = checked_state
             if checked_decision is not None:
                 item.decision = checked_decision
             item.closed_at = _now_iso()
+            item.ask = None
             event = _commit_item_locked(slot_key, item, "close", checked_decision or checked_state)
         return {"conductor": record, "item": item, "event": event}
+
+
+#: The event text a ``release`` writes: the only reason the gateway releases a worker.
+RELEASE_WORKER_DELETED = "released: the worker's chat was permanently deleted"
+
+
+def apply_local_release(slot_key: str, item_id: str, *, worker_session_key: Any) -> dict[str, Any]:
+    """Unbind a LOCAL open item from its worker, whose transcript is being deleted.
+
+    Event kind ``release``. Reached only from the history delete
+    (``work_ledger_conductor.release_deleted_worker``), before the transcript is
+    unlinked, never from a conductor or worker tool. The item stays OPEN with no
+    worker, so the conductor sees it unbound and may bind it again. The worker's
+    binding file is removed with it when it still names this item.
+
+    Refuses an unknown item (``unknown_item``), a terminal one (``item_closed``), and
+    one bound to a peer crew or to any other worker (``invalid_value``), so a
+    terminal item, a remote item or an item rebound since the caller read it is never
+    touched. Lock order: item, then binding.
+    """
+    checked_id = _require_item_id(item_id)
+    worker = _require_text(worker_session_key, 512, "worker_session_key")
+    with item_lock(slot_key, checked_id, create=False):
+        item = read_work_item(slot_key, checked_id)
+        if item is None:
+            raise WorkLedgerError(
+                f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if item.is_terminal:
+            raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        if item.worker_instance_id or item.worker_session_key != worker:
+            raise WorkLedgerError(
+                f"item {checked_id!r} is not bound to that worker",
+                code=CODE_INVALID_VALUE,
+                field="worker_session_key",
+            )
+        with binding_lock(worker):
+            prior_binding = _read_binding_text(worker)
+            # The binding FIRST, then the item; a failed item write puts it back,
+            # so a refusal leaves both as they were.
+            if read_binding(worker, strict=True) == (slot_key, checked_id):
+                binding_path(worker).unlink(missing_ok=True)
+            try:
+                item.worker_session_key = None
+                event = _commit_item_locked(slot_key, item, "release", RELEASE_WORKER_DELETED)
+            except BaseException:
+                _restore_binding_text(worker, prior_binding)
+                raise
+    return {"conductor": None, "item": item, "event": event}
 
 
 # Worker writes
@@ -712,12 +835,22 @@ def apply_worker_report(
     artifacts: Any = None,
     pr: Any = None,
     reason: Any = None,
+    wake_at: Any = None,
+    discussion: Any = None,
+    deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
-    """Write the fields the WORKER owns: ``status``, ``reason``, ``summary``,
-    ``artifacts``, ``pr`` and ``last_report_at``. Nothing else is reachable from here.
+    """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``. Nothing else is reachable from here.
 
-    ``reason`` rides only on ``blocked`` / ``question`` and is replaced by every
-    report, so a later report without one clears it.
+    ``deliverables`` ADDS rows to the item's list (:func:`merge_deliverables`), stamped
+    with this report's ``last_report_at``; a report without it keeps the list.
+
+    ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
+    worker will resume) only on ``progress``. Every report replaces those two and
+    ``discussion``, so a later report without one clears it. A ``done`` also clears a
+    ``fail`` verdict (:func:`~kiro_crew.work_vocab.verdict_after_report`).
 
     No ``verdict``, ``state``, ``acceptance``, ``decision`` or ``round`` parameter,
     so a worker cannot accept itself or widen its bar; ``status: done`` only
@@ -725,7 +858,8 @@ def apply_worker_report(
 
     *slot_key* and *item_id* are the conductor's key and the bound item, resolved
     by the caller from the worker's own binding (:func:`read_binding`), never taken
-    from the worker.
+    from the worker. With *worker_session_key* (the caller's key), an item that names
+    another worker, a peer crew's session or nobody is refused, nothing written.
 
     ``status: progress`` twice in a row collapses in the event log — see
     :func:`_coalesce_progress` — but the item's own fields always hold the newest
@@ -748,6 +882,9 @@ def apply_worker_report(
                 code=CODE_INVALID_VALUE,
                 field="reason",
             )
+    checked_wake_at = _require_wake_at(wake_at, checked_status)
+    checked_discussion = _require_discussion(discussion)
+    checked_deliverables = _require_deliverables(deliverables)
     checked_id = _require_item_id(item_id)
 
     with item_lock(slot_key, checked_id, create=False):
@@ -756,18 +893,70 @@ def apply_worker_report(
             raise WorkLedgerError(
                 f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
             )
+        if worker_session_key is not None and (
+            item.worker_instance_id or item.worker_session_key != worker_session_key
+        ):
+            raise WorkLedgerError(
+                f"item {checked_id!r} is not bound to that worker",
+                code=CODE_INVALID_VALUE,
+                field="worker_session_key",
+            )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         item.status = checked_status
         item.reason = checked_reason
+        item.verdict = verdict_after_report(checked_status, item.verdict)
+        item.wake_at = checked_wake_at
+        item.discussion = checked_discussion
         item.summary = checked_summary
         item.artifacts = checked_artifacts
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.deliverables = merge_deliverables(
+            item.deliverables, checked_deliverables, item.last_report_at
+        )
+        # Set only by a remote filing; a local report replaces it, as the fold does.
+        item.received_at = None
         event = _commit_item_locked(
             slot_key, item, "report", checked_summary, status=checked_status
         )
+        return {"item": item, "event": event}
+
+
+def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str, Any] | None:
+    """The gateway's ``question`` report on a worker's item after the memory guard
+    stopped one of that worker's process trees (rfc-host-memory-guard.md §4.4).
+
+    ``status: question`` with no ``reason``: re-planning is the conductor's call, a
+    ``question`` always wakes it, and no person must act. The item's ``artifacts``,
+    ``pr`` and ``discussion`` are carried forward, so the worker's pointers survive;
+    ``wake_at`` is cleared as every non-progress report clears it. The worker's next
+    own report replaces this one. *slot_key* and *item_id* come from the worker's own
+    binding (:func:`read_binding`), resolved by the caller.
+    """
+    checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
+    checked_id = _require_item_id(item_id)
+    with item_lock(slot_key, checked_id, create=False):
+        item = read_work_item(slot_key, checked_id)
+        if item is None:
+            raise WorkLedgerError(
+                f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if item.is_terminal:
+            raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
+            # A ``done`` waits on the conductor's acceptance (one it ruled ``fail`` is
+            # back with the worker), and a reason names who must act; a question here
+            # would replace either. None: nothing written.
+            return None
+        item.status = "question"
+        item.reason = None
+        item.wake_at = None
+        item.summary = checked_summary
+        item.last_report_at = _now_iso()
+        item.received_at = None
+        event = _commit_item_locked(slot_key, item, "report", checked_summary, status="question")
         return {"item": item, "event": event}
 
 
@@ -799,15 +988,26 @@ def apply_person_steer(
         return {"item": item, "event": event}
 
 
-def read_work_brief(slot_key: str, item_id: str) -> dict[str, Any] | None:
+def read_work_brief(
+    slot_key: str, item_id: str, *, worker_session_key: str | None = None
+) -> dict[str, Any] | None:
     """What ONE worker may see about its own item, and nothing more.
 
     Not the conductor's goal, its other items or a sibling's state. The
-    ``work_brief`` tool is this function behind the binding resolver.
+    ``work_brief`` tool is this function behind the binding resolver. An item that
+    does not name *worker_session_key* is refused as :func:`apply_worker_report` does.
     """
     item = read_work_item(slot_key, item_id)
     if item is None:
         return None
+    if worker_session_key is not None and (
+        item.worker_instance_id or item.worker_session_key != worker_session_key
+    ):
+        raise WorkLedgerError(
+            f"item {item_id!r} is not bound to that worker",
+            code=CODE_INVALID_VALUE,
+            field="worker_session_key",
+        )
     return {
         "item_id": item.item_id,
         "title": item.title,
@@ -879,9 +1079,107 @@ def apply_acceptance_update(
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         item.acceptance = checked_acceptance
-        # A pending run belongs to the bar it measured; the new bar starts its own.
+        # A pending run and a verdict belong to the bar they measured; the new bar
+        # starts with neither, so ``close accepted`` waits for its own pass.
         item.pending_since = None
+        item.pending_wake_at = None
+        item.verdict = None
         event = _commit_item_locked(
             slot_key, item, "decision", "acceptance promoted by the conductor"
+        )
+        return {"item": item, "event": event}
+
+
+def _require_ask_options(options: Any) -> list[dict[str, str]]:
+    """The ``ask`` options: at most six ``{label, outcome}``, each label unique."""
+    if options is None:
+        return []
+    if not isinstance(options, list) or len(options) > WORK_ASK_MAX_OPTIONS:
+        raise WorkLedgerError(
+            f"options must be a list of at most {WORK_ASK_MAX_OPTIONS} {{label, outcome}}",
+            code=CODE_INVALID_VALUE,
+            field="options",
+        )
+    checked: list[dict[str, str]] = []
+    for option in options:
+        if not isinstance(option, dict):
+            raise WorkLedgerError(
+                "each option is an object {label, outcome}",
+                code=CODE_INVALID_VALUE,
+                field="options",
+            )
+        label = _require_text(option.get("label"), WORK_ASK_LABEL_CHARS, "options.label")
+        if not label.strip():
+            raise WorkLedgerError(
+                "each option needs a label", code=CODE_INVALID_VALUE, field="options"
+            )
+        outcome = _require_text(
+            option.get("outcome"), WORK_ASK_OUTCOME_CHARS, "options.outcome", required=False
+        )
+        if any(seen["label"] == label for seen in checked):
+            raise WorkLedgerError(
+                f"option label {label!r} appears twice", code=CODE_INVALID_VALUE, field="options"
+            )
+        checked.append({"label": label, "outcome": outcome})
+    return checked
+
+
+def apply_ask_record(
+    slot_key: str,
+    item_id: str,
+    *,
+    what: Any,
+    why: Any = None,
+    options: Any = None,
+    pick: Any = None,
+    pick_why: Any = None,
+) -> dict[str, Any]:
+    """Replace ONE open item's ``ask`` record, appending an ``ask`` event.
+
+    The write behind the ``ask`` tool action: when the conductor relays a question
+    to the person, it records what the item needs, why, each option with what it
+    leads to, and its pick with the reason. ``written_at`` is the store's stamp,
+    never the caller's. ``decide`` and ``close`` clear the record.
+
+    The event kind is ``ask``, not ``decision``: a decision event answers the
+    item's last report (``answered_since_report``), and recording why a question
+    waits must not read as its answer.
+    """
+    checked_id = _require_item_id(item_id)
+    checked_what = _require_text(what, WORK_ASK_WHAT_CHARS, "what")
+    if not checked_what.strip():
+        raise WorkLedgerError("what is required", code=CODE_INVALID_VALUE, field="what")
+    checked_why = _require_text(why, WORK_ASK_WHY_CHARS, "why", required=False)
+    checked_options = _require_ask_options(options)
+    checked_pick = _require_text(pick, WORK_ASK_LABEL_CHARS, "pick", required=False)
+    if checked_pick and checked_pick not in {o["label"] for o in checked_options}:
+        raise WorkLedgerError(
+            "pick must be one of the option labels", code=CODE_INVALID_VALUE, field="pick"
+        )
+    checked_pick_why = _require_text(pick_why, WORK_ASK_OUTCOME_CHARS, "pick_why", required=False)
+    if checked_pick_why and not checked_pick:
+        raise WorkLedgerError("pick_why needs a pick", code=CODE_INVALID_VALUE, field="pick_why")
+
+    with item_lock(slot_key, checked_id, create=False):
+        item = read_work_item(slot_key, checked_id)
+        if item is None:
+            raise WorkLedgerError(
+                f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if item.is_terminal:
+            raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        item.ask = {
+            "what": checked_what,
+            "why": checked_why,
+            "options": checked_options,
+            "pick": checked_pick,
+            "pick_why": checked_pick_why,
+            "written_at": _now_iso(),
+        }
+        _require_record_fits(item.to_dict())
+        # A nonce salt: two same-`what` asks in one second must stay two events, or
+        # the dedupe drops the newer one and a report between them reads as newest.
+        event = _commit_item_locked(
+            slot_key, item, "ask", checked_what, id_salt="\0" + secrets.token_hex(8)
         )
         return {"item": item, "event": event}

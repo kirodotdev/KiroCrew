@@ -30,7 +30,7 @@ import asyncio
 import dataclasses
 import json
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
@@ -48,6 +48,9 @@ from acp_runtime_helpers import (
 )
 
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.kas_permissions import CREW_ONLY_ENTRY_KEYS
+from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.runtime import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -191,6 +194,18 @@ def kas_readiness_wire(monkeypatch, tmp_path):
         # block (``hoist_servers_for_session``); everything else is byte-identical.
         projection = rt._kas_custom_agents.return_value.custom_agents
         sent_agents = request["params"]["_meta"]["kiro"]["customAgents"]
+        # A batch whose agent keeps servers in its block also registers the start
+        # agent, after the batch (kas_start_agent). A new session starts in it; a
+        # load names no mode, since the engine resumes in the one it stored.
+        own = [a for a in sent_agents if a.get("id") != START_AGENT_ID]
+        held = with_start_agent(own) is not None
+        assert sent_agents == (with_start_agent(own) or own)
+        if resume:
+            assert "modeId" not in request["params"]["_meta"]["kiro"]
+        else:
+            started_in = request["params"]["_meta"]["kiro"]["modeId"]
+            assert started_in == (START_AGENT_ID if held else own[0]["id"])
+        sent_agents = own
         assert len(sent_agents) == len(projection)
         wire_names = [entry["name"] for entry in request["params"]["mcpServers"]]
         assert len(wire_names) == len(set(wire_names)), "a name must appear once on the wire"
@@ -212,6 +227,12 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 expected["mcpServers"] = kept
             else:
                 expected.pop("mcpServers", None)
+            # The envelope applies the mcp.json stamp, then drops Crew-only keys.
+            expected = {
+                k: v
+                for k, v in finish_settings_mcp(expected).items()
+                if k not in CREW_ONLY_ENTRY_KEYS
+            }
             assert sent_agent == expected
             for name in hoisted:
                 assert name in wire_names
@@ -321,6 +342,48 @@ async def test_a_withdrawn_worker_stub_never_reaches_the_wire(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
+async def test_an_excluded_mcp_json_stub_never_reaches_the_wire(
+    kas_readiness_wire, monkeypatch, tmp_path, resume
+):
+    """The pooled stub of an mcp.json server the agent does not load is dropped
+    before the roster every consumer reads is bound, so the request omits it."""
+    import kiro_crew.acp.runtime as runtime_mod
+    from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
+
+    wire = kas_readiness_wire
+    rt = wire.runtime
+    stamp = {"timeout": 120_000, "fileServers": {"pooled": []}, "declared": []}
+    monkeypatch.setattr(
+        rt,
+        "_kas_custom_agents",
+        AsyncMock(
+            return_value=SessionExtras(
+                custom_agents=[{"id": "worker", "tools": [], CREW_SETTINGS_MCP_KEY: stamp}]
+            )
+        ),
+    )
+    servers = [{"name": "kirocrew-dashboard"}, {"name": "pooled"}]
+    kwargs = {"cwd": tmp_path, "agent": "worker", "session_key": ""}
+    if resume:
+        monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_, **_kw: servers)
+        start = rt.load_session("", "ready-session", **kwargs)
+    else:
+        start = rt.create_session(mcp_servers=servers, **kwargs)
+    reader_task = await _start_reader(rt)
+    task = asyncio.create_task(start)
+    try:
+        request = await wire.take(wire.sent)
+        names = {entry["name"] for entry in request["params"]["mcpServers"]}
+        assert "pooled" not in names
+        assert "kirocrew-dashboard" in names
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await _stop_reader(reader_task)
+
+
+@pytest.mark.asyncio
 async def test_kas_readiness_wire_stdout_reads_on_the_running_loop(kas_readiness_wire):
     """Reading ``rt._process.stdout`` directly must not raise a cross-loop error.
 
@@ -407,8 +470,15 @@ async def test_derived_worker_identity_keeps_freshness_and_readiness(
             session_key=key,
             agent_name="kirocrew-worker",
         )
+        # ``session/load`` looks the stubs up itself and hands their names on;
+        # this ``session/new`` is handed its servers, so it makes no lookup.
         wire.runtime._kas_custom_agents.assert_awaited_once_with(
-            "kirocrew-worker", member_dispatch=False, crew_panel=False, session_key=key
+            "kirocrew-worker",
+            member_dispatch=False,
+            crew_panel=False,
+            session_key=key,
+            session_cwd=ANY,
+            **({"worker_stub_names": frozenset()} if resume else {}),
         )
         if revoked:
             wire.status("connected", extra_servers=("kirocrew-work",))
@@ -511,6 +581,41 @@ async def test_session_cwd_is_bound_through_real_create_and_load(
 
 
 @pytest.mark.asyncio
+async def test_create_session_records_the_telemetry_notice(kas_readiness_wire, monkeypatch):
+    """The real ``create_session`` puts the telemetry notice of a process that sent
+    the opt-out on the handle the provider reads for the new chat's notice row."""
+    from kiro_crew.acp import kas_cli_settings
+
+    wire = kas_readiness_wire
+    wire.runtime._kas_telemetry_sent = False
+    captured: list[AcpSessionHandle] = []
+    constructed = AcpSessionHandle.__init__
+
+    def capture_init(self, *args, **kwargs):
+        constructed(self, *args, **kwargs)
+        captured.append(self)
+
+    monkeypatch.setattr(AcpSessionHandle, "__init__", capture_init)
+    reader_task = await _start_reader(wire.runtime)
+    start = None
+    try:
+        start = await wire.handshake(False, pre_ready=True)
+        for _ in range(200):
+            if captured and captured[-1].kas_telemetry_notice:
+                break
+            await asyncio.sleep(0)
+        assert captured, "the real create path never constructed a handle"
+        assert captured[-1].kas_telemetry_notice == kas_cli_settings.TELEMETRY_UNCONFIRMED_NOTICE
+    finally:
+        if start is not None:
+            if not start.done():
+                start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
+        reader_task.cancel()
+        await asyncio.gather(reader_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_create_session_records_the_withheld_credentials_notice(
     kas_readiness_wire, monkeypatch
 ):
@@ -520,7 +625,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
     extras = wire.runtime._kas_custom_agents.return_value
     notice = "notice naming gitlab-mcp"
     wire.runtime._kas_custom_agents.return_value = dataclasses.replace(
-        extras, withheld_credentials_notice=notice
+        extras, withheld_credentials_notice=notice, shell_refused_notice="shell line"
     )
     captured: list[AcpSessionHandle] = []
     constructed = AcpSessionHandle.__init__
@@ -540,6 +645,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
             await asyncio.sleep(0)
         assert captured, "the real create path never constructed a handle"
         assert captured[-1].kas_withheld_credentials_notice == notice
+        assert captured[-1].shell_refused_notice == "shell line"
     finally:
         if start is not None:
             if not start.done():
@@ -566,11 +672,15 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
         start = await wire.handshake(
             resume, pre_ready=pre_ready, session_key="subagent:readiness-worker"
         )
+        # ``session/load`` looks the stubs up itself and hands their names on;
+        # this ``session/new`` is handed its servers, so it makes no lookup.
         wire.runtime._kas_custom_agents.assert_awaited_once_with(
             "worker",
             member_dispatch=False,
             crew_panel=False,
             session_key="subagent:readiness-worker",
+            session_cwd=ANY,
+            **({"worker_stub_names": frozenset({"kirocrew-dashboard"})} if resume else {}),
         )
         # Two pre-mode snapshots must be consumed without satisfying this activation.
         for _ in range(3 if pre_ready else 1):
@@ -598,17 +708,29 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
         wire.tags("kirocrew-core", "kirocrew-dashboard")
         handle = await await_until(start, what="the session start")
         assert wire.sent.empty()
+        # The start counted its frames by the queue's length; only once it has
+        # returned may the reader drop a superseded frame (session_frame_queue).
+        assert handle._queue.parked is True
 
         async def collect():
             return [event async for event in handle.prompt("ready")]
 
         turn = asyncio.create_task(collect())
         try:
+            # ``external`` is ``failed`` in this session's first snapshot, before it
+            # was ever ``connecting``: a failure kept from another session, which
+            # the turn start re-attempts (``mcp_reattempt``) before the prompt.
+            reset = await wire.take(wire.sent)
+            assert reset["method"] == "_kiro/mcp/resetServer"
+            assert reset["params"]["serverName"] == "external"
+            _feed(wire.reader, {"id": reset["id"], "result": {"success": True}})
             request = await wire.take(wire.sent)
             assert request["method"] == "session/prompt"
+            assert handle._queue.parked is False, "a running turn's queue must not drop frames"
             _feed(wire.reader, {"id": request["id"], "result": {"stopReason": "end_turn"}})
             await await_until(turn, what="the turn finishing")
             assert wire.sent.empty()
+            assert handle._queue.parked is True
         finally:
             if not turn.done():
                 turn.cancel()
@@ -682,11 +804,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

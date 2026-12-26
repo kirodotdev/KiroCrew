@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 import pytest
 
 import kiro_crew.skills as skills_mod
+from conftest import requires_symlinks
 from kiro_crew.skills import MAX_SKILL_VERSIONS, AutoSkillProvenance, SkillsLoader
 
 
@@ -108,6 +109,19 @@ def test_read_auto_skill_body_and_namespace_guard(loader):
     assert loader.read_auto_skill_body("auto/missing") is None
     # A non-auto namespace (multi-segment) is refused.
     assert loader.read_auto_skill_body("other/thing") is None
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"], ids=["bom-lf", "bom-crlf"])
+def test_read_auto_skill_body_drops_a_leading_bom(loader, nl):
+    """The update path parses this body with fences anchored at position 0, so
+    a leading U+FEFF would hide the frontmatter from both of its readers."""
+    live = _write_live(loader, "bomb", body="hello world")
+    plain = loader.read_auto_skill_body("auto/bomb")
+    text = (live / "SKILL.md").read_text(encoding="utf-8")
+    (live / "SKILL.md").write_bytes(b"\xef\xbb\xbf" + text.replace("\n", nl).encode("utf-8"))
+
+    assert plain is not None and plain.startswith("---\n")
+    assert loader.read_auto_skill_body("auto/bomb") == plain
 
 
 # ── staging update candidates ──
@@ -760,7 +774,7 @@ def test_approve_update_matching_base_still_succeeds(loader):
     assert loader.get_auto_skill_version("auto/insync") == 5
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@requires_symlinks
 def test_read_auto_skill_body_reads_the_validated_path_not_the_original(tmp_path, monkeypatch):
     """The guards vet the RESOLVED path, so the read must use that same path.
 
@@ -789,7 +803,7 @@ def test_read_auto_skill_body_reads_the_validated_path_not_the_original(tmp_path
     assert seen == [os.path.realpath(str(live / "SKILL.md"))]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@requires_symlinks
 def test_read_auto_skill_body_returns_none_when_safe_read_refuses(tmp_path, monkeypatch):
     """A PermissionError from the hardened reader (sensitive path or a detected
     symlink swap) must surface as None, not propagate into the merge path."""

@@ -9,7 +9,7 @@ subprocess stand-in, ``_sequence_procs``, which serves those to successive spawn
 ``_git_proj``, a directory the capability derivation accepts as this install's checkout.
 ``test_dashboard_updates_coverage.py`` and ``test_dashboard_updates_coverage_apply.py``
 import all of them but ``_as_owner``; ``test_dashboard_updates_coverage_streams.py``
-imports the fixture and ``_request``.
+and ``test_logs_stream_replay_gap.py`` import the fixture and ``_request``.
 """
 
 from __future__ import annotations

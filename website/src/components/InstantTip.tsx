@@ -24,7 +24,9 @@ import { useGuideTrustRootAttrs } from '../guide/trustRoot'
  *   events a browser replays for a tap are ignored, decided by the tap's own
  *   pointer events so a real mouse on a touch device still hovers. On iOS a
  *   hint appearing mid-tap cost the click. A held outcome still opens, and an
- *   anchor may opt in (`openOnTap`) when its bubble outranks its click.
+ *   anchor may opt in (`openOnTap`) when its bubble outranks its click. An
+ *   anchor with no click at all may instead open on the touch release itself
+ *   (`openOnTouchRelease`), still ignoring the replayed mouse events.
  * - A scroll that can move the anchor hides while open: the position is
  *   captured at show time, so after such a scroll the bubble would sit
  *   detached from its anchor. Capture phase, because the strips that scroll
@@ -170,9 +172,10 @@ function flowFloor(el: HTMLElement): number | undefined {
 }
 
 /** Hover-intent window. Long enough that a pointer merely crossing the anchor
- *  paints nothing, short enough to read as instant. A module constant, not a
- *  hook parameter: both consumers want the same feel, and a per-site knob was
- *  surface with zero callers. Exported so tests advance exactly this. */
+ *  paints nothing, short enough to read as instant. The default for every
+ *  control's hint; `useInstantTip({ openDelayMs })` asks for a longer one where
+ *  the pointer crosses anchors far more often than it means to read them (a
+ *  link's address in running text). Exported so tests advance exactly this. */
 export const OPEN_DELAY_MS = 100
 
 /** How long after a touch pointer event on the anchor a `mouseenter` or
@@ -243,8 +246,19 @@ function resumeYieldedHints() {
  * and on iOS the action may then take a second tap, which is the pre-gate
  * behaviour that anchor had. Every other anchor keeps the default: its bubble
  * is a hint the click does not need, and the tap must land first time.
+ * `openOnTouchRelease`: open the hint on the touch pointerup itself, so a tap
+ * shows it without depending on the replayed mouseenter/focus, which stay
+ * ignored, or on a focus event at all (Safari need not focus a tapped button;
+ * a still-focused anchor gets no new one after a scroll). The hint survives
+ * the replay's trailing mouseleave and closes on blur, Escape, an
+ * anchor-moving scroll or a capture-phase pointerdown outside the anchor; a
+ * held outcome keeps its hold. For an anchor with no click action only
+ * (CrewModeMarks' read-only bolt): it does not change `openOnTap`, whose
+ * consumers keep opening from the replayed hover/focus before their click.
+ * `openDelayMs`: the pointer's intent window before the bubble opens
+ * (`OPEN_DELAY_MS` unless asked). Keyboard focus still shows at once.
  */
-export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false }: { hold?: boolean | number; placement?: TipPlacementOption; openOnTap?: boolean } = {}) {
+export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false, openOnTouchRelease = false, openDelayMs = OPEN_DELAY_MS }: { hold?: boolean | number; placement?: TipPlacementOption; openOnTap?: boolean; openOnTouchRelease?: boolean; openDelayMs?: number } = {}) {
   const [tip, setTip] = useState<TipPos | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const anchorRef = useRef<HTMLElement | null>(null)
@@ -272,7 +286,8 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
   const notePointer = (e: React.PointerEvent) => {
     touchUntilRef.current = e.pointerType === 'touch' ? Date.now() + TOUCH_REPLAY_WINDOW_MS : 0
   }
-  const fromTouch = () => !openOnTap && Date.now() < touchUntilRef.current
+  // A release-opened hint has already shown, so its replay is ignored too.
+  const fromTouch = () => (openOnTouchRelease || !openOnTap) && Date.now() < touchUntilRef.current
   // Links the anchor to the bubble (`aria-describedby` -> `role="tooltip"`),
   // restoring what the native `title` gave screen readers for free. Applied
   // unconditionally: a described-by pointing at a not-yet-rendered id is
@@ -407,24 +422,46 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
   // resting pointer, for no reason the user can see.
   useEffect(() => {
     if (!tip) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) dismiss() }
     const onScroll = (e: Event) => {
       if (scrollMovesAnchor(e.target, anchorRef.current)) hide()
     }
+    const onPointerDown = (e: PointerEvent) => {
+      // Safari need not focus a tapped button, so blur alone cannot close a
+      // release-opened hint. Outcomes keep their hold; only hints dismiss.
+      // A press on the bubble itself, where its content takes the pointer, is
+      // not a press outside the hint: closing there would let the release
+      // land on whatever the bubble covered.
+      const inside = e.target instanceof Node
+        && (anchorRef.current?.contains(e.target) || document.getElementById(tipId)?.contains(e.target))
+      if (!holdRef.current && !inside) dismiss()
+    }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    if (openOnTouchRelease) window.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true })
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('scroll', onScroll, { capture: true })
+      if (openOnTouchRelease) window.removeEventListener('pointerdown', onPointerDown, { capture: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tip !== null])
+  }, [tip !== null, openOnTouchRelease])
 
   const tipHandlers = {
     'aria-describedby': tipId,
     onPointerEnter: notePointer,
     onPointerDown: notePointer,
-    onPointerUp: notePointer,
+    onPointerUp: (e: React.PointerEvent) => {
+      notePointer(e)
+      if (!openOnTouchRelease || e.pointerType !== 'touch') return
+      cancelPending()
+      const el = e.currentTarget as HTMLElement
+      anchorRef.current = el
+      lastAnchorRef.current = el
+      pointerInRef.current = false
+      keyboardFocusRef.current = false
+      showFor(el)
+    },
     onMouseEnter: (e: React.MouseEvent) => {
       // A tap's replayed enter: no bubble, and no "pointer is here" either,
       // since a finger that lifted has left.
@@ -439,10 +476,13 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
       timerRef.current = setTimeout(() => {
         timerRef.current = null
         if (anchorRef.current === el && el.isConnected) showFor(el)
-      }, OPEN_DELAY_MS)
+      }, openDelayMs)
     },
     onMouseLeave: () => {
       pointerInRef.current = false
+      // A touch browser can replay mouseleave as the finger lifts. The
+      // release-opened hint stays until blur, Escape, scroll or an outside press.
+      if (openOnTouchRelease && fromTouch()) { cancelPending(); return }
       // Held: the bubble carries an outcome the user must still be able to
       // read; only a pending intent open is dropped. It closes when the hold
       // ends (effect above).
@@ -463,17 +503,20 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
     onBlur: () => { keyboardFocusRef.current = false; dismiss() },
   }
 
-  return { tip, tipHandlers, tipId, arm }
+  return { tip, tipHandlers, tipId, arm, hide }
 }
 
 /** The bubble. Shared chrome here; the caller passes only content and a
  *  variant class for width/wrap (`whitespace-nowrap` for a short two-liner,
  *  `max-w-[26rem] whitespace-pre-wrap break-words` for prose). Pass the
- *  hook's `tipId` so the anchor's `aria-describedby` resolves. */
-export function InstantTip({ tip, tipId, className = '', children }: {
+ *  hook's `tipId` so the anchor's `aria-describedby` resolves. `arrow` draws
+ *  the flow bubble's pointer for any anchor: in a stacked list a bubble with
+ *  none reads as the row it covers. */
+export function InstantTip({ tip, tipId, className = '', arrow = false, children }: {
   tip: TipPos | null
   tipId?: string
   className?: string
+  arrow?: boolean
   children: React.ReactNode
 }) {
   const trustRoot = useGuideTrustRootAttrs()
@@ -494,10 +537,12 @@ export function InstantTip({ tip, tipId, className = '', children }: {
   // its `below` candidate if that side has more room. If neither side fits,
   // clamp on the roomier side, keeping the text's start at least 8px from the
   // viewport top even when the bubble is taller than the viewport. Flow keeps
-  // its prose-aware placement. Vertically for `below`: a chip on the last line
-  // of a full-height pane would open the bubble off the bottom; a flow anchor
-  // goes above after all (its `flip`), an explicit `below` is clamped to the bottom edge.
-  // A flow bubble's arrow (`nub`, its offset from the bubble's left) moves the
+  // its prose-aware side: a bubble that starts above, or flips above because
+  // below crosses its floor or the viewport bottom, clamps at the viewport top
+  // instead of opening below over the following prose. An explicit `below` that
+  // would cross the viewport bottom opens above when the whole bubble fits
+  // there, and is otherwise clamped to the bottom edge.
+  // The arrow (`nub`, its offset from the bubble's left) moves the
   // other way when the clamp moves the bubble, so it stays on the anchor.
   useLayoutEffect(() => {
     setFit(null)
@@ -527,6 +572,9 @@ export function InstantTip({ tip, tipId, className = '', children }: {
         left = tip.flip.left
       } else top = el.offsetHeight + 8
     }
+    if (placement === 'above' && tip.flow && top - el.offsetHeight < 8) {
+      top = el.offsetHeight + 8
+    }
     const anchorLeft = left
     const maxLeft = window.innerWidth - 8 - el.offsetWidth
     left = Math.max(8, Math.min(left, maxLeft))
@@ -551,7 +599,7 @@ export function InstantTip({ tip, tipId, className = '', children }: {
       {children}
       {/* A rotated square astride the edge that faces the anchor, painted in
           the bubble's own border and fill so it reads as part of it. */}
-      {tip.flow && <span
+      {(tip.flow || arrow) && <span
         aria-hidden="true"
         data-testid="instant-tip-arrow"
         className={`absolute h-2 w-2 rotate-45 border-border-strong bg-bg-elevated ${placement === 'below' ? '-top-[5px] border-l border-t' : '-bottom-[5px] border-b border-r'}`}
@@ -571,12 +619,17 @@ type LabelTipHandlers = {
   onBlur?: React.FocusEventHandler<HTMLElement>
 }
 
+type LabelTipOptions = LabelTipHandlers & {
+  openOnTap?: boolean
+  openOnTouchRelease?: boolean
+}
+
 /** Whether `el`'s focus is one the browser would ring (`:focus-visible`): a
  *  tab stop, not the focus a menu hands back to its trigger after a mouse
  *  pick. A hint painted on that returned focus would float over a button the
  *  mouse user already left. Where the selector is unsupported, every focus
  *  counts. */
-function keyboardFocused(el: Element): boolean {
+export function keyboardFocused(el: Element): boolean {
   try { return el.matches(':focus-visible') } catch { return true }
 }
 
@@ -592,14 +645,30 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * after the browser's native `title` delay.
  *
  * `label` undefined turns it off: no handlers are added and nothing renders
- * (the hook still runs, so a caller may switch it on and off). `own` is the
+ * (the hook still runs, so a caller may switch it on and off). Turning it off
+ * also closes an open bubble and drops a pending open: with the handlers gone
+ * no leave or blur would close it, and the old bubble would paint again, at
+ * its old place, the moment the label came back. `own` is the
  * caller's handlers for the same events; each one runs before the hint's.
  * No `aria-describedby`: the description would repeat the accessible name
  * the screen reader just read.
+ *
+ * `openOnTap` and `openOnTouchRelease` are explicit touch exceptions for an
+ * inert control whose bubble carries the reason it cannot act. The release
+ * option also lets a still-focused control reopen its explanation after scroll.
+ *
+ * The bubble is keyed by its label: a press can change a control's name while
+ * its hint is open, and the bubble fits itself to the viewport only when it
+ * opens, so a longer name would otherwise run past the edge the shorter one
+ * was fitted to. Its width is capped at the window less the 8px the fit keeps
+ * on each side, so a long name wraps instead of crossing the right edge.
  */
-export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
-  const { tip, tipHandlers, tipId } = useInstantTip()
-  if (!label) return { handlers: own, bubble: null }
+export function useLabelTip(label: string | undefined, { openOnTap = false, openOnTouchRelease = false, ...own }: LabelTipOptions = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
+  const { tip, tipHandlers, tipId, hide } = useInstantTip({ openOnTap, openOnTouchRelease })
+  const off = !label
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (off) hide() }, [off])
+  if (off) return { handlers: own, bubble: null }
   return {
     handlers: {
       onPointerEnter: both(own.onPointerEnter, tipHandlers.onPointerEnter),
@@ -607,9 +676,9 @@ export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {
       onPointerUp: both(own.onPointerUp, tipHandlers.onPointerUp),
       onMouseEnter: both(own.onMouseEnter, tipHandlers.onMouseEnter),
       onMouseLeave: both(own.onMouseLeave, tipHandlers.onMouseLeave),
-      onFocus: both(own.onFocus, e => { if (keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
+      onFocus: both(own.onFocus, e => { if (openOnTap || keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
       onBlur: both(own.onBlur, tipHandlers.onBlur),
     },
-    bubble: <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[20rem] break-words">{label}</InstantTip>,
+    bubble: <InstantTip key={label} tip={tip} tipId={tipId} className="w-max max-w-[min(20rem,calc(100vw-1rem))] break-words">{label}</InstantTip>,
   }
 }

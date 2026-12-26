@@ -5,7 +5,9 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
+from kiro_crew.knowledge.audience import EVERYTHING
 from kiro_crew.validation import ValidationError
 
 
@@ -122,9 +124,11 @@ class TestKnowledgeSearchResults:
 
         from kiro_crew.mcp_core import _call_tool_inner
 
-        result = _call_tool_inner("local_knowledge_search", {"query": "test"})
+        # The tool always searches in its caller's scope (``knowledge/audience.py``).
+        with patch("kiro_crew.mcp_tools.knowledge._caller_scope", return_value=EVERYTHING):
+            result = _call_tool_inner("local_knowledge_search", {"query": "test"})
         mock_retriever_cls.return_value.search.assert_called_once_with(
-            "test", limit=3, source_id=None, namespace=None
+            "test", limit=3, source_id=None, namespace=None, scope=EVERYTHING
         )
         assert "No relevant knowledge found" in result
 
@@ -301,8 +305,11 @@ class TestKnowledgeSearchSourceFilter:
 
         from kiro_crew.mcp_core import _call_tool_inner
 
-        result = _call_tool_inner("local_knowledge_search", {"query": "auth", **extra})
-        mock_retriever_cls.return_value.search.assert_called_once_with("auth", limit=3, **expected)
+        with patch("kiro_crew.mcp_tools.knowledge._caller_scope", return_value=EVERYTHING):
+            result = _call_tool_inner("local_knowledge_search", {"query": "auth", **extra})
+        mock_retriever_cls.return_value.search.assert_called_once_with(
+            "auth", limit=3, scope=EVERYTHING, **expected
+        )
         assert "No relevant knowledge found" in result
 
     @patch("kiro_crew.mcp_core.config_dir")
@@ -340,13 +347,14 @@ class TestKnowledgeSearchSourceFilter:
 
         from kiro_crew.mcp_core import _call_tool_inner
 
+        key = github_classic(seed=7)
         _call_tool_inner(
             "local_knowledge_search",
-            {"query": "key AKIAIOSFODNN7EXAMPLE leak", "source_id": "no-such-id"},
+            {"query": f"key {key} leak", "source_id": "no-such-id"},
         )
         logged = mock_sel.return_value.log_tool_invocation.call_args.kwargs
         assert logged["outcome"] == "unknown_source"
-        assert "AKIAIOSFODNN7EXAMPLE" not in logged["metadata"]["query"]
+        assert key not in logged["metadata"]["query"]
 
 
 class TestKnowledgeSearchRemoteLegScope:

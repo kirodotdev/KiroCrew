@@ -48,7 +48,11 @@ from compaction_stop_declined_helpers import (
 
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
-from kiro_crew.session_compaction import COMPACT_OUTCOME_CANCELLED, COMPACT_OUTCOME_RECYCLED
+from kiro_crew.session_compaction import (
+    COMPACT_OUTCOME_CANCELLED,
+    COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+)
 from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -404,7 +408,10 @@ async def test_a_stop_recorded_during_the_recycle_window_does_not_strand_a_claim
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     woke = asyncio.Event()
 
@@ -479,7 +486,10 @@ async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_leaves
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     async def _claimant():
         await session.semaphore.acquire()
@@ -1081,11 +1091,14 @@ async def test_a_failed_successor_start_parks_other_peoples_entries_for_the_retr
     await mgr.close_all()
 
 
-def test_the_parked_queue_is_count_bounded_and_the_overflow_is_logged(caplog):
+def test_the_parked_queue_is_count_bounded_and_the_overflow_is_logged(caplog, monkeypatch):
     from unittest.mock import MagicMock
 
     from kiro_crew import session_lifecycle as sl
+    from kiro_crew.session_lifecycle_parts import parked_queue
 
+    # The drop counter is module-wide; start this test's count from zero.
+    monkeypatch.setattr(parked_queue, "_parked_dropped", 0)
     sessions = MagicMock()
     entries = tuple((f"ts-{i}", "x", {}) for i in range(sl.PARKED_QUEUE_MAX + 2))
     with caplog.at_level("WARNING", logger=sl.__name__):
@@ -1188,11 +1201,18 @@ async def test_parked_entries_are_adopted_by_the_next_ordinary_allocation(tmp_pa
 
 
 async def _until_registered(mgr, key, old) -> object:
-    """Wait for a successor of *old* to be registered under *key*, and return it."""
+    """Wait for a successor of *old* to be registered under *key* and to have
+    adopted what the reset parked, and return it.
+
+    Registration and adoption are separate steps: the allocation awaits its
+    start bookkeeping (scratch binding, start record) between them, so a
+    successor can be visible before the parked entries reach its queue.
+    """
+    from kiro_crew import session_lifecycle as sl
 
     def _succeeded() -> bool:
         current = mgr._sessions.get(key)
-        return current is not None and current is not old
+        return current is not None and current is not old and key not in sl._parked_queue
 
     await async_wait_until(
         _succeeded, describe=lambda: f"no successor registered under the key: {mgr._sessions!r}"

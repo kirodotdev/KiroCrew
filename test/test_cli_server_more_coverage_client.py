@@ -101,7 +101,7 @@ class TestTokenRefusal:
         _floor_monkeypatch.setattr(
             cli_server,
             "_owner_verified_secret_urlopen",
-            lambda req, port, timeout, *, operation="": cli_server.loopback_urlopen(
+            lambda req, port, timeout, *, operation="", tcp_after_stale_socket=False: cli_server.loopback_urlopen(
                 req, timeout=timeout
             ),
         )
@@ -117,7 +117,7 @@ class TestTokenRefusal:
         )
         body = json.dumps({"error": reason, "code": "member_owner_token_refused"}).encode()
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -154,7 +154,7 @@ class TestTokenRefusal:
 
         body = json.dumps({"error": "refused", "code": code}).encode()
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -199,7 +199,7 @@ class TestTokenRefusal:
         CLI does not guess which gate refused."""
         import io
 
-        def refused(req, port, timeout, *, operation=""):
+        def refused(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.HTTPError(
                 "http://127.0.0.1/api/token/local", 403, "Forbidden", {}, io.BytesIO(body)
             )
@@ -216,7 +216,7 @@ class TestTokenRefusal:
         assert "code " not in err
 
     def test_connection_refused_still_reports_unreachable(self, monkeypatch, capsys) -> None:
-        def boom(req, port, timeout, *, operation=""):
+        def boom(req, port, timeout, *, operation="", tcp_after_stale_socket=False):
             raise urllib.error.URLError("refused")
 
         monkeypatch.setattr(cli_server, "run_preflight_checks", lambda: None)
@@ -289,7 +289,7 @@ class TestPortOwnershipGuard:
         _floor_monkeypatch.setattr(
             cli_server,
             "_owner_verified_secret_urlopen",
-            lambda req, port, timeout, *, operation="": cli_server.loopback_urlopen(
+            lambda req, port, timeout, *, operation="", tcp_after_stale_socket=False: cli_server.loopback_urlopen(
                 req, timeout=timeout
             ),
         )
@@ -329,6 +329,23 @@ class TestPortOwnershipGuard:
         read.assert_called_once()
         assert "token=tok" in capsys.readouterr().out
 
+    def test_token_bearer_asks_for_a_session_and_prints_it_alone(self, monkeypatch, capsys) -> None:
+        asked: list[str] = []
+
+        def _open(*args, **_kwargs):
+            asked.extend(a.full_url for a in args if hasattr(a, "full_url"))
+            return _Resp(b'{"token": "tok"}')
+
+        monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+        monkeypatch.setattr(cli_server, "run_preflight_checks", lambda: None)
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda _port: 5476)
+        monkeypatch.setattr(cli_server, "read_local_secret", MagicMock(return_value="s3cr3t"))
+        monkeypatch.setattr(cli_server, "loopback_urlopen", _open)
+        cli_server._token(argparse.Namespace(**{"ttl": "1h", "port": None, "bearer": True}))
+        # No dashboard link: the credential never appears inside a URL.
+        assert capsys.readouterr().out == "tok\n"
+        assert [url.rpartition("?")[2] for url in asked] == ["ttl=1h&kind=session"]
+
     def test_logout_proceeds_when_the_gateway_is_verified(self, monkeypatch, capsys) -> None:
         monkeypatch.setattr(platform_compat, "IS_POSIX", True)
         read = MagicMock(return_value="s3cr3t")
@@ -353,9 +370,9 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        out = capsys.readouterr().out
-        assert "ownership not verified" in out
-        assert "Gateway not running" not in out
+        err = capsys.readouterr().err
+        assert "ownership not verified" in err
+        assert "Gateway not running" not in err
 
     def test_shutdown_never_consults_ownership_and_reaches_the_secret(self, monkeypatch) -> None:
         # The authenticated-shutdown fallback applies no port-lookup pre-check
@@ -474,7 +491,7 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        assert "Gateway not running" in capsys.readouterr().out
+        assert "Gateway not running" in capsys.readouterr().err
 
     def test_ok_response_reports_success(self, monkeypatch, secret_home, capsys) -> None:
         monkeypatch.setattr(cli_server, "loopback_urlopen", lambda *a, **k: _Resp(b'{"ok": true}'))
@@ -490,7 +507,7 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        assert "store locked" in capsys.readouterr().out
+        assert "store locked" in capsys.readouterr().err
 
     def test_http_error_reports_status_code(self, monkeypatch, secret_home, capsys) -> None:
         def boom(*a, **k):
@@ -500,7 +517,7 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        assert "HTTP 403" in capsys.readouterr().out
+        assert "HTTP 403" in capsys.readouterr().err
 
     def test_connection_refused_reports_gateway_down(
         self, monkeypatch, secret_home, capsys
@@ -512,7 +529,7 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        assert "Gateway not running" in capsys.readouterr().out
+        assert "Gateway not running" in capsys.readouterr().err
 
     def test_timeout_reports_busy_not_down(self, monkeypatch, secret_home, capsys) -> None:
         def boom(*a, **k):
@@ -522,9 +539,26 @@ class TestPortOwnershipGuard:
         with pytest.raises(SystemExit) as exc:
             cli_server._logout(5476)
         assert exc.value.code == 1
-        out = capsys.readouterr().out
-        assert "busy" in out
-        assert "Gateway not running" not in out
+        err = capsys.readouterr().err
+        assert "busy" in err
+        assert "Gateway not running" not in err
+
+    def test_logout_failure_writes_only_to_stderr(self, monkeypatch, secret_home, capsys) -> None:
+        # The error stream contract: a failed `kirocrew logout` prints its reason
+        # to stderr and leaves stdout empty, so `kirocrew logout >/dev/null`
+        # still shows the reason and a script reading stdout never parses a
+        # refusal as a result. The success line ("revoked") is the only thing
+        # stdout carries, pinned by test_ok_response_reports_success above.
+        def boom(*a, **k):
+            raise urllib.error.URLError("refused")
+
+        monkeypatch.setattr(cli_server, "loopback_urlopen", boom)
+        with pytest.raises(SystemExit) as exc:
+            cli_server._logout(5476)
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Gateway not running" in captured.err
 
 
 # _owner_verified_secret_urlopen — the secret rides a proof-bound transport

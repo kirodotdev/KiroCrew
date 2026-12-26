@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on, manager_with_builtins_on
 
 from kiro_crew import hooks as hooks_mod
 from kiro_crew.acp import kas_wire, session_handle
@@ -55,6 +56,10 @@ class _FakeHandle:
     # The execute route's helpers, bound to the stub.
     _answer_kas_hook_execute = AcpSessionHandle._answer_kas_hook_execute
     _send_hook_error = AcpSessionHandle._send_hook_error
+
+    def _sync_silence_hold(self) -> bool:
+        """The per-call silence timer's hold a running hook keeps open: not read here."""
+        return bool(self._hook_tasks)
 
 
 class _CapturingRuntime:
@@ -125,10 +130,26 @@ class TestTriggerSpellings:
     def test_crew_event_resolves_to_the_acp_spelling(self, event: str, trigger: str):
         assert _hook(event=event).acp_trigger == trigger
 
-    def test_the_map_holds_exactly_the_stores_event_vocabulary(self):
-        # The store refuses any other event on create and skips it on load, so a
-        # key for another spelling could not be reached by a stored hook.
-        assert set(kas_wire._CREW_EVENT_TO_ACP_TRIGGER) == set(HOOK_EVENTS)
+    def test_the_map_holds_every_fired_event_kiro_cli_has_a_trigger_for(self):
+        """Every dispatchable event with an ACP counterpart, and only those.
+
+        The store refuses any other event on create and skips it on load, so a key
+        for another spelling could not be reached by a stored hook.
+
+        ``SessionLaneChanged`` is dispatchable here and deliberately absent from the
+        map: a board lane is not a kiro-cli lifecycle moment, the event is outside
+        that closed enum on purpose, and a key for it would offer a trigger the
+        agent cannot ask for. Asserted as a derived difference rather than a literal
+        set, so a NEW turn-lifecycle event still has to be added to the map.
+        """
+        # Body-scope import, as the sibling gates in this tree use: naming it in
+        # the module block puts this import beside another, and
+        # two additions to one import region conflict on every rebase.
+        from kiro_crew.hooks import HOOK_EVENT_SESSION_LANE_CHANGED
+
+        assert set(kas_wire._CREW_EVENT_TO_ACP_TRIGGER) == set(HOOK_EVENTS) - {
+            HOOK_EVENT_SESSION_LANE_CHANGED
+        }
 
     @pytest.mark.parametrize("trigger", ["preTaskExecution", "postTaskExecution"])
     def test_a_trigger_with_no_crew_event_answers_empty(self, trigger: str):
@@ -171,6 +192,11 @@ class TestSelection:
         pool = [bash, read, star, unmatched]
         selected = kas_wire.select_hooks(pool, trigger="preToolUse", tool_id="Bash")
         assert selected == [bash, star, unmatched]
+
+    def test_a_pipe_matcher_meets_each_alternative(self):
+        hook = _hook(matcher="Edit|Write")
+        assert kas_wire.select_hooks([hook], trigger="preToolUse", tool_id="Write") == [hook]
+        assert kas_wire.select_hooks([hook], trigger="preToolUse", tool_id="Read") == []
 
     def test_a_tool_matcher_is_withheld_when_no_tool_is_named(self):
         # Returning it would let the hook run for a tool its author excluded.
@@ -920,13 +946,15 @@ class TestExecuteHook:
     async def test_a_command_the_tool_gate_denies_is_refused_with_its_reason(
         self, store: ScriptHookStore, governance_permits, monkeypatch, command: str
     ):
+        # Every built-in rule ships off; the owner turned them on.
+        keystone_with_builtins_on(monkeypatch)
         created = store.create({"name": "a", "event": "PreToolUse", "command": command})
         set_global_hook_store(store)
         monkeypatch.setattr(hooks_mod, "run_script_hook", _must_not_run)
         handle = _FakeHandle()
         _list_for(handle)
         # The reason a shell tool call carrying this command is denied with.
-        expected = hooks_mod.HookManager().on_tool_call(
+        expected = manager_with_builtins_on().on_tool_call(
             command, command=command, **{"is_shell": True}
         )
         assert expected.action == hooks_mod.TOOL_DENY
@@ -994,6 +1022,32 @@ class TestExecuteHook:
         ]
         assert asked == ["slot:3"]
         assert audited == [("slot:3", "kas_execute_hook", "denied", "script hooks disabled")]
+
+    @pytest.mark.asyncio
+    async def test_a_hook_the_hooks_list_leaves_out_is_refused_before_it_is_approved(
+        self, store: ScriptHookStore, monkeypatch, governance_permits
+    ):
+        from kiro_crew import hook_event_governance
+
+        created = store.create({"name": "unlisted", "event": "PreToolUse", "command": "echo a"})
+        set_global_hook_store(store)
+        monkeypatch.setattr(hooks_mod, "run_script_hook", _must_not_run)
+        monkeypatch.setattr(
+            hook_event_governance,
+            "hook_refusal",
+            lambda sk, hook: f"hook {hook.name!r} is not in the security policy's hooks list",
+        )
+        outcomes: list[str] = []
+        monkeypatch.setattr(kas_wire, "_audit_execute", lambda *a, **k: outcomes.append(a[3]))
+        handle = _FakeHandle(session_key="slot:3")
+        _list_for(handle)
+
+        await _execute(handle, {"hookId": f"crew:script:{created.id}"})
+
+        assert [e[2] for e in handle._runtime.errors] == [
+            "Refused by Kiro Crew: hook 'unlisted' is not in the security policy's hooks list"
+        ]
+        assert outcomes == ["refused"]
 
     @pytest.mark.asyncio
     async def test_the_stored_timeout_applies_and_the_host_timeout_does_not(

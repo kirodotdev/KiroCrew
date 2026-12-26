@@ -142,6 +142,24 @@ describe('useWebSocket GitLab allowlist invalidation', () => {
     expect(configInvalidations()).toBe(2)
   })
 
+  // The decision-model picker and the Decisions card read the ceiling through their
+  // own queries; the provider read is kept forever, so without this a model the
+  // administrator just allowed would stay greyed until a reload.
+  it('re-reads the decision-model answers on a governance-ceiling generation change', () => {
+    const decisionsInvalidations = (name: string) =>
+      invalidated.filter(key => Array.isArray(key) && key[0] === name).length
+    renderHook(() => useWebSocket(), { wrapper })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    act(() => { ws.simulateMessage({ type: 'slots', data: [], governanceGeneration: 1 }) })
+    act(() => { ws.simulateMessage({ type: 'slots', data: [], governanceGeneration: 1 }) })
+    expect(decisionsInvalidations('decisionsProvider')).toBe(1)
+    expect(decisionsInvalidations('decisionsConsent')).toBe(1)
+    act(() => { ws.simulateMessage({ type: 'slots', data: [], governanceGeneration: 2 }) })
+    expect(decisionsInvalidations('decisionsProvider')).toBe(2)
+    expect(decisionsInvalidations('decisionsConsent')).toBe(2)
+  })
+
   it('treats the first governance generation of a reconnect as unknown', () => {
     vi.useFakeTimers()
     renderHook(() => useWebSocket(), { wrapper })
@@ -159,6 +177,39 @@ describe('useWebSocket GitLab allowlist invalidation', () => {
     act(() => { ws2.simulateMessage({ type: 'slots', data: [], governanceGeneration: 1 }) })
 
     expect(configInvalidations()).toBe(2)
+  })
+
+  // A `decisions` frame sent while the socket was down reached nobody. The first frame of
+  // every connection carries the generation (`ws.py`, `slots_frame.py`), and it is taken as
+  // unknown, so an open Decisions card reads both answers again whatever its number is.
+  it('shows a Decisions consent another window changed while the socket was down', async () => {
+    vi.useFakeTimers()
+    let enabled = false
+    const consent = vi.fn(async () => ({ enabled }))
+    const provider = vi.fn(async () => ({ active: 'jev' }))
+    renderHook(() => useWebSocket(), { wrapper })
+    const seen: unknown[] = []
+    const stop = [
+      new QueryObserver(qc, { queryKey: ['decisionsConsent'], queryFn: consent, staleTime: Infinity }).subscribe(r => { seen.push(r.data) }),
+      new QueryObserver(qc, { queryKey: ['decisionsProvider'], queryFn: provider, staleTime: Infinity }).subscribe(() => {}),
+    ]
+    const ws1 = WS_INSTANCES[0]
+    act(() => { ws1.simulateOpen() })
+    act(() => { ws1.simulateMessage({ type: 'slots', data: [], governanceGeneration: 7 }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(seen.at(-1)).toEqual({ enabled: false })
+    const reads = [consent.mock.calls.length, provider.mock.calls.length]
+
+    act(() => { ws1.onclose?.(new CloseEvent('close')) })
+    enabled = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    const ws2 = WS_INSTANCES[1]
+    act(() => { ws2.simulateOpen() })
+    act(() => { ws2.simulateMessage({ type: 'slots', data: [], governanceGeneration: 7 }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(seen.at(-1)).toEqual({ enabled: true })
+    expect([consent.mock.calls.length, provider.mock.calls.length]).toEqual(reads.map(n => n + 1))
+    stop.forEach(end => end())
   })
 
   // Both generation arms, and the folder seed plus its generation, can ask for

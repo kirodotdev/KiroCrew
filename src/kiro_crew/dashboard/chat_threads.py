@@ -27,7 +27,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import name_grant
+from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp_backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_STRANDS,
@@ -40,11 +40,19 @@ from kiro_crew.agent_sdk.drivers.acp import (
     goose_side_home_supported,
 )
 from kiro_crew.agent_sdk.host_auth import signed_out_message
-from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
+from kiro_crew.dashboard.chat_utils import (
+    blocked_links_for_workspace,
+    drop_records_without_placeholders,
+    slot_history_key,
+    with_bounded_redaction_records,
+)
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
+from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.ws import broadcast_thread_reply
@@ -66,6 +74,7 @@ from kiro_crew.llm_helpers import (
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import capacity_note, initiated_by, run_admitted
 from kiro_crew.start_priority import StartPriority
@@ -108,6 +117,13 @@ THREAD_INSTRUCTIONS = (
     "the way a reply in a chat thread reads."
 )
 
+#: Why the main chat, said with every redirect: without it a user reads the
+#: refusal as a setting they failed to find.
+_MAIN_CHAT_REASON = (
+    " Say why when you do: the thread panel has no approval prompt, so a thread "
+    "can't make changes by design, and no setting turns that on."
+)
+
 THREAD_BOUNDARY_PROMPT = (
     "This thread is read-only: lookups work here, but changes don't. Reading "
     "files, searching, fetching pages and read-only shell commands run without "
@@ -117,7 +133,7 @@ THREAD_BOUNDARY_PROMPT = (
     "shell commands that modify anything, and MCP tools are refused here, even "
     "when the user asks for them. Never claim that a tool is unconfigured or "
     "suggest enabling it. If the user wants a change made, tell them to ask in "
-    "the main chat."
+    "the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session with no shell tool (claude, which
@@ -129,7 +145,7 @@ THREAD_BOUNDARY_PROMPT_NO_SHELL = (
     "here. Writing or editing files, running commands, and MCP tools are "
     "refused here, even when the user asks for them. Never claim that a tool is "
     "unconfigured or suggest enabling it. If the user wants a change made, tell "
-    "them to ask in the main chat."
+    "them to ask in the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session that can list folders and view
@@ -142,7 +158,7 @@ THREAD_BOUNDARY_PROMPT_LISTING = (
     "files, running commands, and MCP tools are refused here, even when the "
     "user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the "
-    "main chat."
+    "main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session whose one tool reads a file's text
@@ -154,7 +170,7 @@ THREAD_BOUNDARY_PROMPT_FILE_READS = (
     "running commands, fetching pages, and MCP tools are refused here, even when "
     "the user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the main "
-    "chat."
+    "chat." + _MAIN_CHAT_REASON
 )
 
 THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
@@ -167,8 +183,8 @@ THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
 #: The visible fallback when the model produced no text -- the same boundary the
 #: prompt states, in the user's vocabulary.
 _NO_TEXT_FALLBACK_TOOLS = (
-    "This thread is read-only: lookups work here, but changes don't. "
-    "Ask in the main chat to take action."
+    "This thread is read-only: lookups work here, but changes don't, because a "
+    "thread has no approval prompt. Ask in the main chat to take action."
 )
 _NO_TEXT_FALLBACK_NO_TOOLS = (
     "This thread can't use tools on this agent backend. Ask in the main chat to take action."
@@ -186,6 +202,7 @@ _SIDECAR_FULL_FALLBACK = (
     "This chat has no room for more thread replies. Start a new chat to keep discussing."
 )
 _GONE_FALLBACK = "This chat is gone, so the reply was not kept."
+_CLOSED_WORKER_FALLBACK = "This chat was closed, so the reply was not answered."
 _PARENT_GONE_FALLBACK = "That message is no longer in this chat, so the reply was not kept."
 _UNANSWERED_FALLBACK = "This reply was stored but not answered: Kiro Crew stopped. Send it again."
 
@@ -248,17 +265,28 @@ def _new_reply(role: str, content: str, reply_id: str | None = None) -> dict[str
 _in_flight: set[str] = set()
 
 
+@redaction_seams.in_seam(redaction_seams.CHAT)
 def _redacted_reply(reply: dict[str, Any]) -> dict[str, Any]:
     """The reply-schema fields of *reply* -- and only those -- with the prose
     re-redacted at the output boundary, as ``chat_pins._redacted_pin`` does: a
     sidecar written under an older redactor is re-run through the current one
-    on the way out, and a field the store did not write never leaves."""
-    return {
+    on the way out, and a field the store did not write never leaves. A Bot
+    reply's bounded credential records ride beside its text, so its lock tags draw."""
+    shown = {
         "id": str(reply.get("id", "")),
         "role": str(reply.get("role", "")),
         "content": redact(str(reply.get("content", ""))),
         "ts": str(reply.get("ts", "")),
     }
+    return _with_credential_records(shown, reply.get("redactions"))
+
+
+def _with_credential_records(shown: dict[str, Any], records: object) -> dict[str, Any]:
+    """*shown* with the credential records of the Bot's text, bounded, as a main
+    chat row carries them; a user's text and an empty set carry none."""
+    if shown.get("role") != ROLE_ASSISTANT:
+        return shown
+    return {**shown, **with_bounded_redaction_records({"redactions": records})}
 
 
 def summarize(threads: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
@@ -311,7 +339,7 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
     if log is None:
         return _visible(list(slot.messages))
     await _reconcile_slot_window(state, slot)
-    older = slot._disk_older_count
+    older = chained_older(slot)
     if older <= 0:
         return _visible(list(slot.messages))
     key = slot_history_key(slot)
@@ -321,6 +349,55 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
         logger.warning("read_messages_chained failed for %s", key, exc_info=True)
         disk = []
     return _visible((disk[:older] if disk else []) + list(slot.messages))
+
+
+async def _lookup_parent(
+    state: DashboardState, slot: _ChatSlot, mid: str, *, with_context: bool = True
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
+    """:func:`_find_parent` over :func:`_transcript`, then over the rows a size
+    rotation moved into the archive placed before them: slot detail still pages
+    those rows in, so a thread on one opens. The archive is read only on a miss,
+    since a Bot's archive grows for its whole life. A parent near the start of
+    the live rows, with fewer rows before it than the context holds, takes them
+    from slot detail's corpus; when that cannot be read the context stays short.
+    A caller that shows only the parent passes ``with_context=False`` and reads no
+    archive for a live one.
+    ``None`` means the archive could not be read for a missing parent, which the
+    routes answer as unavailable, not as gone.
+    """
+    rows = await _transcript(state, slot)
+    parent, context = _find_parent(rows, mid)
+    log = state.conversation_log
+    if log is None or (
+        parent is not None and (not with_context or len(context) >= _CONTEXT_BEFORE_PARENT)
+    ):
+        return parent, context
+    key = slot_history_key(slot)
+    if parent is not None:
+        # The rows before a parent near the start of the live rows: slot detail's
+        # corpus holds them in order, each chain member's archive before its rows.
+        try:
+            found, fuller = await asyncio.to_thread(
+                lambda: _find_parent(_visible(log.read_messages_chained_full(key)), mid)
+            )
+        except Exception:
+            logger.warning("read_messages_chained_full failed for %s", key, exc_info=True)
+            return parent, context
+        if found is not None and len(fuller) > len(context):
+            return found, fuller
+        return parent, context
+    try:
+        rotated = await asyncio.to_thread(log.read_rotated_messages_chained, key)
+    except Exception:
+        logger.warning("read_rotated_messages_chained failed for %s", key, exc_info=True)
+        return None
+    if not rotated:
+        return None, []
+    # shortcut: the archived rows go before the live chain. Slot detail shows them
+    # in that order only when the first chain member rotated; when a later member
+    # rotated, only the context lines before such a parent can differ. Read the
+    # full chained corpus if that context matters.
+    return _find_parent(_visible(rotated) + rows, mid)
 
 
 def _find_parent(
@@ -334,13 +411,28 @@ def _find_parent(
     return None, []
 
 
+@redaction_seams.in_seam(redaction_seams.CHAT)
 def _parent_payload(row: dict[str, Any]) -> dict[str, Any]:
-    return {
+    meta = row.get("meta")
+    shown = {
         "mid": _row_mid(row),
         "role": row.get("role", ""),
         "content": redact(str(row.get("content", "") or "")),
         "ts": row.get("ts", ""),
     }
+    return _with_credential_records(
+        shown, meta.get("redactions") if isinstance(meta, dict) else None
+    )
+
+
+def _with_link_blocks(shown: dict[str, Any], workspace: str | None) -> dict[str, Any]:
+    """*shown* (a parent or a reply as the thread read sends it) with the
+    blocked-link records of its text when the crewmate wrote it, as a main chat
+    row carries them, so the panel draws a flagged link as a Blocked link card."""
+    if shown.get("role") != ROLE_ASSISTANT:
+        return shown
+    records = blocked_links_for_workspace(shown.get("content"), workspace)
+    return {**shown, "link_blocks": records} if records else shown
 
 
 # ── Envelope ──────────────────────────────────────────────────────────────────
@@ -475,7 +567,7 @@ def _resolve_slot(
 def _valid_mid(mid: str) -> bool:
     """A minted row id (``mint_row_mid``) and nothing else -- the one shape a
     thread key may have, at the route and in the store alike."""
-    return bool(THREAD_MID_RE.match(mid or ""))
+    return bool(THREAD_MID_RE.fullmatch(mid or ""))
 
 
 async def _read_threads(
@@ -534,8 +626,10 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     assert slot is not None
-    rows = await _transcript(state, slot)
-    parent, _ = _find_parent(rows, mid)
+    found = await _lookup_parent(state, slot, mid, with_context=False)
+    if found is None:
+        return _unavailable()
+    parent, _ = found
     if parent is None:
         return web.json_response(
             {"error": "That message is no longer in this chat.", "code": "parent_not_found"},
@@ -545,10 +639,13 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     assert threads is not None
+    workspace = slot.workspace if isinstance(slot.workspace, str) else None
     return web.json_response(
         {
-            "parent": _parent_payload(parent),
-            "replies": [_redacted_reply(r) for r in threads.get(mid, [])],
+            "parent": _with_link_blocks(_parent_payload(parent), workspace),
+            "replies": [
+                _with_link_blocks(_redacted_reply(r), workspace) for r in threads.get(mid, [])
+            ],
             "in_flight": f"{slot.key}:{mid}" in _in_flight,
         }
     )
@@ -585,7 +682,7 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
         )
     reply_id = body.get("reply_id")
     if reply_id is not None and not (
-        isinstance(reply_id, str) and THREAD_REPLY_ID_RE.match(reply_id)
+        isinstance(reply_id, str) and THREAD_REPLY_ID_RE.fullmatch(reply_id)
     ):
         return web.json_response(
             {"error": "invalid reply_id", "code": "invalid_reply_id"}, status=400
@@ -628,8 +725,10 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
     # one replaced before it is simply the chat the parent belongs to. Handed
     # to both appends so the crewmate's reply is held to the same transcript.
     identity = await asyncio.to_thread(log.thread_transcript_identity, history_key)
-    rows = await _transcript(state, slot)
-    parent, context_before = _find_parent(rows, mid)
+    found = await _lookup_parent(state, slot, mid)
+    if found is None:
+        return _unavailable()
+    parent, context_before = found
     if parent is None:
         return web.json_response(
             {"error": "That message is no longer in this chat.", "code": "parent_not_found"},
@@ -841,6 +940,40 @@ async def _append_user_reply(
         raise
 
 
+def _redact_answer(slot: _ChatSlot, raw: str) -> tuple[str, list[dict], dict[str, str]]:
+    """The main chat's credential pass over a Bot answer, as the side chat's:
+    ``redact(raw)``, the records its placeholders need, and their removed values,
+    which nothing keeps until :func:`_commit_answer_reveals` runs."""
+    # Deferred: chat_runner imports half the dashboard, as the side turn's import says.
+    from kiro_crew.dashboard.chat_runner import _redact_segment_text
+
+    pending: dict[str, str] = {}
+    text, records = _redact_segment_text(slot, raw, _reveal_pending=pending)
+    return text, records, pending
+
+
+def _answer_row(text: str, records: list[dict]) -> dict[str, Any]:
+    """A Bot answer's sidecar row: *text* and the credential records of the pass
+    that wrote it, dropped by the main chat's own rule when *text* (clipped, or the
+    "not answered" line) holds no credential placeholder."""
+    row = _new_reply(ROLE_ASSISTANT, text)
+    if records:
+        row["redactions"] = records
+        drop_records_without_placeholders(row, text)
+    return row
+
+
+def _commit_answer_reveals(slot: _ChatSlot, records: list[dict], pending: dict[str, str]) -> None:
+    """Keep the removed values of a STORED answer's records for the owner's reveal.
+
+    The sidecar already holds *records*, so the commit marks a refused value on a
+    copy: the row the final frame sends stays the row the sidecar holds, and a
+    reload and the live bubble name the same handle."""
+    from kiro_crew.dashboard.chat_runner import _commit_reveals
+
+    _commit_reveals(slot, [dict(r) for r in records], pending)
+
+
 async def _persist_interrupted(
     state: DashboardState,
     slot: _ChatSlot,
@@ -853,21 +986,25 @@ async def _persist_interrupted(
     log = state.conversation_log
     if log is None:
         return
-    partial = redact("".join(chunks)).strip()
+    redacted, redactions, reveals = _redact_answer(slot, "".join(chunks))
+    partial = redacted.strip()
     if partial:
         text = f"{partial[:_MAX_STORED_REPLY_CHARS]}\n\n{_INTERRUPTED_MARKER}"
     else:
         text = _UNANSWERED_FALLBACK
+    row = _answer_row(text, redactions)
     try:
-        await asyncio.to_thread(
+        outcome = await asyncio.to_thread(
             log.append_thread_reply,
             history_key,
             mid,
-            _new_reply(ROLE_ASSISTANT, text),
+            row,
             max_replies=_MAX_REPLIES_PER_THREAD,
             max_total=_MAX_REPLIES_PER_SIDECAR,
             expected_created_at=identity,
         )
+        if outcome == "ok":
+            _commit_answer_reveals(slot, row.get("redactions", []), reveals)
     except Exception:
         logger.warning(
             "Thread turn cancelled; interrupted answer not stored for slot=%s mid=%s",
@@ -891,6 +1028,7 @@ def _is_auth_required(exc: BaseException) -> bool:
     return type(exc).__name__ == "AcpAuthRequired"
 
 
+@redaction_seams.in_seam(redaction_seams.CHAT)
 async def _run_thread_turn(
     state: DashboardState,
     slot: _ChatSlot,
@@ -1004,6 +1142,13 @@ async def _thread_turn_body(
         if log is None:
             _final(_FAILED_FALLBACK, is_error=True)
             return
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            logger.info("Thread turn: Bot worker's chat was closed slot=%s mid=%s", slot.key, mid)
+            _final(_CLOSED_WORKER_FALLBACK, is_error=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         kiro_agent: str | None = None
@@ -1026,6 +1171,16 @@ async def _thread_turn_body(
             # gateway task for the busy timeout. The main chat's resolvers pass
             # the same flag; only the kiro agent name is needed here.
             bindings = resolve_agent_bindings(cfg, slot_agent, project, validate_memory_files=False)
+            if (
+                slot_agent
+                and not slot._app
+                and not bindings.requested_resolved
+                and await rescan_before_refusal()
+            ):
+                # The snapshot may lack a spec written after it warmed.
+                bindings = resolve_agent_bindings(
+                    cfg, slot_agent, project, validate_memory_files=False
+                )
             if slot_agent and not slot._app and not bindings.requested_resolved:
                 # The crewmate this slot belongs to does not resolve (deleted
                 # or renamed while its chat stayed open). The resolver falls
@@ -1071,6 +1226,10 @@ async def _thread_turn_body(
         else:
             agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.REJECT_ALL
+        if slot.is_restricted:
+            # Memory withheld as in the incognito or temporary parent (on claude,
+            # Claude Code's auto-memory off), as on a Side Chat.
+            session_kwargs["include_memory"] = False
 
         # A thread turn never reuses a session: the one it acquires is destroyed
         # in the finally below, so every reply cold-starts under the agent, the
@@ -1104,18 +1263,27 @@ async def _thread_turn_body(
             file_reads_available=not goose_thread,
             searches_available=not strands_thread,
         )
+        turn_t0 = time.monotonic()
         try:
-            response_text = redact(
-                await stream_and_collect(
-                    provider,
-                    message,
-                    approval_policy=approval_policy,
-                    hooks=hooks,
-                    session_key=session_key,
-                    agent=slot_agent or "kirocrew",
-                    app=slot._app or "",
-                    on_chunk=_on_chunk,
-                )
+            streamed = await stream_and_collect(
+                provider,
+                message,
+                approval_policy=approval_policy,
+                hooks=hooks,
+                session_key=session_key,
+                agent=slot_agent or "kirocrew",
+                app=slot._app or "",
+                on_chunk=_on_chunk,
+                # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                spec_hooks=SessionSpecGate(provider, session_key),
+            )
+            # Billed before the answer is stored, so a cancel during the write is an interruption.
+            await persist_side_turn_usage(provider, session_key, slot, kiro_agent, turn_t0)
+            # The main chat's credential pass: the text is ``redact(raw)`` byte for
+            # byte (both splice one plan), with the record each placeholder needs.
+            # A line that only quotes a directive tool's marker is protocol, not the answer.
+            response_text, redactions, reveals = _redact_answer(
+                slot, strip_quoted_markers(streamed)
             )
         except PromptBusyExhaustedError:
             logger.warning("Thread turn aborted (prompt busy): slot=%s mid=%s", slot.key, mid)
@@ -1129,7 +1297,7 @@ async def _thread_turn_body(
             )
         if len(response_text) > _MAX_STORED_REPLY_CHARS:
             response_text = response_text[:_MAX_STORED_REPLY_CHARS] + _CLIPPED_MARKER
-        stored = _new_reply(ROLE_ASSISTANT, response_text)
+        stored = _answer_row(response_text, redactions)
         # The store write runs on a worker thread that a cancellation does not
         # stop: shielded and drained, so a cancel that lands while the full
         # answer is committing is known as such and the interruption row is
@@ -1152,8 +1320,12 @@ async def _thread_turn_body(
                 answer_committed = (await pending) == "ok"
             except Exception:
                 answer_committed = False
+            if answer_committed:
+                _commit_answer_reveals(slot, stored.get("redactions", []), reveals)
             raise
         if outcome == "ok":
+            # Kept for the owner's reveal only once the sidecar holds the row.
+            _commit_answer_reveals(slot, stored.get("redactions", []), reveals)
             _final(response_text, reply=stored)
         elif outcome == "full":
             _final(_FULL_FALLBACK, is_error=True)

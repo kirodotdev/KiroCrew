@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.hooks as hooks_mod
@@ -30,6 +31,7 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, ScriptHookStore
+from kiro_crew.shell_quoting import shell_quoted
 
 _AGENT = "a1"
 
@@ -47,6 +49,9 @@ def _passthrough_sandbox(_floor_monkeypatch):
     # code, not on the host's sandbox backend.
     _floor_monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+    # Every built-in rule ships off; these cases are about an owner who turned the
+    # deny rules on, which is what a vetted hook then meets.
+    keystone_with_builtins_on(_floor_monkeypatch)
 
 
 @pytest.fixture
@@ -70,7 +75,7 @@ def _deny_listed(tmp_path: Path, name: str) -> tuple[str, Path]:
     witness, sentinel = _witness(tmp_path, name)
     probe = tmp_path / "probe"
     probe.write_text("", encoding="utf-8")
-    return f"{witness} && chmod 777 {probe}", sentinel
+    return f"{witness} && chmod 777 {shell_quoted(probe)}", sentinel
 
 
 def _write_spec(agents_dir: Path, command: str) -> None:
@@ -166,6 +171,29 @@ def test_a_spec_hook_that_exits_2_still_blocks(tmp_path, agents_dir):
     assert reason is not None and "no-reads" in reason
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="needs a real cmd.exe")
+def test_on_windows_a_hook_is_named_exactly_when_cmd_exe_cannot_start_it(tmp_path, agents_dir):
+    # At the named limit cmd.exe runs the guard and its exit 2 blocks; one unit
+    # past it cmd.exe never starts the guard, which is the hook the notice names.
+    limit = spec_hooks._windows_command_limit()
+    assert limit is not None
+    witness, sentinel = _witness(tmp_path, "long")
+    head = f"{witness} & echo guard-denied 1>&2 & exit /b 2 & rem "
+    at_limit = head + "x" * (limit - len(head))
+    _write_spec(agents_dir, at_limit)
+    reason = _gate(tmp_path, ScriptHookStore(config_dir=tmp_path))
+    assert reason is not None and "guard-denied" in reason
+    assert sentinel.exists()
+    assert spec_hooks.overlong_spec_hook_commands(_AGENT) == []
+    sentinel.unlink()
+    spec_hooks._cache.clear()
+    _write_spec(agents_dir, at_limit + "x")
+    _gate(tmp_path, ScriptHookStore(config_dir=tmp_path))
+    assert not sentinel.exists(), "cmd.exe starts no line past the named limit"
+    found = spec_hooks.overlong_spec_hook_commands(_AGENT)
+    assert [(o.length, o.limit, o.windows) for o in found] == [(limit + 1, limit, True)]
+
+
 def test_a_spec_linked_in_from_outside_the_agents_dir_stays_vetted(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk.spec_hooks import _user_dir_origin
     from kiro_crew.config import paths
@@ -191,3 +219,31 @@ def test_a_spec_linked_in_from_outside_the_agents_dir_stays_vetted(tmp_path, mon
     outside.write_text("{}")
     (agents / "linked.json").symlink_to(outside)
     assert _user_dir_origin(agents) == "project"
+
+
+def test_a_kas_folder_agent_hook_keeps_the_full_deny_list_vet(tmp_path, agents_dir, monkeypatch):
+    # A folder agent's hooks run on KAS once the folder is turned on, but they come
+    # from a checkout an agent can write, so the user-level exemption above must not
+    # reach them: the same deny-listed command is refused and never runs.
+    import kiro_crew.project_hooks_consent as consent
+
+    store_file = tmp_path / "project_hooks_consent.json"
+    monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store_file)
+    mates = tmp_path / "mates"
+    mates.mkdir()
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mates)
+    checkout = tmp_path / "checkout"
+    (checkout / ".kiro" / "agents").mkdir(parents=True)
+    command, sentinel = _deny_listed(tmp_path, "folder")
+    _write_spec(checkout / ".kiro" / "agents", command)
+    consent.set_choice(checkout, True)
+    provider = SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd=str(checkout))
+    turn = asyncio.run(spec_hooks.turn_spec_hooks(provider, _AGENT))
+    assert [h.spec_origin for h in turn.hooks] == ["project"]
+    reason = asyncio.run(
+        hooks_mod.permission_pre_tool_block(
+            ScriptHookStore(config_dir=tmp_path), turn.hooks, turn.cwd, "Running: ReadFile"
+        )
+    )
+    assert reason is not None and "security policy" in reason.lower()
+    assert not sentinel.exists(), "a folder agent's hook gets no user-level exemption"

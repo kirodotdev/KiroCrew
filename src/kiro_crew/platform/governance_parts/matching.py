@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-seven match strategies, extended only through ``register_matcher``). Beside them, the
+eight match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 
@@ -30,9 +30,13 @@ from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 # Ordinal strictness scales, strictness-ASCENDING (loosest first → strictest
 # last).  ``approval`` and ``sandbox`` are verified against the live enforcers
 # (approval pipeline; ``sandbox_tiers.py`` level dirs off<standard<cc<strict).
+# ``command_chains`` is how a ``commands`` rule reads a shell chain: ``whole`` judges
+# the command as one string, ``each`` also judges every command of the chain
+# (``evaluator.command_chain_refusal``).
 _ORDINAL_SCALES: Dict[str, Tuple[str, ...]] = {
     "approval": ("yolo", "auto", "interactive"),
     "sandbox": ("off", "standard", "cc", "strict"),
+    "command_chains": ("whole", "each"),
 }
 
 
@@ -41,13 +45,121 @@ def _match_identifier(item: str, pattern: str) -> bool:
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
+class _Marker(str):
+    """A never-permittable item the evaluator mints, and the reason a refusal of it gives.
+
+    Its text stays the governed item, the one a rule is matched against and an audit
+    names; ``refusal`` is what an allow list's refusal says in its place, so a reader
+    learns why the call could not be checked and what to try.
+    """
+
+    refusal: str
+
+    def __new__(cls, text: str, refusal: str) -> "_Marker":
+        marker = super().__new__(cls, text)
+        marker.refusal = refusal
+        return marker
+
+    def __reduce__(self) -> Tuple[object, ...]:
+        # ``str``'s own reduce passes only the text, which ``__new__`` cannot take.
+        return (type(self), (str(self), self.refusal))
+
+
+class _UnmatchableCommand(_Marker):
+    """A ``commands`` item no pattern matches: a marker the evaluator mints.
+
+    A type of its own, so a real command is always matched on its text, even one
+    that spells the marker's characters.
+    """
+
+
 def _match_command(item: str, pattern: str) -> bool:
     """Case-sensitive fnmatch on a shell command body (deterministic per-OS).
 
     Uses ``fnmatchcase`` (not ``fnmatch``) so the decision does not depend on
     the host's filesystem case-folding — matching ``security``/``admission``.
+    An :class:`_UnmatchableCommand` matches no pattern, ``*`` included.
     """
+    if isinstance(item, _UnmatchableCommand):
+        return False
     return fnmatch.fnmatchcase(item, pattern)
+
+
+def _home() -> str:
+    """The ``HOME`` text the hook's shell reads for a leading ``~``: the variable itself.
+
+    Never ``expanduser`` or the passwd entry, which fill in a home the shell may
+    not use (dash leaves ``~`` as written when ``HOME`` is unset or empty).
+    """
+    return os.environ.get("HOME", "")
+
+
+#: The characters ``/bin/sh`` splits words on and never runs.
+SHELL_BLANKS = " \t\n"
+
+
+#: A ``HOME`` whose text can stand in a command unquoted and still name one
+#: absolute path: it starts with ``/``, does not end with ``/``, and holds only
+#: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
+_PLAIN_HOME = re.compile(r"/[A-Za-z0-9/._-]*[A-Za-z0-9._-]")
+
+
+def _expand_home(command: str, home: str) -> str:
+    """*command* with a leading ``~/`` as the home folder, when that names the same file.
+
+    ``/bin/sh`` reads ``~/`` as ``$HOME/``. The written-out command names the same
+    file only when *home* is :data:`_PLAIN_HOME`: unset, empty, relative or
+    ending in ``/`` it may expand otherwise or not at all, and any other
+    character (a blank, a quote, ``&``, ``;``, ``$``) would split the command
+    differently. Any other text is returned as written.
+    """
+    if not command.startswith("~/") or not _PLAIN_HOME.fullmatch(home):
+        return command
+    return home + command[1:]
+
+
+def _match_exact(item: str, pattern: str) -> bool:
+    """The whole item equals the pattern, character for character.
+
+    For a list that names one exact command, such as a script hook's: the item is
+    the string the hook's shell runs, so any added word, separator, newline or
+    substitution makes it a different string, and no side is ever respelled. On
+    POSIX the one rewrite is a leading ``~/`` on either side, read as ``$HOME/``
+    when ``HOME`` is a plain absolute path (:func:`_expand_home`), as ``/bin/sh``
+    reads it.
+    On Windows nothing is rewritten: ``cmd /c`` expands no ``~``, so the entry must
+    be written exactly as the hook's command is. Nothing is a glob here; ``*``,
+    ``?`` and ``[`` match only themselves.
+    """
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    return item == pattern or _same_command(item, pattern, _home(), windows=os.name == "nt")
+
+
+def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
+    """:func:`_match_exact`'s rule for one system, home folder given."""
+    if windows:
+        return item == pattern
+    return _expand_home(item, home) == _expand_home(pattern, home)
+
+
+def _match_denied_command(item: str, pattern: str) -> bool:
+    """Keep pin-only built-ins executable in a bound profile's deny plane.
+
+    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Imports stay local: platform composition imports security during boot.
+    """
+    from kiro_crew.security.argv_rules import argv_rule_hit
+    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
+
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    rule_id = _rule_id_for_pattern(pattern)
+    for rule in PIN_ONLY_DENIED_RULES:
+        if rule.id == rule_id:
+            return argv_rule_hit(item, {rule.pattern}) is not None
+    return _match_command(item, pattern)
 
 
 def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
@@ -110,7 +222,59 @@ def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     if isinstance(item, GuestPath):
         norm = guest_norm(item)
         return norm is not None and fnmatch.fnmatchcase(norm, _expand(pattern))
-    return _match_local_path(_norm_item(item), _expand(pattern), any_case=any_case)
+    expanded = _expand(pattern)
+    return any(_spelling_meets(s, expanded, any_case) for s in _item_spellings(item))
+
+
+def _item_spellings(item: str) -> list[tuple[str, str]]:
+    """Each ``(expanded, normalized)`` reading of *item*: the host's, then the tool's if it differs.
+
+    On Windows this host expands ``%VAR%`` and the tool does not
+    (``paths_resolver._expanded_spellings``), so a ``%VAR%\\..\\x`` item names two files. A deny
+    that meets either refuses and an allow must meet both (``_path_allowed``), so the rule
+    judges the file the write lands on whichever reading is right.
+    """
+    from kiro_crew.security.paths_resolver import _expanded_spellings
+
+    host = _expand(item)
+    return [(host, _norm_item(item))] + [
+        (s, _norm_expanded(s)) for s in _expanded_spellings(item) if s != host
+    ]
+
+
+def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False) -> bool:
+    """Whether one expanded spelling of an item meets an expanded *pattern* (``_match_path``).
+
+    An allow list makes only the as-written comparison (``_path_allowed``), so the fold
+    admits nothing. The pattern is matched as written, by the anchored item twice. Once
+    with the prefix of a share on this machine folded to its drive, so
+    ``\\\\localhost\\C$\\x`` or ``\\\\MYHOST\\C$\\x`` meets a rule naming ``C:\\x``, a relative
+    item under a share CWD included. Once as written,
+    the comparison made without that fold, so a rule naming the share
+    (``\\\\*\\C$\\x\\**``) meets everything it met before: the fold only adds matches.
+    The share prefix is folded before anchoring as well: Win32 ``abspath`` reads a
+    leading ``\\??\\`` as root-relative (``C:\\??\\UNC\\localhost\\C$\\x``), after which
+    the anchored fold sees no prefix to rewrite.
+    A share spelling the fold leaves as written (a device form whose ``..`` climbs past
+    the share) stays so once anchored too, since anchoring reads its ``..`` differently
+    from Win32.
+    """
+    from kiro_crew.security.paths_resolver import (
+        _fold_loopback_admin_share,
+        _local_admin_share,
+    )
+
+    spelling, norm = forms
+    pre = _fold_loopback_admin_share(spelling)
+    if pre != spelling:
+        folded = _norm_expanded(pre)
+    elif _local_admin_share(spelling):
+        folded = norm
+    else:
+        folded = _fold_loopback_admin_share(norm)
+    return _match_local_path(folded, pattern, any_case=any_case) or _match_local_path(
+        norm, pattern, any_case=any_case
+    )
 
 
 def _match_denied_path(item: str, pattern: str) -> bool:
@@ -121,8 +285,40 @@ def _match_denied_path(item: str, pattern: str) -> bool:
     ``private`` and ``Private`` are two directories. Folding case in an allow would
     admit the one the operator did not name; folding it in a deny refuses at most
     a directory the operator did not name, which fails closed.
+
+    A Windows gateway may also run with no ``HOME``, since Windows keeps the home in
+    ``USERPROFILE``. Then a deny that starts with ``$HOME`` or ``${HOME}`` reads
+    ``USERPROFILE``, the twin :func:`kiro_crew.env.windows_twin_fills` names, so the
+    rule names the home the spec says it does. Only that leading name is respelled,
+    never ``os.environ``, the item or the rest of the pattern (a later ``$HOME`` or a
+    ``$$`` escape reads as written), and a set ``HOME``, even an empty one, still
+    wins. Left unexpanded, such a pattern stays relative and meets no item, so the
+    respelling only refuses. An allow keeps the literal, which refuses.
     """
+    from kiro_crew.env import windows_twin_fills
+
+    if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
+        for lead in ("$HOME", "${HOME}"):
+            rest = pattern[len(lead) :]
+            if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
+                pattern = "${USERPROFILE}" + rest
+                break
     return _match_path(item, pattern, any_case=True)
+
+
+def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
+    """Whether an ALLOW list covers *item*: each spelling (``_item_spellings``) meets an entry.
+
+    Elsewhere a path meets a pattern when any spelling does, since a match there
+    refuses or narrows. An allow admits, so it must cover the file the write lands
+    on whichever reading is right; separate entries may cover separate readings.
+    Each spelling meets an entry as written, without the loopback-share fold
+    (``_spelling_meets``): a loopback admin share meets only an entry naming it.
+    """
+    if isinstance(item, GuestPath):
+        return any(_match_path(item, p) for p in patterns)
+    expanded = [_expand(p) for p in patterns]
+    return all(any(_match_local_path(n, p) for p in expanded) for _, n in _item_spellings(item))
 
 
 def _match_host(item: str, pattern: str) -> bool:
@@ -217,9 +413,9 @@ def _browser_origin(text: str) -> str:
     return t
 
 
-#: An enterprise ``dashboard_origins`` entry: a literal lower-case ASCII
+#: An LTS ``dashboard_origins`` entry: a literal lower-case ASCII
 #: ``scheme://host[:port]`` with no glob, path, userinfo or written-out default port.
-ENTERPRISE_ORIGIN_ENTRY_RE = re.compile(
+LTS_ORIGIN_ENTRY_RE = re.compile(
     r"^https?://(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)"
     r"(:[1-9][0-9]{0,4})?$"
 )
@@ -237,7 +433,7 @@ def _match_origin(item: str, pattern: str) -> bool:
     """
     from kiro_crew import edition
 
-    if edition.is_enterprise():
+    if edition.is_lts():
         # Exact set membership on the browser form. Entries were checked literal at
         # load (``parsing``), so no glob, IDNA or IP rewriting is applied here.
         return _browser_origin(item) == pattern
@@ -268,6 +464,7 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "mcp": _match_mcp,
     "origin": _match_origin,
     "ip": _match_ip,
+    "exact": _match_exact,
 }
 
 _DEFAULT_MATCHER = "identifier"
@@ -275,6 +472,7 @@ _DEFAULT_MATCHER = "identifier"
 # The strategy a DENY pattern is matched with, where it differs from ``_MATCHERS``.
 # A deny may match more widely than an allow, since a wider deny only fails closed.
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
+    "command": _match_denied_command,
     "path": _match_denied_path,
 }
 
@@ -292,11 +490,14 @@ def _norm_item(path_str: str) -> str:
 
     1. ``_expand`` — ``~`` / ``$VAR`` substitution.
     2. on Windows, fold a namespace or default-stream alias of a local path to its
-       plain spelling (``_fold_windows_alias``, the keystone's own fold):
+       plain spelling (``_fold_windows_namespace``, the keystone's fold less its
+       loopback step):
        ``\\\\?\\C:\\x``, ``\\\\.\\C:\\x``, ``//?/C:/x``, ``\\??\\C:\\x`` and
        ``C:\\x::$DATA`` all open ``C:\\x``, so each would otherwise dodge a deny
-       naming ``C:\\x`` and satisfy no allow that names it. UNC, volume GUID and
-       named-stream spellings stay as written. Identity off Windows.
+       naming ``C:\\x`` and satisfy no allow that names it. A loopback admin share
+       (``\\\\localhost\\C$\\x``) stays as written here; ``_match_path`` folds it
+       once the item is anchored. Other UNC, volume GUID and named-stream spellings
+       stay as written. Identity off Windows.
     3. ``os.path.abspath`` — anchor a relative path (e.g. ``../../etc/passwd`` or
        ``etc/passwd``) to the host CWD so it cannot dodge an absolute DENY glob by
        failing to match; ``abspath`` also runs ``normpath``, collapsing ``..``.
@@ -314,9 +515,14 @@ def _norm_item(path_str: str) -> str:
     best-effort anchor; the resolved ``is_sensitive_path`` keystone remains the
     authoritative block for the trust-root / credential dirs.
     """
-    from kiro_crew.security.paths_resolver import _fold_windows_alias
+    return _norm_expanded(_expand(path_str))
 
-    p = os.path.abspath(_fold_windows_alias(_expand(path_str)))
+
+def _norm_expanded(path_str: str) -> str:
+    """Steps 2-4 of :func:`_norm_item`, for a spelling already expanded."""
+    from kiro_crew.security.paths_resolver import _fold_windows_namespace
+
+    p = os.path.abspath(_fold_windows_namespace(path_str))
     if p.startswith("//") and not p.startswith("///"):
         p = p[1:]
     return p

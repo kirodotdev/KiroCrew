@@ -11,6 +11,7 @@ import json
 
 import pytest
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
+from pin_table_helpers import pin_nothing
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.manager import (
@@ -19,6 +20,7 @@ from kiro_crew.apps.manager import (
     _write_installed,
     register_external_app,
 )
+from kiro_crew.dashboard.token_auth import read_app_secret
 
 # --- item #5: cleanup_migrated_builtin matches by name, no migratedTo needed ---
 
@@ -105,6 +107,7 @@ def _ship_test_builtin(monkeypatch, root, manifest_data):
     shipped_app.mkdir(parents=True)
     (shipped_app / "app.json").write_text(json.dumps(manifest_data), encoding="utf-8")
     monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
+    pin_nothing(monkeypatch, root / "pins")
     return shipped_app
 
 
@@ -124,7 +127,6 @@ class TestBootSkillReconcile:
         skills_root = tmp_path / "skills"
         skills_root.mkdir(parents=True)
 
-        # Write installed.json (enabled, gateway-managed)
         installed = {
             "name": "test-app",
             "version": "1.0.0",
@@ -289,7 +291,8 @@ class TestBuiltinSecretForMcpServers:
             "mcpServers": {"mcp-only-app": {"url": "http://127.0.0.1:7778/mcp"}},
         }
         self._register_only(monkeypatch, [mcp_only])
-        assert (app_dir("mcp-only-app") / ".app_secret").is_file()
+        assert read_app_secret("mcp-only-app")
+        assert not (app_dir("mcp-only-app") / ".app_secret").exists()
 
     def test_no_backend_builtin_gets_no_secret(self, tmp_path, app_home, monkeypatch):
         """A builtin with no backend of any kind must NOT get a secret."""
@@ -304,6 +307,7 @@ class TestBuiltinSecretForMcpServers:
             "defaultEnabled": False,
         }
         self._register_only(monkeypatch, [no_backend])
+        assert not read_app_secret("no-backend-app")
         assert not (app_dir("no-backend-app") / ".app_secret").is_file()
 
 
@@ -496,7 +500,7 @@ class TestMalformedMcpUrlIsSkippedNotFatal:
         manager.register_builtin_apps()  # must not raise
 
         # It registers, it just gets no secret — there is no reachable backend.
-        assert not (manager.app_dir("bad-url-app") / ".app_secret").is_file()
+        assert not read_app_secret("bad-url-app")
 
     def test_a_valid_loopback_url_is_unaffected(self):
         from kiro_crew.apps.manager import resolve_mcp_backend_url
@@ -504,6 +508,91 @@ class TestMalformedMcpUrlIsSkippedNotFatal:
         assert (
             resolve_mcp_backend_url({"crew-companion": {"url": "http://127.0.0.1:7778/mcp"}})
             == "http://127.0.0.1:7778"
+        )
+
+
+class TestUnopenableRecordFileIsSkippedNotFatal:
+    """One app's lock or record file that cannot be opened must not stop startup."""
+
+    def _apps(self):
+        return [
+            {
+                "name": name,
+                "version": "1.0.0",
+                "displayName": name,
+                "description": "built-in used by the unopenable-file test",
+                "author": "tester",
+                "defaultEnabled": False,
+            }
+            for name in ("bad-lock-app", "good-app")
+        ]
+
+    def _patch(self, monkeypatch):
+        from kiro_crew.apps import manager
+
+        apps = self._apps()
+        monkeypatch.setattr(manager, "_BUILTIN_APPS", [])
+        monkeypatch.setattr(manager, "discover_builtin_apps", lambda *a, **k: apps)
+        monkeypatch.setattr(manager, "_edition_builtin_apps", lambda: [])
+        return manager
+
+    def test_directory_at_a_lock_path_skips_only_that_app(self, app_home, monkeypatch, caplog):
+        from kiro_crew.apps.manager_records import _record_lock_path
+
+        manager = self._patch(monkeypatch)
+        bad_lock = _record_lock_path("bad-lock-app")
+        bad_lock.parent.mkdir(parents=True, exist_ok=True)
+        bad_lock.mkdir()
+
+        with caplog.at_level("ERROR"):
+            assert manager.register_builtin_apps() == 1  # must not raise
+
+        assert _read_installed("bad-lock-app") is None
+        assert _read_installed("good-app") is not None
+        assert any(
+            "bad-lock-app" in r.getMessage() and str(bad_lock) in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_directory_at_a_record_path_skips_only_that_app(self, app_home, monkeypatch):
+        from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+        manager = self._patch(monkeypatch)
+        (app_dir("bad-lock-app") / INSTALLED_META_FILENAME).mkdir(parents=True)
+
+        assert manager.register_builtin_apps() == 1  # must not raise
+
+        assert _read_installed("good-app") is not None
+
+    @pytest.mark.parametrize("damaged", ["[]", "null", '"x"', "7", "true"])
+    def test_non_object_record_skips_only_that_app(self, app_home, monkeypatch, caplog, damaged):
+        """A record that is JSON but not an object: that app is skipped and left alone."""
+        from kiro_crew.apps.manager import (
+            INSTALLED_META_FILENAME,
+            InstalledRecordShapeError,
+            app_dir,
+        )
+
+        manager = self._patch(monkeypatch)
+        record = app_dir("bad-lock-app") / INSTALLED_META_FILENAME
+        record.parent.mkdir(parents=True)
+        record.write_text(damaged, encoding="utf-8")
+
+        with caplog.at_level("ERROR"):
+            try:
+                registered = manager.register_builtin_apps()
+            except InstalledRecordShapeError as exc:
+                pytest.fail(f"one damaged record stopped every registration: {exc}")
+
+        assert registered == 1
+        # The app listed after the damaged one registered on this same call.
+        assert _read_installed("good-app") is not None
+        # Nothing was written for the damaged app: its record is as it was, alone.
+        assert record.read_text(encoding="utf-8") == damaged
+        assert [entry.name for entry in record.parent.iterdir()] == [INSTALLED_META_FILENAME]
+        assert any(
+            "bad-lock-app" in r.getMessage() and INSTALLED_META_FILENAME in r.getMessage()
+            for r in caplog.records
         )
 
 

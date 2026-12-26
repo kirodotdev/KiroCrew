@@ -5,14 +5,14 @@ import { api } from '../../../api/client'
 import { apiErrorCode } from '../../../api/apiError'
 import { settingsPath } from '../../../components/settingsPath'
 import { useContinuePress } from '../../../hooks/useContinuePress'
-import { SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT } from '../../../hooks/useSettingHighlight'
+import { SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT } from '../../../hooks/settingHighlightIds'
 import { useAppSelector } from '../../../store'
 import { i18nT } from '../../../i18n/t'
-import { selectContinuable, selectTrailingSendUnconfirmed, selectTurnInterrupted } from '../../../store/chatSlice'
+import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import type { CapabilityFix, FreshSessionState, RepairImagesState } from '../ErrorCard'
-import { newestErrorOwnsRecovery } from '../transcriptRenderers'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
 interface RepairImagesEntry { state: RepairImagesState; row: string }
@@ -36,6 +36,9 @@ interface TurnRecoveryOptions {
   anchorModelBtn: (rect: DOMRect, trigger?: HTMLElement | null) => void
   setModelDropdown: (open: boolean) => void
   modelPickerReturnsFocusRef: MutableRefObject<boolean>
+  /** The project picker's anchor and open state, for the project-changed fix. */
+  anchorProjectBtn: (rect: DOMRect, trigger?: HTMLElement | null) => void
+  setProjectPickerOpen: (open: boolean) => void
   showRefusedPress: (action: 'continue' | 'fresh_session' | 'repair_images', e: unknown) => void
 }
 
@@ -53,6 +56,8 @@ export function useTurnRecovery({
   anchorModelBtn,
   setModelDropdown,
   modelPickerReturnsFocusRef,
+  anchorProjectBtn,
+  setProjectPickerOpen,
   showRefusedPress,
 }: TurnRecoveryOptions) {
   // ---- Continue the thread ---------------------------------------------------
@@ -74,7 +79,9 @@ export function useTurnRecovery({
   // none of the busy checks, so a card would offer a Continue that `handleContinue`
   // early-returns on — a dead control in the one place recovery is promised.
   const continuable = useAppSelector(selectContinuable)
-  const interrupted = useAppSelector(selectTurnInterrupted)
+  // Held to the gateway's own reading (`selectResumeInterrupted`), so a tab that
+  // missed the reply does not offer Resume for a turn that finished.
+  const interrupted = useAppSelector(selectResumeInterrupted)
   // The footer's plain running indicator yields while the newest send is a
   // bubble whose receipt never came (see `selectTrailingSendUnconfirmed`).
   const sendUnconfirmed = useAppSelector(selectTrailingSendUnconfirmed)
@@ -104,6 +111,14 @@ export function useTurnRecovery({
     modelPickerReturnsFocusRef.current = false
     setModelDropdown(true)
   }, [anchorModelBtn, setModelDropdown, modelPickerReturnsFocusRef])
+  // Same anchoring for a `project_identity_changed` row that names no project.
+  const openProjectPickerFromError = useCallback(() => {
+    const chip = document.querySelector<HTMLElement>('[data-testid="composer-project-chip"]')
+    const rect = chip?.getBoundingClientRect()
+      ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
+    anchorProjectBtn(rect, chip)
+    setProjectPickerOpen(true)
+  }, [anchorProjectBtn, setProjectPickerOpen])
   // The Default Model setting lives only on the full dashboard's Settings →
   // Chat tab. /embed/settings is a different page (Display), and a popout has
   // no settings route at all, so on both surfaces the affordance is omitted
@@ -112,9 +127,8 @@ export function useTurnRecovery({
     navigate(settingsPath({ tab: 'chat', sub: 'models', highlight: SETTINGS_DEFAULT_MODEL_ID }))
   }, [navigate])
   // The Kiro sign-in card (an `auth_required` error row's fix) lives on the
-  // full dashboard's Settings > Agent Harness tab, under the switch that
-  // selects the KAS backend the row can only come from; same surface rule as
-  // the Default Model link above.
+  // full dashboard's Settings > Kiro account tab; same surface rule as the
+  // Default Model link above.
   const openKiroSignIn = useCallback(() => {
     navigate(KIRO_SIGN_IN_PATH)
   }, [navigate])
@@ -129,8 +143,9 @@ export function useTurnRecovery({
   // whose Built from field picks the agent (`foreign_private_copy`,
   // `parent_identity_changed`).
   const openMemberCapabilities = useCallback((member: string, fix: CapabilityFix = 'capabilities') => {
-    const pane = fix === 'capabilities' ? '&pane=capabilities' : ''
-    navigate(`/capabilities?tab=crews&crew=${encodeURIComponent(member)}${pane}`)
+    const { to, state } = memberCapabilitiesLink(member, fix)
+    if (state) navigate(to, { state })
+    else navigate(to)
   }, [navigate])
   // The newest error row can be one whose card has withheld Resume and names a
   // remedy of its own: the issue form for the seeded feature-request turn the
@@ -141,6 +156,9 @@ export function useTurnRecovery({
   // Resume and hint yield too. Typing still works. One predicate spells the
   // set (`newestErrorOwnsRecovery`), and the panes read the same one.
   const cardOwnsRecovery = newestErrorOwnsRecovery(messages)
+  // A sign-in error keeps Resume (it works once the sign-in lands); only the
+  // composer's hint names the sign-in first. The panes read the same predicate.
+  const resumeAfterSignIn = authRequiredIsNewest(messages)
 
   // The fix on a `context_overflow` row: drop the native conversation so the
   // next message starts a fresh one from a text summary of this chat. One entry
@@ -261,8 +279,8 @@ export function useTurnRecovery({
   // transcriptRenderers.tsx `lastErrorIndex`.)
   return {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
-    openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
-    cardOwnsRecovery,
+    openModelPickerFromError, openProjectPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
+    cardOwnsRecovery, resumeAfterSignIn,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
   }

@@ -89,8 +89,11 @@ class TestSessionManager:
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.get_or_create("thread1")
         mgr._sessions["thread1"].last_used = time.monotonic() - 9999
+        released_at = time.monotonic()
         mgr.release("thread1")
-        assert mgr._sessions["thread1"].last_used > time.monotonic() - 5
+        # Stamped at the release itself: no earlier than the clock read just
+        # before it, so the backdated value is gone.
+        assert mgr._sessions["thread1"].last_used >= released_at
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -125,6 +128,25 @@ class TestSessionManager:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_rotation_replay_window_lasts_until_first_turn_history_settles(self, cfg):
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("thread1")
+        mgr.release("thread1")
+        session = mgr._sessions["thread1"]
+
+        assert mgr.rotation_replay_owed("thread1") == 0
+        session.rotation_replay_window = 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000, "a read does not clear it"
+        assert mgr.consume_first_turn_history_owed("thread1") is False
+        assert mgr.rotation_replay_owed("thread1") == 0, "history settlement clears it"
+
+        for invalid in (-1, True, object()):
+            session.rotation_replay_window = invalid
+            assert mgr.rotation_replay_owed("thread1") == 0
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_first_turn_history_owed_tolerates_an_unknown_key(self, cfg):
         """A settle can fire for a session that has since been evicted; the
         helpers answer the safe default and never raise."""
@@ -152,6 +174,31 @@ class TestSessionManager:
 
         mgr.mark_provider_switch_replay("thread1")
         assert mgr.first_turn_history_owed_pending("thread1") is False
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_noted_replay_delivery_lasts_as_long_as_its_lease(self, cfg):
+        """A delivery is noted only on an armed lease and binds to the native
+        conversation it reached: it survives a re-arm, a respawned process does
+        not inherit it, and a lease armed after the old one settled starts without it."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("thread1")
+        mgr.release("thread1")
+        live, respawned = ("client", "sid", "pid-1"), ("client", "sid", "pid-2")
+
+        assert mgr.note_provider_switch_replay_delivered("thread1", live) is False
+        mgr.mark_provider_switch_replay("thread1")
+        assert mgr.provider_switch_replay_delivered("thread1", live) is False
+        assert mgr.note_provider_switch_replay_delivered("thread1", live) is True
+        mgr.mark_provider_switch_replay("thread1")
+        assert mgr.provider_switch_replay_delivered("thread1", live) is True
+        assert mgr.provider_switch_replay_delivered("thread1", respawned) is False
+        assert mgr.provider_switch_replay_pending("thread1") is True
+
+        mgr.consume_provider_switch_replay("thread1")
+        assert mgr.provider_switch_replay_delivered("thread1", live) is False
+        mgr.mark_provider_switch_replay("thread1")
+        assert mgr.provider_switch_replay_delivered("thread1", live) is False
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -609,6 +656,26 @@ class TestWarmPool:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_a_background_start_overtaken_by_a_reset_is_shut_down(self, cfg, monkeypatch):
+        """A reset of ``_bg`` while its cold start is in flight makes that start stale
+        (the ``kirocrew-lite`` repair resets ``_bg`` after rewriting its spec): the
+        provider is shut down instead of registered, so no later claimant can take it."""
+        gate = asyncio.Event()
+        factory, starts, started = self._gated_bg_factory(monkeypatch, [gate])
+        mgr = SessionManager(cfg, provider_factory=factory)
+        await mgr.start_pool()
+
+        start = asyncio.create_task(mgr._ensure_background())
+        await asyncio.wait_for(started[0].wait(), _HANG_CEILING_S)
+        await asyncio.wait_for(mgr.reset(BACKGROUND_KEY), _HANG_CEILING_S)
+        gate.set()
+        await asyncio.wait_for(start, _HANG_CEILING_S)
+
+        assert BACKGROUND_KEY not in mgr._sessions
+        starts[0].shutdown.assert_awaited_once()
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_start_pool_keeps_the_boot_start_without_a_shared_runtime(self, cfg, monkeypatch):
         """Backends that route every background call through ``_bg`` start it at boot."""
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -688,8 +755,10 @@ class TestWarmPool:
 
     @pytest.mark.asyncio
     async def test_background_session_not_expired(self, cfg):
-        """Background session is never expired by idle cleanup."""
+        """Where every one-liner runs on it, ``_bg`` is never expired by idle cleanup."""
         import time
+
+        cfg.agent.acp_backend = "claude"
 
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.start_pool()

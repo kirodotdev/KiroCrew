@@ -74,9 +74,14 @@ answer on a repository this size is "mostly, with a recorded backlog":
 * ``dead-identifier`` -- a backticked identifier that appears nowhere in the code
   trees. Report-only unless ``--strict-identifiers``, because the class is
   genuinely noisy: a doc may name a wire field, a vendor symbol or a deliberately
-  wrong example.
-* ``anchor-exists`` -- a link written under ``docs/`` whose ``#fragment`` names no
-  heading slug and no explicit ``id`` in its markdown target. The file resolves,
+  wrong example. A doc that owns such a name declares it on its own line, outside
+  fences: ``<!-- docs-lint: defines a, b -->`` for keys it defines itself (its
+  output schema, fields an agent writes) or ``<!-- docs-lint: wrong-on-purpose a -->``
+  for a name it cites so a reader avoids it. The declaration covers that doc and
+  this check only, and fails the run once the code defines the name or the doc
+  stops citing it.
+* ``anchor-exists`` -- a link in any scanned doc or entry point whose ``#fragment``
+  names no heading slug and no explicit ``id`` in its markdown target. The file resolves,
   so check 1 stays green while the reader lands at the top of the page.
 
 Every fact-check finding is a ``(check-id, path, token)`` triple, and the triples
@@ -239,6 +244,9 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
     # The app catalog's publisher. Its distribution contract is documented in
     # that repo, and the client cites it to explain the base URL it fetches.
     "KiroCrewApps",
+    # Chromium's own tree: the browser troubleshooting doc links its AppArmor
+    # userns page, a ``docs/.../*.md`` path in that repository, not this one.
+    "chromium.googlesource.com",
 )
 
 # ── Code-coupled documentation filenames ───────────────────────────────────────
@@ -248,9 +256,13 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
+    "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
+    "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
+    "src/kiro_crew/docs/security-model.md": ("website/src/pages/settings/SecurityPanel.tsx",),
     "src/kiro_crew/docs/slack-integration.md": ("website/src/pages/settings/SlackPanel.tsx",),
     "src/kiro_crew/docs/teams-integration.md": ("website/src/pages/settings/TeamsPanel.tsx",),
     "src/kiro_crew/docs/telegram-integration.md": ("website/src/pages/settings/TelegramPanel.tsx",),
@@ -266,8 +278,25 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
 # in this allowlist module; every allowlisted name must therefore still resolve.
 TIPS_ALLOWLIST_MODULE = "src/kiro_crew/tips_allowlist.py"
 
-# Markdown inline/reference links and images: [text](target) and ![alt](target).
+# Markdown inline links and images: [text](target) and ![alt](target).
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)")
+# Reference-style links resolve through a definition line, ``[label]: target``,
+# indented at most three spaces (deeper is an indented code block). A checked use
+# is ``[text][label]`` or ``[text][]``; a label with no definition renders as plain
+# text, and ``[^n]`` is a footnote, so neither yields a target. Labels match as
+# CommonMark matches them: case-folded, inner whitespace collapsed. A definition
+# holds only a target and an optional title, and cannot continue a paragraph or
+# sit in an HTML comment.
+# shortcut: a bare ``[label]`` is never checked, because prose brackets ([Note],
+# [x], [!NOTE], [WIP]) look the same; checking it needs real block parsing.
+_LINK_TITLE = r"""(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))"""
+_REF_DEF_RE = re.compile(
+    r" {0,3}\[([^\]\n]+)\]:[ \t]*(<[^>\n]*>|\S+)(?:[ \t]+" + _LINK_TITLE + r")?[ \t]*\Z"
+)
+# An inline link through its closing paren, title included, blanked before the
+# reference scan so its text and title are not read as references.
+_INLINE_LINK_SPAN_RE = re.compile(_LINK_RE.pattern + r"(?:[ \t]*" + _LINK_TITLE + r"?[ \t]*\))?")
+_REF_LINK_RE = re.compile(r"\[([^\[\]\n]*)\](?:\[([^\[\]\n]*)\])?")
 # Raw HTML anchors and images. GitHub renders inline HTML in markdown, and the
 # repository README uses <a href="..."> badges for its most prominent links, so a
 # markdown-only scan misses exactly the links most readers click first.
@@ -305,8 +334,8 @@ _MAX_LINE_DIGITS = 9
 # join the citation onto: a doc cites a source file relative to whatever root its
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
-# ``website/src/``), an app's own root (``providers/pagerduty.py``, really under
-# ``apps/builtins/ops_mission_control/backend/``) or a skill's
+# ``website/src/``), an app's own root (``backend/routes.py``, really under
+# ``apps/builtins/workflows/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -357,16 +386,19 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # -- This crew's own RUNTIME data, under ~/.kiro/crew. Written by the code
         #    that resolves each path; never present in a checkout.
         #
-        # ops-mission-control's app data dir. `store.py`'s `incidents_dir()` /
-        # `index_path()` join `app_data_dir(APP_NAME)` from `apps/manager.py`.
+        # An app's data dir, `app_data_dir(name)` from `apps/manager.py`: the generic
+        # config file every app has, and Ops Mission Control's incident index.
         "data/config.json",
         "incidents/index.json",
-        # The same two files spelled from the home root, in security.py's
-        # write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
+        # That app's two write-protected files spelled from the home root, in
+        # security.py's write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
         "apps/ops-mission-control/data/rotation.yaml",
         "apps/ops-mission-control/data/incidents/index.json",
-        # spec-builder's trust keystone: `config_dir() / "trust" / ...`.
-        "trust/spec-builder-decisions.json",
+        # spec-builder's decision record, in the `trust/` directory its manifest
+        # declares read-only to agents: `config_dir() / "apps" / "spec-builder" / ...`.
+        "apps/spec-builder/data/trust/spec-builder-decisions.json",
+        # Scratch tree index, written by agent_scratch.py under the scratch root.
+        "scratch/.trees.json",
         # Optional dev-only override read from KIROCREW_PROJECT_DIR by
         # `agent_parts/spec_build.py`'s `_shipped_defaults()`; the shipped file is
         # `config/defaults.json`, which resolves.
@@ -398,10 +430,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         "dist/acp-agent.js",
         # playwright-core's own browser registry, inside the npm dependency.
         "playwright-core/browsers.json",
-        # Relative to ENGINE_ROOT -- `engine_root()` is
-        # ~/.kiro/crew/apps/pptx-maker/data/vendor/sdpm, a checkout `provision.py`
-        # installs at runtime. Two backend comments cite it the same way.
-        "skill/sdpm/api.py",
         #
         # -- ANOTHER REPOSITORY.
         #
@@ -409,11 +437,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # that same repo; the citing doc says "Confirmed against @kiro/agent source".
         "src/index.ts",
         "packages/acp-type-covenant/capabilities/auth/get-access-token.ts",
-        # A bug-repro test the auto-improvement spine tells the agent to CREATE in
-        # the external target repo under test (github.com/Zedmor/chess_test), which
-        # keeps its suite in `tests/` plural. Rewriting it to this repo's `test/`
-        # would make the sentence false.
-        "tests/test_bug_src_search_py_negamax_root.py",
     }
 )
 
@@ -425,8 +448,6 @@ _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     "docs/api/accelerator.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
-    # Review-bot fixtures embed arbitrary diff paths as test DATA.
-    "code_review_sage/tests/",
     # This linter documents the paths it couples to and plants deliberately
     # missing ones in its self-test; scanning itself would report both as real.
     "scripts/docs_lint.py",
@@ -636,19 +657,84 @@ def _strip_fences(text: str) -> str:
     return "\n".join(out)
 
 
+def _blank(match: re.Match[str]) -> str:
+    return " " * len(match.group(0))
+
+
+def _link_target(raw: str) -> str:
+    target = raw.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    return target
+
+
+def _ref_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _ref_definitions(lines: list[str]) -> dict[str, str]:
+    """Map each defined reference label to its target; the first definition wins."""
+    definitions: dict[str, str] = {}
+    may_define = True
+    for line in lines:
+        stripped = line.strip()
+        match = _REF_DEF_RE.match(line) if may_define else None
+        if match:
+            label = _ref_label(match.group(1))
+            if label and not label.startswith("^"):
+                definitions.setdefault(label, _link_target(match.group(2)))
+            continue
+        may_define = not stripped or stripped.startswith("#")
+    return definitions
+
+
+def _blank_comments(lines: list[str]) -> list[str]:
+    """Blank every ``<!-- ... -->`` span, one that runs across lines included."""
+    out: list[str] = []
+    in_comment = False
+    for line in lines:
+        parts: list[str] = []
+        pos = 0
+        while pos < len(line):
+            search = pos
+            if not in_comment:
+                start = line.find("<!--", pos)
+                if start == -1:
+                    break
+                parts.append(line[pos:start])
+                pos, search, in_comment = start, start + 4, True
+            close = line.find("-->", search)
+            end = len(line) if close == -1 else close + 3
+            parts.append(" " * (end - pos))
+            pos, in_comment = end, close == -1
+        parts.append(line[pos:])
+        out.append("".join(parts))
+    return out
+
+
 def _iter_links(text: str):
     """Yield ``(line_number, raw_target)`` for every markdown and HTML link."""
-    for lineno, line in enumerate(_strip_fences(text).splitlines(), start=1):
+    lines = _strip_fences(text).splitlines()
+    shown = _blank_comments(lines)
+    definitions = _ref_definitions(shown)
+    for lineno, (raw, visible) in enumerate(zip(lines, shown), start=1):
         # Blank the inline-code spans in place so column-free line numbers stay
         # correct while code examples stop producing findings.
-        line = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
+        line = _INLINE_CODE_RE.sub(_blank, raw)
         for match in _HTML_LINK_RE.finditer(line):
             yield lineno, match.group(1).strip()
         for match in _LINK_RE.finditer(line):
-            target = match.group(1).strip()
-            if target.startswith("<") and target.endswith(">"):
-                target = target[1:-1].strip()
-            yield lineno, target
+            yield lineno, _link_target(match.group(1))
+        # Four leading columns may be an indented code block: no reference uses there.
+        if not definitions or _REF_DEF_RE.match(visible) or raw.expandtabs(4).startswith("    "):
+            continue
+        rest = _INLINE_LINK_SPAN_RE.sub(_blank, _INLINE_CODE_RE.sub(_blank, visible))
+        for match in _REF_LINK_RE.finditer(rest):
+            if match.group(2) is None or rest[match.start() - 1 : match.start()] == "\\":
+                continue
+            target = definitions.get(_ref_label(match.group(2) or match.group(1)))
+            if target is not None:
+                yield lineno, target
 
 
 def _is_external(target: str) -> bool:
@@ -1327,25 +1413,27 @@ if _HERE not in sys.path:
 sys.modules.pop("docs_lint_fact_checks", None)
 sys.modules.pop("docs_lint_selftest", None)
 from docs_lint_fact_checks import (  # noqa: E402,F401
-    _ANCHOR_SCOPE_PREFIX,
+    _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,
-    _COORDINATE_SUFFIX,
     _COUPLING_AMBIGUOUS_NAMES,
     _COUPLING_SCAN_ROOT,
     _COUPLING_SUFFIXES,
+    _DOC_DECLARATION_RE,
     _EMPHASIS_UNDERSCORE_RE,
     _EXPLICIT_ANCHOR_RE,
-    _EXTERNAL_TARGET_COORDINATE_DOCS,
     _FENCED_TASK_SPEC_RE,
     _FORWARD_LOOKING_DOC_PREFIXES,
+    _HISTORY_RECORD_DOC_PREFIXES,
     _HTML_TAG_RE,
     _IDENT_CAMEL_RE,
+    _IDENT_CODE_FILES,
     _IDENT_CODE_SUFFIXES,
     _IDENT_CODE_TREES,
     _IDENT_MIN_LEN,
     _IDENT_PLACEHOLDER_PREFIXES,
     _IDENT_SNAKE_RE,
+    _IDENT_SPEC_RENDERED_DOCS,
     _IDENT_STOPWORDS,
     _IDENT_TOKEN_RE,
     _INLINE_CODE_SPAN_RE,
@@ -1353,8 +1441,10 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _MD_LINK_TEXT_RE,
     _MD_NAME_RE,
     _PACKAGED_DOCS_DIR,
+    _PLANNED_STATUS_RE,
     _REPO_PATH_CITE_RE,
     _SETEXT_UNDERLINE_RE,
+    _STATUS_HEAD_LINES,
     _STRING_LITERAL_RE,
     _TABLE_DELIMITER_RE,
     _TABLE_LINK_CELL_RE,
@@ -1367,7 +1457,11 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     CHECK_PATH_EXISTS,
     CHECK_TABLE_ROW_MERGE,
     DEFAULT_BASELINE,
+    EXTERNAL_IDENTIFIERS_FILE,
     _anchors,
+    _declares_planned,
+    _doc_declared_names,
+    _external_identifiers,
     _github_slug,
     _identifier_index,
     _is_anchor_exempt,
@@ -1378,6 +1472,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _read_baseline,
     _render_prose,
     _Slugger,
+    _spec_identifiers,
     _write_baseline,
     apply_baseline,
     check_anchors,

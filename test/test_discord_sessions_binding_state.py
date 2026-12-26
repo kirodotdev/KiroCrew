@@ -510,7 +510,7 @@ class TestBindingLostUnderTheConversation:
         release_third = asyncio.Event()
         governance_calls = 0
 
-        async def _governance(_channel: str) -> bool:
+        async def _governance(_channel: str, **_kw: object) -> bool:
             nonlocal governance_calls
             governance_calls += 1
             if governance_calls == 3:
@@ -522,7 +522,7 @@ class TestBindingLostUnderTheConversation:
 
         monkeypatch.setitem(
             dispatcher.handle_message.__globals__,
-            "channel_inbound_permitted",
+            "inbound_permitted",
             _governance,
         )
         siblings: list[asyncio.Task[None]] = []
@@ -576,11 +576,11 @@ class TestBindingLostUnderTheConversation:
     @pytest.mark.asyncio
     async def test_a_second_channel_is_not_blocked_by_the_first(self, monkeypatch) -> None:
         dispatcher, client, sessions = _dispatcher({"u1"}, _log("Launch plan"))
-        monkeypatch.setitem(
-            dispatcher.handle_message.__globals__,
-            "channel_inbound_permitted",
-            client.is_thread_channel,
-        )
+
+        async def _governance(channel: str, **_kw: object) -> bool:
+            return await client.is_thread_channel(channel)
+
+        monkeypatch.setitem(dispatcher.handle_message.__globals__, "inbound_permitted", _governance)
         store = dispatcher._session_resume._expectations
         for channel in ("c1", "c2"):
             await store.record(channel, "dashboard:chat-1", "Launch plan")
@@ -589,8 +589,8 @@ class TestBindingLostUnderTheConversation:
         real_route = dispatcher._session_resume.route
         real_send = client.send_message
 
-        async def _signal_when_c2_routes(channel_id: str):
-            decision = await real_route(channel_id)
+        async def _signal_when_c2_routes(channel_id: str, user_id: str):
+            decision = await real_route(channel_id, user_id)
             if channel_id == "c2":
                 c2_routed.set()
             return decision
@@ -770,8 +770,8 @@ class TestRoutingUnderConcurrentRebinding:
         def _forbidden(channel_id: str):
             raise AssertionError("the binding was re-resolved after the decision")
 
-        async def _route_then_seal(channel_id: str):
-            decision = await real_route(channel_id)
+        async def _route_then_seal(channel_id: str, user_id: str):
+            decision = await real_route(channel_id, user_id)
             resume.resolve_inbound = _forbidden  # type: ignore[method-assign]
             return decision
 

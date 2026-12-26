@@ -202,6 +202,18 @@ class TestEnvDumpGrepAwsNarrowing:
         "conda env list | grep aws",
     )
 
+    # PowerShell reads of the same variables. Neither tier reads these spellings, on
+    # purpose: the agent environment scrub leaves an agent's inherited environment no
+    # such variable (security.md, "Stated residuals of the command-text checks").
+    RESIDUAL_POWERSHELL_READS = (
+        "echo $env:AWS_SECRET_ACCESS_KEY",
+        "echo $Env:AWS_SESSION_TOKEN",
+        "cat env:AWS_SECRET_ACCESS_KEY",
+        "Get-Content env:AWS_SECRET_ACCESS_KEY",
+        "gci env:AWS*",
+        "[Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY')",
+    )
+
     ALLOWED = (
         # A named non-secret variable.
         "env | grep AWS_REGION",
@@ -369,7 +381,9 @@ class TestEnvDumpGrepAwsNarrowing:
         from kiro_crew import security
 
         shared = {rule.pattern for rule in security._ENV_CRED_SHARED_RULES}
-        assert all(compiled.pattern not in shared for compiled in security._ENV_CRED_PATTERNS)
+        assert all(
+            compiled.pattern not in shared for compiled in security._ENV_CRED_PATTERNS.values()
+        )
         real = security._deny_matcher
         seen: list[str] = []
 
@@ -418,6 +432,13 @@ class TestEnvDumpGrepAwsNarrowing:
         assert self._keystone(cmd), cmd
         assert self._catalog_matches(cmd), cmd
 
+    @pytest.mark.parametrize("cmd", RESIDUAL_POWERSHELL_READS)
+    def test_powershell_environment_reads_are_a_stated_residual(self, cmd: str) -> None:
+        # Not refused by either tier. A change that refuses one of these changes the
+        # stated residual, so it updates the spec paragraph in the same commit.
+        assert not self._keystone(cmd), cmd
+        assert not self._catalog_matches(cmd), cmd
+
     @pytest.mark.parametrize("cmd", ALLOWED)
     def test_benign_commands_pass_both_tiers(self, cmd: str) -> None:
         assert not self._keystone(cmd), cmd
@@ -446,7 +467,7 @@ class TestEnvDumpGrepAwsNarrowing:
 
         denial = _first_tool_input_denial(["env | egrep AWS_SECRET"], None, command_rules=True)
         assert denial is not None
-        assert _ENV_CRED_DENIAL_REASON in denial
+        assert denial[1].splitlines()[0] == _ENV_CRED_DENIAL_REASON
 
     @pytest.mark.parametrize("cmd", PRINTENV_DENIED)
     def test_printenv_of_a_secret_is_denied(self, cmd: str) -> None:
@@ -566,6 +587,20 @@ class TestIsSensitiveBashCommand:
         assert _check_imds_access("curl http://93.184.216.34/") is None
         assert canonicalize_ip("8.8.8.8") == "8.8.8.8"
 
+    def test_imds_ipv6_with_a_dotted_tail_blocked(self) -> None:
+        from kiro_crew.security import _check_imds_access
+
+        # RFC 4291 mixed notation: the IPv6 endpoint's last 32 bits as a dotted quad.
+        for cmd in (
+            "curl -g http://[fd00:ec2::0.0.2.84]/latest/meta-data/",
+            "curl -g http://[FD00:0EC2:0:0:0:0:0.0.2.84]/",
+            "ping -6 fd00:ec2::0.0.2.84",
+            "echo fd00:ec2::0.0.2.84.",
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        assert _check_imds_access("curl -g http://[fd00:ec2::0.0.2.85]/") is None
+
     # ── IMDS via shell EXPANSION (GHSA-x2m8-5ff9-f479, CWE-185 / CWE-693) ──
     # The deny view stops BEFORE shell expansion, so a dotted token that splices an
     # expansion into an octet reaches the gate with the literal 169.254.169.254
@@ -600,6 +635,112 @@ class TestIsSensitiveBashCommand:
         ):
             assert _check_imds_access(cmd) is not None, cmd
             assert is_sensitive_bash_command(cmd) is not None, cmd
+
+    def test_imds_powershell_arithmetic_subexpression_blocked(self) -> None:
+        # PowerShell evaluates `$(254)`, `$(0xfe)` and `$(250+4)` to the integer, so
+        # a pure-arithmetic single-paren span resolves like bash `$((..))`.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            'iwr "http://169.254.169.$(254)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(0xfe)/latest/meta-data/"',
+            'iwr "http://169.254.169.$(250+4)/latest/meta-data/"',
+            'Invoke-RestMethod "http://169.254.$(169).$(254)/latest/"',
+            'iwr "http://169.254.169.$(508/2)/latest/"',  # exact division stays an int
+        ):
+            assert _check_imds_access(cmd) is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+        # a non-arithmetic or non-254 subexpression keeps an unknown or other value
+        for cmd in (
+            'iwr "http://169.254.169.$(253)/x"',
+            'iwr "http://10.0.0.$(254)/x"',
+            'iwr "http://169.254.169.$(Get-Octet)/x"',
+            # PowerShell division yields a Double (254.5), so no whole octet forms
+            'iwr "http://169.254.169.$(509/2)/x"',
+            'iwr "http://169.254.169.$(255/2*2)/x"',  # PowerShell: 255, not 254
+            'iwr "http://169.254.169.$(127/2*4)/x"',  # Double math: an unmodelled residual
+            'iwr "http://169.254.169.$(509//2)/x"',  # not a PowerShell operator
+            # past Int32 PowerShell widens to Int64/Double, which is not modelled
+            'iwr "http://169.254.169.$(4294967550%4294967296)/x"',
+            "echo " + "$(" * 5000,  # many unbalanced $( -> bounded scan, returns
+        ):
+            assert _check_imds_access(cmd) is None, cmd
+            assert is_sensitive_bash_command(cmd) is None, cmd
+
+    def test_imds_powershell_arithmetic_matches_octet_reevaluation(self) -> None:
+        from kiro_crew.security.exfil import _arith_span, _resolve_octet, _safe_arith
+
+        for expr, expected in (
+            ("508/2", 254),
+            ("-508/-2", 254),
+            ("255%2+253", 254),
+            ("-255%2+255", 254),  # remainder has the dividend's sign
+            ("255%-2+253", 254),
+            ("-255%-2+255", 254),
+            ("2147483647-2147483393", 254),
+            ("-2147483647+2147483647+254", 254),
+        ):
+            expansion = f"$({expr})"
+            assert _safe_arith(expr, pwsh=True) == expected, expr
+            assert _safe_arith(expr) == expected, expr
+            assert _arith_span(expansion, 0, pwsh=True) == (len(expansion), expr)
+            assert _resolve_octet(expansion, pwsh=True) == expected, expr
+            # bash runs a single-paren ``$(..)`` as a command: no span, no value
+            assert _arith_span(expansion, 0, pwsh=False) is None, expr
+            assert _resolve_octet(expansion, pwsh=False) is None, expr
+        for expr in (
+            "255/2*2",
+            "127/2*4",
+            "509//2",
+            "1/0",
+            "1%0",
+            "2147483648-2147483394",  # literal outside the supported range
+            "0xffffffff%255+254",  # signed hex literal in PowerShell
+            "2147483647+1-2147483394",  # intermediate promotes, final value fits
+            "65536*65536%255+253",  # multiplication promotes too
+            "-2147483647-1+2147483647+255",  # conservative negative bound
+        ):
+            assert _safe_arith(expr, pwsh=True) is None, expr
+            for pwsh in (False, True):
+                assert _arith_span(f"$({expr})", 0, pwsh=pwsh) is None, expr
+                assert _resolve_octet(f"$({expr})", pwsh=pwsh) is None, expr
+
+    def test_imds_arithmetic_span_preserves_bash_parsing_and_bound(self) -> None:
+        from kiro_crew.security.exfil import _ARITH_MAX_LEN, _arith_span, _resolve_octet
+
+        # A $(( prefix always takes the existing bash branch, even when the final
+        # two characters are not )). Do not reinterpret it as a PowerShell span.
+        for pwsh in (False, True):
+            for expansion in ("$((253)+1)", "$((508)/2)", "$((254) )"):
+                span = _arith_span(expansion, 0, pwsh=pwsh)
+                assert span == (len(expansion), expansion[3:-2])
+                assert _resolve_octet(expansion, pwsh=pwsh) is None
+            assert _resolve_octet("$((255/2*2))", pwsh=pwsh) == 254  # bash truncates
+            assert _resolve_octet("$((100+(154)))", pwsh=pwsh) == 254
+            for prefix, suffix in (("$(", ")"), ("$((", "))")):
+                expansion = prefix + "1" + " " * (_ARITH_MAX_LEN + 4) + suffix
+                assert _arith_span(expansion, 0, pwsh=pwsh) is None
+                assert _arith_span(prefix * 5000, 0, pwsh=pwsh) is None
+
+    def test_imds_bash_command_substitution_does_not_join_octet(self) -> None:
+        # Bash runs a single-paren ``$(0)`` as a command (empty output), so it must
+        # not extend the token: ``...$((254))$(0)`` is ``.254`` to bash, ``.2540`` to
+        # PowerShell. The gate refuses when EITHER reading reaches IMDS.
+        from kiro_crew.security import _check_imds_access
+
+        for cmd in (
+            "curl http://169.254.169.$((254))$(0)/latest/meta-data/",
+            "curl http://169.254.169.25$((2+2))$(1)/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))/latest/meta-data/",
+            "curl http://$(1)169.254.169.$((254))$(0)/x",
+            "curl http://169.254.169.$[254]$(7)/x",
+        ):
+            reason = _check_imds_access(cmd)
+            assert reason is not None, cmd
+            assert is_sensitive_bash_command(cmd) is not None, cmd
+            assert "$((" in reason or "$[" in reason, reason  # the unexpanded token
+        # the PowerShell splice still resolves under its own reading
+        assert _check_imds_access('iwr "http://$(1)69.254.169.$(254)/x"') is not None
 
     def test_imds_expansion_reason_names_unexpanded_token(self) -> None:
         # The deny reason carries the UNEXPANDED token, never expanded bytes.
@@ -1013,18 +1154,21 @@ class TestImdsMixedBaseEncodings:
             assert is_sensitive_bash_command(cmd) is not None, host
 
     def test_unbounded_extraction_stays_linear(self) -> None:
-        import time
-
+        from conftest import assert_rejected_without_backtracking
         from kiro_crew.security import _check_imds_access
 
         # Guards the reason the caps are gone: unbounded runs over plain
-        # character classes must not backtrack. Generous bound -- the observed
-        # cost is single-digit milliseconds.
-        for payload in ("9" * 40000, "0" * 40000, "0x" + "a" * 40000):
-            start = time.monotonic()
-            _check_imds_access(f"curl http://{payload}/x")
-            # flake-ok: pre-existing 5 s ceiling over single-digit-millisecond extraction work; moved verbatim and tracked for a de-flake pass
-            assert time.monotonic() - start < 5.0, payload
+        # character classes must not backtrack. The cost is inside the regex
+        # engine, which no work counter can see, so the shared ramp holds this
+        # thread's CPU to its default budget, one character at a time and then at
+        # growing runs, each costing at most a linear multiple of the one before.
+        def reject(command: str) -> None:
+            assert _check_imds_access(command) is None, command
+
+        for head, unit in (("", "9"), ("", "0"), ("0x", "a")):
+            assert_rejected_without_backtracking(
+                reject, lambda n, head=head, unit=unit: f"curl http://{head}{unit * n}/x"
+            )
 
     def test_mixed_base_non_imds_not_overblocked(self) -> None:
         from kiro_crew.security import _check_imds_access, canonicalize_ip
@@ -1198,6 +1342,46 @@ class TestARefusalNamesItsRuleAndSpan:
         assert "component=commands-ceiling-pin" in caplog.text
         assert absent not in caplog.text
 
+    @pytest.mark.parametrize(
+        ("command", "rule"),
+        [
+            ("env | grep AWS_SECRET", "credential-exfil-env-grep-aws"),
+            ("printenv AWS_SECRET_ACCESS_KEY", "credential-exfil-printenv-aws"),
+            ("declare -p AWS_SECRET_ACCESS_KEY", "keystone-env-cred-declare"),
+            ("echo $AWS_SECRET_ACCESS_KEY", "keystone-env-cred-echo"),
+            (
+                "awk 'BEGIN{print ENVIRON[\"AWS_SECRET_ACCESS_KEY\"]}'",
+                "keystone-env-cred-awk-environ",
+            ),
+            # Two reported over-blocks, refused on purpose until a narrowing is
+            # designed; changing either row is that decision.
+            (
+                "D=/usr/local/lib/python3.12/site-packages/kiro_crew/security\n"
+                'grep -n -A8 -E "^_(ENV_DUMP_GREP_AWS|ENV_DUMP_AWK_SED_AWS|PRINTENV_AWS_SECRET)'
+                '_PATTERN" '
+                '"$D/denied_rules_catalog.py" | head -40',
+                "keystone-env-cred-interpreter",
+            ),
+            (
+                "cat > script.sh <<'EOF'\n"
+                "# the token comes from env/Keychain\n"
+                "body=$(curl -s https://jira.example.com/rest | sed '$d')\n"
+                "jq -n --arg t 'Finding from AWS Security Hub' '{summary:$t}'\n"
+                "EOF",
+                "credential-exfil-env-awk-sed-aws",
+            ),
+        ],
+    )
+    def test_an_env_credential_refusal_names_which_rule_fired(
+        self, command: str, rule: str
+    ) -> None:
+        """Every rule of this tier shares one first line, so only the diagnostic can say which."""
+        from kiro_crew.security import _ENV_CRED_DENIAL_REASON
+
+        lines = self._reason(command).splitlines()
+        assert lines[0] == _ENV_CRED_DENIAL_REASON
+        assert f"rule={rule} component=env-credential " in self._diagnostic(command)
+
     def test_read_only_self_observation_is_still_allowed(self) -> None:
         """The diagnostic is not a new matcher: it says nothing about an allow."""
         assert is_sensitive_bash_command(self.CLEAN) is None
@@ -1212,7 +1396,8 @@ class TestARefusalNamesItsRuleAndSpan:
         """
         from kiro_crew.security import is_denied
 
-        reason = is_denied("r" + "m -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a catalog tier
+        reason = is_denied("r" + "m -rf /opt")
         assert reason is not None
         assert reason.splitlines() == [reason]
 
@@ -1232,6 +1417,151 @@ class TestARefusalNamesItsRuleAndSpan:
         assert self.AWS not in line
         assert "cred" not in line
         assert "~" not in line
+
+    #: The one floor whose refusal now carries a located span: the kill target.
+    _PROD = "kiro" + "crew"
+
+    def _kill_diagnostic(self, command: str) -> str:
+        from kiro_crew.security import is_denied
+
+        reason = is_denied(command)
+        assert reason is not None, f"expected a refusal for {command!r}"
+        assert "self-protection-kill" in reason, f"not the kill floor for {command!r}"
+        lines = reason.splitlines()
+        assert len(lines) >= 2, "a floor refusal must carry a diagnostic line"
+        return lines[-1]
+
+    def test_the_kill_floor_names_the_matched_target_not_the_whole_command(self) -> None:
+        """The issue: a self-kill refusal spanned the whole command, so an operator
+
+        could not tell which argv tokens were read as the kill program and target.
+        The floor still refuses -- only the span sharpens, from the whole command to
+        the matched target.
+        """
+        command = "pk" + "ill -f " + self._PROD
+        line = self._kill_diagnostic(command)
+        start, end = self._span(line)
+        assert (start, end) != (0, len(command)), "the span is still the whole command"
+        assert command[start:end] == self._PROD, (start, end, command)
+
+    def test_a_substitution_target_falls_back_to_the_whole_command(self) -> None:
+        """A ``kill $(pgrep -f <name>)`` resolves the name out of a command
+
+        substitution, so the resolved token is not a verbatim substring of the
+        command at a stable offset. The span honestly falls back to the whole
+        command. Still refused.
+        """
+        command = "k" + "ill $(pgrep -f " + self._PROD + ")"
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_parameter_expansion_target_falls_back_to_the_whole_command(self) -> None:
+        """A name assembled by parameter expansion (``${X}crew``) is not verbatim
+
+        in the command, so a search would skip to a later literal copy. The
+        presence of expansion machinery makes the span fall back to the whole
+        command rather than point at the wrong copy.
+        """
+        command = "X=kiro; pk" + "ill -f ${X}crew x ; echo " + self._PROD
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_nested_kill_payload_falls_back_to_the_whole_command(self) -> None:
+        """A match inside a wrapper payload has no offset in the outer command line,
+
+        so the span honestly reports the whole command rather than a fabricated one.
+        The decision is unchanged -- it is still refused.
+        """
+        command = "bash -c 'pk" + "ill -f " + self._PROD + "'"
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_the_kill_diagnostic_never_echoes_the_product_name(self) -> None:
+        """The sharper span is still payload-free: offsets and a census, no bytes."""
+        line = self._kill_diagnostic("pk" + "ill -f " + self._PROD)
+        assert self._PROD not in line
+
+    def test_the_kill_floor_verdict_is_unchanged_by_the_span(self) -> None:
+        """Diagnostics only: every refusal still refuses, every allow still allows."""
+        from kiro_crew.security import is_denied
+
+        def killed(command: str) -> bool:
+            reason = is_denied(command)
+            return reason is not None and "self-protection-kill" in reason
+
+        refused = (
+            "pk" + "ill -f " + self._PROD,
+            "kill" + "all " + self._PROD,
+            "pk" + "ill -f '[;]*" + self._PROD + "'",
+            "k" + "ill $(pgrep -f " + self._PROD + ")",
+            "k" + "ill $(pidof " + self._PROD + ")",
+            "bash -c 'pk" + "ill -f " + self._PROD + "'",
+        )
+        allowed = (
+            "k" + "ill 8123 && cp /tmp/" + self._PROD + ".json ~/",
+            "pk" + "ill other; echo " + self._PROD,
+            "echo pk" + "ill " + self._PROD,
+        )
+        assert [c for c in refused if not killed(c)] == []
+        assert [c for c in allowed if killed(c)] == []
+
+    def test_an_ambiguous_earlier_mention_falls_back_to_the_whole_command(self) -> None:
+        """When the name appears earlier in the command (an allowed ``cp`` of a
+
+        product-named path, then a kill of the product), the located occurrence is
+        ambiguous, so the span honestly falls back to the whole command rather than
+        risk pointing at the wrong copy. Still refused.
+        """
+        command = "cp /tmp/" + self._PROD + ".json . && pk" + "ill -f " + self._PROD
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_product_name_in_the_kill_programs_own_path_is_ambiguous(self) -> None:
+        """A product-named directory in the kill verb's own path
+
+        (``/tmp/kirocrew/pkill -f kirocrew``) makes the name appear twice, so the
+        span falls back to the whole command instead of guessing which is the
+        target.
+        """
+        command = "/tmp/" + self._PROD + "/pk" + "ill -f " + self._PROD
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_length_changing_lowercase_falls_back_to_the_whole_command(self) -> None:
+        """When ``str.lower`` changes the command's length (``İ`` U+0130 -> two
+
+        chars), an offset into the lowercased command would land on the wrong bytes
+        of the raw subject, so the span honestly falls back to the whole command.
+        The kill is still refused; only the span widens.
+        """
+        command = "\u0130\u0130\u0130=1; pk" + "ill -f " + self._PROD
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_quoted_target_with_a_later_mention_falls_back_to_the_whole_command(
+        self,
+    ) -> None:
+        """A quote-spliced target (``pkill -f 'kiro''crew'``) holds no verbatim
+
+        product name, so a plain search would skip PAST the kill's own argv to a
+        later benign mention (``; echo kirocrew``). A command separator between the
+        verb and the hit means the hit is a different command, so the span honestly
+        falls back to the whole command. Still refused.
+        """
+        command = "pk" + "ill -f 'kiro''crew' ; echo " + self._PROD
+        line = self._kill_diagnostic(command)
+        assert self._span(line) == (0, len(command))
+
+    def test_a_target_glued_to_a_command_operator_spans_only_the_name(self) -> None:
+        """The span is anchored on the product name, so a glued operator, redirect
+
+        or paren (``pkill kirocrew&&true``) is excluded from it without any
+        per-operator special-casing. The located region is exactly ``kirocrew``.
+        """
+        command = "pk" + "ill " + self._PROD + "&&true"
+        line = self._kill_diagnostic(command)
+        start, end = self._span(line)
+        assert command[start:end] == self._PROD, (start, end, command)
 
     def test_a_non_identifier_cannot_reach_the_line(self) -> None:
         """Structural, not careful: the format cannot quote a command.

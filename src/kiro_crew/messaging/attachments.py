@@ -14,7 +14,8 @@ class        becomes
 ===========  =========================================================
 IMAGE        a local path the ACP prompt path inlines as an image block
              (see :mod:`kiro_crew.acp.prompt_blocks`)
-TEXT         redacted, truncated text inlined into the prompt
+TEXT         redacted, truncated text inlined into the prompt; when cut,
+             also the whole redacted text as a temporary ``.txt`` path
 DOCUMENT     text extracted via :mod:`kiro_crew.doc_parser`, then as TEXT
 AUDIO        a local path for the caller to transcribe (opt-in)
 VIDEO        complete temporary file + path metadata for agent tools
@@ -35,6 +36,8 @@ that; this module owns everything after the bytes arrive.
 from __future__ import annotations
 
 import asyncio
+import codecs
+import io
 import logging
 import mimetypes
 import os
@@ -44,9 +47,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from kiro_crew import transcribe
+from kiro_crew.context_assembly.markers import neutralize_attachment_frame
 from kiro_crew.doc_parser import extract_text, is_parseable_document
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import close_open_fence
+from kiro_crew.platform_compat_native import IS_WINDOWS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -69,6 +74,21 @@ IMAGE_MIMETYPES = {
     "image/gif",
     "image/webp",
     "image/bmp",
+}
+
+#: The picture type an untyped file's extension names. Channels that type a file
+#: from its name read the HOST's ``mimetypes`` table, and CPython 3.12 on a host
+#: with no ``/etc/mime.types`` has no ``.webp`` row, so the same upload was a
+#: picture on one host and an unknown file on another. A fixed table makes it a
+#: picture everywhere; it is only a hint, since the IMAGE branch sniffs the bytes
+#: and refuses a file that is not a picture.
+_IMAGE_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
 }
 
 _TEXT_PREFIXES = ("text/",)
@@ -138,7 +158,9 @@ class IngestResult:
     text_blocks: list[str] = field(default_factory=list)
     #: Human-readable reasons an attachment was not ingested. Surface these.
     rejections: list[str] = field(default_factory=list)
-    #: Byte-identical opaque files for agent tools. Caller deletes after the turn.
+    #: Byte-identical opaque files, and the whole redacted text of a TEXT or
+    #: DOCUMENT attachment the prompt cut, for agent tools. Caller deletes after
+    #: the turn.
     file_paths: list[str] = field(default_factory=list)
 
     @property
@@ -204,7 +226,9 @@ def attachment_suffix(name: str, mimetype: str = "") -> str:
     return safe_suffix(implied or "")
 
 
-def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = ()) -> str:
+def classify(
+    mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (), suffix_hint: str = ""
+) -> str:
     """Map a mimetype (with filename as a fallback signal) to a class.
 
     ``audio_mimetypes`` lets a channel declare prefixes it treats as audio even
@@ -215,9 +239,16 @@ def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (
     The knowledge belongs to the channel, so the channel supplies it rather than
     this module accumulating per-channel special cases.
 
-    Parameters after ``;`` are dropped first (see :func:`base_mimetype`).
+    Parameters after ``;`` are dropped first (see :func:`base_mimetype`). An
+    untyped file whose name's extension or the channel's ``suffix_hint``
+    (Teams' ``fileType``) names a picture is typed from
+    :data:`_IMAGE_MIME_BY_SUFFIX`.
     """
-    mt = base_mimetype(mimetype)
+    mt = (
+        base_mimetype(mimetype)
+        or _IMAGE_MIME_BY_SUFFIX.get(os.path.splitext(name or "")[1].lower())
+        or _IMAGE_MIME_BY_SUFFIX.get("." + suffix_hint.lstrip(".").lower(), "")
+    )
     if mt in IMAGE_MIMETYPES:
         return IMAGE
     if any(mt.startswith(p) for p in (*audio_mimetypes, *_AUDIO_PREFIXES)):
@@ -278,7 +309,32 @@ _MIME_SUFFIX = {
 #: would reach the image sink without passing :func:`sniff_image_mime`. Kept in
 #: sync with ``acp.prompt_blocks.IMAGE_MEDIA_TYPES`` by a contract test rather
 #: than an import, so this module's dependency surface stays unchanged.
-_INLINEABLE_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_INLINEABLE_IMAGE_SUFFIXES = frozenset(_IMAGE_MIME_BY_SUFFIX)
+#: Public name for readers outside this module: a downloaded file that keeps
+#: one of these suffixes was sniffed as that picture type.
+INLINEABLE_IMAGE_SUFFIXES = _INLINEABLE_IMAGE_SUFFIXES
+
+
+#: The signature of an OLE2 compound file: every Word, Excel and PowerPoint
+#: 97-2003 file starts with it.
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _is_ole2(path: str) -> bool:
+    """Whether *path* starts with the OLE2 signature (blocking; call offloaded).
+
+    ``doc_parser`` maps ``application/msword`` and ``application/vnd.ms-powerpoint``
+    onto its .docx/.pptx ZIP readers so a mislabelled .docx still parses, but a
+    real Word or PowerPoint 97-2003 file is an OLE2 compound file no parser here
+    reads. Such a file is an unknown format, kept whole like an ``.xls``, rather
+    than refused as a document with no text. Any other unparseable document is
+    still refused: its bytes may be text the redacting parse never saw.
+    """
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(_OLE2_MAGIC)) == _OLE2_MAGIC
+    except OSError:
+        return False
 
 
 def _audit(source: str, operation: str, outcome: str, name: str, error: str = "") -> None:
@@ -307,6 +363,24 @@ def _make_temp(suffix: str) -> str:
     return dest
 
 
+def _mark_from_internet(path: str) -> None:
+    """Give a kept file the Windows internet-zone stream (blocking; call offloaded).
+
+    ``Zone.Identifier`` with ``ZoneId=3`` is the mark a browser download carries;
+    Explorer, SmartScreen and Office read it to warn before opening the file or
+    to open it in Protected View. Best-effort: a volume without alternate
+    streams (FAT, exFAT, some shares) refuses the write, and the file is still
+    handed over. This module's own readers open the main stream only.
+    """
+    if not IS_WINDOWS:
+        return
+    try:
+        with open(f"{path}:Zone.Identifier", "w", encoding="ascii", newline="") as fh:
+            fh.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+    except OSError:
+        logger.debug("could not write Zone.Identifier on %s", path, exc_info=True)
+
+
 async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     """Download to a fresh temp file and return its path. Raises on failure."""
     # Offloaded: this runs on the gateway event loop, and TMPDIR is not
@@ -316,33 +390,109 @@ async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     try:
         await download(url, dest)
     except BaseException:
-        try:
-            os.unlink(dest)
-        except OSError:
-            pass
+        unlink_temp(dest)
         raise
     return dest
 
 
-def _read_text_file(path: str, limit: int) -> str:
-    """Read a text attachment and redact+truncate it (blocking; call offloaded)."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return _clean_text(fh.read(), limit)
+def _read_text_file(path: str, limit: int) -> tuple[str, str]:
+    """Read a text attachment and redact+truncate it (blocking; call offloaded).
+
+    A file that starts with a UTF-16 byte-order mark (what Windows PowerShell
+    5.1's ``>`` and ``Out-File`` and Notepad's "Unicode" save) is decoded as
+    UTF-16, any other file as UTF-8, both with ``errors="replace"`` and the
+    newline translation of a text-mode ``open``. A whole leading UTF-8 mark
+    (what Notepad's "UTF-8 with BOM" writes) is skipped; a file that only starts
+    like one is decoded from its first byte, so its bytes are replaced, not
+    dropped. One handle serves the sniff and the read, so the bytes sniffed are
+    the bytes decoded.
+
+    Returns what :func:`_clean_text` returns."""
+    with open(path, "rb") as raw:
+        head = raw.read(3)
+        utf16 = head[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        raw.seek(3 if head == codecs.BOM_UTF8 else 0)
+        encoding = "utf-16" if utf16 else "utf-8"
+        with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as fh:
+            return _clean_text(fh.read(), limit)
 
 
 def _truncate(content: str, limit: int) -> tuple[str, str]:
     if len(content) > limit:
-        return content[:limit], "\n[… truncated]"
+        return (
+            content[:limit],
+            f"\n[… truncated: {limit} of {len(content)} characters of text shown]",
+        )
     return content, ""
 
 
-def _clean_text(content: str, limit: int) -> str:
+def _clean_text(content: str, limit: int) -> tuple[str, str]:
     """Redact then truncate. Redaction runs FIRST so a secret cannot survive by
-    sitting past the truncation point."""
+    sitting past the truncation point. The shown part then loses any look-alike
+    frame closer, so the text cannot end the frame it is placed in.
+
+    Returns the prompt text and, when it was cut, the whole redacted text for
+    :func:`_hand_over_whole_text` (``""`` when nothing was cut)."""
     content, _ = redact_exfiltration_urls(content)
     content, _ = redact_credentials(content)
     body, tail = _truncate(content, limit)
-    return body + tail
+    return neutralize_attachment_frame(body) + tail, content if tail else ""
+
+
+def _write_whole_text(text: str) -> str:
+    """Write *text* to a new temporary ``.txt`` and return its path (blocking;
+    call offloaded).
+
+    The write goes through the descriptor ``mkstemp`` opened with
+    ``O_CREAT|O_EXCL``, so no path another process could swap for a link is
+    ever opened for writing.
+    """
+    fd, path = tempfile.mkstemp(suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    except BaseException:
+        unlink_temp(path)
+        raise
+    return path
+
+
+def _delete_unclaimed_copy(write: asyncio.Future[str]) -> None:
+    """Delete the copy a cancelled hand-over's worker went on to make, off the
+    loop unless the executor is gone (the rule :func:`cleanup_offloaded` keeps)."""
+    if write.cancelled() or write.exception() is not None:
+        return
+    try:
+        write.get_loop().run_in_executor(None, cleanup, [write.result()])
+    except RuntimeError:
+        cleanup([write.result()])
+
+
+async def _hand_over_whole_text(out: IngestResult, body: str, whole: str) -> str:
+    """Give the agent's tools the whole text of an attachment the prompt cut.
+
+    The copy is *whole*, the REDACTED text, so it hides exactly what the inline
+    part hides, in a new ``.txt``, which no image sink claims and every read
+    tool opens (a PDF's copy is its extracted text), owned by *out* like an
+    opaque file. The raw download is never kept: the caller's ``finally``
+    deletes it like any text attachment. Returns the block body; any failure
+    leaves it with its size marker alone, never a lost attachment.
+    """
+    if not whole:
+        return body
+    try:
+        write = asyncio.get_running_loop().run_in_executor(None, _write_whole_text, whole)
+        # Shielded: a cancel cannot stop the worker, so the copy it still makes
+        # is deleted when it lands instead of outliving the turn unowned.
+        kept = await asyncio.shield(write)
+    except asyncio.CancelledError:
+        write.add_done_callback(_delete_unclaimed_copy)
+        raise
+    except Exception:
+        logger.warning("could not keep the whole text of a cut attachment", exc_info=True)
+        return body
+    out.file_paths.append(kept)
+    return f"{body}\n[Its whole text is in {kept} until this turn ends]"
 
 
 async def ingest_attachments(
@@ -378,13 +528,18 @@ async def ingest_attachments(
     # path where the caller never receives the result.
     try:
         for att in attachments[: lim.max_attachments]:
-            kind = classify(att.mimetype, att.name, audio_mimetypes)
+            kind = classify(att.mimetype, att.name, audio_mimetypes, att.suffix_hint)
+            # Name and type as the prompt shows them: one line, no frame closer.
+            shown_name = neutralize_attachment_frame(" ".join(att.name.splitlines()))
+            shown_type = neutralize_attachment_frame(
+                " ".join((att.mimetype or "unknown").splitlines())
+            )
 
             if kind == AUDIO and not handle_audio:
                 continue  # transcribed upstream
 
             if not att.url:
-                out.rejections.append(f"[Attachment {att.name} — no download URL]")
+                out.rejections.append(f"[Attachment {shown_name} — no download URL]")
                 _audit(source, f"{source}.attachment_skip", "skipped", att.name, "no url")
                 continue
 
@@ -403,7 +558,7 @@ async def ingest_attachments(
             # below is the one that actually holds.
             if att.size and att.size > cap:
                 out.rejections.append(
-                    f"[Attachment {att.name} ({att.size} bytes) — too large, limit {cap}]"
+                    f"[Attachment {shown_name} ({att.size} bytes) — too large, limit {cap}]"
                 )
                 _audit(
                     source,
@@ -434,12 +589,12 @@ async def ingest_attachments(
                 # responsible for keeping URLs and tokens out of it.
                 reason = str(exc).strip() or "download failed"
                 logger.warning("%s: refused attachment %s: %s", source, att.name, reason)
-                out.rejections.append(f"[Attachment {att.name} — {reason}]")
+                out.rejections.append(f"[Attachment {shown_name} — {reason}]")
                 _audit(source, f"{source}.attachment_download", "error", att.name, reason)
                 continue
             except Exception:
                 logger.exception("%s: failed to download attachment %s", source, att.name)
-                out.rejections.append(f"[Attachment {att.name} — download failed]")
+                out.rejections.append(f"[Attachment {shown_name} — download failed]")
                 _audit(
                     source, f"{source}.attachment_download", "error", att.name, "download_failed"
                 )
@@ -447,10 +602,10 @@ async def ingest_attachments(
 
             try:
                 # Authoritative size check: metadata may have lied or been absent.
-                actual = os.path.getsize(dest)
+                actual = await asyncio.to_thread(os.path.getsize, dest)
                 if actual > cap:
                     out.rejections.append(
-                        f"[Attachment {att.name} ({actual} bytes) — too large, limit {cap}]"
+                        f"[Attachment {shown_name} ({actual} bytes) — too large, limit {cap}]"
                     )
                     _audit(
                         source,
@@ -461,13 +616,16 @@ async def ingest_attachments(
                     )
                     continue
 
+                if kind == DOCUMENT and await asyncio.to_thread(_is_ole2, dest):
+                    kind = OTHER  # kept whole for the agent's tools, as an .xls is
+
                 if kind == IMAGE:
                     # Offloaded: opens and reads the file header.
                     actual_mime = await asyncio.to_thread(sniff_image_mime, dest)
                     if actual_mime is None:
                         out.rejections.append(
-                            f"[Attachment {att.name} — not a readable image "
-                            f"(declared {att.mimetype or 'unknown'})]"
+                            f"[Attachment {shown_name} — not a readable image "
+                            f"(declared {shown_type})]"
                         )
                         _audit(
                             source,
@@ -512,7 +670,7 @@ async def ingest_attachments(
                         except OSError:
                             logger.debug("%s: could not retype %s", source, dest, exc_info=True)
                             out.rejections.append(
-                                f"[Attachment {att.name} — could not be stored safely]"
+                                f"[Attachment {shown_name} — could not be stored safely]"
                             )
                             _audit(
                                 source,
@@ -523,10 +681,15 @@ async def ingest_attachments(
                             )
                             continue
                         dest = neutral
+                    # Kept under the sender's own extension, so Windows must know
+                    # it came from outside. Offloaded: it opens a file.
+                    await asyncio.to_thread(_mark_from_internet, dest)
                     out.file_paths.append(dest)
+                    # Scrubbed whole: its own ] can complete a closer the name left open.
+                    header = neutralize_attachment_frame(f"[Attached file: {shown_name}]")
                     out.text_blocks.append(
-                        f"[Attached file: {att.name}]\n"
-                        f"Type: {att.mimetype or 'unknown'}\n"
+                        f"{header}\n"
+                        f"Type: {shown_type}\n"
                         f"Size: {actual} bytes\n"
                         "[End of attached file]"
                     )
@@ -538,8 +701,12 @@ async def ingest_attachments(
                     # this reads file CONTENT (up to max_text_bytes) on the gateway
                     # event loop. Leaving plain text inline while offloading PDF
                     # parsing would be an arbitrary split -- both are blocking reads.
-                    body = await asyncio.to_thread(_read_text_file, dest, lim.max_text_inject)
-                    out.text_blocks.append(f"[File: {att.name}]\n{body}\n[End of file]")
+                    body, whole = await asyncio.to_thread(
+                        _read_text_file, dest, lim.max_text_inject
+                    )
+                    body = await _hand_over_whole_text(out, body, whole)
+                    header = neutralize_attachment_frame(f"[File: {shown_name}]")
+                    out.text_blocks.append(f"{header}\n{body}\n[End of file]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)
 
                 else:  # DOCUMENT
@@ -559,7 +726,7 @@ async def ingest_attachments(
                     )
                     if not raw:
                         out.rejections.append(
-                            f"[Attached document: {att.name} — could not extract text]"
+                            f"[Attached document: {shown_name} — could not extract text]"
                         )
                         _audit(
                             source,
@@ -569,20 +736,21 @@ async def ingest_attachments(
                             "no_text_extracted",
                         )
                         continue
-                    body = _clean_text(raw, lim.max_text_inject)
-                    out.text_blocks.append(f"[Document: {att.name}]\n{body}\n[End of document]")
+                    # A parsed document can yield megabytes of text, so it is
+                    # redacted in a worker thread, as the TEXT branch's is.
+                    body, whole = await asyncio.to_thread(_clean_text, raw, lim.max_text_inject)
+                    body = await _hand_over_whole_text(out, body, whole)
+                    header = neutralize_attachment_frame(f"[Document: {shown_name}]")
+                    out.text_blocks.append(f"{header}\n{body}\n[End of document]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)
             except Exception:
                 logger.exception("%s: failed to process attachment %s", source, att.name)
-                out.rejections.append(f"[Attachment {att.name} — could not be processed]")
+                out.rejections.append(f"[Attachment {shown_name} — could not be processed]")
                 _audit(source, f"{source}.attachment_parse", "error", att.name, "process_failed")
             finally:
                 # Anything not handed to the caller is deleted here.
                 if dest:
-                    try:
-                        os.unlink(dest)
-                    except OSError:
-                        pass
+                    unlink_temp(dest)
     except BaseException:
         await cleanup_offloaded(out.temp_paths)
         raise
@@ -596,13 +764,30 @@ async def ingest_attachments(
     return out
 
 
+def unlink_temp(path: str) -> None:
+    """Delete one attachment temp file; a refused delete leaves one warning.
+
+    A missing file is silent. Any other ``OSError`` (a Windows scanner holding
+    the file, a read-only folder) leaves the file and logs its error class,
+    ``errno`` and ``winerror`` -- never the path: the file is the user's upload.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning(
+            "could not delete an attachment temp file: %s errno=%s winerror=%s",
+            type(exc).__name__,
+            exc.errno,
+            getattr(exc, "winerror", None),
+        )
+
+
 def cleanup(paths: list[str]) -> None:
     """Best-effort deletion of temp paths handed back by :func:`ingest_attachments`."""
     for p in paths:
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+        unlink_temp(p)
 
 
 async def cleanup_offloaded(paths: list[str]) -> None:
@@ -705,12 +890,12 @@ async def transcribe_audio_attachments(result: IngestResult, source: str) -> Ing
 def image_location_note(path: str) -> str:
     """Tell the agent where an inlined image is saved.
 
-    ``build_prompt_blocks`` replaces an inlined image's path with
-    ``[image: <name>]``, so the model sees the picture but not where the file
-    is, and its file tools cannot open the original. This note names the folder
-    and the file SEPARATELY: a whole path ending in an image suffix would be
-    rewritten to the marker again, while a folder alone matches no image path.
-    Every messaging channel adds it; the dashboard keeps its prompt unchanged.
+    ``build_prompt_blocks`` keeps an inlined image's path after its
+    ``[image: <name>]`` marker; this note adds that a channel's saved copy lasts
+    only until the turn ends. It names the folder and the file SEPARATELY: a
+    whole path ending in an image suffix would be rewritten to the marker again,
+    while a folder alone matches no image path. Every messaging channel adds it;
+    a dashboard turn needs none, since the path the user wrote stays.
     """
     folder, name = os.path.split(path)
     return (
@@ -722,7 +907,7 @@ def image_location_note(path: str) -> str:
 def append_attachment_context(text: str, result: IngestResult) -> str:
     """Append prompt-ready attachment material to the user's message text.
 
-    Image and opaque-file paths are appended as bare lines. The ACP encoder
+    Image, opaque-file and whole-text paths are appended as bare lines. The ACP encoder
     inlines recognized image paths as image content blocks; every other path remains
     text for agent file tools. Text, metadata and rejection blocks follow, separated
     by blank lines for prompt readability. Each image also gets an

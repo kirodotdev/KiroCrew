@@ -23,6 +23,7 @@ from contextlib import suppress
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.admission.types import REFUSAL_TOMBSTONE_CAUSE
@@ -110,13 +111,18 @@ async def _await_log(caplog, needle: str, *, deadline: float = 10.0) -> list:
     )
 
 
-def _store_manager() -> SubagentManager:
-    """A manager with one slot, so a second spawn is a queued, stored row."""
+def _store_manager(*, defer_queue_dispatch: bool = False) -> SubagentManager:
+    """A manager with one slot, so a second spawn is a queued, stored row.
+
+    *defer_queue_dispatch* holds the manager's own pump closed, for a test that
+    dispatches the picked rows by hand and must be their only dispatcher.
+    """
     manager = SubagentManager(
         sessions=_sessions({ROOT}),
         ctx_builder=_ctx_builder(),
         on_spawn_approval=AsyncMock(return_value=True),
         max_concurrent=1,
+        defer_queue_dispatch=defer_queue_dispatch,
     )
     manager._global_approval_mode = ""
     return manager
@@ -704,7 +710,13 @@ class TestRefusedRowSettle:
         async def _on_done(info: SubagentInfo) -> None:
             announced.append((info.id, store.state_of(info.id)))
 
-        manager = _store_manager()
+        # The test is the pump: it dispatches each picked row by hand, so every
+        # pass of the manager's own pump is held. The one that races is the pass
+        # ``_after_dispatch_impl`` arms below (``call_later`` of ``_drain_queue``):
+        # it would refill the good row from the store and dispatch it too, and
+        # with one slot the two race for the same start: when that pass reserves
+        # the slot first, the hand dispatch gets a queued handle back.
+        manager = _store_manager(defer_queue_dispatch=True)
         manager._on_done = _on_done
         await manager.wait_taskq_ready()
         manager._spawn_stagger_secs = 0.0
@@ -1297,7 +1309,8 @@ class TestRefusalTombstoneHygiene:
         from kiro_crew.process_identity import MAX_ERROR_DETAIL_LEN
         from kiro_crew.subagent import write_refusal_tombstone
 
-        reason = "refused: key AKIAIOSFODNN7EXAMPLE leaked " + "x" * (MAX_ERROR_DETAIL_LEN * 2)
+        secret = github_classic(seed=44)
+        reason = f"refused: key {secret} leaked " + "x" * (MAX_ERROR_DETAIL_LEN * 2)
         with (
             patch("kiro_crew.subagent.write_tombstone") as writer,
             patch("kiro_crew.subagent.read_state", return_value={}),
@@ -1308,7 +1321,7 @@ class TestRefusalTombstoneHygiene:
         kwargs = writer.call_args.kwargs
         assert writer.call_args.args == ("r1",)
         assert kwargs["cause"] == REFUSAL_TOMBSTONE_CAUSE
-        assert "AKIAIOSFODNN7EXAMPLE" not in kwargs["detail"]
+        assert secret not in kwargs["detail"]
         assert len(kwargs["detail"]) <= MAX_ERROR_DETAIL_LEN
 
 

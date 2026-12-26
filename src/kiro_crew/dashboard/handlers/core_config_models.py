@@ -9,6 +9,7 @@ import and patch; this module never imports it."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -52,6 +53,9 @@ def _advertised_evidence_provider(
     except (KeyError, AttributeError):
         return None
     for provider in reversed(list(providers)):
+        if _spawned_for_another_account(request, provider):
+            # Its list is the previous account's, as on the picker (/api/models).
+            continue
         pb = _provider_backend(provider)
         if backend is not None and (
             pb is None or model_registry_namespace(pb) != model_registry_namespace(backend)
@@ -61,12 +65,78 @@ def _advertised_evidence_provider(
         if not callable(getter):
             continue
         try:
-            ids = advertised_model_ids(getter())
+            ids = advertised_model_ids(getter()) or _kas_select_ids(request, pb)
         except Exception:
+            # A provider whose list fails gives no evidence; ask the next one.
             continue
         if ids:
             return provider, ids
     return None
+
+
+#: Request key for the vault identity a pin save read off the loop
+#: (:func:`_read_kas_vault_identity`) before the synchronous validator runs.
+_KAS_VAULT_IDENTITY_KEY = "kirocrew.kas_vault_identity"
+#: Request key for the signed-in account's identity fingerprint, read off the loop
+#: by the same awaited step (:func:`live_kiro_identity`).
+_LIVE_IDENTITY_KEY = "kirocrew.live_identity"
+
+
+def _spawned_for_another_account(request: web.Request, provider: object) -> bool:
+    """Whether *provider* provably spawned under another account than the request read.
+
+    False when this request read no identity, so a caller without the awaited step
+    keeps judging by every live session, as before.
+    """
+    from kiro_crew.kiro_prerequisite import identity_stamp_mismatch, spawn_identity_of
+
+    try:
+        live = request.get(_LIVE_IDENTITY_KEY, "")
+    except AttributeError:
+        live = ""
+    return isinstance(live, str) and identity_stamp_mismatch(spawn_identity_of(provider), live)
+
+
+def _kas_select_ids(request: web.Request, backend: str | None) -> list[str]:
+    """The ids the signed-in account's KAS ``model`` select lists, for judging a saved pin.
+
+    KAS sends no ``models`` object, so ``available_models()`` is empty on a KAS
+    session. Its served list is the ``model`` select, which every KAS session
+    records as the account's catalog (``agent_sdk/kas_model_catalog.py``); an id
+    outside it fails each prompt with ``InvalidModelError``. Read through
+    ``recorded_catalog_snapshot`` with the vault identity this request read, so a
+    select recorded for another account is no evidence, as on the bundle picker.
+    ``[]`` (unknown) when the request read no identity. Read here only to refuse a
+    SAVE; the session's own advertised list and the picker do not change.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.kas_model_catalog import recorded_catalog_snapshot
+
+    if backend == ACP_BACKEND_KAS:
+        try:
+            identity = request.get(_KAS_VAULT_IDENTITY_KEY, "")
+        except AttributeError:
+            identity = ""
+        rows = recorded_catalog_snapshot(identity) if isinstance(identity, str) else None
+        return [row["model_id"] for row in rows or []]
+    return []
+
+
+async def _read_kas_vault_identity(request: web.Request) -> None:
+    """Record on *request* which account the vault names, when a live KAS session exists.
+
+    The vault read is blocking, and the validator that uses it runs synchronously,
+    so the awaited revalidation step reads it here, off the loop, once per request.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.kas_model_catalog import vault_identity
+
+    try:
+        providers = list(request.app["state"].sessions.active_providers())
+    except (KeyError, AttributeError):
+        return
+    if any(_provider_backend(p) == ACP_BACKEND_KAS for p in providers):
+        request[_KAS_VAULT_IDENTITY_KEY] = await asyncio.to_thread(vault_identity)
 
 
 def _active_advertised_ids(request: web.Request, *, backend: str | None = None) -> list[str] | None:
@@ -125,6 +195,13 @@ async def _revalidate_role_pin_evidence(
     if not value or value == "auto":
         return None
     from kiro_crew.agent_sdk.drivers.acp import EntitlementRevalidating
+
+    await _read_kas_vault_identity(request)
+    from kiro_crew.dashboard.kiro_readiness import live_kiro_identity
+
+    live = await live_kiro_identity(request)
+    if live:
+        request[_LIVE_IDENTITY_KEY] = live
 
     # Reselect the newest evidence provider after each refresh: a newer
     # startup-race session can register DURING the await, and the validator that
@@ -215,14 +292,21 @@ def _validate_role_model(
     provider: str | None = None,
     *,
     backend: str | None = None,
+    wire_folds: bool = False,
 ) -> str | None:
     """Reject a per-role model pin the account cannot use; ``None`` = allow.
 
     ``""`` / ``"auto"`` always allow (they defer to the chat default). Otherwise
     reuse the per-session provider guard (rejects display-only canonical keys for
     the active provider), then — when a live advertised set is known — apply the
-    SAME entitlement predicate the session-init withhold uses
-    (:func:`model_is_unusable`) so the picker and the wire cannot disagree.
+    entitlement predicate :func:`model_is_unusable`. With *wire_folds* (a crew
+    pin, which the session start applies through ``apply_configured_model``) a
+    literal miss is retried through the same spelling fold that start uses
+    (:func:`resolve_pin_spelling_on`), so only a pin it would withhold is refused.
+    The config role pins leave it off together, since they share one validator
+    call site with no per-key choice and one of them, ``agent.refusal_fallback_model``,
+    reaches the wire through an explicit ``set_model`` that on kiro-cli refuses a
+    literal miss with no fold.
     No advertised set => accept (entitlement unknowable; don't accuse on no
     evidence), matching that predicate's own conservative default -- except a
     pin on an ``acp``-namespace backend (kiro, kas, the empty default) that
@@ -236,7 +320,7 @@ def _validate_role_model(
     """
     if not value or value == "auto":
         return None
-    from kiro_crew.agent_sdk.drivers.acp import model_is_unusable
+    from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
     from kiro_crew.dashboard.chat_handlers import _model_rejected_reason
 
     reason = _model_rejected_reason(value, backend)
@@ -249,7 +333,9 @@ def _validate_role_model(
     )
     if advertised is None:
         return _no_kiro_id_reason(value, backend)
-    if model_is_unusable(value, advertised):
+    if model_is_unusable(value, advertised) and not (
+        wire_folds and resolve_pin_spelling_on(value, advertised, backend or "")
+    ):
         usable = ", ".join(advertised[:8]) or "auto"
         return f"{value!r} is not available on your account; choose one of: {usable}, or 'auto'."
     return None

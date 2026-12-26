@@ -48,7 +48,12 @@ from kiro_crew.imessage.bridge_path import (
     TRUSTED_BRIDGE_PATHS,
     resolve_bridge_path,
 )
-from kiro_crew.imessage.rpc import JsonRpcPeer, RpcError, RpcTransportError
+from kiro_crew.imessage.rpc import (
+    JsonRpcPeer,
+    RpcError,
+    RpcNotSentError,
+    RpcTransportError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +140,7 @@ def _echo_key(handle: str, text: str) -> str:
     return hashlib.sha256(pair.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _proves_nothing_was_sent(exc: BaseException) -> bool:
+def proves_nothing_was_sent(exc: BaseException) -> bool:
     """Whether ``exc`` PROVES the send never reached Messages.
 
     Fails closed, because the two mistakes do not cost the same. Dropping the
@@ -148,10 +153,13 @@ def _proves_nothing_was_sent(exc: BaseException) -> bool:
     The bridge's own delivery disposition is the authority when it gives one: it
     documents ``retry_safe`` and ``disposition`` on a delivery failure's ``data``,
     where ``not_started`` is the one value that proves the transport never
-    dispatched. Absent that, only a rejection that happens before dispatch
-    counts. A transport failure, a timeout and a cancellation prove nothing --
-    the request may already have been written to the bridge's stdin.
+    dispatched. A pre-write transport failure is also definitive because no
+    request bytes reached the bridge. Other transport failures, timeouts and
+    cancellations prove nothing because the request may already have been written
+    to the bridge's stdin.
     """
+    if isinstance(exc, RpcNotSentError):
+        return True
     if not isinstance(exc, RpcError):
         return False
     if isinstance(exc.data, dict):
@@ -436,7 +444,7 @@ class IMessageClient:
         try:
             result = await self._call("send", params)
         except BaseException as exc:
-            if _proves_nothing_was_sent(exc):
+            if proves_nothing_was_sent(exc):
                 # Definitively rejected, so nothing can echo -- and leaving the
                 # record would have the undelivered body suppress a genuine
                 # message carrying those words for the rest of the TTL.
@@ -716,8 +724,8 @@ class IMessageClient:
     def _already_seen(self, guid: str) -> bool:
         """Whether ``guid`` was seen before, recording it as a side effect.
 
-        Check and record are one step again: with the cursor advancing on receipt
-        there is no failure path that needs the record held back.
+        Check and record are one step: with the cursor advancing on receipt there
+        is no failure path that needs the record held back.
         """
         if guid in self._seen_guids:
             return True
@@ -754,8 +762,6 @@ class IMessageClient:
                     self._set_state(False, str(exc)[:120])
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, RECONNECT_MAX_S)
-        except asyncio.CancelledError:
-            raise
         finally:
             self._resubscribe_task = None
 
@@ -766,7 +772,7 @@ class IMessageClient:
     ) -> dict[str, Any]:
         peer = self._peer
         if peer is None:
-            raise RpcTransportError("bridge is not running")
+            raise RpcNotSentError("bridge is not running")
         return await peer.call(method, params, timeout=timeout)
 
     def _set_state(self, connected: bool, error: str) -> None:
@@ -797,8 +803,12 @@ class IMessageClient:
             self._cursor_path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(self._cursor_path, json.dumps({"since_rowid": rowid}))
         except OSError:
-            # A read-only home must not stop message delivery; the cost is a
-            # replay window on the next restart, which dedupe absorbs.
+            # A read-only home must not stop message delivery. The in-memory
+            # cursor still advances, so this client's own resubscribes resume
+            # where it left off. Every channel start, an in-process restart
+            # included, builds a new client that reads whatever cursor the
+            # file last held and starts with an empty GUID window, so it
+            # suppresses none of what that start replays.
             logger.debug("imessage: cursor persist failed", exc_info=True)
 
 

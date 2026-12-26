@@ -10,18 +10,26 @@
  * is a behaviour change even when every test of the moved code still passes.
  */
 import {
-  useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject,
+  useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject,
   type SetStateAction,
 } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppStore } from '../store'
-import { switchSlot } from '../store/chatSlice'
-import { fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold } from '../store/dashboardSlice'
+import { deleteSlot, switchSlot } from '../store/chatSlice'
+import {
+  fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold, selectSlotListMayBeShort,
+} from '../store/dashboardSlice'
 import { api } from '../api/client'
+import { isUntouchedSession } from '../lib/untouchedSession'
+import { appPathname } from '../lib/basePath'
+import { isChatPath } from '../hooks/notificationBanner'
 import { sendTurn } from '../chat-core/transport/sendTurn'
 import { slotBusySteer } from '../components/chat-input/busySend'
 import { useJevAutoSend } from './chat/useJevAutoSend'
 import { useSentCommentIds } from '../hooks/useSentCommentIds'
+import { useGatewayConnecting } from '../hooks/useConnected'
+import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import { formatArtifactCommentsMessage } from '../components/CommentOverlay'
 import { pendingSubmitComments } from '../lib/commentFilter'
 import { forwardToMain, type NavIntent } from '../utils/artifactPopout'
@@ -61,12 +69,13 @@ type InjectVars = { slotKey: string; version: number; slug: string; refresh?: bo
 
 /** The companion chat session, its context entry and the batch submit of pending comments. */
 export function useArtifactDetailPageCompanion({
-  stateRead, documentRead, durableComments, setPanel, sidebarUserToggledRef,
+  stateRead, documentRead, durableComments, panel, setPanel, sidebarUserToggledRef,
   buildCompanionContext, popout,
 }: {
   stateRead: ArtifactDetailPageStateRead
   documentRead: ArtifactDetailPageDocumentRead
   durableComments: ArtifactComment[]
+  panel: 'none' | 'comments' | 'chat'
   setPanel: Dispatch<SetStateAction<'none' | 'comments' | 'chat'>>
   sidebarUserToggledRef: MutableRefObject<boolean>
   buildCompanionContext: () => string
@@ -84,12 +93,14 @@ export function useArtifactDetailPageCompanion({
    * the popout — so the intent is forwarded to a main dashboard window (or a
    * new tab when none is alive) and this window stays pinned to its artifact.
    */
+  const mayLeave = useMayLeaveForNavigation()
   const sendNav = useCallback((intent: NavIntent) => {
     if (popout) { forwardToMain(intent); return }
+    if (!mayLeave()) return
     if (intent.prefill) writePrefill(intent.prefill.slotKey, intent.prefill.prompt)
     if (intent.slotKey) dispatch(switchSlot(intent.slotKey))
     navigate(intent.path)
-  }, [popout, dispatch, navigate])
+  }, [popout, mayLeave, dispatch, navigate])
 
   // ── Companion chat ─────────────────────────────────────────────────────────
   // The active bound session is resolved from the Redux slots snapshot (the WS
@@ -100,23 +111,27 @@ export function useArtifactDetailPageCompanion({
   // `?? []` mirrors TaskProgressBar: the slots array is typed non-optional but
   // the store hydrates from localStorage, so a stale persisted shape can hand
   // back undefined and a bare .filter() would crash the whole artifact page.
-  const slots = useAppSelector((s) => s.dashboard.slots)
-  // `slots` is `[]` BOTH before the first fetch and when nothing is bound, so the
-  // empty array alone cannot be read as "no bound session" — see openCompanionChat.
-  const slotsLoaded = useAppSelector((s) => s.dashboard.slotsLoaded)
   // The winner drives the panel; the full set matters when archiving, because a
   // two-window creation race can leave more than one slot bound to this slug and
-  // archiving only the winner lets pickBoundSlot reopen the leftover.
-  const boundSlots = useMemo(
-    () => (slots ?? []).filter((x) => x.artifact === slug),
-    [slots, slug],
+  // archiving only the winner lets pickBoundSlot reopen the leftover. Only the
+  // bound rows are selected: a write to any other session's row leaves them
+  // shallow-equal, so it does not re-render the page this hook runs in.
+  const boundSlots = useAppSelector(
+    (s) => (s.dashboard.slots ?? []).filter((x) => x.artifact === slug),
+    shallowEqual,
   )
-  const boundSlot = useMemo(() => pickBoundSlot(slots, slug), [slots, slug])
+  // The slots list is `[]` BOTH before the first fetch and when nothing is bound, and
+  // a restarted gateway lists its sessions while it still restores the rest, so an
+  // empty `boundSlots` alone cannot be read as "no bound session": see findBoundSlot.
+  // A list read over HTTP whose socket closed before its own list is not complete either.
+  const slotListComplete = useAppSelector((s) => s.dashboard.slotsLoaded && !selectSlotListMayBeShort(s))
+  const boundSlot = useMemo(() => pickBoundSlot(boundSlots, slug), [boundSlots, slug])
   const [chatCreating, setChatCreating] = useState(false)
   // Gateway connection flag: the chat send path refuses silently while it is
   // false, so the batch submit is disabled (and bails) there — same gating as
   // the file viewer's "Submit All".
   const connected = useAppSelector((s) => s.dashboard.connected)
+  const gatewayConnecting = useGatewayConnecting()
   // The batch submit takes the bound session's busy decision at press time.
   const appStore = useAppStore()
   const jevAutoConsented = useJevAutoSend()
@@ -128,10 +143,53 @@ export function useArtifactDetailPageCompanion({
   // archive it (the second 404s and proceeds by design), and both create a
   // replacement. That yields two active bound sessions for one artifact, the
   // exact invariant the archive-then-create ordering exists to protect.
-  const sessionOpBusyRef = useRef(false)
+  // 'lookup' while `findBoundSlot` waits for the list: the chat can still be closed then.
+  const sessionOpBusyRef = useRef<boolean | 'lookup'>(false)
   // MEMORY ONLY, and scoped to this page's lifetime. A resolved POST is not a durable-write
   // acknowledgment, so a claim that outlived the page could skip a nudge for a lost entry.
   const injectedVersionRef = useRef<Map<string, number>>(new Map())
+  const chatLeftRef = useRef(false)
+  const checkWaitRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (panel !== 'chat') return
+    return () => { chatLeftRef.current = true; checkWaitRef.current() }
+  }, [panel, slug])
+  /** The bound session, or null once the list is sure there is none: it reads the list
+   *  if none has landed, then waits while the gateway may still be restoring this one.
+   *  Undefined when the chat panel or the artifact was left first: create nothing then. */
+  const findBoundSlot = useCallback(async (): Promise<ChatSlot | null | undefined> => {
+    chatLeftRef.current = false
+    sessionOpBusyRef.current = 'lookup'
+    setChatCreating(true)
+    try {
+      if (!appStore.getState().dashboard.slotsLoaded) {
+        try {
+          // Leaving ends the wait for the read too, so the next press is not lost.
+          const left = new Promise<null>((resolve) => { checkWaitRef.current = () => resolve(null) })
+          const list = await Promise.race([dispatch(fetchSlots()).unwrap(), left])
+          if (chatLeftRef.current || !list) return undefined
+          const found = pickBoundSlot(list, slug)
+          if (found) return found
+        } catch { /* a failed read must not wedge the button */ }
+      }
+      return await new Promise<ChatSlot | null | undefined>((resolve) => {
+        const check = () => {
+          const state = appStore.getState()
+          const found = pickBoundSlot(state.dashboard.slots, slug)
+          if (!chatLeftRef.current && !found && selectSlotListMayBeShort(state)) return
+          unsubscribe()
+          resolve(chatLeftRef.current ? undefined : found)
+        }
+        // A frame's label is dispatched just before its rows: look once both are in.
+        const unsubscribe = appStore.subscribe(() => queueMicrotask(check))
+        checkWaitRef.current = check
+        check()
+      })
+    } finally {
+      sessionOpBusyRef.current = true
+      setChatCreating(false)
+    }
+  }, [appStore, dispatch, slug])
   /** Drop the claim after a rejected POST, so the next open retries. Guarded on the
    *  version: a stale rejection must not delete a newer request's claim. */
   const releaseInjectedVersion = useCallback((slotKey: string, version: number) => {
@@ -150,7 +208,8 @@ export function useArtifactDetailPageCompanion({
    *  with full slot metadata moments later.
    *
    *  `prefillText` is staged via writePrefill BEFORE the optimistic bind so
-   *  ChatPage's slot-activation effect deterministically finds it on mount. */
+   *  ChatPage's slot-activation effect finds it on mount; the panel withholds the
+   *  slot while `chatCreating`, so a slots frame listing it first cannot mount it earlier. */
   /**
    * The silent /context write, routed through `useMutation` like every other write on this
    * page (use-react-query guideline) rather than a bare promise chain.
@@ -262,10 +321,12 @@ export function useArtifactDetailPageCompanion({
     if (sessionOpBusyRef.current) return
     sessionOpBusyRef.current = true
     try {
+      // None listed yet is not none: a session still being restored is shown, not doubled.
+      if (boundSlots.length === 0 && !slotListComplete && await findBoundSlot() !== null) return
       // Archive every slot bound to this slug, not just the resolved winner.
       for (const slot of boundSlots) {
         try {
-          await api.deleteChatSlot(slot.key)
+          await api.deleteChatSlot(slot.key, slot.incarnation)
         } catch (err) {
           // ONLY a 404 means "already archived, nothing to do". Any other
           // failure means the old session is still live server-side, so creating
@@ -290,7 +351,41 @@ export function useArtifactDetailPageCompanion({
     } finally {
       sessionOpBusyRef.current = false
     }
-  }, [boundSlots, createBoundSession, dispatch, setSaveError])
+  }, [boundSlots, slotListComplete, findBoundSlot, createBoundSession, dispatch, setSaveError])
+
+  /** Close the session the way the sidebar's × does and delete its history row: an
+   *  untouched session has nothing to resume, but its pinned title keeps the row
+   *  listed in History. This window's reading can be stale, so the server re-checks
+   *  that the session is empty and refuses otherwise. */
+  const discardIfUntouched = useCallback((slotKey: string) => {
+    if (!isUntouchedSession(appStore.getState(), slotKey)) return
+    dispatch(deleteSlot({ key: slotKey, discard: true })).unwrap().catch(() => {})
+  }, [appStore, dispatch])
+
+  // The panel creates its session on open, before anything is typed, so an
+  // untouched one is discarded when the panel stops showing it (closed, switched
+  // to comments, another artifact, or the page left). The check waits a microtask
+  // because the embedded ChatPage saves its composer draft as it unmounts, which
+  // can run after this cleanup.
+  const shownSlotKey = panel === 'chat' ? boundSlot?.key ?? null : null
+  const shownSlotKeyRef = useRef<string | null>(null)
+  // "Open in chat page" takes the session along, so leaving through it keeps it.
+  const keptSlotKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    shownSlotKeyRef.current = shownSlotKey
+    if (!shownSlotKey) return
+    return () => {
+      shownSlotKeyRef.current = null
+      queueMicrotask(() => {
+        // Re-run with the same key (a changed callback, StrictMode): still shown.
+        if (shownSlotKeyRef.current === shownSlotKey || keptSlotKeyRef.current === shownSlotKey) return
+        // Any route to the chat page (the palette, a session shortcut, the rail) shows
+        // the active session, so leaving there with this one active takes it along.
+        if (isChatPath(appPathname()) && appStore.getState().chat.activeSlot === shownSlotKey) return
+        discardIfUntouched(shownSlotKey)
+      })
+    }
+  }, [shownSlotKey, discardIfUntouched, appStore])
 
   // ── batch submit to the companion session ──
   // Sent-id tracking is shared with the chat side panel's Submit.
@@ -365,11 +460,12 @@ export function useArtifactDetailPageCompanion({
    *  intent to a main window instead of remounting the dashboard in-frame. */
   const openChatFull = useCallback(() => {
     if (!boundSlot) return
+    keptSlotKeyRef.current = boundSlot.key
     sendNav({ path: '/chat', slotKey: boundSlot.key })
   }, [boundSlot, sendNav])
 
   return {
-    sendNav, slotsLoaded, boundSlot, chatCreating, connected, sessionOpBusyRef, injectedVersionRef,
+    sendNav, slotListComplete, findBoundSlot, boundSlot, chatCreating, connected, gatewayConnecting, sessionOpBusyRef, injectedVersionRef,
     injectContextMut, createBoundSession, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   }

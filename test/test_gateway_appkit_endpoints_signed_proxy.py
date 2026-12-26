@@ -35,7 +35,9 @@ class TestSignedPrincipalProxy:
         app_dir = home / "apps" / "proxy-app"
         app_dir.mkdir(parents=True)
         _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
-        (app_dir / ".app_secret").write_text(self._SECRET)
+        from kiro_crew.dashboard.token_auth import write_app_secret
+
+        write_app_secret("proxy-app", self._SECRET)
         (app_dir / "installed.json").write_text(
             json.dumps(
                 {
@@ -93,7 +95,7 @@ class TestSignedPrincipalProxy:
         With *context*, a stub middleware stamps those authentication marks. Without
         it, the real ``token_auth_middleware`` authenticates the request. With
         *mixed_internal*, that middleware treats the proxied route as a mixed
-        internal path, the class ``/apps/design-tweak/api/thread`` belongs to.
+        internal path, one an internal-secret caller may also reach.
         """
         from types import SimpleNamespace
 
@@ -446,6 +448,27 @@ class TestSignedPrincipalProxy:
         claim = self._claim(received)
         assert claim is not None
         assert (claim.kind, claim.owner_id) == ("agent-tool", "")
+
+    @pytest.mark.asyncio
+    async def test_an_agent_tool_call_reaches_the_backend_without_core_credentials(
+        self, monkeypatch
+    ):
+        """The call route hands a third-party tool call to this proxy; app code sees none of core's credentials."""
+        secret = "test-internal-secret"
+        received, _ = await self._proxy(
+            monkeypatch,
+            internal_secret=secret,
+            headers={
+                "X-Internal-Secret": secret,
+                "X-Session-Key": "chat-the-caller",
+                "X-Session-Token": "session-token-value",
+                "X-Internal-Caller": "kirocrew-core",
+            },
+        )
+        assert received, "the proxy never sent the backend request"
+        for name in ("x-internal-secret", "x-session-key", "x-session-token", "x-internal-caller"):
+            assert name not in received, f"{name} reached the app backend"
+        assert all(secret not in v for values in received.values() for v in values)
 
     @pytest.mark.asyncio
     async def test_real_middleware_owner_cookie_on_mixed_internal_path_receives_owner_claim(

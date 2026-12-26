@@ -89,11 +89,12 @@ def test_value_lists_are_pinned():
         "dismiss",
         "snooze",
         "helpful",
+        "expanded",
         "optout",
         "optin",
         "other",
     )
-    assert fu.TIP_SOURCE_VALUES == ("curated", "catalog", "generated", "other")
+    assert fu.TIP_SOURCE_VALUES == ("curated", "catalog", "generated", "exploratory", "other")
     assert fu.VIDEO_STATUS_VALUES == ("seen", "dismissed", "other")
     assert m.RECOMMENDATION_CHANNELS == ("tip", "explore", "video")
     assert m.RECOMMENDED_BY_VALUES == ("tip", "explore", "video", "several", "none")
@@ -261,11 +262,23 @@ def test_record_functions_close_every_value(rec):
     assert rec.counters == [
         {
             "name": fu.TIPS_FEEDBACK,
-            "attrs": {"action": "shown", "source": "catalog", "feature": "monitor-loops.md"},
+            "attrs": {
+                "action": "shown",
+                "source": "catalog",
+                "feature": "monitor-loops.md",
+                "pick": "other",
+                "arm": "other",
+            },
         },
         {
             "name": fu.TIPS_FEEDBACK,
-            "attrs": {"action": "other", "source": "other", "feature": "other"},
+            "attrs": {
+                "action": "other",
+                "source": "other",
+                "feature": "other",
+                "pick": "other",
+                "arm": "other",
+            },
         },
         {
             "name": fu.FEATURE_VIDEO_STATUS,
@@ -453,7 +466,12 @@ def _tips_cache():
 
     cache = TipsCache()
     cache.catalog = [CatalogEntry(feature="Monitor loops", summary="s", doc="monitor-loops.md")]
-    cache.curated = [{"id": "split-view", "doc": "", "doc_link": ""}]
+    cache.curated = [
+        {"id": "split-view", "doc": "", "doc_link": ""},
+        {"id": "schedule-repeated-work", "doc": "", "doc_link": "cron-and-scheduling.md"},
+        # An edition can replace the curated pool; its ids are not shipped.
+        {"id": "edition-only-tip", "doc": "", "doc_link": "skills.md"},
+    ]
     cache.state = TipsState(
         tips=[{"id": "gen-1", "doc": "slack-integration.md"}],
         offered=_fallback_shape("monitor-loops.md", "Monitor loops"),
@@ -492,7 +510,13 @@ async def test_tips_feedback_counts_and_feeds_attribution(rec, metrics: list) ->
     assert tips_points == [
         {
             "name": fu.TIPS_FEEDBACK,
-            "attrs": {"action": "shown", "source": "catalog", "feature": "monitor-loops.md"},
+            "attrs": {
+                "action": "shown",
+                "source": "catalog",
+                "feature": "monitor-loops.md",
+                "pick": "other",
+                "arm": "other",
+            },
         }
     ]
     # The route queued the write on an executor; wait for the state it writes.
@@ -506,7 +530,13 @@ async def test_tips_feedback_counts_and_feeds_attribution(rec, metrics: list) ->
 @pytest.mark.parametrize(
     ("tip_id", "action", "source", "feature"),
     [
-        ("split-view", "dismiss", "curated", "other"),
+        # A shipped curated tip is named by its id: most carry no doc at all.
+        ("split-view", "dismiss", "curated", "split-view"),
+        ("split-view", "shown", "curated", "split-view"),
+        ("split-view", "expanded", "curated", "split-view"),
+        ("schedule-repeated-work", "ack", "curated", "schedule-repeated-work"),
+        # A curated id the package does not ship falls back to the doc.
+        ("edition-only-tip", "ack", "curated", "skills.md"),
         # In the stored pool but not the offered tip: its doc is read, its source is not.
         ("gen-1", "snooze", "other", "slack-integration.md"),
         ("", "optout", "other", "other"),
@@ -520,7 +550,90 @@ async def test_tips_feedback_labels_each_source(rec, tip_id, action, source, fea
     resp = await api_tips_feedback(_feedback_request(state, {"id": tip_id, "action": action}))
     assert resp.status == 200
     [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
-    assert point["attrs"] == {"action": action, "source": source, "feature": feature}
+    assert point["attrs"] == {
+        "action": action,
+        "source": source,
+        "feature": feature,
+        "pick": "other",
+        "arm": "other",
+    }
+
+
+@pytest.mark.asyncio
+async def test_expanded_is_counted_and_changes_no_tip_state(rec) -> None:
+    """Opening the card leaves the offered tip, the cadence and the dismissals alone."""
+    from kiro_crew.tips import api_tips_feedback
+
+    cache = _tips_cache()
+    before = (cache.state.offered, cache.state.last_shown_ts, list(cache.state.dismissed))
+    state = types.SimpleNamespace(_tips_cache=cache)
+    resp = await api_tips_feedback(
+        _feedback_request(state, {"id": "monitor-loops-tip", "action": "expanded"})
+    )
+    assert resp.status == 200
+    assert (cache.state.offered, cache.state.last_shown_ts, cache.state.dismissed) == before
+    [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+    assert point["attrs"]["action"] == "expanded"
+
+
+def test_every_shipped_curated_id_is_kept_as_the_feature():
+    ids = fu.shipped_curated_tip_ids()
+    assert "split-view" in ids
+    for tip_id in ids:
+        assert fu.tip_feature_label(tip_id) == tip_id
+    assert fu.tip_feature_label("edition-only-tip") == "other"
+    assert (
+        fu.tip_feature_label("edition-only-tip", frozenset({"edition-only-tip"}))
+        == "edition-only-tip"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_edition_listed_tip_is_named_by_its_id(rec) -> None:
+    # The edition pool lists its own curated id in TipsPool.metric_tip_ids, so a
+    # click on it is counted by name rather than by its doc.
+    from kiro_crew.tips import api_tips_feedback
+
+    cache = _tips_cache()
+    cache.metric_tip_ids = frozenset({"edition-only-tip"})
+    state = types.SimpleNamespace(_tips_cache=cache)
+    resp = await api_tips_feedback(
+        _feedback_request(state, {"id": "edition-only-tip", "action": "ack"})
+    )
+    assert resp.status == 200
+    [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+    assert point["attrs"] == {
+        "action": "ack",
+        "source": "curated",
+        "feature": "edition-only-tip",
+        "pick": "other",
+        "arm": "other",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_clicked_curated_tip_is_credited_when_its_feature_is_reached(
+    rec, metrics: list
+) -> None:
+    """ack on a curated tip whose doc_link maps to a feature row reads ``tip``."""
+    from kiro_crew.tips import api_tips_feedback
+
+    state = types.SimpleNamespace(_tips_cache=_tips_cache())
+    resp = await api_tips_feedback(
+        _feedback_request(state, {"id": "schedule-repeated-work", "action": "ack"})
+    )
+    assert resp.status == 200
+    [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+    assert point["attrs"] == {
+        "action": "ack",
+        "source": "curated",
+        "feature": "schedule-repeated-work",
+        "pick": "other",
+        "arm": "other",
+    }
+    await async_wait_until(lambda: "scheduled-task" in m.load()["recommended"], off_loop=True)
+    await asyncio.to_thread(m.record, "scheduled-task")
+    assert _reached(metrics, "scheduled-task")[0]["recommended_by"] == "tip"
 
 
 @pytest.mark.asyncio
@@ -612,7 +725,13 @@ async def test_the_offered_tip_source_is_read_from_the_pool(rec, in_pool, source
     state = types.SimpleNamespace(_tips_cache=cache)
     await api_tips_feedback(_feedback_request(state, {"id": "gen-2", "action": "shown"}))
     [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
-    assert point["attrs"] == {"action": "shown", "source": source, "feature": "subagents.md"}
+    assert point["attrs"] == {
+        "action": "shown",
+        "source": source,
+        "feature": "subagents.md",
+        "pick": "other",
+        "arm": "other",
+    }
 
 
 class TestConsent:
@@ -674,4 +793,6 @@ async def test_the_tip_that_was_served_is_labelled_not_its_regenerated_namesake(
         "action": "ack",
         "source": "other",
         "feature": "monitor-loops.md",
+        "pick": "other",
+        "arm": "other",
     }

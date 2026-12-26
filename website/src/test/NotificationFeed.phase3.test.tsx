@@ -6,6 +6,8 @@ import type { RootState } from '../store'
 import { addNotification } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 import { approvalNotificationBody } from '../lib/approvalNotificationBody'
+import { i18next } from '../i18n/all'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 
 const mockUpdateChannelSettings = vi.fn().mockResolvedValue({})
 
@@ -54,6 +56,15 @@ describe('NotificationFeed Phase 3: silenced (muted-channel) rows', () => {
     expect(screen.getByText('Muted note')).toBeTruthy()
     fireEvent.click(chip)
     expect(screen.queryByText('Muted note')).toBeNull()
+  })
+
+  it.each([true, false])('offers Clear all for muted rows alone only while it would clear them (Smart notification %s)', smart => {
+    if (smart) localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    renderFeed([mkN({ ts: '2', title: 'Muted note', inbox: 'waiting', silenced: true, priority: 'passive' })])
+    const clear = () => screen.queryByRole('button', { name: /Clear all/ })
+    expect(!!clear()).toBe(!smart)
+    fireEvent.click(screen.getByRole('button', { name: /Show muted/ }))
+    expect(clear()).not.toBeNull()
   })
 
   // The label used to read "Muted (1)" in both states, which named the rows'
@@ -115,6 +126,19 @@ describe('NotificationFeed Phase 3: keep/mute prompt', () => {
     renderFeed([appNote])
     expect(screen.getByText(/Keep receiving these\?/)).toBeTruthy()
     expect(screen.getByText('oncall-radar / ticket-update')).toBeTruthy()
+  })
+
+  it('builds the prompt as one translated sentence with the channel inside it', async () => {
+    // The sentence was glued from two keys around the channel, so a language
+    // that puts the source first (Japanese: "<channel>からの…") could not.
+    await i18next.changeLanguage('ja')
+    try {
+      renderFeed([appNote])
+      const name = screen.getByText('oncall-radar / ticket-update')
+      expect(name.parentElement?.textContent).toBe('oncall-radar / ticket-updateからの最初の通知です。これらを受け続けますか？')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
   })
 
   it('never prompts for system-source notifications', () => {

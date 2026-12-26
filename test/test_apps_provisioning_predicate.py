@@ -8,7 +8,9 @@ drifted copy lets the gate waive what the runtime does not provision.
 
 from __future__ import annotations
 
+import errno
 import inspect
+import os
 import sys
 from types import SimpleNamespace
 
@@ -112,7 +114,7 @@ class TestRuntimeProvisionsRequirements:
         """Order: declared type, node/shell suffix, dotted name, then the shebang.
 
         The shebang is read as ``backend._is_shell_entry`` reads it; an absent
-        extensionless entry is Python. The exec bit is pinned by the cross-pin below.
+        extensionless entry is Python. The exec bit plays no part.
         """
         (tmp_path / "bin").mkdir()
         launcher = tmp_path / "bin" / "launch"
@@ -121,6 +123,9 @@ class TestRuntimeProvisionsRequirements:
         tool = tmp_path / "bin" / "tool"
         tool.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         tool.chmod(0o755)
+        quiet = tmp_path / "bin" / "quiet"
+        quiet.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        quiet.chmod(0o644)
         cases = [
             ({"entryPoint": "server.py"}, True),
             ({"entryPoint": "backend/app.py"}, True),
@@ -130,6 +135,9 @@ class TestRuntimeProvisionsRequirements:
             ({"entryPoint": "run.sh"}, False),
             ({"entryPoint": "server.js"}, False),
             ({"entryPoint": "bin/launch"}, False),
+            ({"entryPoint": "bin/quiet"}, False),
+            ({"entryPoint": "bin/quiet", "type": "python"}, True),
+            ({"entryPoint": "bin/quiet", "type": "asgi"}, True),
             ({"entryPoint": "bin/tool"}, True),
             ({"entryPoint": "bin/absent"}, True),
         ]
@@ -138,6 +146,21 @@ class TestRuntimeProvisionsRequirements:
                 spawn_launches_entry_point_as_python(_manifest(backend=backend_cfg), tmp_path)
                 is expected
             ), backend_cfg
+
+    def test_an_entry_the_spawn_refuses_is_never_opened(self, tmp_path, monkeypatch):
+        """A FIFO with no writer would block the open, so a non-regular entry is
+        judged by name. A directory stands in for it: the refusal is the same."""
+        (tmp_path / "serve").mkdir()
+        opened: list[object] = []
+
+        def record_open(path, *args, **kwargs):
+            opened.append(path)
+            raise OSError("opened")
+
+        monkeypatch.setattr(manifest_mod, "open", record_open, raising=False)
+        manifest = _manifest(backend={"entryPoint": "serve"})
+        assert spawn_launches_entry_point_as_python(manifest, tmp_path) is True
+        assert opened == []
 
     def test_the_python_launch_predicate_agrees_with_the_spawns_shell_test(self, tmp_path):
         """Cross-pin: for every entry the spawn would run, the predicate says
@@ -363,6 +386,29 @@ class TestRequirementsInTree:
         req = root / "requirements.txt"
         req.symlink_to(outside / "requirements.txt")
         assert requirements_in_tree(root, req) is None
+
+    @requires_symlinks
+    def test_a_link_swapped_in_after_the_rule_is_refused_by_the_open(self, tmp_path, monkeypatch):
+        """The rule is only the fast refusal; the open of its resolved target is
+        the boundary. A link planted at that name after the rule ran is refused
+        by the open itself, also where the parent chain cannot be pinned."""
+        from kiro_crew import pinned_fs
+        from kiro_crew.apps.backend_runtime import provisioning
+
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("host-secret==1.0\n", encoding="utf-8")
+        root = tmp_path / "app"
+        root.mkdir()
+        req = root / "requirements.txt"
+        req.write_text("fastapi\n", encoding="utf-8")
+        resolved = requirements_in_tree(root, req)
+        assert resolved is not None
+        req.unlink()
+        req.symlink_to(outside)
+        with pytest.raises(OSError) as refused:
+            os.close(provisioning._open_contained_nofollow(*resolved))
+        assert refused.value.errno == errno.ELOOP
 
     @requires_symlinks
     def test_a_dangling_link_is_none(self, tmp_path):

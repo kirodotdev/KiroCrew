@@ -32,13 +32,16 @@ if TYPE_CHECKING:
         credential_vendor_server_ids,
         dep_sync,
         format_node_version,
+        inject_kiro_cli_api_key,
         intent_probe,
+        is_aws_cli_v1,
         node_too_old_message,
         node_version_meets_floor,
         parse_node_version,
         platform_compat,
         platform_context,
         resolve_kiro_cli,
+        sandbox,
         service_linux,
     )
 
@@ -53,6 +56,10 @@ def _kiro_cli_signed_in() -> bool | None:
     Absent binary is ``None`` rather than ``False`` for the same reason -- the
     kiro-cli row above already reports the install, and "not signed in" would send
     someone to ``kiro-cli login`` before there is a ``kiro-cli`` to run it.
+
+    The child gets the environment a session spawn gets: this shell's, plus the
+    ``KIRO_API_KEY`` the data home's ``.env`` holds. A key kept only there signs
+    every session in, so a probe without it would report a working host signed out.
     """
     binary = resolve_kiro_cli()
     if not binary:
@@ -64,6 +71,7 @@ def _kiro_cli_signed_in() -> bool | None:
             [binary, "whoami"],
             capture_output=True,
             timeout=10,
+            env=inject_kiro_cli_api_key(dict(os.environ)),
             **UTF8_TEXT,
         )
     except Exception:
@@ -121,9 +129,11 @@ def _detect_userspace_oom_killer() -> str | bool | None:
     """Which userspace OOM killer is active, if any.
 
     Returns the unit name (``"systemd-oomd"`` / ``"earlyoom"``) when one is
-    active, ``False`` when every probe completed and none is active, and
-    ``None`` when it cannot be determined (no ``systemctl``, probe timeout or
-    failure) so the caller reports "unknown" rather than guessing. ``True`` is
+    active, ``False`` when every probe printed a unit state and none is
+    active, and ``None`` when it cannot be determined (no ``systemctl``, a
+    probe timeout or failure, or a probe that printed no state because
+    ``systemctl`` had no manager to ask) so the caller reports "unknown"
+    rather than guessing. ``True`` is
     never returned — the truthy arm carries the unit name.
 
     Non-privileged and bounded: ``systemctl is-active`` needs no root and each
@@ -146,8 +156,14 @@ def _detect_userspace_oom_killer() -> str | bool | None:
         except (OSError, subprocess.SubprocessError):
             determined = False
             continue
-        if res.returncode == 0 and res.stdout.strip() == "active":
+        state = res.stdout.strip()
+        if res.returncode == 0 and state == "active":
             return unit
+        if not state:
+            # No unit state printed: systemctl could not ask a manager (systemd
+            # is not PID 1 in a container or on WSL, or a chroot), which says
+            # nothing about whether a killer runs.
+            determined = False
     return False if determined else None
 
 
@@ -190,9 +206,11 @@ def _aws_probe_env() -> dict[str, str]:
     a profile that is absent from the operator's own config while its own probe
     said that config file does not exist. Dropping them makes the CLI resolve the
     same default locations the existence probe checks, so the halves cannot
-    disagree. Everything else is inherited — ``PATH`` still has to work.
+    disagree. It also drops the gateway's Python interpreter settings, because
+    aws-cli v1 is Python and would import the gateway's packages instead.
+    Everything else is inherited — ``PATH`` still has to work.
     """
-    env = dict(os.environ)
+    env = sandbox.without_python_env()
     for relocator in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
         env.pop(relocator, None)
     return env
@@ -242,6 +260,29 @@ def _aws_profile_names() -> list[str] | None:
         if name and name not in names:
             names.append(name)
     return names
+
+
+def _aws_cli_is_v1() -> bool:
+    """Whether the trusted ``aws`` is AWS CLI v1, which has no ``configure list-profiles``.
+
+    Asked once :func:`_aws_profile_names` could not answer, so the report names
+    the version instead of reading like a CLI that may answer next time.
+    """
+    aws_bin = platform_compat.trusted_aws_bin()
+    if not aws_bin:
+        return False
+    try:
+        proc = subprocess.run(
+            [aws_bin, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_AWS_PROBE_TIMEOUT_SECS,
+            env=_aws_probe_env(),
+        )
+    except Exception:
+        return False
+    return proc.returncode == 0 and is_aws_cli_v1((proc.stdout or "") + (proc.stderr or ""))
 
 
 def _aws_auto_refreshes() -> bool | None:
@@ -358,51 +399,94 @@ def _venv_deps_ok(venv_py: Path) -> bool:
 
 
 def _report_node(
-    issues: list[str], *, bundle_route: bool = False, bundle_node_version: str | None = None
+    issues: list[str],
+    *,
+    bundle_route: bool = False,
+    bundle_node_version: str | None = None,
+    node_unused: bool = False,
 ) -> None:
     """Print the ``node:`` line, judging the full version against ``MIN_NODE_VERSION``.
 
     A Node below the floor is a failure recorded in *issues*: it lacks APIs the
-    code needs. The same constant drives the startup warning in ``cli.py``. An
-    unreadable version is shown as present rather than guessed at.
+    code needs. The same constant drives the startup warning in ``cli.py``. A
+    ``node -v`` that runs and prints a version that does not parse is shown as
+    present rather than guessed at. One that does not run (a non-zero exit, a
+    hang past the timeout, a launch failure) is a ``⚠️`` naming the failure in
+    the kiro-cli row's wording, and stays advisory, as a missing ``node`` is.
 
-    On the KAS bundle route (*bundle_route*) the engine runs the Node its bundle
-    ships, so a missing ``node`` on PATH is not a gap for the selected backend and
-    the install advice is not printed. A Node that IS on PATH is still judged
-    against the floor: other tools run on it.
+    *bundle_route* means every selected role (main and Bot) runs KAS on its
+    bundle, whose engine runs the Node the bundle ships. Then a missing ``node`` on
+    PATH is not a gap and the install advice is not printed. A Node that IS on PATH
+    is still judged against the floor, because other tools run on it, but one below
+    the floor is a ``⚠`` there and not an issue: no selected role runs it.
+
+    *node_unused* gives the same verdict for a mix of harnesses, none of which runs
+    on PATH's Node (a native OpenCode binary, say), and names no bundle.
     """
+    floor = format_node_version(MIN_NODE_VERSION)
+    if bundle_route:
+        own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
+        unused_because: str | None = f"KAS runs its engine bundle's own {own}"
+    elif node_unused:
+        unused_because = "no selected harness uses Node from PATH"
+    else:
+        unused_because = None
+    path_tools_note = (
+        "               Tools run from PATH (for example MCP servers started "
+        f"with npx) may still need v{floor} or newer."
+    )
     node = shutil.which("node")
     if node:
         try:
-            node_ver_result = subprocess.run(
-                # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
-                # can answer ``node.CMD``, which a bare ``node`` cannot spawn.
-                [node, "-v"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-            )
+            try:
+                node_ver_result = platform_compat.run_stopping_own_tree_on_timeout(
+                    # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
+                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn. The
+                    # timeout also ends what the shim started, on every OS.
+                    [node, "-v"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5,
+                )
+            except subprocess.TimeoutExpired:
+                failure = "did not answer in 5s"
+            except OSError as exc:
+                failure = f"cannot be launched ({exc.strerror or type(exc).__name__})"
+            else:
+                # A Node that fails to load (an official build on a glibc below
+                # its floor exits 1 with no version: "GLIBC_2.28 not found") is
+                # not a working one; ``cli._node_ok`` reads that run the same way.
+                failure = "exits with error" if node_ver_result.returncode != 0 else ""
+            if failure:
+                if unused_because:
+                    print(f"  node:        ⚠️  {node} {failure}; {unused_because}")
+                else:
+                    print(f"  node:        ⚠️  {node} {failure}")
+                return
             version = parse_node_version(node_ver_result.stdout)
             if version is None:
                 print(f"  node:        ✅ {node}")
             elif node_version_meets_floor(version, MIN_NODE_VERSION):
                 print(f"  node:        ✅ {node} (v{format_node_version(version)})")
-            else:
+            elif unused_because:
                 print(
-                    f"  node:        ❌ v{format_node_version(version)} < "
-                    f"v{format_node_version(MIN_NODE_VERSION)}"
+                    f"  node:        ⚠  v{format_node_version(version)} on PATH < v{floor}; "
+                    f"{unused_because}"
                 )
+                print(path_tools_note)
+            else:
+                print(f"  node:        ❌ v{format_node_version(version)} < v{floor}")
                 print(f"               Fix: {node_too_old_message(version, MIN_NODE_VERSION)}")
                 issues.append("node")
         except Exception:
             print(f"  node:        ✅ {node}")
-    elif bundle_route:
-        own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
-        print(f"  node:        ⏭  not on PATH; not needed (KAS runs its engine bundle's own {own})")
+    elif unused_because:
+        print(f"  node:        ⏭  not on PATH; not needed ({unused_because})")
+        if not bundle_route:
+            print(path_tools_note)
     else:
-        floor = format_node_version(MIN_NODE_VERSION)
         print(f"  node:        ⚠️  not found (Kiro Crew needs Node v{floor}+)")
         print(
             f"               Fix: install Node.js >= v{floor} (24 LTS recommended) from https://nodejs.org"

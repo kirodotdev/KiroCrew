@@ -18,9 +18,16 @@ import type { WindowRange } from './WindowCalculator'
 import { composerExplainsViewportChange } from '../../utils/composerResize'
 import type { ShiftCapture } from './shiftCompensation'
 import type { GeometrySync, StreamingGrace } from './geometryScheduling'
+import type { UseVirtualChatOptions } from './types'
 import type { FollowState } from './followPolicy'
 
 type Ref<V> = MutableRefObject<V>
+
+/** How far from the mounted window the measure farm reaches, in viewport
+ *  heights: history above (an estimate error there lands as a jump when the
+ *  reader scrolls up into it) and a short run below. See farmInReach. */
+export const FARM_REACH_ABOVE_SCREENS = 40
+export const FARM_REACH_BELOW_SCREENS = 4
 
 /** Border-box height at sub-pixel precision, quantized to quarter-pixels.
  *
@@ -83,10 +90,11 @@ export function useHeightOwner<T>(ctx: {
   estimatedHeight: number
   itemsRef: Ref<T[]>
   getKeyRef: Ref<(item: T, index: number) => string>
+  rowHeightModelRef?: Ref<UseVirtualChatOptions<T>['rowHeightModel']>
   windowRange: WindowRange
   shift: Pick<ShiftCapture, 'renamedKeysRef' | 'retiredKeysRef'>
 }): HeightOwner {
-  const { sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, windowRange } = ctx
+  const { sessionId, heightScopeKey, itemCount, estimatedHeight, itemsRef, getKeyRef, rowHeightModelRef, windowRange } = ctx
   const { renamedKeysRef, retiredKeysRef } = ctx.shift
 
   // ---- Height owner (single read surface for row heights) ----
@@ -140,6 +148,18 @@ export function useHeightOwner<T>(ctx: {
     heightIndexRef.current = new HeightIndex(heightScope, {
       rowCount: itemCount,
       estimate: estimatedHeight,
+      // The prior is read once per scope; the features resolve late through
+      // the same live refs as keyAt, so they price this render's items.
+      model: rowHeightModelRef?.current
+        ? {
+            prior: rowHeightModelRef.current.prior,
+            features: (i) => {
+              const it = itemsRef.current[i]
+              const m = rowHeightModelRef.current
+              return it && m ? m.features(it, i) : null
+            },
+          }
+        : undefined,
       // Late-bound on purpose: resolved at call time from the live refs, so a
       // steered bubble's rewritten `ts` cannot orphan its measurement.
       keyAt: (i) => {
@@ -217,6 +237,10 @@ export function useHeightOwner<T>(ctx: {
     // the tree through the owner (setEstimate above) rather than this closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heightIndex, itemCount, estimatedHeight])
+  // The memo mutates the shared tree in render, and the transcript arrives through
+  // a deferred value, so React can sync the tree to a list it then throws away
+  // while the next render reuses the memo. Re-sync to this render's count.
+  if (heightIndex.syncedCount() !== itemCount) heightIndex.sync(itemCount)
 
   // NOTE: geometry invalidation is NOT a piece of state here. It lives on the
   // height owner, which announces a change in the same call that mutates the
@@ -293,6 +317,22 @@ export interface ResizeBatch {
   aboveFoldReprice: number
 }
 
+/** The reader's row the last ResizeObserver fire measured, and where its write
+ *  puts it. Owned by useRowMeasurement; the window recompute only reads it.
+ *  `holdsBottom`: the fire credited the row's own re-wrap as a straddler's,
+ *  keeping its bottom where the reader saw it. Until the next frame is read
+ *  afresh, later fires keep that same edge (see the anchor pass).
+ *  `carried`: kept through a scroll event's re-read (see noteRowTops), so it
+ *  holds only while the width gate stays unsettled.
+ *
+ *  The window recompute keeps this row mounted. During a width transition a
+ *  scroll's frame callback can run between a reflow and the fire that pays
+ *  for it, so scrollTop still holds the reflow's displacement; mapped through
+ *  it, the window drops the reader's row, and the next fire picks the row
+ *  below as the reader's and misses whatever lay between them (probe,
+ *  1400 -> 382 under load: row 31 unmounted, row 32 landed 33px low). */
+export interface FiredAnchor { node: Element; wantedTop: number; holdsBottom: boolean; carried?: boolean }
+
 export interface RowMeasurement {
   /** The ResizeObserver's per-entry pass: record measurements, classify the fire. */
   measureResizeEntries: (entries: ResizeObserverEntry[], el: HTMLDivElement) => ResizeBatch
@@ -300,6 +340,7 @@ export interface RowMeasurement {
   farmIsMeasured: (index: number) => boolean
   farmRecord: (index: number, key: string, px: number) => boolean
   farmRowMounted: (index: number) => boolean
+  farmInReach: (index: number) => boolean
   /** Seed the current owner from every mounted row's live height (gated). */
   reseedMounted: () => void
   /** Record where every mounted row sits in the viewport right now -- the
@@ -309,7 +350,7 @@ export interface RowMeasurement {
   /** The fire's own scrollTop write just moved every row up by `delta`:
    *  carry the record with it, without re-reading a frame that is still
    *  mid-delivery (see noteRowTops's doc). */
-  shiftRowTops: (delta: number) => void
+  shiftRowTops: (delta: number, missed?: number) => void
 }
 
 export function useRowMeasurement<T>(ctx: {
@@ -327,10 +368,14 @@ export function useRowMeasurement<T>(ctx: {
   grace: Pick<StreamingGrace, 'graceIndexRef'>
   sync: Pick<GeometrySync, 'scheduleHeightSync'>
   follow: Pick<FollowState, 'lastScrollClientHRef' | 'lastReaderScrollAtRef' | 'lastHardInputAtRef'>
+  firedAnchorRef: Ref<FiredAnchor | null>
+  /** A row's last and first message identities (`getStableId` / `getAltId`). */
+  getStableIdRef?: Ref<((item: T, index: number) => string) | undefined>
+  getAltIdRef?: Ref<((item: T, index: number) => string) | undefined>
 }): RowMeasurement {
   const {
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
-    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef,
+    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef, getStableIdRef, getAltIdRef,
   } = ctx
   const { graceIndexRef } = ctx.grace
   const { scheduleHeightSync } = ctx.sync
@@ -411,6 +456,21 @@ export function useRowMeasurement<T>(ctx: {
   // raises re-reads everything a frame later.
   const liveTopRef = useRef<Map<Element, number>>(new Map())
 
+  // ---- Last seen first and last message, per mounted node ----
+  // An older page can land INTO a row: a turn whose opening message is still
+  // unloaded takes the page's earlier messages at its head, keeping its key and
+  // its last message. That growth moves everything the row already drew, which
+  // the straddling rules cannot see when the row's top is inside the viewport
+  // (the reader at the very top, where Chromium's native anchoring does not
+  // act either). A changed first message with the same last one names that
+  // case. Node-keyed and dropped with the node, like the two records above.
+  const rowIdsSeenRef = useRef<Map<Element, { lead: string; tail: string }>>(new Map())
+  const rowIdsOf = useCallback((it: T, index: number): { lead: string; tail: string } | null => {
+    const tailFn = getStableIdRef?.current
+    const leadFn = getAltIdRef?.current
+    return tailFn && leadFn ? { lead: leadFn(it, index), tail: tailFn(it, index) } : null
+  }, [getStableIdRef, getAltIdRef])
+
   // ---- Last seen height, per mounted node ----
   // The height each row had in the SAME frame its last seen top was read, so
   // the record names one layout. The live height above cannot stand in for it:
@@ -447,11 +507,9 @@ export function useRowMeasurement<T>(ctx: {
   const recordWidthRef = useRef<number | null>(null)
   /** The last scroll event that belonged to a reader gesture (see above). */
   const gestureScrollAtRef = useRef(Number.NEGATIVE_INFINITY)
-  /** The reader's row the last fire measured, and where its write puts it. */
-  // `holdsBottom`: the fire credited the row's own re-wrap as a straddler's,
-  // keeping its bottom where the reader saw it. Until the next frame is read
-  // afresh, later fires keep that same edge (see the anchor pass).
-  const firedAnchorRef = useRef<{ node: Element; wantedTop: number; holdsBottom: boolean } | null>(null)
+  // Shared with the window recompute, which keeps this row mounted (see
+  // FiredAnchor).
+  const { firedAnchorRef } = ctx
   const { lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef } = ctx.follow
   const noteRowTops = useCallback((el: HTMLDivElement) => {
     if (typeof el.getBoundingClientRect !== 'function') return
@@ -461,27 +519,66 @@ export function useRowMeasurement<T>(ctx: {
       now - gestureScrollAtRef.current <= SCROLL_SETTLE_MS
     if (readerGesture) gestureScrollAtRef.current = now
     if (recordWidthRef.current !== null && el.clientWidth !== recordWidthRef.current && !readerGesture) return
-    recordWidthRef.current = el.clientWidth
     const foldTop = el.getBoundingClientRect().top
     const tops = liveTopRef.current
     const heights = seenHeightRef.current
-    for (const node of elIndexRef.current.keys()) {
-      const box = measureBorderBox(node as HTMLElement)
+    const live = liveHeightRef.current
+    const fired = firedAnchorRef.current
+    // Likewise a frame where a row at or above the reader's row (the fired
+    // row, else the first on record reaching below the fold) shows a height
+    // the observer has not delivered: a commit between frames re-wrapped it,
+    // and recorded, the coming fire would pay nothing. A row below the reader
+    // moves nothing they see, and a row that grows by appending (the streaming
+    // reply, undelivered in most frames) is credited nothing by the fire:
+    // freezing for either would hand a jump's travel to the fire.
+    const firedRow = fired && tops.has(fired.node) ? fired.node : null
+    const boxes = [...elIndexRef.current].sort((a, b) => a[1] - b[1])
+      .map(([node, idx]) => [node, measureBorderBox(node as HTMLElement), idx] as const)
+    if (!readerGesture) {
+      for (const [node, box, idx] of boxes) {
+        const delivered = live.get(node)
+        const appends = (idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling()
+        if (!appends && box.height > 0 && delivered !== undefined && box.height !== delivered) return
+        const top = tops.get(node)
+        const height = heights.get(node) ?? delivered
+        if (firedRow ? node === firedRow : top !== undefined && height !== undefined && top + height > 0) break
+      }
+    }
+    recordWidthRef.current = el.clientWidth
+    for (const [node, box] of boxes) {
       if (box.top !== null) tops.set(node, box.top - foldTop)
       if (box.height > 0) heights.set(node, box.height)
     }
     // A whole frame read afresh: the reader's row is chosen anew next fire.
+    // Except a straddler held by its bottom while the width transition is
+    // still unsettled, when the scroll is not the reader's: that is the
+    // scroll event of the fire's own write. The write can bring the row's
+    // top inside the fold (a shrink), so chosen anew the reader's row would
+    // become the row above it, and the held row's next re-wrap would move
+    // the content below it, what the reader was reading, by its whole change.
+    // A scroll that took the row off screen (a jump no reader input caused)
+    // has left it, so the reader's row is chosen anew then too.
+    const firedTop = fired ? tops.get(fired.node) : undefined
+    const firedHeight = fired ? heights.get(fired.node) : undefined
+    const firedOnScreen = firedTop !== undefined && firedHeight !== undefined &&
+      firedTop < el.clientHeight && firedTop + firedHeight > 0
+    if (fired?.holdsBottom && !readerGesture && measurementIndex() === null && firedOnScreen) {
+      fired.wantedTop = firedTop
+      fired.carried = true
+      return
+    }
     firedAnchorRef.current = null
-  }, [elIndexRef, lastHardInputAtRef])
-  const shiftRowTops = useCallback((delta: number) => {
+  }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex, streamingIndexRef, graceIndexRef])
+  const shiftRowTops = useCallback((delta: number, missed = 0) => {
     const tops = liveTopRef.current
     for (const [node, top] of tops) tops.set(node, top - delta)
     // The reader's row is the one the write was computed for, so its
-    // position after it is known exactly; the others are carried by the
-    // write alone and re-read at the scroll event it raises.
+    // position after it is known exactly (less what whole-pixel scrollTop
+    // rounded away); the others are carried by the write alone and re-read
+    // at the scroll event it raises.
     const fired = firedAnchorRef.current
-    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop)
-  }, [])
+    if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop + missed)
+  }, [firedAnchorRef])
   /** Last observed scroller clientHeight, so a viewport resize has a direction. */
   const viewportHeightRef = useRef(0)
 
@@ -538,6 +635,9 @@ export function useRowMeasurement<T>(ctx: {
     // wrote keeps its reader's row: after that write only ITS position on
     // record is exact (shiftRowTops), so choosing afresh could pick a row
     // whose carried position is off by the layout pushes it did not see.
+    // A carried hold ends with the transition: once the width settles, a row
+    // that grows in place is not a re-wrap, and its top stays the reader's.
+    if (firedAnchorRef.current?.carried && measurementIndex() !== null) firedAnchorRef.current = null
     const fired = firedAnchorRef.current
     if (fired && seenTops.has(fired.node) && elIndexRef.current.has(fired.node)) {
       const prevHeight = seenHeightOf(fired.node)
@@ -620,6 +720,9 @@ export function useRowMeasurement<T>(ctx: {
       if (idx === undefined) continue
       const it = itemsRef.current[idx]
       if (!it) continue
+      const ids = rowIdsOf(it, idx)
+      const idsSeen = rowIdsSeenRef.current.get(entry.target)
+      if (ids) rowIdsSeenRef.current.set(entry.target, ids)
       const newH = measureBorderBoxHeight(entry.target as HTMLElement)
       // A 0 here is a hidden ancestor (display:none tab/panel makes the
       // observer report an empty content box), not a row height. Writing it
@@ -709,6 +812,7 @@ export function useRowMeasurement<T>(ctx: {
               appendsAtBottom:
                 ((idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling())
                 || inPlace,
+              growsAtHead: !!ids && !!idsSeen && idsSeen.tail === ids.tail && idsSeen.lead !== ids.lead,
             })
           }
           // Which row grew decides whether growth is FOLLOWABLE. Streaming
@@ -757,7 +861,10 @@ export function useRowMeasurement<T>(ctx: {
       const nowTop = anchor.node.getBoundingClientRect().top - foldTop
       const wantedTop = anchor.prevTop - anchorOwnReprice
       aboveFoldReprice += nowTop - wantedTop
-      firedAnchorRef.current = { node: anchor.node, wantedTop, holdsBottom: anchor.holdsBottom || anchorOwnReprice !== 0 }
+      firedAnchorRef.current = {
+        node: anchor.node, wantedTop, holdsBottom: anchor.holdsBottom || anchorOwnReprice !== 0,
+        carried: fired?.carried === true && fired.node === anchor.node,
+      }
       // The reader's row is re-recorded from this frame, top and height
       // together (see seenHeightRef): where it is now, at the height it has
       // now. A write then carries it to `wantedTop` (shiftRowTops); a fire
@@ -771,7 +878,7 @@ export function useRowMeasurement<T>(ctx: {
     // This fire classified the layout at the scroller's current width.
     recordWidthRef.current = el.clientWidth
     return { genuineResize, firstMount, viewportResized, tailRowResized, trailingChromeResized, streamingRowResized, aboveFoldReprice }
-  }, [elIndexRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef])
+  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef, rowIdsOf])
 
   // ---- measureRef: per-item ref callback (memoized per index) ----
   //
@@ -802,6 +909,7 @@ export function useRowMeasurement<T>(ctx: {
           liveHeightRef.current.delete(oldEl)
           liveTopRef.current.delete(oldEl)
           seenHeightRef.current.delete(oldEl)
+          rowIdsSeenRef.current.delete(oldEl)
           ro?.unobserve(oldEl)
         }
       }
@@ -815,6 +923,8 @@ export function useRowMeasurement<T>(ctx: {
         // the geometry keeps a stale height and leaves a phantom spacer.
         const it = itemsRef.current[index]
         if (it) {
+          const ids = rowIdsOf(it, index)
+          if (ids) rowIdsSeenRef.current.set(el, ids)
           const box = measureBorderBox(el)
           const h = box.height
           // Recorded even while the gate refuses the cache write below, so the
@@ -851,7 +961,7 @@ export function useRowMeasurement<T>(ctx: {
     }
     cache.set(index, fn)
     return fn
-  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef])
+  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef, rowIdsOf])
 
   // A scope switch does not remount stable row refs, and the observer may have
   // already reported their new size while the old scope was still active (and
@@ -900,6 +1010,21 @@ export function useRowMeasurement<T>(ctx: {
     const r = windowRangeRef.current
     return index >= r.start && index < r.end
   }, [windowRangeRef])
+  // Rows near enough to the reader for the farm to measure: a few screens of
+  // history above the mounted window (where an estimate error lands as a jump
+  // on the way up) and a short run below. The rest of a long transcript is
+  // measured when the reader comes near it, so an opened 3000-row session
+  // does not keep a core busy for minutes rendering rows nobody reaches.
+  const farmInReach = useCallback((index: number): boolean => {
+    const hi = heightIndexRef.current
+    const sc = scrollerRef.current
+    if (!hi || !sc) return true
+    const r = windowRangeRef.current
+    const view = Math.max(sc.clientHeight, 1)
+    if (index < r.start) return hi.offsetOf(r.start) - hi.offsetOf(index + 1) <= FARM_REACH_ABOVE_SCREENS * view
+    if (index >= r.end) return hi.offsetOf(index) - hi.offsetOf(r.end) <= FARM_REACH_BELOW_SCREENS * view
+    return true
+  }, [heightIndexRef, scrollerRef, windowRangeRef])
   const farmRecord = useCallback((index: number, key: string, px: number): boolean => {
     if (px <= 0) return false
     // A row that mounted between pick and measure is the RO's now: drop
@@ -919,7 +1044,7 @@ export function useRowMeasurement<T>(ctx: {
     return true
   }, [scheduleHeightSync, windowRangeRef, itemsRef, getKeyRef, measurementIndex])
 
-  return { measureResizeEntries, measureRef, farmIsMeasured, farmRecord, farmRowMounted, reseedMounted, noteRowTops, shiftRowTops }
+  return { measureResizeEntries, measureRef, farmIsMeasured, farmRecord, farmRowMounted, farmInReach, reseedMounted, noteRowTops, shiftRowTops }
 }
 
 /** Reseed mounted rows when the height scope or its measurement gate changes.

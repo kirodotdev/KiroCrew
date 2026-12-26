@@ -25,6 +25,8 @@ import re
 import shlex
 from typing import NamedTuple
 
+from kiro_crew import platform_compat
+
 _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "ls",
     "cat",
@@ -109,6 +111,12 @@ _READ_ONLY_PIPE_RE = re.compile(
 # newline (arithmetic and quoting carry both). A later `=` costs only a prompt.
 # That check is a substring test in `_classify_bash`: as a regex it backtracks
 # quadratically on a long command, on the event loop.
+#
+# Some `${` expansion forms re-evaluate their result rather than substitute it
+# literally — indirection, a subscript, a substring offset, the `@`
+# transformations, and the bash 5.3 command forms — so they are treated as not
+# read-only. See `_runs_through_expansion`; it is coarse in the same direction as
+# the `=` test.
 _UNSAFE_SHELL_RE = re.compile(r">|`|\$\(|<\(|(?<!&)&(?!&)|\$\[")
 
 
@@ -126,6 +134,30 @@ _UNSAFE_SHELL_RE = re.compile(r">|`|\$\(|<\(|(?<!&)&(?!&)|\$\[")
 # keeps inside a word.
 _DEVNULL_REDIR_RE = re.compile(
     r"(?:(?:[0-9]*>>?|&>)[ \t]*/dev/null|[0-9]*>&[0-9]+)(?=$|[ \t\n;&|()<>])"
+)
+
+# The Windows arm of this check, in line with the other command-text checks
+# (`trust_patterns.split_command_segments`, `exfil_bash`, `s3_direction`): a line
+# holding a `(`, or a `{` that does not follow a lone `$`, is not judged on
+# Windows and asks. Matched anywhere in the line. Of the discard redirects above,
+# only the stream merge (`N>&M`) is stripped there, and the Windows read verbs
+# below are recognised there too.
+_WINDOWS_UNJUDGED_RE = re.compile(r"\(|(?<!\$)\{|\$\$\{")
+_WINDOWS_MERGE_REDIR_RE = re.compile(r"[0-9]*>&[0-9]+(?=$|[ \t\n;&|()<>])")
+
+# Windows read verbs, recognised only by the Windows arm. The PowerShell names are
+# the cmdlets `type` and `dir` stand for there, and each is in the measured inert
+# set `name_grant_tables._WINDOWS_INERT_BUILTINS`: no parameter runs a program or
+# changes how a later name resolves. `findstr` is one native program under every
+# Windows shell and only reads (`/f:` and `/g:` read a list). Kept off, as that set
+# keeps them off: `where` (Where-Object takes a script block) and `more` (a pager).
+_WINDOWS_READ_ONLY_PREFIXES: tuple[str, ...] = (
+    "dir",
+    "type",
+    "findstr",
+    "get-content",
+    "get-childitem",
+    "select-string",
 )
 
 # ── Side effects reached through an allowlisted read-only verb ──
@@ -151,6 +183,9 @@ _WRITE_FLAGS: dict[str, tuple[str, ...]] = {
     "git diff": ("--output",),
     "git show": ("--output",),
     "git log": ("--output",),
+    # `git blame` takes the diff options too, so `--output=FILE` truncates FILE.
+    # No `-o`: git rejects it for blame, and `-L:open` would match it.
+    "git blame": ("--output",),
     # A pager, and not on the prefix allowlist — but the PIPE-TARGET check runs
     # this table too, and `cat f | less -O FILE` writes FILE from a segment whose
     # leading verb is a read.
@@ -1078,6 +1113,10 @@ def _glob_reaches(head: str, word: str) -> bool:
     """
     folded = head.lower()
     lowered = word.lower()
+    # A `[` with no `]` after it is a literal no `[`-free word can match; `fnmatch` takes
+    # quadratic time to see that. The ssh floor's `_glob_matches` is the same check.
+    if "[" not in lowered and "[" in folded[folded.rfind("]") + 1 :]:
+        return False
     if fnmatch.fnmatchcase(lowered, folded):
         return True
     if not word.startswith("--") or len(word) <= 3:
@@ -1371,14 +1410,45 @@ def _side_effect_reason(segment: str) -> str:
     # too, so a word after it is an operand however it is spelled:
     # `uniq -- input -pwned` writes `-pwned`, while a leading-dash test counted
     # one operand and passed the segment as a read.
+    #
+    # `_operands` is not used here, for two reasons. A bare `-` is the stdin
+    # OPERAND, so `cat a | uniq - out` writes `out`. And BSD `uniq` stops reading
+    # options at the first operand, so `uniq in -c` writes a file named `-c`.
+    # So every word after the first operand counts as an operand, dash or not.
     if verb == "uniq":
-        operands = _operands(args)
+        operands: list[str] = []
+        options_done = False
+        takes_value = False
+        for tok in args:
+            if not operands and not options_done:
+                if takes_value:
+                    # The value of `-f N` / `--skip-fields N` and kin.
+                    takes_value = False
+                    continue
+                if tok == "--":
+                    options_done = True
+                    continue
+                if tok.startswith("-") and tok != "-":
+                    # Exact names only: an abbreviation like `--c` is
+                    # `--count` on BSD, which takes no value.
+                    takes_value = tok in (
+                        "-f",
+                        "-s",
+                        "-w",
+                        "--skip-fields",
+                        "--skip-chars",
+                        "--check-chars",
+                    )
+                    continue
+            operands.append(tok)
         # Counting the tokens is only sound if each one stays ONE word. A glob
         # here decides by count: with `in1` and `in2` present, `uniq in*` runs
         # `uniq in1 in2`, and the second operand is the OUTPUT file — so a single
         # pattern passed a segment that truncates a file. `uniq`'s operands are
-        # positional, which is what makes this different from `ls *.py`.
-        if any(_glob_shifts_arguments(tok) for tok in operands):
+        # positional, which is what makes this different from `ls *.py`. Every
+        # word is checked, not only operands: a skipped option value can expand
+        # too (`uniq -f 1*` runs `uniq -f 1 10 11`).
+        if any(_glob_shifts_arguments(tok) for tok in args):
             return "a glob in a 'uniq' operand can expand into a second operand, which it writes"
         if len(operands) > 1:
             return "'uniq INPUT OUTPUT' writes its second operand"
@@ -1396,7 +1466,35 @@ def _side_effect_reason(segment: str) -> str:
     return ""
 
 
-def _classify_bash(cmd: str) -> str:
+def _runs_through_expansion(scrubbed: str) -> bool:
+    """Whether a ``${`` expansion in *scrubbed* re-evaluates its result.
+
+    Linear string scans only, for the same event-loop reason as the ``=`` test.
+    From the first ``${`` to the end of the command, refuse a subscript ``[``, a
+    transformation ``@``, and a ``:`` that is not the ``:-`` / ``:+`` / ``:?``
+    default operator (an offset is arithmetic). Refuse indirection ``${!`` and a
+    bash 5.3 command form ``${ `` / ``${|`` wherever they occur.
+    """
+    start = scrubbed.find("${")
+    if start < 0:
+        return False
+    tail = scrubbed[start:]
+    if "[" in tail or "@" in tail or "${!" in tail or "${|" in tail:
+        return True
+    at = tail.find("${")
+    while at >= 0:
+        if tail[at + 2 : at + 3] in (" ", "\t", "\n"):
+            return True
+        at = tail.find("${", at + 2)
+    at = tail.find(":")
+    while at >= 0:
+        if tail[at + 1 : at + 2] not in ("-", "+", "?"):
+            return True
+        at = tail.find(":", at + 1)
+    return False
+
+
+def _classify_bash(cmd: str, *, windows_arm: bool = True) -> str:
     """Single source of truth for read-only bash classification.
 
     Returns "" when the command is read-only, otherwise a human-readable
@@ -1404,19 +1502,33 @@ def _classify_bash(cmd: str) -> str:
     :func:`unsafe_bash_reason` both delegate here so the two can never
     diverge — the invariant "reason is non-empty iff not read-only" holds
     by construction rather than by parallel maintenance. Deny-by-default.
+    ``windows_arm=False`` skips the Windows-only steps on every platform
+    (:func:`looks_read_only_off_windows`).
     """
     if not cmd.strip():
         return "empty command"
+    on_windows = windows_arm and platform_compat.IS_WINDOWS
+    if on_windows and _WINDOWS_UNJUDGED_RE.search(cmd):
+        return "not judged read-only on Windows"
     # Strip discard-only redirects (output sinks / stderr-merge) before the
     # unsafe-shell check; they are read-only but contain '>' / '&'.
-    scrubbed = _DEVNULL_REDIR_RE.sub(" ", cmd)
+    discards = _WINDOWS_MERGE_REDIR_RE if on_windows else _DEVNULL_REDIR_RE
+    scrubbed = discards.sub(" ", cmd)
     expansion_at = scrubbed.find("${")
     if _UNSAFE_SHELL_RE.search(scrubbed) or (expansion_at >= 0 and "=" in scrubbed[expansion_at:]):
         return (
             "unsafe shell pattern (redirect, command/process substitution, "
             "backgrounding, or a variable-assigning expansion)"
         )
-    parts = re.split(r"\s*(?:&&|\|\||;|\n)\s*", cmd.strip())
+    if _runs_through_expansion(scrubbed):
+        return "unsafe shell pattern (an expansion whose result is re-evaluated)"
+    prefixes = _READ_ONLY_BASH_PREFIXES
+    if on_windows:
+        prefixes += _WINDOWS_READ_ONLY_PREFIXES
+    # Split on the separators alone: each part is read stripped below, so the
+    # whitespace around a separator is dropped there. A ``\s*`` before the
+    # separator would rescan a long whitespace run from each of its characters.
+    parts = re.split(r"&&|\|\||;|\n", cmd.strip())
     for part in parts:
         if not part.strip():
             continue
@@ -1429,7 +1541,7 @@ def _classify_bash(cmd: str) -> str:
         # `file -c` only prints one).
         head = pipe_parts[0].strip()
         first = head.lower()
-        if not any(first == p or first.startswith(p + " ") for p in _READ_ONLY_BASH_PREFIXES):
+        if not any(first == p or first.startswith(p + " ") for p in prefixes):
             base = first.split()[0] if first.split() else first
             return f"command '{base}' is not on the read-only allowlist"
         # Clearing the allowlist only settles which program runs. The rest of
@@ -1475,6 +1587,17 @@ def _classify_bash(cmd: str) -> str:
 def is_read_only_bash(cmd: str) -> bool:
     """Check if a bash command is read-only. Deny-by-default."""
     return _classify_bash(cmd) == ""
+
+
+def looks_read_only_off_windows(cmd: str) -> bool:
+    """:func:`is_read_only_bash`'s verdict without its Windows arm, on every platform.
+
+    Only for a caller that REFUSES on a read-only verdict. The Windows arm makes
+    the verdict stricter for the lines it does not judge and adds the Windows read
+    verbs, so a refusing caller reading it would refuse a different set of lines on
+    Windows; such a caller keeps the other-platform verdict instead.
+    """
+    return _classify_bash(cmd, windows_arm=False) == ""
 
 
 def unsafe_bash_reason(cmd: str) -> str:
@@ -1578,9 +1701,44 @@ def _runs_git_at_a_command_position(words: list[str]) -> bool:
 
 
 def writes_through_redirect(cmd: str) -> bool:
-    """Whether ``cmd`` writes through a redirect: :func:`_classify_bash`'s rule alone.
+    """Whether ``cmd`` writes through a redirect, the same on every platform.
 
-    The ``_DEVNULL_REDIR_RE`` discards are not writes; every other ``>`` is, quoted
+    :func:`_classify_bash`'s redirect rule without its Windows arm: the
+    ``_DEVNULL_REDIR_RE`` discards are not writes; every other ``>`` is, quoted
     or not, since telling a quoted ``>`` apart needs bash's full quoting rules.
     """
     return ">" in _DEVNULL_REDIR_RE.sub(" ", cmd)
+
+
+def may_write_through_git_flag(cmd: str) -> bool:
+    """Whether a git ``diff``/``show``/``log``/``blame`` segment of ``cmd`` visibly
+    supplies its file-writing flag (``--output``), before any ``--``.
+
+    Each line is split into shell words with the control operators (``&&``, ``|``,
+    ``;``) as their own tokens, so another program's ``--output`` is never read as
+    git's. A line whose quoting will not parse is skipped: the read check refuses it.
+    shortcut: a flag built at run time (an expansion, a glob, ``xargs``) is not seen;
+    refusing every no-approver git command closes that, and is a separate decision.
+    """
+    for line in cmd.splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        for at, tok in enumerate(tokens):
+            if not _is_git(tok):
+                continue
+            rest = tokens[at + 1 :]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+            flags = _WRITE_FLAGS.get(f"git {rest[0].lower()}", ()) if rest else ()
+            args = []
+            for word in rest[1:]:
+                if word == "--" or word[:1] in ("&", "|", ";", "(", ")"):
+                    break
+                args.append(word)
+            if flags and _matched_flag(args, flags):
+                return True
+    return False

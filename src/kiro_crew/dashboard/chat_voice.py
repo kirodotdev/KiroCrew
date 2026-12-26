@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from aiohttp import web
 
-from kiro_crew import aws_consent, speech_providers
+from kiro_crew import aws_consent, platform_compat, speech_providers
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -30,8 +30,13 @@ from kiro_crew.config.loader import (
     update_config_locked,
 )
 from kiro_crew.dashboard.chat_utils import run_config_write
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.metrics import voice as voice_metrics
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.sandbox import SandboxUnavailableError, without_python_env
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.handler import _vc
@@ -78,6 +83,7 @@ _CLIENT_FALLBACK_CODES = frozenset({"voice_unavailable", "voice_polly_rejected"}
 _VOICE_ATTR_TO_CONFIG_KEY: dict[str, str] = {
     "global_enabled": "enabled",
     "auto_speak": "auto_speak",
+    "auto_speak_after_dictation": "auto_speak_after_dictation",
     "provider": "provider",
     "default_voice": "voice_id",
     "default_engine": "engine",
@@ -269,6 +275,11 @@ def _tts_language_codes() -> list[str]:
 
 async def api_voice_config(request: web.Request) -> web.Response:
     """GET/PUT /api/voice/config — read or update voice settings."""
+    # The settings name the host's AWS profile and region, and synthesis spends
+    # on them, so only the owner or a teammate reads or writes them.
+    denied = await require_owner_for_dashboard_caller(request, "voice.config")
+    if denied is not None:
+        return denied
     if request.method == "GET":
         return web.json_response(
             {
@@ -279,6 +290,7 @@ async def api_voice_config(request: web.Request) -> web.Response:
                 "rate": _vc.default_rate,
                 "pitch": _vc.default_pitch,
                 "autoSpeak": _vc.auto_speak,
+                "autoSpeakAfterDictation": _vc.auto_speak_after_dictation,
                 "aws_profile": _vc.aws_profile,
                 "region": _vc.region,
                 "system_voice": _vc.system_voice,
@@ -297,6 +309,12 @@ async def api_voice_config(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # An app token reaching this route still may not pick the AWS profile or region.
+    from kiro_crew.dashboard.handlers.core import deny_non_owner_speech_fields
+
+    field_denied = deny_non_owner_speech_fields(request, body, "voice.config")
+    if field_denied is not None:
+        return field_denied
 
     # Validate the WHOLE patch before touching _vc, then apply it in one pass.
     # Mutating as we walk the fields makes a rejected request a torn write: the
@@ -353,7 +371,11 @@ async def api_voice_config(request: web.Request) -> web.Response:
         pending["default_rate"] = _validate_rate(body["rate"])
     if "pitch" in body:
         pending["default_pitch"] = _validate_pitch(body["pitch"])
-    for _flag, _flag_attr in (("enabled", "global_enabled"), ("autoSpeak", "auto_speak")):
+    for _flag, _flag_attr in (
+        ("enabled", "global_enabled"),
+        ("autoSpeak", "auto_speak"),
+        ("autoSpeakAfterDictation", "auto_speak_after_dictation"),
+    ):
         if _flag in body:
             _flag_value = validated_config_bool(body[_flag])
             if _flag_value is None:
@@ -415,9 +437,7 @@ async def api_voice_config(request: web.Request) -> web.Response:
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
             )
         except ConfigWriteRefused as exc:
-            return web.json_response(
-                {"error": str(exc), "code": "config_write_refused"}, status=400
-            )
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
         except OSError:
             logger.warning("voice config PUT: config.json write failed", exc_info=True)
             return web.json_response(
@@ -438,6 +458,9 @@ async def api_voice_config(request: web.Request) -> web.Response:
 
 async def api_voice_synthesize(request: web.Request) -> web.Response:
     """POST /api/voice/synthesize — identified, cancellable provider streaming."""
+    denied = await require_owner_for_dashboard_caller(request, "voice.synthesize")
+    if denied is not None:
+        return denied
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err
@@ -479,10 +502,38 @@ async def api_voice_synthesize(request: web.Request) -> web.Response:
     task = asyncio.current_task()
     assert task is not None
     jobs.tasks[key] = task
+    # Counted only for a request that reached synthesis: the 400/409/429 answers
+    # above are request-shape and dedupe refusals, not a reply that failed.
+    # The provider is read before the await: a settings change mid-synthesis must
+    # not move this reply onto the provider that did not speak it.
+    provider = _vc.provider
+    timing = voice_metrics.tts_request_begin()
+    status: object = None
+    code: object = None
     try:
-        return await _synthesize_request(request.app["state"], body, text, slot_key, request_id)
+        resp = await _synthesize_request(request.app["state"], body, text, slot_key, request_id)
+        status = resp.status
+        code = _response_code(resp)
+        return resp
+    except asyncio.CancelledError:
+        # A Stop (/api/voice/cancel) or shutdown cancels this task: a cancellation,
+        # the same outcome the 409 above reports, never a failure.
+        status = 409
+        raise
     finally:
+        voice_metrics.tts_request_end(provider, status, code, timing)
         jobs.tasks.pop(key, None)
+
+
+def _response_code(resp: web.Response) -> object:
+    """The ``code`` of a JSON error body, for the reply counter; ``None`` otherwise."""
+    if resp.status < 400:
+        return None
+    try:
+        body = json.loads(resp.body) if isinstance(resp.body, (bytes, bytearray)) else None
+    except (TypeError, ValueError):
+        return None
+    return body.get("code") if isinstance(body, dict) else None
 
 
 async def _synthesize_request(
@@ -492,8 +543,7 @@ async def _synthesize_request(
     slot_key: str,
     request_id: str,
 ) -> web.Response:
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
+    text = redact_via_context(text)
     identity = {"slot": slot_key, "request_id": request_id}
     # The speakable form of the reply, for the client-speech fallback a headless
     # gateway triggers (voice_unavailable): the dashboard speaks this on the
@@ -504,6 +554,11 @@ async def _synthesize_request(
     # client never has to re-implement it (and drift from it). Attached to the
     # voice_unavailable error payloads below; harmless on any other code.
     speakable = strip_markdown(text)
+    if not speakable.strip():
+        # Every provider strips the same way and has nothing to say (a lone
+        # [OPTIONS: ...] line, an emoji): settle it as an audio-less completion.
+        state.broadcast_ws("voice_complete", {**identity, "chunks": 0})
+        return web.json_response({"ok": True, "chunks": 0, "request_id": request_id})
 
     # Voice config — use defaults from handler config or body overrides
     voice_id = body.get("voice", _vc.default_voice)
@@ -539,6 +594,7 @@ async def _synthesize_request(
             chunk_paths.append(chunk_path)
 
             # Broadcast to dashboard for immediate playback
+            voice_metrics.note_tts_chunk()
             state.broadcast_ws(
                 "voice_chunk",
                 {
@@ -564,10 +620,20 @@ async def _synthesize_request(
                         "audioMime": "audio/mpeg",
                     },
                 )
+            else:
+                # Every chunk has already been sent, so the request still
+                # settles, only without the replay clip.
+                logger.warning("Voice stitch failed; completing the request without a replay clip")
+                state.broadcast_ws("voice_complete", {**identity, "chunks": len(chunk_paths)})
 
         if not chunk_paths:
+            # Probed like the built-in engine's path: only a host with no AWS CLI
+            # is the client's to voice. Any other empty stream (every sentence
+            # denied or timed out) gets the generic notice, not browser speech.
+            no_cli = await asyncio.to_thread(resolve_polly_cli) is None
             raise VoiceSynthesisError(
-                "voice_unavailable", "The selected voice provider returned no audio."
+                "voice_unavailable" if no_cli else "voice_synthesis_failed",
+                "The selected voice provider returned no audio.",
             )
         return web.json_response({"ok": True, "chunks": len(chunk_paths), "request_id": request_id})
     except SandboxUnavailableError as exc:
@@ -644,6 +710,7 @@ async def _synthesize_registered_stream(
             audio = bytes(chunk.audio)
             chunks.append((audio, chunk.mime))
             sentence = getattr(chunk, "sentence", "")
+            voice_metrics.note_tts_chunk()
             state.broadcast_ws(
                 "voice_chunk",
                 {
@@ -736,12 +803,13 @@ async def _synthesize_nonstreaming(
             )
         audio_bytes = await asyncio.to_thread(_read_audio, audio_path)
         audio_b64 = base64.b64encode(audio_bytes).decode()
+        voice_metrics.note_tts_chunk()
         state.broadcast_ws(
             "voice_chunk",
             {
                 **identity,
                 "index": 0,
-                "sentence": text,
+                "sentence": speakable,
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },
@@ -781,7 +849,7 @@ _voices_cache_ts: float = 0.0
 #: different account or region has a different catalogue, so a cache from
 #: another pair is a miss.
 _voices_cache_key: tuple[str, str] | None = None
-_VOICES_CACHE_TTL = 3600  # 1 hour
+_VOICES_CACHE_TTL_SECS = 3600
 
 _system_voices_cache: list[dict[str, str]] | None = None
 _system_voices_cache_ts: float = 0.0
@@ -801,7 +869,10 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
         return web.json_response({"available": False, "voices": []})
 
     now = time.time()
-    if _system_voices_cache is not None and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL:
+    if (
+        _system_voices_cache is not None
+        and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL_SECS
+    ):
         return web.json_response({"available": True, "voices": _system_voices_cache})
     try:
         voices = await list_system_voices()
@@ -865,7 +936,7 @@ async def api_voice_voices(request: web.Request) -> web.Response:
     if (
         _voices_cache is not None
         and _voices_cache_key == cache_key
-        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL
+        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL_SECS
     ):
         return web.json_response({"voices": _voices_cache})
 
@@ -889,6 +960,7 @@ async def api_voice_voices(request: web.Request) -> web.Response:
     if region:
         cmd += ["--region", region]
 
+    proc = None
     try:
         # A Python-based `aws` (aws-cli v1) must not import the gateway's own
         # interpreter packages, so the launcher's Python settings stay behind.
@@ -919,14 +991,15 @@ async def api_voice_voices(request: web.Request) -> web.Response:
         _voices_cache_ts = now
         _voices_cache_key = cache_key
         return web.json_response({"voices": voices})
+    except asyncio.CancelledError:
+        # A torn-down request must not leave the aws child running with no owner.
+        if proc is not None:
+            await platform_compat.kill_and_reap(proc)
+        raise
     except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        # Reap via communicate(), not wait(): wait_for cancelled the pipe
-        # readers before the kill landed, so a child blocked writing to a
-        # full stderr PIPE is never drained and wait() can hang the request
-        # handler indefinitely.
-        await proc.communicate()
+        assert proc is not None  # only the wait under wait_for can time out
+        # The whole tree: a Windows ``aws.cmd`` launcher's CLI child holds the pipes.
+        await platform_compat.kill_and_reap(proc)
         return web.json_response({"error": "timeout"}, status=504)
     except FileNotFoundError:
         # Defense-in-depth behind the which() guard above: exec can still

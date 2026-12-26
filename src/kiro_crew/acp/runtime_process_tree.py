@@ -24,7 +24,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 # The helpers read the modules they probe with (``platform_compat``, ``sys``, ``Path``,
 # ``subprocess``, ``os``, ``time``) through the facade their code came from, imported
@@ -40,6 +40,51 @@ from typing import Literal, TypeVar
 logger = logging.getLogger("kiro_crew.acp.client")
 
 _T = TypeVar("_T")
+
+
+def walk_observes_descendants() -> bool:
+    """Whether ``_get_child_pids`` can see a descendant on this platform.
+
+    True on POSIX, where the walk reads ``/proc`` or asks ``pgrep``. False on
+    Windows: there is no pgrep, and the tree kill goes through the owned-handle
+    drain and ``kill_process_tree`` (``taskkill /T``), which walk descendants
+    themselves. ``AcpRuntime`` records a Windows tree with a walk of its own
+    (``platform_compat.attributed_descendants``).
+
+    The one statement of that fact. A caller that would wait for the walk, or
+    schedule another, asks here first: an empty walk on a platform that cannot
+    observe says nothing about the tree, so looking again cannot help.
+    """
+    from kiro_crew.acp.client import platform_compat
+
+    return not platform_compat.IS_WINDOWS
+
+
+#: How long a root whose tree showed no descendant is given before the tree is
+#: read once more: a root that has only just answered may fork a moment later.
+EMPTY_WALK_RETRY_DELAY = 0.5
+
+#: How long a process created a moment ago is given to fork before its tree is
+#: read for the first time. Not the retry delay: every start that can observe
+#: pays this one, so it is the shorter of the two, and it comes before any look
+#: where the retry comes after an empty one.
+EARLY_WALK_SETTLE_DELAY = 0.3
+
+
+async def wait_for_descendants(delay: float) -> bool:
+    """Wait *delay* seconds for a root to fork, where a walk could then see it.
+
+    ``True`` after the wait: the caller walks. ``False`` at once, with no wait,
+    where the walk cannot see a descendant (``walk_observes_descendants``): the
+    caller skips the walk it was waiting for.
+
+    Every wait for the tree walk goes through here, so no caller can sleep for
+    a walk that would read back empty however long it waited.
+    """
+    if not walk_observes_descendants():
+        return False
+    await asyncio.sleep(delay)
+    return True
 
 
 def _get_child_pids(parent_pid: int | None, _visited: set[int] | None = None) -> list[int]:
@@ -66,8 +111,38 @@ def _get_child_pids(parent_pid: int | None, _visited: set[int] | None = None) ->
     return all_pids
 
 
+#: Bytes asked of each ``os.read`` of a ``/proc`` file. The kernel hands back a
+#: ``seq_file`` a page or so at a time, so the read loops to end of file either way.
+_PROC_READ_CHUNK = 65536
+
+
+def _read_whole_file(os_mod: Any, path: str) -> bytes:
+    """*path*'s bytes through ``os.open`` / ``os.read`` / ``os.close``; ``OSError`` as ``open`` raises it.
+
+    Not ``Path.read_text``: its file object makes more system calls per file, and
+    each call releases the GIL and waits to take it back. A walk reads one such
+    file per thread of every process in the tree (about 400 for a sub-agent
+    runtime), so on a gateway whose GIL is busy those waits, not the reads, are
+    most of the walk's time. *os_mod* is the facade's ``os``, which a test
+    replaces to fake the files.
+
+    Reads until ``os.read`` returns nothing, unlike ``platform_compat``'s
+    ``_read_proc_file``, which stops at the first short read and suits a one-line
+    ``stat``. The kernel serves a ``children`` list a page at a time: for a thread
+    with 800 children, one 64 KiB read returned 4,092 bytes and 682 of the pids.
+    """
+    fd = os_mod.open(path, os_mod.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os_mod.read(fd, _PROC_READ_CHUNK):
+            chunks.append(chunk)
+    finally:
+        os_mod.close(fd)
+    return b"".join(chunks)
+
+
 def _read_task_children(
-    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str]
+    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str | bytes]
 ) -> list[int]:
     """Direct children from the per-task ``children`` files, the one reader both walks use.
 
@@ -112,7 +187,7 @@ def _children_interface() -> bool:
     """Whether the running kernel has the per-task ``children`` files.
 
     Asked once of the real ``/proc/self`` through the stdlib ``os`` (``_kernel_os``), never through
-    the facade ``Path`` the walk reads: a test that routes the walk's ``/proc`` to a
+    the facade ``os`` the walk reads: a test that routes the walk's ``/proc`` to a
     fake tree must not decide the cached answer for every later walk.
     """
     global _CHILDREN_INTERFACE
@@ -129,30 +204,40 @@ def _direct_children(pid: int) -> list[int]:
     On Linux the per-task ``children`` files, read by ``_read_task_children``, are
     the answer, empty included, so a leaf costs no spawn. proc(5) calls these files
     exact only for stopped children; the walk's callers
-    absorb that race, since ``guarded_tree_pass`` walks twice and walks again
-    after 0.5 s when the first walk finds nothing. pgrep is the fallback only for a
+    absorb that race, since ``guarded_tree_pass`` walks twice and every later
+    pass walks again. pgrep is the fallback only for a
     kernel without the files (``_CHILDREN_INTERFACE``).
 
-    Windows: returns ``[]`` — there is no pgrep, and the tree kill goes through
-    ``kill_process_tree`` (``taskkill /T``), which walks descendants itself, so
-    the escaped-child sweep this feeds is a POSIX-only concern.
+    Returns ``[]`` where the walk cannot see a descendant
+    (``walk_observes_descendants``).
     """
-    from kiro_crew.acp.client import Path, platform_compat, subprocess_mod, sys  # noqa: F811
+    from kiro_crew.acp.client import os, platform_compat, subprocess_mod, sys  # noqa: F811
 
-    if platform_compat.IS_WINDOWS:
+    if not walk_observes_descendants():
         return []
     if sys.platform == "linux" and _children_interface():
         # pgrep -P scans every /proc entry: 275 to 428 ms a call at about 3,000
         # processes, against about 0.2 ms for these files. Asked once per leaf, it
         # pushed a 6-leaf tree walked twice past the 3 s TREE_REFRESH_TIMEOUT.
-        tasks_dir = Path(f"/proc/{pid}/task")
-        return _read_task_children(tasks_dir.iterdir, lambda tid: (tid / "children").read_text())
+        # Plain strings, not Path joins: on a busy GIL the walk pays for its own
+        # Python work too, and two joins per task were about 30% of its time.
+        tasks_dir = f"/proc/{pid}/task"
+        listdir = os.listdir
+        return _read_task_children(
+            lambda: listdir(tasks_dir),
+            lambda tid: _read_whole_file(os, f"{tasks_dir}/{tid}/children"),
+        )
+    # From the system directories, never PATH, like the ps spawns below: a PATH
+    # entry the agent can write would otherwise choose what runs here.
+    pgrep_bin = platform_compat.trusted_system_bin("pgrep")
+    if pgrep_bin is None:
+        return []
     try:
         # timeout so a hung pgrep cannot occupy a subprocess_executor worker
         # indefinitely (the ps spawns in _get_start_time/_read_basename already
         # cap at 2s; this path must match or a wedged pgrep starves the pool).
         out = subprocess_mod.check_output(
-            ["pgrep", "-P", str(pid)], stderr=subprocess_mod.DEVNULL, timeout=2
+            [pgrep_bin, "-P", str(pid)], stderr=subprocess_mod.DEVNULL, timeout=2
         )
         return [int(p) for p in out.decode().split() if p.strip()]
     except Exception:
@@ -251,6 +336,16 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
 
 
+def _identified_children(records: Mapping[int, ChildRecord]) -> dict[int, ChildRecord]:
+    """The captured children whose start id was read, the only ones worth recording.
+
+    A child with none exited before the capture, so its number is free. Tracked,
+    it is a row with no start id, which the orphan sweep cannot tell from an
+    unrelated process that takes the number later.
+    """
+    return {p: rec for p, rec in records.items() if rec[0] is not None}
+
+
 @dataclass(frozen=True)
 class TreeProbes:
     """The blocking reads and the write one guarded tree pass is built from.
@@ -302,7 +397,6 @@ async def guarded_tree_pass(
     replace: bool,
     keep_unwalked: Callable[[int, ChildRecord], bool] | None = None,
     still_owner: Callable[[], bool] | None = None,
-    retry_delay: float | None = None,
 ) -> TreePass:
     """Walk *pid*'s tree once, under every guard a recorded child needs.
 
@@ -335,17 +429,15 @@ async def guarded_tree_pass(
     Every blocking probe and the write run on *executor* (the caller's own
     ``subprocess_executor()``), never on the event loop.
 
-    *retry_delay* walks once more after that many seconds when the first walk is
-    empty (a root racing its own cold start). Never catches: the caller owns
-    logging and its own failure policy, and a cancellation must reach it.
+    Never waits for a tree to appear: an empty walk returns ``"empty"`` at once,
+    and a caller that wants another look runs another pass. Never catches: the
+    caller owns logging and its own failure policy, and a cancellation must
+    reach it.
     """
     loop = asyncio.get_running_loop()
     if not root_holds():
         return TreePass("refused")
     descendants = await loop.run_in_executor(executor, probes.walk, pid)
-    if not descendants and retry_delay is not None:
-        await asyncio.sleep(retry_delay)
-        descendants = await loop.run_in_executor(executor, probes.walk, pid)
     if not descendants:
         return TreePass("empty")
     if replace:

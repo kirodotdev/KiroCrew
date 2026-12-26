@@ -8,6 +8,7 @@ of MemoryStore, this one aims at the guard clauses and failure branches.
 
 from __future__ import annotations
 
+import codecs
 from datetime import datetime, timedelta
 
 import pytest
@@ -60,6 +61,18 @@ class TestLegacyMemoryPresent:
         md.mkdir(parents=True)
         (md / "preferences.md").write_text("# User Preferences\n")
         (md / "projects.md").write_text("# Active Projects\n\n- wxyv project\n")
+        assert legacy_memory_present() is True
+
+    def test_true_for_a_lone_bullet_behind_a_utf8_byte_order_mark(self, fake_config_dir):
+        md = fake_config_dir / "workspace" / "memory"
+        md.mkdir(parents=True)
+        (md / "preferences.md").write_bytes(codecs.BOM_UTF8 + b"- zzqqx mode\r\n")
+        assert legacy_memory_present() is True
+
+    def test_true_for_a_lone_utf16_file_so_the_migration_names_it(self, fake_config_dir):
+        md = fake_config_dir / "workspace" / "memory"
+        md.mkdir(parents=True)
+        (md / "preferences.md").write_bytes("- zzqqx mode\r\n".encode("utf-16"))
         assert legacy_memory_present() is True
 
     def test_true_for_any_history_file(self, fake_config_dir):
@@ -161,6 +174,39 @@ class TestRecentHistoryDecay:
         assert "2 conversation(s)" in out
         assert "ancient" not in out.split("conversation(s)")[1]
 
+    def test_summary_ignores_headings_inside_an_entry(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        history = tmp_path / "memory" / "history"
+        self._write_day(
+            history,
+            20,
+            "# mid\n\n#### 09:00 UTC\nfirst-wxyv\n##### Findings\nstill-first-kkpp\nsee a####b\n\n"
+            "#### 10:00 UTC\nsecond-vvxx\n",
+        )
+        self._write_day(
+            history, 100, "# old\n\n#### 08:00 UTC\na\n##### sub\nb\n\n#### 09:00 UTC\nc\n"
+        )
+
+        out = store.read_recent_history(days=7)
+        assert "still-first-kkpp" in out
+        assert "second-vvxx" not in out
+        assert "_…1 more entries_" in out
+        assert "_2 conversation(s)_" in out
+
+    def test_summary_ignores_a_four_hash_heading_inside_an_entry(self, tmp_path):
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        self._write_day(
+            tmp_path / "memory" / "history",
+            20,
+            "# mid\n\n#### 09:00 UTC\nfirst\n#### Findings\nstill-first\n\n"
+            "#### 10:00 UTC\nsecond\n",
+        )
+        out = store.read_recent_history(days=7)
+        assert "still-first" in out
+        assert "_…1 more entries_" in out
+
     def test_summary_of_day_without_entries_has_no_more_note(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
         store.init()
@@ -207,7 +253,7 @@ def test_history_retention_is_version_scoped(tmp_path, monkeypatch, version, req
     original = {}
     for age in (0, 20, 100, 400, 2000):
         day = (Clock.now() - timedelta(days=age)).date().isoformat()
-        content = f"# {day}\n#### first\nfirst-{age}\n#### second\nretained-evidence-{age}\n"
+        content = f"# {day}\n#### 09:00 UTC\nfirst-{age}\n#### 10:00 UTC\nretained-evidence-{age}\n"
         if tier is not None:
             with tier.db:
                 tier._write_history(day, content)
@@ -277,14 +323,14 @@ class TestFtsErrorPaths:
         store.write_preferences("# User Preferences\n\n- qqzz\n")
         assert "qqzz" in store.read_preferences()
 
-    def test_rebuild_index_still_counts_files_when_db_fails(self, tmp_path):
+    def test_rebuild_index_reports_zero_when_db_fails(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)
         store.init()
         (tmp_path / "memory" / "history" / "2026-01-01.md").write_text("# 2026-01-01\n")
         self._break_db(store)
 
-        # preferences.md + projects.md + one history file
-        assert store.rebuild_index() == 3
+        # Three source files exist, but nothing was committed, so none counts as indexed.
+        assert store.rebuild_index() == 0
 
     def test_search_returns_empty_list_when_db_fails(self, tmp_path):
         store = MemoryStore(workspace=tmp_path)

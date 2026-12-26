@@ -37,7 +37,7 @@ function mount(opts: { reduceMotion?: boolean; target?: DOMRect | null; text?: s
     <MateEntrance
       crewmate={{ name: 'mate', label: 'Mate' }}
       slotKey="member-mate"
-      text={opts.text ?? "Hi! I'm your first Bot."}
+      text={opts.text ?? "Hi! I'm your first bot."}
       stageRef={{ current: stage }}
       targetRef={{ current: target }}
       reduceMotion={!!opts.reduceMotion}
@@ -69,7 +69,7 @@ describe('MateEntrance', () => {
     expect(face.querySelector('img')).toHaveAttribute('data-seed', 'mate')
     expect(face.querySelector('img')).toHaveAttribute('width', String(ENTRANCE_FACE_PX))
     // The line is a status, so a screen reader hears it once.
-    expect(screen.getByRole('status')).toHaveTextContent("Hi! I'm your first Bot.")
+    expect(screen.getByRole('status')).toHaveTextContent("Hi! I'm your first bot.")
     expect(onLanded).not.toHaveBeenCalled()
     expect(onDone).not.toHaveBeenCalled()
   })
@@ -82,7 +82,9 @@ describe('MateEntrance', () => {
     // 150px to (600, 20) at 30px, as a translate + scale from the top-left.
     expect(face.style.transform).toBe('translate(175px, -257px) scale(0.2)')
     // Landed: the copy is unpainted (the slot's own face is), the ring is up.
-    expect(screen.getByTestId('mate-entrance')).toHaveAttribute('data-phase', 'landed')
+    // onLanded fires in the callback that sets the phase, before that render
+    // commits, so wait for the render rather than reading it right away.
+    await waitFor(() => expect(screen.getByTestId('mate-entrance')).toHaveAttribute('data-phase', 'landed'))
     expect(face).toHaveStyle({ visibility: 'hidden' })
     expect(screen.getByTestId('mate-entrance-ring')).toBeInTheDocument()
     // The pop runs on the slot's own face and leaves it as it found it.
@@ -95,7 +97,7 @@ describe('MateEntrance', () => {
     const { onLanded, onDone } = mount({ reduceMotion: true })
     expect(screen.getByTestId('mate-entrance')).toHaveAttribute('data-reduced-motion', '')
     expect(screen.queryByTestId('mate-entrance-face')).toBeNull()
-    expect(screen.getByTestId('mate-entrance-bubble')).toHaveTextContent("Hi! I'm your first Bot.")
+    expect(screen.getByTestId('mate-entrance-bubble')).toHaveTextContent("Hi! I'm your first bot.")
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
     // Nothing landed, because nothing flew: the host's slot face was never hidden.
     expect(onLanded).not.toHaveBeenCalled()

@@ -14,6 +14,7 @@ import json
 import logging
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -94,7 +95,7 @@ def _load_stt(tmp_path: Path, section: dict) -> str:
 #: The exact text a standalone install logged before the seam existed.
 _STANDALONE_STT_WARNING = (
     "Unknown STT provider 'whispr'; using 'off' instead, so no recogniser runs until "
-    "the value is fixed. Selectable providers: local, apple, transcribe, off. Run "
+    "the value is fixed. Selectable providers: local, apple, transcribe, codex, off. Run "
     "'kirocrew config set stt.provider <provider>' to choose one, or "
     "'kirocrew config defaults --adopt stt.provider' to drop the stored value."
 )
@@ -112,7 +113,13 @@ class TestStandaloneIsUnchanged:
             _install(DefaultSpeechProviderRegistry())
 
     def test_valid_sets_are_the_builtins(self, standalone) -> None:
-        assert sections_stt.valid_stt_providers() == ("local", "apple", "transcribe", "off")
+        assert sections_stt.valid_stt_providers() == (
+            "local",
+            "apple",
+            "transcribe",
+            "codex",
+            "off",
+        )
         assert sections_stt.valid_stt_providers() is sections_stt._VALID_STT_PROVIDERS
         assert voice_reply.valid_providers() == frozenset({"polly", "system"})
         assert voice_reply.valid_providers() is voice_reply.VALID_PROVIDERS
@@ -152,7 +159,14 @@ class TestRegisteredProvider:
         _install(_Registry(stt=("acme",), tts=("acme",)))
 
     def test_valid_sets_include_it(self) -> None:
-        assert sections_stt.valid_stt_providers() == ("local", "apple", "transcribe", "acme", "off")
+        assert sections_stt.valid_stt_providers() == (
+            "local",
+            "apple",
+            "transcribe",
+            "codex",
+            "acme",
+            "off",
+        )
         assert "acme" in voice_reply.valid_providers()
 
     def test_config_load_keeps_it(self, tmp_path, caplog) -> None:
@@ -174,7 +188,7 @@ class TestRegisteredProvider:
     def test_unknown_name_lists_it(self, caplog) -> None:
         with caplog.at_level(logging.WARNING):
             assert sections_stt._validated_stt_provider("whispr") == "off"
-        assert "Selectable providers: local, apple, transcribe, acme, off." in caplog.text
+        assert "Selectable providers: local, apple, transcribe, codex, acme, off." in caplog.text
 
     def test_config_set_accepts_it(self) -> None:
         from kiro_crew.cli_config import _declared_enum_value
@@ -249,7 +263,9 @@ class TestEditionDefault:
         assert voice_reply.resolve_configured_provider({}) == "polly"
 
 
-def _boot_with(monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None):
+def _boot_with(
+    monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None, *, policy_only: bool = False
+):
     cfg = cfg or KiroCrewConfig()
     companion = dataclasses.replace(
         build_default_context(cfg, profile=PROFILE_ENTERPRISE), speech=registry
@@ -259,6 +275,8 @@ def _boot_with(monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None)
     monkeypatch.setattr(
         bootstrap_mod, "discover_companion_context", lambda profile, cfg, **_kw: companion
     )
+    if policy_only:
+        return bootstrap_mod._compose_unbooted()
     return bootstrap_mod.bootstrap_context(cfg)
 
 
@@ -365,6 +383,20 @@ class TestBootRefusesShadowing:
         assert [p.name for p in ctx.speech.stt_providers()] == ["acme"]
         assert "acme" in voice_reply.valid_providers()
 
+    def test_only_a_full_boot_keeps_the_duplex_providers_and_for_good(self, monkeypatch) -> None:
+        acme = SimpleNamespace(name="acme", description="Kept nowhere.")
+        registry = _Registry()
+        registry.duplex_providers = lambda: (acme,)  # type: ignore[attr-defined]
+        _boot_with(monkeypatch, registry, policy_only=True)
+        assert speech_providers.duplex_providers() == ()
+        once = iter([(acme,)])  # a second listing in the same boot would keep none
+        registry.duplex_providers = lambda: next(once, ())  # type: ignore[attr-defined]
+        _boot_with(monkeypatch, registry)
+        registry.duplex_providers = lambda: 1 / 0  # type: ignore[attr-defined]
+        assert speech_providers.duplex_providers() == (acme,)
+        with pytest.raises(PlatformCompositionError, match="could not be read"):
+            _boot_with(monkeypatch, registry)
+
 
 class TestBootRefreshesThePreBootConfig:
     """The boot config was loaded before any context existed, against built-ins only."""
@@ -383,6 +415,56 @@ class TestBootRefreshesThePreBootConfig:
         with unittest.mock.patch.object(KiroCrewConfig, "load") as load:
             bootstrap_mod.bootstrap_context(KiroCrewConfig())
         load.assert_not_called()
+
+
+class TestLanguageRowWaitsForTheEdition:
+    """``stt.language_code: en-US`` is stale only where the provider that runs is local.
+
+    With no ``stt.provider`` stored, the edition default decides that provider, and
+    the CLI loads config once before boot installs the edition. That load must not
+    judge the row against the built-in default, or it warns about a value that
+    ``kirocrew config defaults`` (run after boot) then says is fine.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _home(self, tmp_path, _floor_monkeypatch):
+        from kiro_crew.config import loader as L
+
+        mp = _floor_monkeypatch
+        mp.setattr(L, "config_path", lambda: tmp_path / "config.json")
+        mp.setattr(L, "config_dir", lambda: tmp_path)
+        mp.setattr(L, "config_local_path", lambda: tmp_path / "config.local.json")
+        mp.setattr("kiro_crew.platform.discovery.plugin_entry_points", lambda: [object()])
+        (tmp_path / "config.json").write_text(json.dumps({"stt": {"language_code": "en-US"}}))
+        L._REPORTED_SUPERSEDED_KEYS.clear()
+        yield
+        L._REPORTED_SUPERSEDED_KEYS.clear()
+
+    @staticmethod
+    def _stale_lines(caplog) -> list[str]:
+        return [r.getMessage() for r in caplog.records if "superseded default" in r.getMessage()]
+
+    def test_an_edition_default_provider_is_never_warned_about(self, monkeypatch, caplog) -> None:
+        from kiro_crew.config.superseded_defaults import superseded_default_drift
+
+        with caplog.at_level(logging.WARNING):
+            cfg = KiroCrewConfig.load()
+            _boot_with(monkeypatch, _Registry(stt=("acme",), default_stt="acme"), cfg)
+        assert cfg.stt.provider == "acme"
+        assert self._stale_lines(caplog) == []
+        # The same answer ``kirocrew config defaults`` gives after boot.
+        assert superseded_default_drift({"stt": {"language_code": "en-US"}}, acked={}) == []
+
+    def test_a_local_default_is_still_warned_about_once_at_boot(self, monkeypatch, caplog) -> None:
+        with caplog.at_level(logging.WARNING):
+            cfg = KiroCrewConfig.load()
+            assert self._stale_lines(caplog) == []
+            # Boot itself reports it: a CLI command may never load config again.
+            _boot_with(monkeypatch, _Registry(), cfg)
+            lines = self._stale_lines(caplog)
+            assert len(lines) == 1 and "stt.language_code" in lines[0]
+            KiroCrewConfig.load()
+        assert len(self._stale_lines(caplog)) == 1
 
 
 def test_the_dashboard_has_no_sentence_for_the_unavailable_code() -> None:

@@ -419,10 +419,10 @@ def read_text(path: str) -> str | None:
 
 
 def git(args: list[str]) -> str:
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     return subprocess.run(
         ["git", *args], cwd=REPO_ROOT, capture_output=True, check=True,
-        encoding="utf-8", errors="replace",
-    ).stdout
+    ).stdout.decode("utf-8", "replace")
 
 
 def in_scope(path: str) -> bool:
@@ -807,6 +807,17 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "r")
         os.makedirs(repo)
+        template = os.path.join(tmp, "template")
+        os.makedirs(template)
+        # No caller git setting reaches the probe: a ``core.hooksPath`` or hook
+        # template in any config source would run a host hook in its commits, and
+        # an inherited ``GIT_DIR`` or ``GIT_INDEX_FILE`` would retarget it.
+        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        probe_env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_TEMPLATE_DIR=template,
+        )
 
         def run(*args: str) -> str:
             return subprocess.run(
@@ -817,6 +828,7 @@ def self_test() -> int:
                 encoding="utf-8",
                 errors="replace",
                 check=True,
+                env=probe_env,
             ).stdout
 
         run("init", "-q")

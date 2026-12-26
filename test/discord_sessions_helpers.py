@@ -266,6 +266,10 @@ class _Sessions:
         self.targeted.append(("try_acquire", key))
         return False
 
+    def is_retiring(self, key: str) -> bool:
+        self.targeted.append(("is_retiring", key))
+        return False
+
     def clear_queue(self, key: str, owned_by: Any = None) -> None:
         self.targeted.append(("clear_queue", key))
 
@@ -327,7 +331,10 @@ class _ConversationLog:
         self.list_calls += 1
         return list(self.rows)
 
-    def search_sessions(self, query: str, limit: int = 50) -> list[dict]:
+    def list_sessions_indexed(self) -> list[dict]:
+        return self.list_sessions()
+
+    def search_sessions(self, query: str, limit: int = 50, **_kwargs) -> list[dict]:
         """Mirror KiroCrewHistory.search_sessions' FIELD COVERAGE and phrase
         semantics: one casefolded phrase matched against title OR message
         content, title hits ranked first. Deliberately not a reimplementation of

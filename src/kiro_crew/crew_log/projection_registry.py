@@ -20,9 +20,9 @@ from kiro_crew.crew_log.entry_types import (
     GOAL_ENTRY_TYPE,
     GOAL_FOLD_NAME,
     MISTAKES_FOLD_NAME,
+    OBJECTS_FOLD_NAME,
     PANEL_ENTRY_TYPE,
     PANEL_FOLD_NAME,
-    RADAR_ENTRY_TYPE,
     WAITING_ENTRY_TYPE,
     WAITING_FOLD_NAME,
     WORK_CHARGE_ENTRY_TYPE,
@@ -79,7 +79,20 @@ from kiro_crew.crew_log.projection_internal import (
     _outline_start,
     _outline_step,
 )
-from kiro_crew.crew_log.projection_ledger import _ledger_render, _ledger_start, _ledger_step
+from kiro_crew.crew_log.projection_ledger import (
+    _ledger_copy,
+    _ledger_render,
+    _ledger_start,
+    _ledger_step,
+)
+from kiro_crew.crew_log.projection_objects import (
+    OBJECT_ENTRY_TYPE,
+    _objects_copy,
+    _objects_render,
+    _objects_rows,
+    _objects_start,
+    _objects_step,
+)
 from kiro_crew.crew_log.projection_otel_session_tree import (
     OTEL_SESSION_TREE_FOLD_NAME,
     OTEL_SESSION_TREE_TYPES,
@@ -96,7 +109,6 @@ from kiro_crew.crew_log.projection_otel_usage import (
     _otel_usage_start,
     _otel_usage_step,
 )
-from kiro_crew.crew_log.projection_radar import _radar_render, _radar_start, _radar_step
 from kiro_crew.crew_log.projection_side_panel import (
     TIMELINE_TYPES,
     _approvals_render,
@@ -127,6 +139,7 @@ from kiro_crew.crew_log.projection_usage import (
 from kiro_crew.crew_log.projection_values import _rows_in
 from kiro_crew.crew_log.projection_work import (
     _work_bind_slot,
+    _work_copy,
     _work_render,
     _work_start,
     _work_step,
@@ -320,6 +333,47 @@ def _subagents_copy(state: dict[str, Any]) -> dict[str, Any]:
     return grown
 
 
+def _panel_copy(state: dict[str, Any]) -> dict[str, Any]:
+    """An owner's fields and its ``history`` list are edited in place; ``data`` is
+    replaced whole and a history row is never edited."""
+    grown = dict(state)
+    grown["owners"] = {
+        key: {**own, "history": list(own["history"])} for key, own in state["owners"].items()
+    }
+    return grown
+
+
+def _agentic_copy(state: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` gains and loses rows; a row is replaced whole, never edited."""
+    grown = dict(state)
+    grown["fields"] = dict(state["fields"])
+    return grown
+
+
+def _mistakes_copy(state: dict[str, Any]) -> dict[str, Any]:
+    """A group's counters and its ``corrected_to`` list are edited in place."""
+    grown = dict(state)
+    groups: dict[str, Any] = {}
+    for key, group in state["groups"].items():
+        group = dict(group)
+        if "corrected_to" in group:
+            group["corrected_to"] = list(group["corrected_to"])
+        groups[key] = group
+    grown["groups"] = groups
+    return grown
+
+
+def _custom_copy(state: dict[str, Any]) -> dict[str, Any]:
+    """A failed run marks its writer's rows in place; a failure row and a row's
+    ``data`` are replaced whole. ``failures`` may be absent from an older state, and
+    the step then adds it, so an absent one is left absent."""
+    grown = dict(state)
+    grown["latest"] = {name: dict(row) for name, row in state["latest"].items()}
+    if "failures" in state:
+        grown["failures"] = dict(state["failures"])
+    return grown
+
+
 # --------------------------------------------------------------------------- #
 # What each slot fold RETAINS, counted in rows
 # --------------------------------------------------------------------------- #
@@ -338,32 +392,6 @@ def _ledger_rows(state: Mapping[str, Any]) -> int:
         _rows_in(state.get("tried"))
         + _rows_in(state.get("events"))
         + _rows_in(state.get("artifacts"))
-    )
-
-
-def _radar_rows(state: Mapping[str, Any]) -> int:
-    """``radar``: the widest, and the one with TWO nested containers.
-
-    Each item keeps its own ``tried`` list (:data:`RADAR_TRIED_LIMIT`) and ``phase_lines``
-    holds one list per item (:data:`RADAR_PHASE_LINE_LIMIT`), so the cap-state is
-    500 x 100 plus 500 x 200 rows -- about 156,500 in total, where the items and skips
-    alone are 5,500. Counting only the top level would under-charge a full cell by 28x.
-    """
-    items = state.get("items")
-    rows = _rows_in(items)
-    if isinstance(items, dict):
-        for item in items.values():
-            if isinstance(item, Mapping):
-                rows += _rows_in(item.get("tried"))
-    phase_lines = state.get("phase_lines")
-    if isinstance(phase_lines, dict):
-        for lines in phase_lines.values():
-            rows += _rows_in(lines)
-    return (
-        rows
-        + _rows_in(state.get("skips"))
-        + _rows_in(state.get("events"))
-        + _rows_in(state.get("last_update"))
     )
 
 
@@ -439,6 +467,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _status_render,
         affects=KNOWN_TYPES,
         copy_state=_flat_copy,
+        # The stored shape gained ``close_by_self``, so this fold's savepoints are
+        # retired. A carried state is not retired by a version move: an older one is
+        # read with the flag False (a build that never wrote it saw no self-close).
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        carried_defaults=(("close_by_self", False),),
     ),
     "usage": _Fold(
         "usage",
@@ -447,51 +480,12 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _usage_render,
         affects=USAGE_TYPES,
         copy_state=_usage_copy,
-        # Moved off the base for the per-turn context window and the occupancy pair,
-        # and moved again for the monotonic ordinal counter this fold now keeps. That
-        # counter advances over the TURN HISTORY -- a turn that composed nothing still
-        # consumes an ordinal (``context_turns_seq`` plus the memo
-        # that records which turns were counted), and a REFUSED turn does too now
-        # that the fold sees ``turn/refused`` -- so a savepoint from a build whose
-        # counter only moved on compositions, or on completions but not refusals, would
-        # resume with a differently-numbered sequence; the bump retires THIS fold's
-        # files to a cold fold and leaves the others' standing. Moved again because a new
-        # unit now CLEARS the model/window stamps on ``session/opened``: a savepoint from
-        # a build that carried a prior unit's stamp into the next unit would resume still
-        # carrying it. Moved once more because the counter now REMEMBERS every counted
-        # ``(unit, turn)`` in a map rather than only the most recent, so a rewound or
-        # edit-resent turn reuses its ordinal instead of taking a new one; a savepoint
-        # written with the old scalar companion carries no such map and must refold cold.
-        # Moved again because the key's unit is now ``context_key_unit``, which a
-        # re-attachment does not advance; a savepoint keyed by the per-attachment counter
-        # would hand a regenerated turn a second ordinal.
-        # Moved again for ``context_sources_omitted``: a savepoint without the counter
-        # would resume short of it, and the count it renders would be wrong for good.
-        # Moved once more because the memo is now ``context_turn_keys``, one string
-        # covering the whole rewindable range; a savepoint holding the old bounded map
-        # carries neither the new field nor the turns that map had already evicted.
-        # Moved again for a COUNTING fix that keeps every key: ``tokens_turns`` counts
-        # a block of four zeros as unreported, and a savepoint from a build that
-        # counted it as a report would resume onto this logic still carrying the
-        # inflated count for the life of the unit.
-        # Moved again for ``context_started`` and the per-row ``first_start``: a
-        # savepoint without them would mark a later rebuild as the session's start.
-        # Moved again for the engine-measured rows and the running sum of composed
-        # characters beside them: a savepoint without the sum would subtract nothing
-        # from the engine's user text for the rest of the unit.
-        # Moved again for the fixed-size context part (five running sums, the newest
-        # measurement, a 30-row trend ring whose rows carry their own ordinal): a
-        # savepoint holding per-turn rows has none of it.
-        # Moved again because each ring row now holds its turn whole (its blocks by
-        # name and its own engine measurement): a savepoint's shorter rows would be
-        # read past their end.
-        # Moved again for the ordinal memo (``turn_memo``) a rewind reads its ordinal
-        # from: a savepoint without it would give every rewound turn a new ordinal.
-        # Moved again for the dated readings the fullest-turn peak is taken from and
-        # the configured window (``peaks``, ``conf_window``): a savepoint has neither.
-        # Moved again for each row's version and the write counter it comes from
-        # (``row_writes``): a savepoint's shorter rows have neither.
-        state_version=_FOLD_STATE_VERSION_BASE + 18,
+        # Off the base: this fold's state holds the per-turn context window, the turn
+        # ordinal and its memo, and the context rows, ring and peaks. Bump this
+        # whenever that state changes shape, or what an entry does to it, so a
+        # savepoint of another build refolds cold instead of resuming onto logic that
+        # would misread it or keep serving what the older build stored.
+        state_version=_FOLD_STATE_VERSION_BASE + 19,
     ),
     # The panel's feed section reads this one, so it is pushed like the rest; its value
     # is bounded by ``TIMELINE_LIMIT`` whatever the session's length.
@@ -577,8 +571,8 @@ _FOLDS: Final[dict[str, _Fold]] = {
     # through the side panel. ``affects`` is the two entry types
     # :mod:`~kiro_crew.crew_log.projection_otel_usage` reads; both are small and rare
     # next to a session's message bodies, so ``copy_state`` is spelled out rather
-    # than falling back to a deep copy of a state that is already two scalars and a
-    # small dict.
+    # than falling back to a deep copy of a state that is a few scalars and two small
+    # dicts.
     OTEL_USAGE_FOLD_NAME: _Fold(
         OTEL_USAGE_FOLD_NAME,
         _otel_usage_start,
@@ -586,20 +580,22 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _otel_usage_render,
         affects=OTEL_USAGE_TYPES,
         copy_state=_otel_usage_copy,
-        # Three past the base. Two of those are the stored SHAPE: the state carries
-        # ``opened_ts`` beside ``opened`` / ``turns``, and the opened agent is held as
-        # the closed ``opened_agent_kind`` enum, not a raw name. A savepoint whose
-        # shape does not match -- one missing ``opened_ts``, or one carrying a raw
-        # agent string -- retires to a cold fold rather than resuming under a shape
-        # this version does not read.
+        # Four past the base. Three of those are the stored SHAPE: the state carries
+        # ``opened_ts`` beside ``opened`` / ``turns``, the opened agent is held as
+        # the closed ``opened_agent_kind`` enum, not a raw name, and the resume floor
+        # (``resumed_ts`` / ``resumed_turns``) is kept beside the totals. A savepoint
+        # whose shape does not match -- one missing ``opened_ts`` or the floor, or one
+        # carrying a raw agent string -- retires to a cold fold, which re-derives the
+        # floor from the log, rather than resuming under a shape this version does not
+        # read.
         #
-        # The third is a shape the keys cannot show: ``opened_agent_kind`` is answered
+        # The fourth is a shape the keys cannot show: ``opened_agent_kind`` is answered
         # from the opening entry's ``slot`` for the ``crewmate`` value, so a savepoint
         # written by a build that read only ``agent`` holds ``other`` for every
         # crewmate session it folded. The keys match, the meaning does not, and
         # resuming such a file would serve that wrong value for the life of the unit --
         # which is exactly what this number retires.
-        state_version=_FOLD_STATE_VERSION_BASE + 3,
+        state_version=_FOLD_STATE_VERSION_BASE + 4,
     ),
     # Keyed by one SESSION and NOT advertised, for the same reason as ``otel_usage``
     # beside it: its one reader is the OTel export subscriber, which asks for it by
@@ -618,30 +614,29 @@ _FOLDS: Final[dict[str, _Fold]] = {
     # The SLOT-keyed folds each answer to exactly ONE entry type -- their ``step``
     # returns on its first line for anything else -- so ``affects`` names that type and
     # the kernel skips both the copy and the step for every other entry. A slot's log
-    # is mostly message bodies and tool rows, so that is nearly all of it. They declare
-    # no ``copy_state`` and fall back to the deep copy, which every fold state here is
-    # bounded by construction for.
+    # is mostly message bodies and tool rows, so that is nearly all of it. Each declares
+    # a ``copy_state``: the deep-copy fallback cost one copy of every retained row per
+    # folded entry, which a resumed tail paid once per entry.
     #
-    # ALL FOUR ARE EAGER, which is the default and so is written nowhere below. Each is
+    # ALL THREE ARE EAGER, which is the default and so is written nowhere below. Each is
     # read by a loop that wakes on a timer and each wakes the worker for one entry type
     # in a log that is otherwise message bodies, so the read it serves is a memo lookup
-    # rather than a walk of every unit the slot ran under. What their four warm cells
-    # cost resident is :data:`SLOT_FOLD_CACHE_BYTES`' problem, not this table's.
+    # rather than a walk of every unit the slot ran under. What their three warm cells
+    # cost resident is bounded by the slot fold cache budget
+    # (``projection_budget.DEFAULT_SLOT_FOLD_CACHE_BYTES``), not by this table.
     "ledger": _Fold(
         "ledger",
         _ledger_start,
         _ledger_step,
         _ledger_render,
         affects=frozenset({LEDGER_ENTRY_TYPE}),
+        copy_state=_ledger_copy,
         count_rows=_ledger_rows,
-    ),
-    "radar": _Fold(
-        "radar",
-        _radar_start,
-        _radar_step,
-        _radar_render,
-        affects=frozenset({RADAR_ENTRY_TYPE}),
-        count_rows=_radar_rows,
+        # One past the base. A slot's warm ledger cell applies the ledger carry of the
+        # spelling its join leads with inside that spelling's units
+        # (``projection_slot_memo._leading_run``), so a savepoint folded without that
+        # rule describes another state and retires cold.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
     ),
     "work": _Fold(
         "work",
@@ -658,14 +653,20 @@ _FOLDS: Final[dict[str, _Fold]] = {
         cast("Callable[[dict[str, Any]], dict[str, Any]]", _work_render),
         bind_slot=_work_bind_slot,
         affects=frozenset({WORK_ENTRY_TYPE}),
+        copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Two past the base. The state carries ``closed``, ``tombstones`` and
+        # Five past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
-        # Each item carries ``pending_since``, which a savepoint without it would
-        # resume short of.
-        state_version=_FOLD_STATE_VERSION_BASE + 2,
+        # Each item carries ``pending_since`` and ``pending_wake_at``, which a
+        # savepoint without them would resume short of. Each event line keeps up to
+        # ``WORK_EVENT_TEXT_LIMIT`` characters, so a savepoint holding lines cut at
+        # the shared ``TEXT_LIMIT`` would resume serving the cut lines. A bound item
+        # carries ``_peer_deliverable_seq`` and a remote worker's row its crew
+        # (``worker_instance_id``): a savepoint without them would take the peer's
+        # rows again and read them as the hub's own.
+        state_version=_FOLD_STATE_VERSION_BASE + 5,
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,
@@ -673,9 +674,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _panel_step,
         _panel_render,
         affects=frozenset({PANEL_ENTRY_TYPE}),
+        copy_state=_panel_copy,
         count_rows=_panel_rows,
     ),
-    # The two dashboard folds, EAGER like their four siblings and for the same
+    # The two dashboard folds, EAGER like their three siblings and for the same
     # reason: each answers one entry type in a log that is otherwise message bodies,
     # so the read they serve is a memo lookup rather than a walk of every unit the
     # slot ran under. That matters more here than anywhere else in this table --
@@ -687,6 +689,7 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _agentic_step,
         _agentic_render,
         affects=frozenset({DASHBOARD_AGENTIC_ENTRY_TYPE}),
+        copy_state=_agentic_copy,
         count_rows=_agentic_rows,
     ),
     MISTAKES_FOLD_NAME: _Fold(
@@ -695,7 +698,13 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _mistakes_step,
         _mistakes_render,
         affects=frozenset({DASHBOARD_REFUSED_ENTRY_TYPE}),
+        copy_state=_mistakes_copy,
         count_rows=_mistakes_rows,
+        # Two past the base: a correction lands only on groups for its exact field that
+        # it answers (a page group by any write, a name group by another field, a value
+        # group by the same one) and a new page refusal reopens its group, so an older
+        # savepoint can hold one on a group it did not answer; it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
     ),
     # The project report's fold, EAGER like every slot-keyed sibling. It is the widest
     # ``affects`` of the slot folds -- a work record, the unit opener and the three
@@ -711,8 +720,17 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # One past the base: ``charged`` joined the state.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # Eight past the base: ``charged`` joined the state, then each item's
+        # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
+        # answered since the newer of the report and the ``ask``, then a full
+        # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
+        # then a full board came to let its oldest closed task go for a new one,
+        # then an ``accept`` came to clear the task's ``verdict``,
+        # then a report ``mirror`` stopped minting a board;
+        # an older savepoint lacks them, reads the old meaning, has refused a bound
+        # worker's charges, holds a full board's first tasks, holds a verdict an
+        # earlier bar earned or holds a board a mirror minted, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 8,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
@@ -749,8 +767,21 @@ _FOLDS: Final[dict[str, _Fold]] = {
         # A bound cron's FAILED run is folded here too, so its records read as failed
         # rather than current. Version moved: the stored state gained ``failures``.
         affects=frozenset({CUSTOM_ENTRY_TYPE, CUSTOM_FAILED_ENTRY_TYPE}),
+        copy_state=_custom_copy,
         count_rows=_custom_rows,
         state_version=_FOLD_STATE_VERSION_BASE + 1,
+    ),
+    # What code read about objects outside the session (a pull request's state), the
+    # newest per subject and producer. Only ``object/observed`` moves it, and every
+    # producer of that type is gateway code, so the Board can draw it as a fact.
+    OBJECTS_FOLD_NAME: _Fold(
+        OBJECTS_FOLD_NAME,
+        _objects_start,
+        _objects_step,
+        _objects_render,
+        affects=frozenset({OBJECT_ENTRY_TYPE}),
+        copy_state=_objects_copy,
+        count_rows=_objects_rows,
     ),
     # The worker sessions a crewmate created, from the crewmate's OWN log: who it made
     # and when, under the cap. What each worker is doing is ``worker``, merged in at
@@ -777,6 +808,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=WORKER_TYPES,
         copy_state=_worker_copy,
         count_rows=_worker_rows,
+        # A ``reset`` close between turns leaves the row as its turns put it, and the
+        # parts of one model call's reply join into ``last_said``, so a savepoint that
+        # stored either the old way is retired.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a part of ``workers``, read only when that fold is read: every session's "
@@ -809,6 +844,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
+        # Two past the base: the item map keeps a window of the newest ids past its
+        # first ones, then a board's ``items`` came to count only its own board's
+        # creates (a conductor's new generation starts it again, and an id leaving the
+        # window keeps it). An older savepoint refused those ids or holds another
+        # board's count under the current generation, which no later entry resets, so
+        # it refolds cold. A carried state is not retired by a version move, so one
+        # written by an older build keeps its counts until that slot's next board.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "

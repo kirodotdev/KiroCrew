@@ -11,6 +11,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { ReactElement } from 'react'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { render, screen, renderHook, act, cleanup, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom'
@@ -49,13 +51,21 @@ import {
   PREVIEW_FLAG_PREFIX,
   PREVIEW_INSTANCE_SESSIONS,
   PREVIEW_REMOTE_CREW_CHAT,
-  PREVIEW_WEBHOOKS,
+  PREVIEW_VISUAL_REFRESH,
+  PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_CREW_API_DATA,
+  PREVIEW_FIRST_RUN_CARDS,
+  PREVIEW_ARTIFACT_DEPLOY,
+  PREVIEW_BRIDGE_APPROVALS,
+  PREVIEW_APP_BROWSER_SDK,
+  PREVIEW_WIDGETS,
   readPreviewFlag,
   setPreviewFlag,
 } from '../utils/previewFlags'
 import { usePreviewFlag, usePreviewFlagRevision } from '../hooks/usePreviewFlag'
 import { createPagesProvider } from '../components/commandPalette/providers/pagesProvider'
 import { api } from '../api/client'
+import { i18nT } from '../i18n/t'
 import { FeaturePreviewsSection, FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR } from '../pages/settings/FeaturePreviewsSection'
 import { __resetPreviewFlagServerSyncForTests, usePreviewFlagServerSync } from '../hooks/usePreviewFlagServerSync'
 import DeveloperPage from '../pages/DeveloperPage'
@@ -126,7 +136,7 @@ describe('preview flag storage', () => {
   it('keeps every flag under the shared prefix', () => {
     // Cross-tab listeners match on the prefix rather than a list of known flags,
     // so a flag named outside it would silently stop updating other tabs.
-    for (const flag of [PREVIEW_WEBHOOKS, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_INSTANCE_SESSIONS]) {
+    for (const flag of [PREVIEW_ARTIFACT_DEPLOY, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_INSTANCE_SESSIONS]) {
       expect(flag.startsWith(PREVIEW_FLAG_PREFIX)).toBe(true)
     }
   })
@@ -342,9 +352,12 @@ describe('Settings > Developer > Feature Previews', () => {
   // `decisionsCard.test.tsx` owns that card's own states.
   beforeEach(() => {
     vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
-    vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({} as never)
+    // Sign-in values set, so the Kiro Managed Environments row is in the census too.
+    vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
@@ -360,28 +373,114 @@ describe('Settings > Developer > Feature Previews', () => {
       </QueryClientProvider>,
     )
 
+  /**
+   * Every `<SettingsToggle>` the section's own sources declare, keyed by its
+   * rendered label; the value says whether it passes a `hint`. Read from
+   * `FeaturePreviewsSection.tsx` and every module under `pages/settings` it
+   * imports, so a row added to the section is covered without editing this file.
+   */
+  const declaredToggles = (): Map<string, boolean> => {
+    const settingsDir = resolve(process.cwd(), 'src/pages/settings')
+    const seen = new Set<string>()
+    const declared = new Map<string, boolean>()
+    const walk = (file: string) => {
+      if (seen.has(file)) return
+      seen.add(file)
+      const text = readFileSync(file, 'utf-8')
+      for (const [, spec] of text.matchAll(/from '(\.[^']+)'/g)) {
+        const base = resolve(dirname(file), spec)
+        if (!base.startsWith(settingsDir)) continue
+        const hit = ['.tsx', '.ts'].map(ext => base + ext).find(existsSync)
+        if (hit) walk(hit)
+      }
+      for (const [, props] of text.matchAll(/<SettingsToggle\b([\s\S]*?)\/>/g)) {
+        const key = props.match(/label=\{i18nT\('([^']+)'\)\}/)?.[1]
+        if (key) declared.set(i18nT(key), /\bhint=/.test(props))
+      }
+    }
+    walk(resolve(settingsDir, 'FeaturePreviewsSection.tsx'))
+    return declared
+  }
+  /** The drawn rows: label -> carries an InfoTip. */
+  const renderedRows = () =>
+    new Map(
+      screen.getAllByRole('switch').map(sw => {
+        const row = sw.closest('[data-setting-label]')
+        return [sw.getAttribute('aria-label') ?? '?', !!row?.querySelector('[data-settings-hint] button')] as const
+      }),
+    )
+  /**
+   * Awaited: the Decisions card is not drawn until the governance read
+   * (`decisions_enabled`) lands, so its row arrives a tick late.
+   */
+  // Kiro Managed Environments draws once the stubbed config read lands, so it is
+  // waited for too: a census sampled before it would count one row short.
+  const expectAllRows = () =>
+    waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Decisions' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'Kiro Managed Environments' })).toBeTruthy()
+    })
+
+  /** Declared rows the stubbed state does not draw, because their gate is closed. */
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew'])
+
+  it('gives every drawn row the InfoTip its declaration asks for', async () => {
+    // A `hint` the row was given but does not show leaves an unfinished feature
+    // with no explanation; an InfoTip with no declared hint is a stray button.
+    renderTab()
+    await expectAllRows()
+    const declared = declaredToggles()
+    const rows = renderedRows()
+    expect([...declared.values()].filter(Boolean).length, 'no declared row carries a hint').toBeGreaterThan(0)
+    expect(rows.size).toBeGreaterThan(0)
+    // Every declared row is drawn in this stubbed state except the ones whose
+    // gate is closed here; a row that stops rendering fails.
+    expect([...declared.keys()].filter(label => !rows.has(label)).sort()).toEqual([...ROWS_GATED_OFF_IN_STUB].sort())
+    for (const [label, hasTip] of rows) {
+      expect(declared.has(label), `drawn row "${label}" is not a SettingsToggle the section's sources declare`)
+        .toBe(true)
+      expect(hasTip, `row "${label}" InfoTip`).toBe(declared.get(label))
+    }
+  })
+
+  /**
+   * Ratchet: preview rows that ship without a `hint`. Every other row explains its
+   * unfinished feature, so a row that loses its hint, or a new row added without
+   * one, fails. May only shrink.
+   */
+  const ROWS_WITHOUT_HINT = new Set<string>()
+
+  it('explains every preview row except the recorded ones', () => {
+    const declared = declaredToggles()
+    expect(declared.size, 'the section declares no SettingsToggle').toBeGreaterThan(0)
+    const missing = [...declared].filter(([label, hint]) => !hint && !ROWS_WITHOUT_HINT.has(label))
+    expect(missing.map(([label]) => label), 'preview rows with no hint').toEqual([])
+    const stale = [...ROWS_WITHOUT_HINT].filter(label => declared.get(label) !== false)
+    expect(stale, 'ROWS_WITHOUT_HINT names a row that now has a hint or is gone').toEqual([])
+  })
+
   /** `aria-checked` via the ATTRIBUTE: the Toggle is a `div role="switch"`, and
    *  the reflected `ariaChecked` DOM property is not populated for one. */
   const toggleState = () =>
-    screen.getByRole('switch', { name: /webhooks/i }).getAttribute('aria-checked')
+    screen.getByRole('switch', { name: /artifact deploy/i }).getAttribute('aria-checked')
 
   it('starts off and offers no way into the hidden page', () => {
     renderTab()
     expect(toggleState()).toBe('false')
-    expect(screen.queryByRole('button', { name: /open webhooks/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /open artifact deploy/i })).toBeNull()
   })
 
   it('persists the opt-in and then links to the page', async () => {
     renderTab()
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
-    expect(localStorage.getItem(PREVIEW_WEBHOOKS)).toBe('1')
-    expect(screen.getByRole('button', { name: /open webhooks/i })).toBeTruthy()
+    expect(localStorage.getItem(PREVIEW_ARTIFACT_DEPLOY)).toBe('1')
+    expect(screen.getByRole('button', { name: /open artifact deploy/i })).toBeTruthy()
   })
 
   it('reflects an opt-in made in another tab', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
+    localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
     renderTab()
     expect(toggleState()).toBe('true')
   })
@@ -400,32 +499,29 @@ describe('Settings > Developer > Feature Previews', () => {
     )
     expect(screen.queryByTestId('feature-previews-save-error')).toBeNull()
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
     await waitFor(() => expect(screen.getByTestId('feature-previews-save-error').textContent)
-      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Webhooks” was switched back/i))
+      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Artifact Deploy” was switched back/i))
     act(() => { __resetPreviewFlagServerSyncForTests() })
   })
 
-  it('offers no ingress button besides the webhooks link', async () => {
-    // `webhooks` is `hiddenFromNav`, so its card is that page's ONLY door and
-    // carries a link once on. No other card here does.
+  it('offers no ingress button besides the Artifact Deploy link', async () => {
+    // The Artifact Deploy card carries a link to its page once on. No other card here does.
     //
     // Counted as `<button>` ELEMENTS rather than by accessible name: the name of
     // a link that no longer exists is not in any catalog, so a name query could
-    // never fail. `SettingsToggle`'s own row is a `div role="button"`, so it is
-    // correctly not counted here. The "See what it looks like" button each card
-    // may carry (`FeaturePreviewIntroButton`) is excluded by its test id: it is
-    // not an ingress — it opens an explainer dialog, never the page — and it is
-    // present on either side of the toggle by design.
+    // never fail. A row's switch is a `button role="switch"`: it flips a setting
+    // and never opens a page, so it is excluded by that role.
     const { container } = renderTab()
+    await expectAllRows()
     /**
      * The Decisions card is INCLUDED, subtree and all.
      *
-     * In the state this test renders — governance permitting, consent off, no stored
-     * credential — that card draws no buttons at all: its point rows are
-     * `role="tab"`, and the credential's reveal and replace controls exist only once a
-     * key is stored. So excluding its frame subtracted an empty set and left the census
+     * In the state this test renders (governance permitting, consent off, no stored
+     * credential) that card draws no ingress button: its point rows are
+     * `role="tab"`, and the hosted provider's key field lives in that provider's own
+     * picker entry. So excluding its frame subtracted an empty set and left the census
      * blind to the largest card on the tab for no benefit.
      *
      * Counting it is what makes this a ratchet rather than decoration: a button
@@ -435,7 +531,7 @@ describe('Settings > Developer > Feature Previews', () => {
      */
     const realButtons = () =>
       Array.from(
-        container.querySelectorAll('button:not([data-testid="feature-preview-intro-button"])'),
+        container.querySelectorAll('button:not([role="switch"])'),
       )
     /**
      * The Decisions card is WALKED, not allowed for.
@@ -445,9 +541,10 @@ describe('Settings > Developer > Feature Previews', () => {
      * tab would have done neither: it went unscoped, so the same name on another card
      * disappeared from the census too, and it bounded no count.
      *
-     * The two it draws once settled: the hand-off on its read-failure notice (this tab
-     * stubs no API, so the card's reads fail here) and the credential field's reveal.
-     * Neither navigates. A third belongs in the expected set with a reason, never behind
+     * What it draws once settled: the hand-off on its read-failure notice (this tab
+     * stubs no API, so the card's reads fail here) and the two info tips. None
+     * navigates. The hosted provider's key field is not among them: it is drawn inside
+     * that provider's picker entry, which this unstubbed tab never loads. A third belongs in the expected set with a reason, never behind
      * a blanket allowance -- and because the set is exact, a duplicate of one of these
      * fails too, which a name filter could not catch.
      */
@@ -456,31 +553,19 @@ describe('Settings > Developer > Feature Previews', () => {
     // SettingsCard is borderless now (no `.card-glow`); its root carries
     // `animate-rise`, which is the enclosing card frame the switch sits in.
     const decisionsFrame = () =>
-      screen.queryByRole('switch', { name: 'Decisions (Jev)' })?.closest('.animate-rise') ?? null
+      screen.queryByRole('switch', { name: 'Decisions' })?.closest('.animate-rise') ?? null
     const decisionsButtons = () =>
       Array.from(
         decisionsFrame()?.querySelectorAll(
-          'button:not([data-testid="feature-preview-intro-button"])',
+          'button:not([role="switch"])',
         ) ?? [],
       )
-        .map(nameOf)
-        .sort()
-    /**
-     * The built-in KAS engine card is WALKED the same way. This tab stubs no API, so
-     * its status read fails and it draws the read-failure notice's Retry and the
-     * hand-off; neither navigates. Its Install button exists only once a status
-     * says nothing is installed, which `KasBundleCard.test.tsx` pins.
-     */
-    const kasFrame = () =>
-      container.querySelector('[data-testid="kas-bundle-card"]')?.closest('.animate-rise') ?? null
-    const kasButtons = () =>
-      Array.from(kasFrame()?.querySelectorAll('button') ?? [])
         .map(nameOf)
         .sort()
     // Outside those cards, unfiltered and unchanged: this is the ingress property.
     const ingressButtons = () =>
       realButtons()
-        .filter(el => !decisionsFrame()?.contains(el) && !kasFrame()?.contains(el))
+        .filter(el => !decisionsFrame()?.contains(el))
         .map(nameOf)
         .sort()
     // Every button outside the Decisions card is observed and partitioned:
@@ -490,7 +575,10 @@ describe('Settings > Developer > Feature Previews', () => {
     // an unexpected button lands in `ingress`, an extra or missing tip
     // changes `tips` -- while saying what each half protects.
     const INFO_TIP = 'More information'
-    const INFO_TIP_COUNT = 9 // one per Feature Previews row carrying a `hint`
+    // One per drawn row carrying a tip, outside the Decisions card (its own row's
+    // tip is in the Decisions set below), so a tip outside any row lands here.
+    const INFO_TIP_COUNT = [...renderedRows()]
+      .filter(([label, hint]) => hint && label !== 'Decisions').length
     const partition = () => {
       const all = ingressButtons()
       return { tips: all.filter(n => n === INFO_TIP).length, ingress: all.filter(n => n !== INFO_TIP) }
@@ -503,29 +591,25 @@ describe('Settings > Developer > Feature Previews', () => {
     // the hand-off on the read-failure notice after, so a bare expect reads whichever
     // moment it hit. A button this set does not name never converges, so it fails here.
     await waitFor(() => {
-      expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information', 'Show'])
+      expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
     })
-    await waitFor(() => {
-      expect(kasButtons()).toEqual(['Ask the agent', 'Retry'])
-    })
-    // The webhooks card HAS its link, so the empty census above is not the
+    // The Artifact Deploy card HAS its link, so the empty census above is not the
     // ingress mechanism having been broken.
     await act(async () => {
-      screen.getByRole('switch', { name: /webhooks/i }).click()
+      screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
-    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: ['Open Webhooks'] })
+    expect(partition()).toEqual({ tips: INFO_TIP_COUNT, ingress: ['Open Artifact Deploy'] })
     // And the card beside it still draws only its own two.
-    expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information', 'Show'])
+    expect(decisionsButtons()).toEqual(['Ask the agent', 'More information', 'More information'])
   })
 
-  it('renders the section header and the section-wide caveat once, above the cards', () => {
-    // The caveat used to be the Developer-page tab's description, rendered by
-    // SidePanelLayout as the page header. Inside Settings the section has to
-    // carry it itself — once, not per card — or the toggles read as released
-    // features that merely happen to be off.
-    renderTab()
-    expect(screen.getByRole('heading', { name: /feature previews/i })).toBeTruthy()
-    expect(screen.getAllByText(/unpolished on purpose/i)).toHaveLength(1)
+  it('opens on the first group, with no intro sentence above it', () => {
+    // The Feature Previews page name already says the rows are unfinished, so
+    // the section starts with its first group rather than a caveat line.
+    const { container } = renderTab()
+    const anchor = container.querySelector(`[data-setting-key="${FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR}"]`)
+    const first = anchor?.firstElementChild
+    expect(first?.contains(screen.getByRole('heading', { name: 'Crew and bots' }))).toBe(true)
   })
 
   it('carries the redirect anchor on ONE element that wraps the whole section', async () => {
@@ -534,17 +618,13 @@ describe('Settings > Developer > Feature Previews', () => {
     // enclose the header and every card — an anchor on a single card would
     // answer "is this row selected?" instead.
     const { container } = renderTab()
-    // Awaited: the Decisions card is not drawn until the governance read
-    // (`decisions_enabled`) lands, so the last switch arrives a tick late.
-    await waitFor(() => {
-      expect(screen.getAllByRole('switch')).toHaveLength(10)
-    })
+    await expectAllRows()
     const anchors = container.querySelectorAll(`[data-setting-key="${FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR}"]`)
     expect(anchors).toHaveLength(1)
     const anchor = anchors[0]
-    expect(anchor.contains(screen.getByRole('heading', { name: /feature previews/i }))).toBe(true)
-    // The count is here so a card added outside the anchor fails rather than
-    // silently escaping the ring. The last is Decisions, whose switch is
+    for (const h of screen.getAllByRole('heading')) expect(anchor.contains(h)).toBe(true)
+    // Every row is awaited first so a card added outside the anchor fails rather
+    // than silently escaping the ring. The last is Decisions, whose switch is
     // backend config — a different write path, the same ring.
     for (const s of screen.getAllByRole('switch')) expect(anchor.contains(s)).toBe(true)
   })
@@ -553,7 +633,7 @@ describe('Settings > Developer > Feature Previews', () => {
     // The Dynamic Dashboard is on for every reader, so it has no preview card.
     // Automatic cards is a server setting with its own card on the Developer tab.
     renderTab()
-    await waitFor(() => { expect(screen.getAllByRole('switch')).toHaveLength(10) })
+    await expectAllRows()
     expect(screen.queryByRole('switch', { name: /^dynamic dashboard$/i })).toBeNull()
     expect(screen.queryByRole('switch', { name: /automatic cards for all sessions/i })).toBeNull()
   })
@@ -570,9 +650,95 @@ describe('Settings > Developer > Feature Previews', () => {
     await act(async () => { toggle().click() })
     expect(localStorage.getItem(PREVIEW_REMOTE_CREW_CHAT)).toBe('1')
     expect(toggle().getAttribute('aria-checked')).toBe('true')
-    for (const other of [PREVIEW_WEBHOOKS, PREVIEW_INSTANCE_SESSIONS]) {
+    for (const other of [PREVIEW_ARTIFACT_DEPLOY, PREVIEW_INSTANCE_SESSIONS]) {
       expect(localStorage.getItem(other)).not.toBe('1')
     }
+  })
+
+  it('draws no out-of-date fields switch: the mark and the wake are always on', async () => {
+    renderTab()
+    // A neighbouring switch first, so the list is drawn when the absence is read.
+    await screen.findByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(screen.queryByRole('switch', { name: /out-of-date (dashboard )?fields/i })).toBeNull()
+  })
+
+  it('offers the pending-approvals switch, off by default', async () => {
+    // Sending a pending tool approval to the notification bridge is opt-in.
+    renderTab()
+    const approvals = screen.getByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(approvals.getAttribute('aria-checked')).toBe('false')
+    await act(async () => { approvals.click() })
+    expect(localStorage.getItem(PREVIEW_BRIDGE_APPROVALS)).toBe('1')
+  })
+
+  it('offers no switch for the worker grill or worker guidance, which are always on', () => {
+    renderTab()
+    expect(screen.queryByRole('switch', { name: /^quick worker check before a hard choice$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
+  })
+
+  it('offers the app browser access switch, off by default', async () => {
+    renderTab()
+    const browser = screen.getByRole('switch', { name: /^app browser access$/i })
+    expect(browser.getAttribute('aria-checked')).toBe('false')
+    await act(async () => { browser.click() })
+    expect(localStorage.getItem(PREVIEW_APP_BROWSER_SDK)).toBe('1')
+  })
+
+  it('offers the phone widgets switch, off by default', async () => {
+    renderTab()
+    const widgets = screen.getByRole('switch', { name: /^phone widgets$/i })
+    expect(widgets.getAttribute('aria-checked')).toBe('false')
+    await act(async () => { widgets.click() })
+    expect(localStorage.getItem(PREVIEW_WIDGETS)).toBe('1')
+  })
+
+  it('has a Visual refresh switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_VISUAL_REFRESH)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^visual refresh$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_VISUAL_REFRESH])
+  })
+
+  it('has a Worker status under the reply switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_CREW_REPLY_STATUS)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^worker status under the reply$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has a first-run cards switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_FIRST_RUN_CARDS)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^three starter cards on a new chat$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_FIRST_RUN_CARDS])
+  })
+
+  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_CREW_API_DATA])
   })
 
   it('reads the retired instance-sessions key as on, and clears it when turned off', async () => {

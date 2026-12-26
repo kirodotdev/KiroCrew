@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { appPathname } from '@/lib/basePath'
 import { runLayoutFormChange } from '@/lib/layoutFormTransition'
-import { touchFirstForm } from '@/lib/touchLayoutForm'
+import { TOUCH_LAYOUT_CHANGED_EVENT, touchFirstForm } from '@/lib/touchLayoutForm'
 
 /* Exported for the top-bar rung-budget test: the <640px icon-only rung base in
    index.css needs the desktop readouts to be unreachable below the pill's
@@ -25,8 +25,9 @@ function currentMql(): MediaQueryList | null {
 }
 
 // A single missed or deferred `change` delivery used to strand the breakpoint;
-// these only notify — a no-op wake bails.
-const WINDOW_RECHECK_EVENTS = ['orientationchange', 'resize', 'pageshow'] as const
+// these only notify — a no-op wake bails. The last one is Settings changing the
+// touch-screen layout choice, which applies without a reload.
+const WINDOW_RECHECK_EVENTS = ['orientationchange', 'resize', 'pageshow', TOUCH_LAYOUT_CHANGED_EVENT] as const
 // visibilitychange fires at the document, not the window.
 const DOCUMENT_RECHECK_EVENTS = ['visibilitychange'] as const
 
@@ -47,8 +48,22 @@ let attachedMql: MediaQueryList | null = null
 // every other device keeps the width breakpoint. The resize and orientation
 // listeners below re-read both, so a rotation or a desktop-site reload lands.
 function readLive() {
+  if (viewportless()) return committed ?? touchFirstForm() ?? false
   return touchFirstForm() ?? currentMql()?.matches ?? false
 }
+
+// A document with no viewport at all reports 0x0 and matches the narrow query:
+// an iframe whose element is display:none, which is how InstancesViewport keeps
+// every inactive remote pane warm. Nobody sees that width, so it never decides
+// the form: the pane keeps the form it last drew (desktop before any real
+// measurement) instead of redrawing as a phone while hidden.
+function viewportless(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth === 0 && window.innerHeight === 0
+}
+
+// Whether the last signal found no viewport. A form change noticed as the frame
+// is shown again is not a resize the reader watched, so it swaps instantly.
+let wasViewportless = false
 
 /** The form on <html> as `data-layout-form`, for CSS: `md:` and up only
  *  apply off the phone form (tailwind-theme.css), so a phone drawn past 768px
@@ -74,9 +89,11 @@ function notifyAll() {
 let pending: boolean | null = null
 
 function onSignal(e?: Event) {
+  const revealed = wasViewportless
+  wasViewportless = viewportless()
   const next = readLive()
   if (next === pending) return
-  if (committed === null || next === committed) { pending = null; committed = next; notifyAll(); return }
+  if (committed === null || next === committed || revealed) { pending = null; committed = next; notifyAll(); return }
   pending = next
   // The update commits the form the viewport has WHEN it runs: a resize back
   // across the breakpoint before then leaves nothing to switch.
@@ -93,6 +110,7 @@ function attach() {
   // Closed over, so detaching reaches the SAME list this attached to even if
   // `window.matchMedia` is replaced while the subscription is live.
   attachedMql = currentMql()
+  wasViewportless = viewportless()
   attachedMql?.addEventListener('change', onSignal)
   if (typeof window !== 'undefined') {
     for (const type of WINDOW_RECHECK_EVENTS) window.addEventListener(type, onSignal)

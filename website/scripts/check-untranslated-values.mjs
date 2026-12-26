@@ -130,4 +130,5 @@ if (findings.length && VERBOSE) {
   }
 }
 
-process.exit(0)
+// Not `process.exit(0)`: it can hang Node's exit while V8 still compiles in the background.
+process.exitCode = 0

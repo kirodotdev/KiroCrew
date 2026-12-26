@@ -6,6 +6,7 @@ protected check name.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -24,6 +25,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _stub_path,
     _workflow,
+    _write_stub,
 )
 
 FORK_STAGE2_WORKFLOW_RUN_LANES = FORK_REVIEW_LANES + ("fork-internal-content-scan.yml",)
@@ -36,6 +38,9 @@ EXACT_IDENTITY_REVIEW_LANES = (
 # The lanes whose resolver tells an obsolete head (the fork branch moved on)
 # apart from a lagging open-PR listing: every exact-identity review lane.
 OBSOLETE_HEAD_LANES = EXACT_IDENTITY_REVIEW_LANES
+# A shell function, not a PATH stub: Git for Windows' bash.exe puts its own
+# usr/bin ahead of PATH, so a stub named `sleep` never runs there.
+_RECORD_SLEEPS = 'sleep() { printf \'%s\\n\' "$1" >> "$SLEEPS"; }\n'
 
 
 def _render_trusted_event_group(template: str, event: dict) -> str:
@@ -196,7 +201,7 @@ class TestForkStage2ExactHeadIdentity:
             "#!/usr/bin/env bash\n"
             'printf \'%s\\n\' "$*" >> "$CALLS"\n'
             'case "${2:-}" in\n'
-            '  *"pulls?state=open&per_page=100"*)\n'
+            '  *"pulls?state=open"*"&per_page=100"*)\n'
             '    if [ "$LIST_RC" -ne 0 ]; then exit "$LIST_RC"; fi\n'
             '    cat "$PAGES"; exit 0 ;;\n'
             "  */pulls/*) printf '%s\\n' \"$BASE_SHA\"; exit 0 ;;\n"
@@ -208,10 +213,7 @@ class TestForkStage2ExactHeadIdentity:
             "exit 9\n",
             encoding="utf-8",
         )
-        sleep = tmp_path / "sleep"
-        sleep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         gh.chmod(0o755)
-        sleep.chmod(0o755)
         output = tmp_path / "github-output"
         output.touch()
 
@@ -221,9 +223,12 @@ class TestForkStage2ExactHeadIdentity:
                 "-e",
                 "-o",
                 "pipefail",
-                "-c",
-                _step_script(
-                    _workflow(lane), "Resolve and validate PR (authoritative from GitHub)"
+                _script_file(
+                    tmp_path,
+                    _RECORD_SLEEPS
+                    + _step_script(
+                        _workflow(lane), "Resolve and validate PR (authoritative from GitHub)"
+                    ),
                 ),
             ],
             check=False,
@@ -238,8 +243,10 @@ class TestForkStage2ExactHeadIdentity:
                     "WR_HEAD_SHA": self._SHA,
                     "WR_HEAD_REPO": self._REPO if repo is None else repo,
                     "WR_HEAD_REF": self._REF if ref is None else ref,
+                    "WR_HEAD_BRANCH": self._REF if ref is None else ref,
                     "PAGES": str(pages_file),
                     "CALLS": str(calls),
+                    "SLEEPS": str(tmp_path / "sleeps"),
                     "LIST_RC": str(list_rc),
                     "BASE_SHA": self._BASE,
                     "BRANCH_TIP": branch_tip or "",
@@ -301,6 +308,19 @@ class TestForkStage2ExactHeadIdentity:
         assert result.returncode != 0, _proc_log(result)
         assert "query itself failed" in result.stdout + result.stderr
         assert "superseded or closed" not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("lane", FORK_STAGE2_WORKFLOW_RUN_LANES)
+    def test_a_refused_read_is_retried_for_75_seconds(self, lane: str, tmp_path: Path) -> None:
+        # An allowlisted api.github.com can refuse connections for about a
+        # minute, so the resolver backs off past that before the lane gives up.
+        result = self._run_review_resolver(tmp_path, lane, [[]], list_rc=7)
+
+        assert result.returncode != 0, _proc_log(result)
+        assert "failed on all 6 attempts" in result.stdout + result.stderr
+        calls = (tmp_path / "gh-calls").read_text(encoding="utf-8").splitlines()
+        assert sum("pulls?state=open" in call for call in calls) == 6, calls
+        sleeps = (tmp_path / "sleeps").read_text(encoding="utf-8").split()
+        assert sleeps == ["5", "10", "15", "20", "25"]
 
     @pytest.mark.parametrize("lane", OBSOLETE_HEAD_LANES)
     def test_zero_match_on_a_moved_branch_is_obsolete_not_red(
@@ -398,7 +418,7 @@ class TestForkStage2ExactHeadIdentity:
         gh.write_text(
             "#!/usr/bin/env bash\n"
             'case "${2:-}" in\n'
-            '  *"pulls?state=open&per_page=100"*)\n'
+            '  *"pulls?state=open"*"&per_page=100"*)\n'
             '    if [ "$LIST_RC" -ne 0 ]; then exit "$LIST_RC"; fi\n'
             '    cat "$PAGES"; exit 0 ;;\n'
             "  */pulls/*/files) printf 'src/example.py\\n'; exit 0 ;;\n"
@@ -547,6 +567,49 @@ class TestForkLaneFinalizeRetries:
             assert "sleep 5" in flat, f"{lane}: retry has no backoff"
 
 
+def test_a_scope_check_run_that_never_posts_reds_the_job(tmp_path: Path) -> None:
+    # A missing Security Scope Review row strands PR Readiness, so the publish
+    # POST backs off past a minute-long refusal and then fails the job.
+    bash = _bash()
+    if bash is None:
+        pytest.skip("the publish step is Bash; skip where Bash is absent")
+    sleeps = tmp_path / "sleeps"
+    _write_stub(tmp_path / "gh", "exit 1\n")
+    step = _step_script(_workflow("fork-security-scope-review.yml"), "Publish check-run")
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+        "REPO": "o/r",
+        "HEAD": "c" * 40,
+        "PR": "7",
+        "WR_RUN_ID": "11",
+        "WR_RUN_ATTEMPT": "1",
+        "CONCLUSION": "success",
+        "TITLE": "no confirmed rows",
+        "REMEDY": "",
+        "SETTLED": "yes",
+        "FOLD_RC": "",
+        "BODY": str(tmp_path / "absent.md"),
+        "HUMAN_OVERRIDE": "false",
+        "SCRUB_OUTCOME": "success",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_RUN_ID": "42",
+        "SLEEPS": str(sleeps),
+    }
+    result = subprocess.run(
+        [bash, "-e", _script_file(tmp_path, _RECORD_SLEEPS + step)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        env=_child_env(env),
+    )
+
+    assert result.returncode == 1, _proc_log(result)
+    assert "::error::could not publish the check-run" in result.stdout, _proc_log(result)
+    assert sleeps.read_text(encoding="utf-8").split() == ["5", "10", "15", "20", "25"]
+
+
 # (lane file, check-run name, external_id prefix, finalize step name)
 FORK_SWEEP_LANES = (
     ("fork-design-review.yml", "Design Review", "design", "Finalize check-run"),
@@ -556,7 +619,7 @@ FORK_SWEEP_LANES = (
         "first-principles",
         "Finalize check-run",
     ),
-    ("fork-gpt-review.yml", "GPT 6.1 Review", "gpt", "Finalize check-run (fail closed)"),
+    ("fork-gpt-review.yml", "GPT 6.2 Review", "gpt", "Finalize check-run (fail closed)"),
     ("fork-opus-review.yml", "Opus 5.5 Review", "opus", "Finalize check-run (fail closed)"),
     ("fork-ux-review.yml", "UX Review", "ux", "Finalize check-run"),
 )
@@ -740,6 +803,97 @@ class TestForkLaneStrandedRunSweeps:
         ), "sweep overwrote a NEWER run's row -- the close/reopen regression\n" + _proc_log(result)
         assert "is newer than 500" in (result.stdout + result.stderr), _proc_log(result)
 
+    @pytest.mark.parametrize(("lane", "check_name", "prefix", "finalize"), FORK_SWEEP_LANES)
+    def test_sweep_parses_ids_only_from_a_successful_listing(
+        self, lane: str, check_name: str, prefix: str, finalize: str
+    ) -> None:
+        # gh prints an error body on stdout, so a swallowed failure fed its
+        # lines (`{`, `"message": ...`) to the loop as check-run ids.
+        script = _step_script(_workflow(lane), finalize)
+        assert 'if ! stranded="$(gh api --method GET' in script, lane
+        assert '2>/dev/null || true)"' not in script.split('stranded="$(gh api', 1)[1], lane
+        assert f"could not list the incomplete {check_name} check-runs" in script, lane
+
+    def test_gpt_sweep_on_a_rate_limited_listing_patches_nothing_and_fails(
+        self, tmp_path: Path
+    ) -> None:
+        bash = _bash()
+        if bash is None:
+            pytest.skip("the finalize step is Bash; skip where Bash is absent")
+
+        calls = tmp_path / "patch-calls"
+        calls.touch()
+        gh = tmp_path / "gh"
+        # The listing fails the way gh does on a rate limit: the error body on
+        # stdout, the message on stderr, exit 1. Every PATCH is recorded.
+        gh.write_text(
+            "#!/usr/bin/env bash\n"
+            'for a in "$@"; do\n'
+            '  case "$a" in\n'
+            '    *"/check-runs?check_name="*)\n'
+            "      printf '%s\\n' '{' "
+            '\'  "message": "API rate limit exceeded for installation.",\' '
+            '\'  "documentation_url": "https://docs.github.com/rest",\' '
+            "'  \"status\": \"403\"' '}'\n"
+            "      echo 'gh: API rate limit exceeded for installation. (HTTP 403)' >&2\n"
+            "      exit 1 ;;\n"
+            "  esac\n"
+            "done\n"
+            'for a in "$@"; do\n'
+            '  case "$a" in\n'
+            '    repos/*/check-runs/*) printf "%s\\n" "$a" >> "$CALLS"; exit 0 ;;\n'
+            "  esac\n"
+            "done\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        sleep = tmp_path / "sleep"
+        sleep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        gh.chmod(0o755)
+        sleep.chmod(0o755)
+
+        result = subprocess.run(
+            [
+                bash,
+                "-uo",
+                "pipefail",
+                _script_file(
+                    tmp_path,
+                    _step_script(
+                        _workflow("fork-gpt-review.yml"), "Finalize check-run (fail closed)"
+                    ),
+                ),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=_child_env(
+                {
+                    "PATH": _stub_path(tmp_path),
+                    "GH_TOKEN": "stub",
+                    "REPO": "kirodotdev/KiroCrew",
+                    "HEAD": "a" * 40,
+                    "CHECK_ID": "",
+                    "PR": "77",
+                    "WR_RUN_ID": "500",
+                    "WR_RUN_ATTEMPT": "1",
+                    "ADJ_DECISION": "",
+                    "ADJ_NOTE": "",
+                    "CALLS": str(calls),
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_RUN_ID": "999",
+                }
+            ),
+            cwd=tmp_path,
+        )
+
+        assert result.returncode != 0, _proc_log(result)
+        assert calls.read_text(encoding="utf-8") == "", _proc_log(result)
+        out = result.stdout + result.stderr
+        assert "could not list the incomplete GPT 6.2 Review check-runs" in out, _proc_log(result)
+        assert "completing stranded check-run" not in out, _proc_log(result)
+
 
 class TestForkReviewersAreStageTwoOfFastGate:
     """The fork reviewers' only trigger is `workflow_run` on Fast Gate.
@@ -825,7 +979,7 @@ class TestProtectedCheckNameHasOnePublisherPerPrType:
 
     # (same-repo workflow, protected check name, Stage-2 fork workflow)
     PAIRS = (
-        ("codex-review.yml", "GPT 6.1 Review", "fork-gpt-review.yml"),
+        ("codex-review.yml", "GPT 6.2 Review", "fork-gpt-review.yml"),
         ("claude-review.yml", "Opus 5.5 Review", "fork-opus-review.yml"),
         ("design-review.yml", "Design Review", "fork-design-review.yml"),
         (

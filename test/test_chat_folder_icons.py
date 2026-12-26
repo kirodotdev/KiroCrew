@@ -27,6 +27,8 @@ from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 PERSON = "fldr00000001"
 FOREIGN = "fldr00000002"
+#: The subject of the dashboard session the requests below are sent on.
+OWNER = "U0OWNER"
 
 
 def _folders() -> list[dict[str, Any]]:
@@ -38,6 +40,7 @@ def _folders() -> list[dict[str, Any]]:
 
 def _state(*slots: _ChatSlot, folders: list[dict[str, Any]] | None = None) -> DashboardState:
     state = MagicMock(spec=DashboardState)
+    state.owner_id = OWNER
     state._folders = _folders() if folders is None else folders
     state._slots = {s.key: s for s in slots}
     state.push_slots_update = MagicMock()
@@ -62,7 +65,10 @@ def _make_app(state: DashboardState) -> web.Application:
 
     @web.middleware
     async def _publish_app(request: web.Request, handler: Any) -> Any:
+        # The owner's own dashboard session: the folder delete refuses a
+        # dashboard session with any other subject.
         request["app"] = ""
+        request["user"] = OWNER
         return await handler(request)
 
     app.middlewares.append(_publish_app)
@@ -88,6 +94,19 @@ async def _drain_icon_tasks() -> None:
     tasks = [t for t in chat_folders._CHAT_FOLDER_ICON_TASKS if t.get_loop() is loop]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _future_on_a_closed_loop() -> "asyncio.Future[None]":
+    """A pending generation whose loop is gone, so it never finishes or drops its entry."""
+    other = asyncio.new_event_loop()
+    try:
+        orphan: asyncio.Future[None] = other.create_future()
+        # Registered like the task's cleanup callback: cancelling the future would
+        # schedule it onto the closed loop.
+        orphan.add_done_callback(lambda _f: None)
+        return orphan
+    finally:
+        other.close()
 
 
 @pytest.fixture(autouse=True)
@@ -759,6 +778,35 @@ class TestIconTaskCoalescing:
         assert music is not None and music["icon"] == "🎵"
         assert not chat_folders._CHAT_FOLDER_PENDING_ICON_TASKS
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "suffix", "body"),
+        [
+            ("PATCH", "", {"regenerate_icon": True}),
+            ("POST", "/icon-preview", {}),
+            ("DELETE", "", None),
+        ],
+    )
+    async def test_a_pending_task_left_by_a_closed_loop_is_absent(
+        self, method: str, suffix: str, body: dict[str, Any] | None
+    ) -> None:
+        """A regenerate, a preview and a delete each go through for a folder whose
+        pending task belongs to a closed loop: none counts it busy or cancels it, and
+        neither registry keeps it."""
+        state = _state(_ChatSlot("chat-1-100"))
+        orphan = _future_on_a_closed_loop()
+        chat_folders._CHAT_FOLDER_ICON_TASKS.add(orphan)
+        chat_folders._CHAT_FOLDER_PENDING_ICON_TASKS[PERSON] = orphan
+        with patch.object(chat_folders, "generate_emoji_for_name", AsyncMock(return_value="💼")):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.request(
+                    method, f"/api/chat/folders/{PERSON}{suffix}", json=body, headers=HEADERS
+                )
+                assert resp.status == 200
+                await asyncio.wait_for(_drain_icon_tasks(), timeout=30)
+        assert orphan not in chat_folders._CHAT_FOLDER_ICON_TASKS
+        assert chat_folders._CHAT_FOLDER_PENDING_ICON_TASKS.get(PERSON) is not orphan
+
 
 class TestAppOwnership:
     @pytest.mark.asyncio
@@ -1215,3 +1263,70 @@ class TestGenerateEmojiAvoid:
         with patch.object(chat_folders, "run_bg_oneliner", AsyncMock(side_effect=_one)):
             await chat_folders.generate_emoji_for_name(state, "Rocketry")
         assert "different" not in seen[0]
+
+
+class TestKeycapAndNonSymbolEmoji:
+    """A keycap and the dozen emoji whose base is not "symbol, other" are one emoji."""
+
+    SINGLE = (
+        "0\ufe0f\u20e3",
+        "1\ufe0f\u20e3",
+        "9\u20e3",
+        "#\ufe0f\u20e3",
+        "*\u20e3",
+        "\u203c\ufe0f",
+        "\u2049",
+        "\u2139\ufe0f",
+        "\u2194",
+        "\u25fb",
+        "\u25fc",
+        "\u25fd",
+        "\u25fe",
+        "\u2934\ufe0f",
+        "\u2935",
+        "\u3030",
+        "\u303d\ufe0f",
+    )
+    NOT_SINGLE = (
+        "1",
+        "1\ufe0f",
+        "\u20e3",
+        "\ufe0f\u20e3",
+        "1\u20e3\u20e3",
+        "1\ufe0f\u20e32\ufe0f\u20e3",
+        "1\u20e3a",
+        "a\u20e3",
+        "\U0001f600\u200d1\ufe0f\u20e3",
+        "1\u200d\U0001f600",
+        "\u2139\u2139",
+        "info",
+        "12",
+    )
+
+    @pytest.mark.parametrize("icon", SINGLE)
+    def test_one_emoji_is_accepted(self, icon: str) -> None:
+        assert chat_folders._is_single_emoji(icon)
+
+    @pytest.mark.parametrize("icon", NOT_SINGLE)
+    def test_text_and_two_emoji_stay_refused(self, icon: str) -> None:
+        assert not chat_folders._is_single_emoji(icon)
+
+    @pytest.mark.asyncio
+    async def test_a_keycap_icon_patch_is_stored(self) -> None:
+        state = _state(_ChatSlot("chat-1-100"))
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch(
+                f"/api/chat/folders/{PERSON}", json={"icon": "1\ufe0f\u20e3"}, headers=HEADERS
+            )
+        assert resp.status == 200
+        folder = _by_id(state, PERSON)
+        assert folder is not None and folder["icon"] == "1\ufe0f\u20e3"
+
+    @pytest.mark.asyncio
+    async def test_the_generator_keeps_a_keycap_reply(self) -> None:
+        state = MagicMock(spec=DashboardState)
+        state.sessions = MagicMock()
+        reply = AsyncMock(return_value=" 1\ufe0f\u20e3\n")
+        with patch.object(chat_folders, "run_bg_oneliner", reply):
+            icon = await chat_folders.generate_emoji_for_name(state, "Phase 1")
+        assert icon == "1\ufe0f\u20e3"

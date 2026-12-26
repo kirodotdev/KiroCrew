@@ -22,8 +22,10 @@ import logging
 
 from kiro_crew.config.loader import ConfigReadError, config_path, update_config_locked
 from kiro_crew.dashboard.chat_utils import run_config_write
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.slack.events_queue import _configured_approval_mode
 from kiro_crew.slack.format import (  # noqa: F401 -- re-bound for the facade
     _FENCE_MARKER_NEUTRALIZED,
     _FENCE_MARKER_RE,
@@ -39,7 +41,6 @@ from kiro_crew.slack.format import (  # noqa: F401 -- re-bound for the facade
 )
 from kiro_crew.slack.handler import (
     _SLACK_SECTION_TEXT_LIMIT,
-    APPROVAL_INTERACTIVE,
     handle_message,
     is_allowed_user,
     is_owner,
@@ -49,8 +50,11 @@ from kiro_crew.slack.interactions_context import (
     VIEW_REGISTRY,
     _orch,
     _probe_tracked_channel_scope,
+    _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.message_gate import turn_admitted
+from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger("kiro_crew.slack.interactions")
@@ -72,6 +76,9 @@ async def handle_view_submission(payload: dict) -> None:
     if handler is None:
         logger.warning("No view handler registered for callback_id=%s", callback_id)
         return
+    # A modal can outlive a shared user's Slack confirmation (slack.shared_access):
+    # ask Slack again before the handler's own sender check reads it.
+    await prime_shared_user(payload.get("user", {}).get("id", ""), _orch)
     try:
         await handler(payload)  # type: ignore[misc]
     except Exception:
@@ -183,6 +190,9 @@ def _get_forward_callback() -> str:
 _PRIVATE_METADATA_CAP = 3000
 #: The shortcut carries at most this many file entries through ``private_metadata``.
 _SHORTCUT_MAX_FILES = 5
+#: The longest forwarded text and file name the shortcut carries.
+_SHORTCUT_TEXT_MAX = 2500
+_SHORTCUT_NAME_MAX = 120
 
 
 def _fit_private_metadata(
@@ -191,8 +201,9 @@ def _fit_private_metadata(
     """Serialize ``base`` + ``text`` + ``files`` as JSON within Slack's cap.
 
     JSON escaping makes the encoded length nonlinear in the text length (a CJK
-    character encodes to six), so the text is cut to the LONGEST prefix whose
-    encoding fits, found by binary search. Files are dropped only when even an
+    character encodes to six), so the LONGEST prefix whose encoding fits is found
+    by binary search, and *text*, whole until here, is cut once to that length or
+    ``_SHORTCUT_TEXT_MAX`` (:func:`cut_text`). Files are dropped only when even an
     empty text overflows, and each dropped one is added to
     ``base["omitted_files"]`` so the fence still says it existed.
     """
@@ -204,18 +215,26 @@ def _fit_private_metadata(
     while files and len(encode("", files)) > cap:
         files = files[:-1]
         base["omitted_files"] += 1
-    if len(encode(text, files)) <= cap:
-        return encode(text, files)
     if len(encode("", files)) > cap:
         return encode("", [])
-    low, high = 0, len(text)
+    low, high = 0, min(len(text), _SHORTCUT_TEXT_MAX)
     while low < high:
         mid = (low + high + 1) // 2
         if len(encode(text[:mid], files)) <= cap:
             low = mid
         else:
             high = mid - 1
-    return encode(text[:low], files)
+    kept = cut_text(text, low)
+    while len(encode(kept, files)) > cap:
+        # A redacted cut holds other characters, which can encode longer.
+        low = low * 3 // 4
+        kept = cut_text(text, low)
+    return encode(kept, files)
+
+
+def _redacted(text: str) -> str:
+    text, _ = redact_exfiltration_urls(text)
+    return redact_credentials(text)[0]
 
 
 async def _handle_message_shortcut(payload: dict) -> None:
@@ -229,6 +248,7 @@ async def _handle_message_shortcut(payload: dict) -> None:
         return
 
     user_id = payload.get("user", {}).get("id", "")
+    # Owner-only: a shared user (slack.shared_access) forwards nothing.
     if not is_allowed_user(user_id):
         logger.warning("Message shortcut rejected: unauthorized user %s", user_id)
         sel().log_api_access(
@@ -241,13 +261,14 @@ async def _handle_message_shortcut(payload: dict) -> None:
         return
 
     trigger_id = payload.get("trigger_id", "")
-    if not trigger_id or not _orch or not _orch.slack:
+    # Read before the first await: a reconnect clears ``_orch.slack`` for its window.
+    slack = _orch.slack if _orch else None
+    if not trigger_id or not slack:
         return
 
     msg = payload.get("message", {})
-    msg_text = msg.get("text", "")[:3000]
-    msg_text, _ = redact_exfiltration_urls(msg_text)
-    msg_text, _ = redact_credentials(msg_text)
+    # Whole: it is cut once, to what the modal can carry. Off the loop, as is the cut.
+    msg_text = await asyncio.to_thread(_redacted, msg.get("text", ""))
     msg_channel = payload.get("channel", {}).get("id", "")
     msg_ts = msg.get("ts", "")
     msg_user = msg.get("user", "")
@@ -257,11 +278,12 @@ async def _handle_message_shortcut(payload: dict) -> None:
     # image-only message reaches the agent as a described file instead of an
     # empty fence. Cap the count and name length so the metadata fits the
     # private_metadata budget alongside the text.
-    norm_files = forwarded_files_from_slack(msg.get("files"))[:_SHORTCUT_MAX_FILES]
+    norm_files = forwarded_files_from_slack(msg.get("files"), name_max=_SHORTCUT_NAME_MAX)
+    norm_files = norm_files[:_SHORTCUT_MAX_FILES]
     omitted_files = max(0, count_forwarded_files(msg.get("files")) - len(norm_files))
     files_meta = [
         {
-            "name": f.name[:120],
+            "name": f.name,
             "mimetype": f.mimetype,
             "filetype": f.filetype,
             "size": f.size,
@@ -275,9 +297,10 @@ async def _handle_message_shortcut(payload: dict) -> None:
     # rather than reverse-parsing the modal's display blocks. Slack caps
     # private_metadata at 3000 chars; _fit_private_metadata trims the text
     # (then, as a last resort, trailing file entries) until the JSON fits.
-    private = _fit_private_metadata(
+    private = await asyncio.to_thread(
+        _fit_private_metadata,
         {"channel": msg_channel, "ts": msg_ts, "user": msg_user, "omitted_files": omitted_files},
-        msg_text[:2500],
+        msg_text,
         files_meta,
     )
 
@@ -292,7 +315,8 @@ async def _handle_message_shortcut(payload: dict) -> None:
     file_line = ""
     if fitted_files or omitted_files:
         display_names = [
-            escape_mrkdwn(f["name"] or f["filetype"] or "file")[:120] for f in fitted_files
+            cut_text(escape_mrkdwn(f["name"] or f["filetype"] or "file"), _SHORTCUT_NAME_MAX)
+            for f in fitted_files
         ]
         total_files = len(fitted_files) + omitted_files
         file_line = f"\n📎 {total_files} file(s): {', '.join(display_names)}"
@@ -302,7 +326,7 @@ async def _handle_message_shortcut(payload: dict) -> None:
     preview_room = max(0, _SLACK_SECTION_TEXT_LIMIT - len(display_prefix) - len(file_line))
     # An ellipsis marks a preview cut here or by the private_metadata fit.
     if len(preview_text) > preview_room or len(preview_text) < len(msg_text):
-        preview = preview_text[: max(0, preview_room - 1)] + ("…" if preview_room else "")
+        preview = cut_text(preview_text, max(0, preview_room - 1)) + ("…" if preview_room else "")
     else:
         preview = preview_text
     display_text = f"{display_prefix}{preview}{file_line}"
@@ -342,7 +366,7 @@ async def _handle_message_shortcut(payload: dict) -> None:
     }
 
     try:
-        await _orch.slack.views_open(trigger_id, view)
+        await slack.views_open(trigger_id, view)
     except Exception:
         logger.exception("Failed to open message shortcut modal")
         sel().log_api_access(
@@ -376,7 +400,10 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             error="unauthorized user",
         )
         return
-    if not _orch or not _orch.slack:
+    # A reconnect clears the attribute, then publishes a new client: after a wait, use
+    # the new one once it is there, else the one we have.
+    slack = _orch.slack if _orch else None
+    if not _orch or not slack:
         return
 
     view = payload.get("view", {})
@@ -431,7 +458,7 @@ async def _handle_shortcut_submission(payload: dict) -> None:
 
     # Open/reuse DM with the submitting user
     try:
-        dm_channel = await _orch.slack.open_dm(user_id)
+        dm_channel = await slack.open_dm(user_id)
     except Exception:
         logger.exception("Failed to open DM for shortcut submission")
         sel().log_api_access(
@@ -451,9 +478,15 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             error="open_dm failed",
         )
         return
+    # The turn runs in a new thread of the DM, so the gate is asked about the DM.
+    if not turn_admitted(
+        _orch, channel=dm_channel, sender_id=user_id, thread_ts=None, entry="forward"
+    ):
+        return
 
     # Post the forwarded message as a visible user message in DM
-    new_ts = await _orch.slack.post_message(dm_channel, combined)
+    slack = _orch.slack or slack
+    new_ts = await slack.post_message(dm_channel, combined)
     if not new_ts:
         logger.warning("Failed to post shortcut message to DM")
         sel().log_api_access(
@@ -484,9 +517,12 @@ async def _handle_shortcut_submission(payload: dict) -> None:
         "--- CONTEXT ENTRY END ---"
     )
 
-    t = asyncio.create_task(
+    # The new thread's router task while it runs, so a message typed into it is answered.
+    slack = _orch.slack or slack
+    _start_interaction_turn(
+        _orch,
         handle_message(
-            _orch.slack,
+            slack,
             _orch.sessions,  # type: ignore[arg-type]
             dm_channel,
             combined,
@@ -494,7 +530,7 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             new_ts,
             user_id,
             team_id=team_id,
-            approval_mode=APPROVAL_INTERACTIVE,
+            approval_mode=_configured_approval_mode(_orch),
             context_builder=_orch.ctx_builder,
             cron_service=_orch.cron_svc,
             conversation_log=_orch.conv_log,
@@ -503,10 +539,10 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             task_runner=_orch.task_runner,
             action_context=action_context,
             start_priority=StartPriority.FOREGROUND,
-        )
+        ),
+        new_ts,
+        new_ts,
     )
-    _orch._handler_tasks.add(t)
-    t.add_done_callback(_orch._handler_tasks.discard)
 
     sel().log_api_access(
         caller=user_id,

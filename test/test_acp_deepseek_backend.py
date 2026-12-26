@@ -2,8 +2,8 @@
 
 Its gate plugin turns each tool decision into an ACP permission request, and a
 load-marker read verifies that routing before it is offered. The restore verb, spawn,
-effort, provider-key and enforcement pins live in the ``test_acp_deepseek_backend_*``
-siblings.
+effort, provider-key, enforcement and gate-plugin Node-run pins live in the
+``test_acp_deepseek_backend_*`` siblings.
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import threading
+import types
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,6 +24,7 @@ from acp_deepseek_backend_helpers import (  # noqa: F401 -- fixtures are used by
     _fixture_frames,
     _pinned_kiro_cli_version,
 )
+from spawn_test_helpers import await_gone, await_pids, kill_leftovers
 
 from conftest import make_dir_link
 from kiro_crew.acp import launch as launch_mod
@@ -31,6 +34,7 @@ from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
@@ -94,9 +98,11 @@ def test_every_capability_is_an_explicit_decision(membership: frozenset, expecte
     assert (ACP_BACKEND_DEEPSEEK in membership) is expected
 
 
-def test_the_resume_set_is_the_only_member_and_says_why() -> None:
-    """Sole membership is the claim: no other harness Crew carries lacks the verb."""
-    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK})
+def test_the_resume_set_names_each_member() -> None:
+    """Membership is the claim: this harness lacks ``session/load``, and codex serves
+    it but, of its two restore requests, holds only a ``session/resume`` reply for its MCP
+    startup."""
+    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX})
 
 
 def test_the_effort_option_id_is_this_harness_own_spelling() -> None:
@@ -222,6 +228,7 @@ class _FakeProbeProcess:
         self.stdin = io.BytesIO()
         self.returncode: int | None = None
         self.killed = False
+        self.tree_killed = False
         self.stdin_closed_after_marker: bool | None = None
         _FakeProbeProcess.instances.append(self)
         marker_writer(marker_path)
@@ -245,6 +252,21 @@ class _FakeProbeProcess:
         self.killed = True
         self.returncode = -9
 
+    def kill_tree(self) -> None:
+        self.tree_killed = True
+        self.kill()
+
+
+class _module_with:  # noqa: N801 -- read as a call at the patch site
+    """*module* with *overrides* in front, so one importer's name can be faked alone."""
+
+    def __init__(self, module: types.ModuleType, **overrides: object) -> None:
+        self._module = module
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._module, name)
+
 
 def _deepseek_gate_verifier(tmp_path, monkeypatch, marker_writer, *, names: tuple[str, ...] = ()):
     """Return a verifier closure whose fake probe places the requested marker shape.
@@ -260,7 +282,16 @@ def _deepseek_gate_verifier(tmp_path, monkeypatch, marker_writer, *, names: tupl
     def fake_popen(argv, **kwargs):
         return _FakeProbeProcess(argv, marker_writer, marker_path, **kwargs)
 
-    monkeypatch.setattr(deepseek_mod.subprocess_mod, "Popen", fake_popen)
+    # Replace the module's own ``subprocess_mod`` and ``platform_compat`` names, never
+    # an attribute of the shared modules: anything else on the worker that spawns or
+    # kills a child inside the test (the subprocess pool's helper) must get the real one.
+    # The fake has no pid for the tree kill to signal: record the tree kill on it instead.
+    monkeypatch.setattr(deepseek_mod, "subprocess_mod", _module_with(subprocess, Popen=fake_popen))
+    monkeypatch.setattr(
+        deepseek_mod,
+        "platform_compat",
+        _module_with(deepseek_mod.platform_compat, kill_popen_tree=_FakeProbeProcess.kill_tree),
+    )
     # The probe waits for the marker up to the read-back budget; a fake that never
     # writes one must fail in test time rather than in a minute.
     monkeypatch.setattr(deepseek_mod, "_DSH_GATE_READBACK_TIMEOUT_S", 0.5)
@@ -332,6 +363,80 @@ def test_a_probe_whose_plugin_never_writes_a_marker_is_refused_and_ended(
     assert remedy
     probe = probe_process()
     assert probe.killed, "a harness that produced no marker in time must be ended"
+    assert probe.tree_killed, "the harness must be ended with everything it started"
+
+
+def test_the_probe_fake_leaves_the_shared_spawn_and_kill_untouched(tmp_path, monkeypatch) -> None:
+    """Faking the probe swaps only the probe module's names; the worker's other children
+    (the subprocess pool's helper among them) still spawn and die for real."""
+    from kiro_crew import platform_compat
+
+    real_popen = subprocess.Popen
+    real_kill_tree = platform_compat.kill_popen_tree
+    verify, _marker_path, probe_process = _deepseek_gate_verifier(
+        tmp_path, monkeypatch, lambda path: None
+    )
+
+    verify()
+    assert probe_process().tree_killed
+    assert subprocess.Popen is real_popen
+    assert platform_compat.kill_popen_tree is real_kill_tree
+
+
+#: A ``dsh`` stand-in that starts a worker, publishes the gate's marker and then
+#: ignores stdin closing. It writes "<own pid> <worker pid>" before the marker, so
+#: the pids are there once the probe has seen the marker.
+_DSH_THAT_STAYS_UP = (
+    "import os, subprocess, sys, time\n"
+    "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+    "open(sys.argv[1] + '.tmp', 'w').write(f'{os.getpid()} {kid.pid}')\n"
+    "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+    f"open(os.environ[{deepseek_mod._ENV_DSH_GATE_MARKER!r}], 'w').write('{{}}')\n"
+    "time.sleep(120)\n"
+)
+
+
+def test_a_probe_that_will_not_exit_is_killed_with_everything_it_started(
+    tmp_path, monkeypatch
+) -> None:
+    """The kill takes the harness's worker too, not only the harness."""
+    # The harness ignores stdin closing, so a zero exit budget sends the probe straight
+    # to its kill instead of waiting out the production one.
+    monkeypatch.setattr(deepseek_mod, "_DSH_GATE_PROBE_EXIT_S", 0)
+    pidfile = tmp_path / "pids"
+
+    try:
+        deepseek_mod._verify_deepseek_gate(
+            AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_DEEPSEEK),
+            ACP_BACKEND_DEEPSEEK,
+            [sys.executable, "-c", _DSH_THAT_STAYS_UP, str(pidfile)],
+            str(_gate_extension_path(tmp_path)),
+            str(tmp_path / "gate-marker.json"),
+            "n1",
+        )
+        pids = await_pids(pidfile)
+        alive = [pid for pid in pids if not await_gone(pid)]
+    finally:
+        kill_leftovers(await_pids(pidfile) if pidfile.exists() else ())
+    assert alive == [], f"the probe's kill left {alive} of {pids} running"
+
+
+def test_a_failure_while_the_probe_runs_ends_it_with_everything_it_started(
+    tmp_path, monkeypatch
+) -> None:
+    """The error path stops the harness with the same tree kill as the timeout path."""
+    verify, _marker_path, probe_process = _deepseek_gate_verifier(
+        tmp_path, monkeypatch, lambda path: None
+    )
+
+    def poll_fails(self):
+        raise OSError("poll failed")
+
+    monkeypatch.setattr(_FakeProbeProcess, "poll", poll_fails)
+
+    issue, _remedy = verify()
+    assert "could not be read back" in issue
+    assert probe_process().tree_killed
 
 
 def test_the_probe_hands_the_plugin_a_canary_under_each_vault_fed_name_and_never_the_key(
@@ -845,6 +950,73 @@ def test_the_patch_pins_the_tool_presentation_to_native() -> None:
     body = open(client_module._write_deepseek_gate_patch(sealed), encoding="utf-8").read()
     assert "id: tools" in body
     assert "mode: native" in body
+    assert "tool-executor" not in body
+
+
+@pytest.mark.parametrize("version", ["0.2.2-rc.1", "0.2.2", "0.2.2-rc.5"])
+def test_from_dsh_0_2_2_the_patch_pins_native_through_the_executor_rows(version) -> None:
+    """dsh-tools 0.2.2 refuses a ``mode`` row, which fails every plugin at boot.
+
+    So from that release the pin is the native executor mounted and the PTC one off.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert (
+        "- id: tool-executor-native\n"
+        "  name: '@deepseek-ai/dsh-tool-executor-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-executor-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["0.3.0-rc.2", "0.3.0-rc.4", "0.3.0"])
+def test_on_dsh_0_3_the_patch_pins_the_registry_rows(version) -> None:
+    """dsh 0.3 renamed the executor rows to ``tool-registry-native`` and ``tool-registry-ptc``.
+
+    So from that release the pin is the native registry mounted behind the name guard
+    and the PTC one off; the plugin's own run on that release is in
+    ``test_acp_deepseek_backend_gate_plugin``.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert "tool-executor" not in body
+    assert (
+        "- id: tool-registry-native\n"
+        "  name: '@deepseek-ai/dsh-tool-registry-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-registry-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["", "0.2.0-rc.2", "0.2.1-rc.5"])
+def test_before_dsh_0_2_2_the_patch_keeps_the_tools_mode_row(version) -> None:
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "- id: tools\n  config:\n    mode: native\n" in body
+    assert "tool-executor" not in body
+
+
+def test_the_spawn_writes_the_patch_for_the_installed_dsh(monkeypatch, tmp_path) -> None:
+    rig = _DeepseekLaunchRig(monkeypatch, tmp_path)
+    monkeypatch.setattr(deepseek_mod, "_dsh_installed_version", lambda _bin: "0.2.2-rc.1")
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda ext, version="": seen.append((ext, version)) or rig.PATCH,
+    )
+    rig.run()
+    assert seen == [(rig.SEALED, "0.2.2-rc.1")]
 
 
 def test_the_patch_reasserts_the_approval_service_and_acp_bridge() -> None:
@@ -936,7 +1108,9 @@ def _deepseek_readback_spawn(tmp_path, monkeypatch, *, readback):
         deepseek_mod, "_seal_deepseek_gate_extension", lambda: str(tmp_path / "sealed.mjs")
     )
     monkeypatch.setattr(
-        deepseek_mod, "_write_deepseek_gate_patch", lambda _ext: str(tmp_path / "patch.json")
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda _ext, _version="": str(tmp_path / "patch.json"),
     )
 
     # The probe's wrap answers; the real child's wrap is where this spawn stops.
@@ -962,10 +1136,6 @@ class _SpawnStopped(Exception):
     """Sentinel: the spawn reached the real child's wrap, which the test stops at."""
 
 
-def _probe_dirs(root) -> list[str]:
-    return sorted(p.name for p in root.iterdir() if "dsh-probe" in p.name)
-
-
 def test_a_successful_read_back_removes_its_own_probe_window(tmp_path, monkeypatch) -> None:
     """The probe's window is removed by the arm, because nothing else ever will.
 
@@ -979,16 +1149,18 @@ def test_a_successful_read_back_removes_its_own_probe_window(tmp_path, monkeypat
     with pytest.raises(_SpawnStopped):
         asyncio_mod.run(client._spawn())
 
-    assert not _probe_dirs(root), (
-        f"the read-back left {_probe_dirs(root)} behind; the gateway is its "
-        "provisional owner and is alive, so the sweep will never reclaim it"
-    )
     # The probe was given a window of its OWN, not the session's: the session's
     # allocation does not exist yet when the probe's wrap is called.
-    assert len(wrapped[0]) == 1 and "dsh-probe" in wrapped[0][0]
+    assert len(wrapped[0]) == 1
+    probe = pathlib.Path(wrapped[0][0])
+    assert probe.parent == root
+    assert not probe.exists(), (
+        f"the read-back left {probe.name} behind; the gateway is its "
+        "provisional owner and is alive, so the sweep will never reclaim it"
+    )
     remaining = sorted(p.name for p in root.iterdir() if p.name not in before)
     assert (
-        len(remaining) == 1 and "dsh-probe" not in remaining[0]
+        len(remaining) == 1 and remaining[0] != probe.name
     ), f"expected only the session's own scratch window to remain, got {remaining}"
 
 
@@ -1067,5 +1239,4 @@ def test_a_session_with_no_private_window_is_started_not_refused(tmp_path, monke
     assert env[client_module._ENV_DSH_GATE_SESSION] == client._deepseek_gate_nonce
     assert client_module._ENV_DSH_GATE_MARKER not in env, "the session names no marker path"
     assert client_module._ENV_DSH_GATE_SCRUB_NAMES not in env, "the canary list is the probe's"
-    assert not _probe_dirs(root)
     assert sorted(p.name for p in root.iterdir() if p.name not in before) == []

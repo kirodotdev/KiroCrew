@@ -148,7 +148,7 @@ export function deduplicateByMid(msgs: ChatMessage[]): ChatMessage[] {
  *  independent of it. Returns `merged` unchanged (same reference) when nothing
  *  is carried, so a caller can skip the write.
  */
-export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledMcpOauth(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   const oauthMid = (m: ChatMessage): string | undefined => {
     if (m.role !== 'mcp_oauth') return undefined
     const mid = m.meta?.mid
@@ -190,7 +190,96 @@ export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMes
   return changed ? result : merged
 }
 
-/** Carry a settled `card` or `steer` row forward over a stale snapshot copy
+/** Whether `page` carries an older copy of a steer row this tab already shows
+ *  as `superseded`.
+ *
+ *  `superseded` is terminal: the queue drain sets it on a requeued steer's old
+ *  row only AFTER it appended that turn's own row (`superseded_steer.py`
+ *  `_retire_superseded_steer_row`), and nothing moves it back. So a page holding
+ *  the same `(mid, ts)` steer in any other state was captured before that drain,
+ *  and it also lacks the successor row. Merging it would drop the successor the
+ *  tab already shows, so the caller keeps its own newer view, the way an
+ *  ended-turn page is dropped. A switch keeps its view only when that view holds
+ *  the page's first row; otherwise the page applies and
+ *  `preserveSettledUpsertRows` carries `superseded` over. That is safe because
+ *  the transcript hides a superseded row only while its successor is in the same
+ *  list (`isHiddenSupersededSteer`), so a page that lacks it draws the old row. */
+export function pageRegressesSupersededSteer(existing: ChatMessage[], page: ChatMessage[]): boolean {
+  // A `user` steer row is a person's or a peer's steer, a `nudge` one an
+  // automation steer; the role is part of the row identity.
+  const steerKey = (m: ChatMessage): string | undefined => {
+    const meta = m.meta as { mid?: unknown; steer?: unknown } | undefined
+    if ((m.role !== 'user' && m.role !== 'nudge') || !meta?.steer || typeof meta.mid !== 'string' || !meta.mid) return undefined
+    return JSON.stringify([m.role, meta.mid, m.ts ?? null])
+  }
+  const superseded = new Set<string>()
+  for (const m of existing) {
+    const key = steerKey(m)
+    if (key && (m.meta as { steerState?: unknown }).steerState === 'superseded') superseded.add(key)
+  }
+  if (!superseded.size) return false
+  return page.some(m => {
+    const key = steerKey(m)
+    return key !== undefined && superseded.has(key)
+      && (m.meta as { steerState?: unknown }).steerState !== 'superseded'
+  })
+}
+
+/** The queue of a page that `pageRegressesSupersededSteer` reports, without the
+ *  entries that have drained since the page was read.
+ *
+ *  A page that shows the steer `requeued` was read after the requeue and before
+ *  the drain, so its queue still lists the steer's entry. The tab has seen the
+ *  drain pop that entry: the server retires the row only when the entry drained
+ *  alone with exactly the row's text, and the requeue put it at the queue head.
+ *  So the first entry with that text is dropped for each such row. A page that
+ *  shows the steer `written` was read before the requeue, so its queue holds no
+ *  entry for it, and nothing is dropped. Every other entry stays: the page may
+ *  list a send whose `queue_push` this tab never received, even one with the
+ *  same text, and the caller merges the rest with the queued rows it holds. */
+export function queueAfterSupersededDrain<Q extends { content: string; queueId?: string }>(
+  existing: ChatMessage[],
+  page: ChatMessage[],
+  queue: Q[] | undefined,
+): Q[] {
+  if (!queue?.length) return []
+  const steerKey = (m: ChatMessage): string | undefined => {
+    const meta = m.meta as { mid?: unknown; steer?: unknown } | undefined
+    if ((m.role !== 'user' && m.role !== 'nudge') || !meta?.steer || typeof meta.mid !== 'string' || !meta.mid) return undefined
+    return JSON.stringify([m.role, meta.mid, m.ts ?? null])
+  }
+  const unretired = new Set<string>()
+  for (const m of page) {
+    const key = steerKey(m)
+    if (key && (m.meta as { steerState?: unknown }).steerState === 'requeued') unretired.add(key)
+  }
+  // The drained entry, by identity where this tab saw the drain: the live
+  // rebuild of a requeued card names the card's `queue_id` on the row it lands
+  // on (`meta.landedFromSteer`, set by `removeQueuedMessage`). By text where it
+  // did not, for example after a refresh replaced that rebuild with the stored
+  // row. Identity first, so a reordered send with the same text keeps its card.
+  const drainedIds = new Set<string>()
+  const drained = new Map<string, number>()
+  existing.forEach((m, i) => {
+    const key = steerKey(m)
+    if (!key || !unretired.has(key) || (m.meta as { steerState?: unknown }).steerState !== 'superseded') return
+    const landed = existing.slice(i + 1).find(r => r.role === m.role && !(r.meta as { steer?: unknown } | undefined)?.steer
+      && r.content === m.content && typeof (r.meta as { landedFromSteer?: unknown } | undefined)?.landedFromSteer === 'string')
+    const landedId = (landed?.meta as { landedFromSteer?: string } | undefined)?.landedFromSteer
+    if (landedId && queue.some(q => q.queueId === landedId)) drainedIds.add(landedId)
+    else drained.set(m.content, (drained.get(m.content) ?? 0) + 1)
+  })
+  if (!drained.size && !drainedIds.size) return queue
+  return queue.filter(q => {
+    if (q.queueId && drainedIds.has(q.queueId)) return false
+    const left = drained.get(q.content) ?? 0
+    if (!left) return true
+    drained.set(q.content, left - 1)
+    return false
+  })
+}
+
+/** Carry a settled or newer `card` or `steer` row forward over a stale snapshot copy
  *  that would REGRESS it to an earlier lifecycle state (#20833).
  *
  *  Besides `stop_event` (#20818) and `mcp_oauth` (#20904), two more durable
@@ -200,7 +289,7 @@ export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMes
  *   - a `card` row (`chat_cards._patch_row` -> `slot.update_message`): its
  *     `meta.card.status` advances a LIVE status to a terminal one. A snapshot
  *     captured while it was still live reverts a finished card to "running".
- *   - a steer row (`role: "user"`, `meta.steer`): `steer_queue`'s
+ *   - a steer row (`role: "user"` or `"nudge"`, `meta.steer`): `steer_queue`'s
  *     `_mark_steer_row_state` -> `slot.update_message` advances
  *     `meta.steerState` `written` -> `consumed`/`requeued`/`retracted`. A snapshot captured
  *     while it was still `written` revives the "pending steer" badge on a steer
@@ -213,15 +302,22 @@ export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMes
  *  stale page copy, since the merge seats `[...olderHead(live), ...page]`.
  *
  *  Like `preserveSettledMcpOauth` (and unlike the stop rule), this runs BEFORE
- *  `deduplicateByMid`: it carries the settled prior row's `content`/`cls`/`meta`
+ *  `deduplicateByMid`: it carries the settled or newer prior row's `content`/`cls`/`meta`
  *  onto any still-earlier merged copy of the same `(role, mid, ts)`, so the
  *  surviving dedup row keeps the terminal state the user already saw. Keyed by
  *  `(role, mid, ts)` — the full row identity `deduplicateByMid` uses, so only
  *  true copies of one row overwrite each other (not two distinct rows that
- *  happen to reuse a `mid`). A row with no settled prior
+ *  happen to reuse a `mid`). A row with no settled or newer prior
  *  copy, and every other role, pass through untouched; returns `merged`
  *  unchanged (same reference) when nothing is carried, so a caller can skip the
  *  write.
+ *
+ *  A card row's REVISION decides first: `chat_cards._patch_row` bumps
+ *  `meta.card.rev` on every in-place patch, so when two copies' revisions
+ *  differ the higher one is kept whichever way the status moved, a guide
+ *  replayed `completed` -> `offered` included (#22795). Copies with EQUAL
+ *  revisions (a steer, a row never patched, or one patched before the field
+ *  existed) fall to the status rule below.
  *
  *  FAIL-SAFE on which statuses anchor a carry-forward: a card status is only a
  *  carry-forward anchor if it is terminal AND cannot legally move back to a
@@ -238,9 +334,12 @@ export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMes
  *  backend's own `_CHANGE_*`/`_GUIDE_*` sets (`chat_cards.py`), minus the two
  *  reversible statuses.
  *
- *  Deliberately scoped to these two in-place-upsert types; it is the sibling of
+ *  A `tool` row is covered too: `meta.done` never clears, and until it is set the
+ *  output only grows, so a page read before a result or newer output loses to it.
+ *
+ *  Deliberately scoped to these in-place-upsert types; it is the sibling of
  *  the stop/mcp_oauth rules, not a general merge rewrite. */
-export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledUpsertRows(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // LIVE statuses a card row may hold — the backend's `_CHANGE_LIVE` +
   // `_GUIDE_LIVE` (`chat_cards.py`). A merged row in this set is "earlier" and
   // may be carried over by a settled prior copy of the same id.
@@ -256,13 +355,15 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
   // which is not a live status; `cancelled`/`expired`; `undone`) have no edge
   // back to a live status, so they anchor safely.
   const CARD_ANCHOR = new Set(['applied', 'partial', 'cancelled', 'expired', 'undone'])
-  // A steer row advances `written` -> `consumed`/`requeued` and never back
-  // (`steer_queue.py`: the only two transitions; a requeued steer runs later as
-  // its own NEW row, not a rewrite of this one), so both are safe anchors.
-  const STEER_SETTLED = new Set(['consumed', 'requeued', 'retracted'])
+  // A steer row advances `written` -> `consumed`/`requeued`/`retracted` and never
+  // back (`steer_queue.py`; a requeued steer runs later as its own NEW row, not a
+  // rewrite of this one), so all three are safe anchors. `requeued` then moves to
+  // `superseded` once that row lands (`queue_drain.py`), and nothing moves it back.
+  const STEER_SETTLED = new Set(['consumed', 'requeued', 'retracted', 'superseded'])
 
   // The `(role, mid, ts)` upsert key for a covered row, or undefined if the row
-  // is not one this pass guards. Steer rows ride the `user` role, so they are
+  // is not one this pass guards. Steer rows ride the `user` role (a person's or
+  // a peer's steer) or the `nudge` role (an automation steer), so they are
   // distinguished by `meta.steer` rather than role alone.
   //
   // `ts` is part of the key on purpose, matching `deduplicateByMid`'s own
@@ -282,8 +383,8 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
     // same two reasons `deduplicateByMid` uses one: no delimiter can collide
     // with field content, and no string literal trips the zero-tolerance i18n
     // added-lines gate on this internal identity key.
-    if (m.role === 'card') return JSON.stringify(['card', mid, m.ts ?? null])
-    if (m.role === 'user' && (m.meta as { steer?: unknown } | undefined)?.steer) return JSON.stringify(['steer', mid, m.ts ?? null])
+    if (m.role === 'card' || m.role === 'tool') return JSON.stringify([m.role, mid, m.ts ?? null])
+    if ((m.role === 'user' || m.role === 'nudge') && (m.meta as { steer?: unknown } | undefined)?.steer) return JSON.stringify(['steer', m.role, mid, m.ts ?? null])
     return undefined
   }
 
@@ -304,34 +405,50 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
   // the lifecycle, not merely "not an anchor": a card whose status is unknown
   // to us (neither live nor anchor), or a retryable `failed`, is left exactly
   // as the page sent it rather than overwritten from a prior anchored row.
-  const isEarlier = (m: ChatMessage): boolean => {
+  const isEarlier = (prior: ChatMessage, m: ChatMessage): boolean => {
     if (m.role === 'card') {
       const status = (m.meta as { card?: { status?: unknown } } | undefined)?.card?.status
       return typeof status === 'string' && CARD_LIVE.has(status)
     }
     const steerState = (m.meta as { steerState?: unknown } | undefined)?.steerState
-    return steerState === 'written'
+    // `requeued` is earlier only than `superseded`, the one state that follows it.
+    const priorState = (prior.meta as { steerState?: unknown } | undefined)?.steerState
+    return steerState === 'written' || (steerState === 'requeued' && priorState === 'superseded')
   }
 
-  const settledPrior = new Map<string, ChatMessage>()
+  // A card copy's revision; 0 before the row's first patch.
+  const cardRev = (m: ChatMessage): number => {
+    const rev = (m.meta as { card?: { rev?: unknown } } | undefined)?.card?.rev
+    return typeof rev === 'number' ? rev : 0
+  }
+  const priorWins = (prior: ChatMessage, m: ChatMessage): boolean => {
+    if (m.role === 'tool') {
+      const [had, has] = [prior, m].map(r => String(r.meta?.output ?? ''))
+      return !m.meta?.done && (!!prior.meta?.done || (had.length > has.length && had.startsWith(has)))
+    }
+    const newer = cardRev(prior) - cardRev(m)
+    return newer ? newer > 0 : isSettled(prior) && isEarlier(prior, m)
+  }
+
+  const priorByKey = new Map<string, ChatMessage>()
   for (const m of existing) {
     const key = upsertKey(m)
-    if (key && isSettled(m)) settledPrior.set(key, m)
+    if (key) priorByKey.set(key, m)
   }
-  if (!settledPrior.size) return merged
+  if (!priorByKey.size) return merged
 
   let changed = false
   const result: ChatMessage[] = []
   for (const m of merged) {
     const key = upsertKey(m)
-    if (key !== undefined && isEarlier(m) && settledPrior.has(key)) {
-      // Carry the settled prior row's rendered state forward in place. Identity
+    const prior = key === undefined ? undefined : priorByKey.get(key)
+    if (prior && priorWins(prior, m)) {
+      // Carry the newer prior row's rendered state forward in place. Identity
       // (`role`, `mid`, `ts`) already matches, so replacing content/cls/meta
       // wholesale keeps the row the same row for `deduplicateByMid`. The prior
       // meta is authoritative: a partial merge could leave a hybrid row still
-      // advertising the earlier state.
-      const prior = settledPrior.get(key)!
-      result.push({ ...m, content: prior.content, cls: prior.cls, meta: { ...(prior.meta || {}) } })
+      // advertising the earlier state. A tool row only gains keys, so it keeps the page's too.
+      result.push({ ...m, content: prior.content, cls: prior.cls, meta: { ...(m.role === 'tool' ? m.meta : {}), ...(prior.meta || {}) } })
       changed = true
       continue
     }
@@ -365,7 +482,7 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
  *  Scope is deliberately the stale-snapshot regression only: a backend that
  *  recorded two SEPARATE rows for one stop id is a backend-writer concern, not
  *  one this merge pass papers over. */
-export function preserveSettledStopState(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledStopState(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // Reuse the one stop-event predicate (`lib/stopEvent.ts`) rather than
   // re-checking half of it; the id is the backend's upsert key.
   const stopId = (m: ChatMessage): string | undefined => {
@@ -400,16 +517,15 @@ export function preserveSettledStopState(existing: ChatMessage[], merged: ChatMe
   return changed ? result : merged
 }
 
-/** Tail window (rows) for a backward `sendId` scan. Shared by the echo
- *  reconcile and the response-confirm path so the two cannot drift into
- *  disagreeing about which bubbles are still addressable by their send id. */
-export const RECONCILE_WINDOW = 50
-
 /** Reconcile a server echo (carrying both `sendId` and `mid`) against the
  *  optimistic user bubble that was appended client-side at send time.
  *
- *  Scans the bounded tail for an exact `sendId` match, including past newer
- *  steers that may have been appended before this echo arrived.
+ *  Scans the WHOLE transcript backward for an exact `sendId` match, including
+ *  past newer steers that may have been appended before this echo arrived. No
+ *  tail window: any number of rows (a tool burst) can land before the echo,
+ *  and a bubble pushed past a window would be duplicated. `sendId` is unique
+ *  per send, so a full scan cannot mis-hit; the confirm, unconfirmed and steer
+ *  reducers in `messages.ts` scan the same way so all paths agree.
  *  A matching optimistic steer can have raced onto a new turn; the ordinary
  *  user echo then also clears its provisional steer flag.
  *  On match: updates ts/meta and clears the `optimistic` flag. Keep `sendId`
@@ -428,25 +544,32 @@ export function reconcileOptimisticEcho(
   echoSendId: string,
   meta: Record<string, unknown>,
   ts?: string,
+  /** The same rows as *msgs*, for the SCAN only. A caller holding an Immer
+   *  draft passes the plain base array so the backward walk does not mint a
+   *  proxy per row; the match's index addresses `msgs`, so the row this
+   *  rewrites is still the draft's and every earlier write to it survives.
+   *  Indices must line up: only a view of the same rows is a legal argument. */
+  readView: readonly ChatMessage[] = msgs,
 ): boolean {
-  const reconcileFloor = Math.max(0, msgs.length - RECONCILE_WINDOW)
-  for (let i = msgs.length - 1; i >= reconcileFloor; i--) {
-    const m = msgs[i]
-    if (m.role === 'queued' && m.meta?.responsiveSend && m.meta?.sendId === echoSendId) {
+  for (let i = readView.length - 1; i >= 0; i--) {
+    const r = readView[i]
+    if (r.role === 'queued' && r.meta?.responsiveSend && r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // A crewmate send that waits behind a running turn has its row written
       // at send time (responsive_chat.write_row_at_send), after its queue entry
       // already took the bubble's place. The row takes that same place and key,
       // so the message neither moves nor is re-keyed; its queue entry, still
       // listed until the drain, draws nothing beside it (withQueuedAsBubbles).
-      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta
+      const { optimistic: _o, deliveryUnconfirmed: _d, responsiveSend: _r, queueId: _q, ...kept } = m.meta ?? {}
       msgs[i] = {
         role: 'user', content: m.content, cls: 'msg msg-u', ts: ts ?? m.ts,
-        meta: { ...kept, ...meta, clientTs: (m.meta.clientTs as string | undefined) || m.ts },
+        meta: { ...kept, ...meta, clientTs: (m.meta?.clientTs as string | undefined) || m.ts },
       }
       return true
     }
-    if (m.role !== 'user') continue
-    if (m.meta?.sendId === echoSendId) {
+    if (r.role !== 'user') continue
+    if (r.meta?.sendId === echoSendId) {
+      const m = msgs[i]
       // Keep the rendered row's identity when the server supplies its timestamp.
       if (ts && m.ts && ts !== m.ts) {
         m.meta = { ...(m.meta || {}), clientTs: m.meta?.clientTs ?? m.ts }
@@ -676,6 +799,34 @@ export function tailNotInPage(tail: ChatMessage[], page: ChatMessage[]): ChatMes
   return tail.filter(m => !rowIdentities(m).some(id => seen.has(id)))
 }
 
+/** `page` without its trailing `streaming` row when that row is an older fold
+ *  of the reply segment that opens `newer` (rows the page does not carry, in
+ *  order): the page was read before a tool boundary finalized that segment, so
+ *  showing both draws its text twice. Only the first row past the page can be
+ *  the fold's own segment, since a tool, user or inject row ahead of it starts a
+ *  later segment or turn. That row must be a finalized `assistant` row with an
+ *  identity that starts with the fold's text; otherwise `page` itself is
+ *  returned. */
+export function withoutFinalizedFold(page: ChatMessage[], newer: readonly ChatMessage[]): ChatMessage[] {
+  const fold = page.findLast(m => m.role === 'streaming')
+  if (!fold?.content) return page
+  const next = newer.find(m => m.role !== 'thinking')
+  const finalized = next?.role === 'assistant' && rowIdentities(next).length > 0 && next.content.startsWith(fold.content)
+  return finalized ? page.filter(m => m !== fold) : page
+}
+
+/** Whether `page` already holds a reply to the user row that `local`'s trailing
+ *  reply answers: that row is on the page by identity, and an assistant row
+ *  follows it there. A local prompt with no identity is never matched, by the
+ *  same "decline, not guess" rule `tailNotInPage` follows. */
+export function pageAnswersLocalPrompt(local: ChatMessage[], page: ChatMessage[]): boolean {
+  const prompt = local.findLast(m => m.role === 'user')
+  const ids = prompt ? rowIdentities(prompt) : []
+  if (!ids.length) return false
+  const at = page.findIndex(m => m.role === 'user' && rowIdentities(m).some(id => ids.includes(id)))
+  return at >= 0 && page.slice(at + 1).some(m => m.role === 'assistant')
+}
+
 /** Epoch ms for a transcript `ts`, or `null` when it cannot be read.
  *
  *  One transcript can carry both offset-aware and naive rows — current builds
@@ -824,12 +975,36 @@ export function isDurableRow(m: { role?: string }): boolean {
   return !CLIENT_ONLY_ROLES.has(m.role ?? '')
 }
 
+/** Whether a row ends a turn's trailing run of tool rows. A card, a client-only row or a message the
+ *  person typed into the running turn does not: none of them is the turn's own output. */
+export function endsTrailingToolRun(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
+  return m.role !== 'tool' && m.role !== 'card' && !m.meta?.steer && isDurableRow(m)
+}
+
+/** A running turn opened inside a tool call: a trailing tool row (`endsTrailingToolRun`, the rule the
+ *  tool card's `toolRowIndex` uses) has an id and no `meta.done`. */
+export function endsInRunningCall(rows: readonly ChatMessage[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i]
+    if (m.role === 'tool') { if (m.meta?.tool_call_id && m.meta.done !== true) return true }
+    else if (endsTrailingToolRun(m)) return false
+  }
+  return false
+}
+
 /** How many rows of a kept older head came from SERVER history, for shifting the
  *  paging cursor. The cursor is a row OFFSET, so client-only rows must not count
  *  toward it. Callers already strip `thinking`, so including it in the shared set
- *  costs nothing here and keeps one definition of durable. */
+ *  costs nothing here and keeps one definition of durable. An unconfirmed send's
+ *  bubble and delivery notice (`unconfirmedSendOf`) exist only in this client. */
 export function serverRowCount(rows: ChatMessage[]): number {
-  return rows.filter(isDurableRow).length
+  return rows.filter(m => isDurableRow(m) && !unconfirmedSendOf(m)).length
+}
+
+/** The send a client-only row stands for: an unconfirmed bubble's `sendId`, a delivery notice's `deliveryNoticeFor`. */
+export function unconfirmedSendOf(m: ChatMessage): unknown {
+  if (m.role === 'user') return m.meta?.optimistic && m.meta.deliveryUnconfirmed ? m.meta?.sendId : undefined
+  return m.role === 'notice' ? m.meta?.deliveryNoticeFor : undefined
 }
 
 /** Is there a row the server PERSISTS but that carries no `meta.mid`?
@@ -866,7 +1041,7 @@ export function hasUnidentifiedDurableRow(rows: ChatMessage[]): boolean {
  *       normalized to 'assistant' since finalization flips the role.
  *  Returns `incoming` unchanged (reference-equal) when nothing needs carrying. */
 export function mergePreservedClientTs<M extends { role: string; content: string; ts?: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   const norm = (r: string): string => (r === 'streaming' ? 'assistant' : r)

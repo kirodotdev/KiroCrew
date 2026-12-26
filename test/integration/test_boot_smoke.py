@@ -12,6 +12,7 @@ import inspect
 import os
 import signal
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -25,6 +26,7 @@ from kiro_crew.agent_sdk import host_auth
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.platform import governance
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import async_wait_until
 
 try:
     import resource as _resource
@@ -33,7 +35,7 @@ except ImportError:  # pragma: no cover -- Windows has no resource module
 
 
 def _signal_handlers() -> dict[int, object]:
-    return {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    return {sig: signal.getsignal(sig) for sig in harness.SHUTDOWN_SIGNALS}
 
 
 def _process_is_clean() -> bool:
@@ -97,6 +99,117 @@ def test_the_reset_forgets_the_confirm_tools_memo(monkeypatch: pytest.MonkeyPatc
     harness._reset_home_bound_globals()
     assert governance._CONFIRM_PATTERNS_MEMO is None
     assert harness.home_bound_globals_are_clear()
+
+
+def test_the_reset_forgets_the_memory_graphs(tmp_path: Path) -> None:
+    """``memory_graph_service._GRAPHS`` holds one ``StoreGraph`` per store path of
+    the home, with whether its layout build was asked yet. A boot fills it on its first
+    repair visit after its memory migration ends, which is timing, so the reset that
+    runs between boots must drop it, and in place: the second-boot witness compares
+    the dict's identity."""
+    from kiro_crew import memory_graph_service
+
+    graphs = memory_graph_service._GRAPHS
+    memory_graph_service.graph_for(tmp_path / "memory.db")
+    assert not harness.home_bound_globals_are_clear()
+    harness._reset_home_bound_globals()
+    assert memory_graph_service._GRAPHS is graphs
+    assert not graphs
+    assert harness.home_bound_globals_are_clear()
+
+
+@pytest.mark.asyncio
+async def test_teardown_waits_out_a_running_graph_build_pass(monkeypatch) -> None:
+    """A repair loop's graph build pass runs on a pool thread the reap does not
+    stop. Teardown must refuse a pass that starts after it begins and wait for one
+    already running, or that pass puts the home's store back after the reset."""
+    from kiro_crew import memory_graph_service
+
+    real = memory_graph_service.start_due_build
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def blocking_pass(*_args: Any, **_kwargs: Any) -> bool:
+        calls.append("pass")
+        entered.set()
+        assert release.wait(timeout=30)
+        return True
+
+    monkeypatch.setattr(harness, "_real_start_due_build", blocking_pass)
+    monkeypatch.setattr(harness, "_graph_passes_closed", False)
+    harness._open_graph_build_passes()
+    running = threading.Thread(target=memory_graph_service.start_due_build, args=([],))
+    running.start()
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the pass never started")
+        drain = asyncio.create_task(harness._drain_graph_build_passes())
+        await async_wait_until(
+            lambda: harness._graph_passes_closed,
+            describe=lambda: "the drain never closed the door",
+        )
+        assert memory_graph_service.start_due_build([]) is False
+        assert calls == ["pass"]
+        assert not drain.done()
+        release.set()
+        await asyncio.wait_for(drain, timeout=30)
+        assert memory_graph_service.start_due_build is blocking_pass
+    finally:
+        release.set()
+        running.join(timeout=30)
+        memory_graph_service.start_due_build = real
+
+
+@pytest.mark.asyncio
+async def test_a_boot_leaves_no_session_listing_behind(gateway_boot, monkeypatch) -> None:
+    """The Crew Mode start pass lists the home's sessions on a thread the reap does not
+    stop, and ``history_listing_memo`` keeps that listing. Neither a listing that ended
+    during the boot nor one still running at teardown may outlive the boot, or the
+    second-boot witness sees the memo change with how long each boot ran."""
+    from kiro_crew import history_listing_memo
+
+    memo = history_listing_memo._memo
+    entered = threading.Event()
+    release = threading.Event()
+    ended = threading.Event()
+    real_drain = harness._drain_default_pool
+
+    async def drain_with_a_listing_running() -> None:
+        drain = asyncio.create_task(real_drain())
+        try:
+            await async_wait_until(
+                lambda: harness._boot_default_pool is None or drain.done(),
+                describe=lambda: "the drain never took the boot's executor",
+            )
+            assert not drain.done(), "the drain did not wait for the running listing"
+        finally:
+            release.set()
+        await drain
+
+    monkeypatch.setattr(harness, "_drain_default_pool", drain_with_a_listing_running)
+    try:
+        async with gateway_boot() as gw:
+            log = gw.state.conversation_log
+
+            def late_listing() -> None:
+                entered.set()
+                # No deadline of its own: a slow shutdown may use all of
+                # SHUTDOWN_PATH_SECS first, and every exit below sets ``release``.
+                release.wait()
+                log.list_sessions()
+                ended.set()
+
+            await asyncio.to_thread(log.list_sessions)
+            assert memo, "a whole listing was not kept, so this test proves nothing"
+            late = asyncio.create_task(asyncio.to_thread(late_listing))
+            await async_wait_until(entered.is_set, describe=lambda: "the listing never started")
+        assert late.cancelled()
+        assert ended.is_set(), "teardown did not wait for the listing"
+        assert history_listing_memo._memo is memo
+        assert not memo
+        assert harness.home_bound_globals_are_clear()
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
@@ -434,7 +547,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
             assert refresh.status == 200, await refresh.text()
     finally:
         _path_reads = None
-    assert reached, "the credit refresh never reached the credential reader"
+    # A fresh home runs KAS on Kiro Crew's own engine: its credit refresh reads
+    # Kiro Crew's own vault, never kiro-cli's credential store.
+    assert not reached, "the credit refresh read kiro-cli's credential store on KAS"
     assert not outer(reads), f"the boot read the outer home: {outer(reads)}"
     anchored = {
         os.path.normcase(str(db))
@@ -449,6 +564,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
 #: so a home-derived global startup grows must land on the harness reset list
 #: (``conftest._reset_home_bound_globals``) or, with a reason, here.
 _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
+    # Short strings the SEL redaction pass returned unchanged: text only, never a
+    # credential, no home state; a boot's own audit rows add to it.
+    ("kiro_crew.sel_clean_text", "_clean"): "memo of clean audit strings, no home state",
     # Monotonic counters and clocks: carry no home state.
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_ISSUED"): "counter",
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_TICKET"): "counter",
@@ -456,6 +574,8 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.config.loader_snapshots", "_MATERIALIZED_REFRESH_APPLIED"): "counter",
     ("kiro_crew.config.loader_snapshots", "_MATERIALIZED_REFRESH_ISSUED"): "counter",
     ("kiro_crew.context", "_store_cache_generation"): "counter",
+    # Bumped per recorded app declaration so the tool gate retires a listing; no home state.
+    ("kiro_crew.apps.credential_masks", "_generation"): "counter",
     ("kiro_crew.dashboard.handlers.updates_check", "_last_update_check"): "clock",
     # When the shared-crew admission service last read its config: a monotonic
     # stamp the harness zeroes and each boot sets again when it builds its service.
@@ -463,6 +583,22 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The watch service belongs to one dashboard state: each boot builds a new one.
+    ("kiro_crew.event_watch.service", "_service"): "rebuilt by each boot",
+    # The hold on background chat starts and its deadline: every boot takes a new
+    # one before its dashboard starts, so no earlier boot's hold carries over.
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY_DEADLINE"): "rebuilt by each boot",
+    # The fingerprints of the channel server entries the boot's host started with:
+    # each boot that starts a host replaces the whole map from its own config.
+    ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
+    # Which apps have a public id, mapped to their version: each boot's
+    # refresh_public_app_ids swaps in a new dict read from that boot's install
+    # records, so no earlier boot's map carries over.
+    ("kiro_crew.metrics.feature_usage", "_public_app_ids"): "rebuilt by each boot",
     # When telemetry consent was last re-read, and whether a re-read is in
     # flight: a boot that outlasts the recheck window starts one. The consent
     # itself (``_built_consent``) does not change here.
@@ -472,6 +608,19 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # the two counters around it, not home state.
     ("kiro_crew.agent", "_rebuild_answer_generation"): "counter",
     ("kiro_crew.platform.context", "_GOVERNANCE_GENERATION"): "counter",
+    # The trust verdict's install counter: monotonic, no home state.
+    ("kiro_crew.approval_mode_policy", "_ceiling_gen"): "counter",
+    # Approve-for-me's owner check: each boot installs one bound to its own
+    # dashboard state (``dashboard.approve_for_me.install``), replacing the last.
+    ("kiro_crew.acp.kas_approve_for_me", "_owner_check"): "rebuilt by each boot",
+    # Whether the engine sends its approve-for-me verdict: re-read by each boot.
+    ("kiro_crew.acp.kas_approve_for_me", "_ENGINE_SUPPORT"): "re-read by each boot",
+    # The hidden-models listener: each boot binds one to its own dashboard state's
+    # ``models_changed`` broadcast (``dashboard.server``), replacing the last.
+    ("kiro_crew.agent_sdk.kas_model_catalog", "_hidden_models_changed"): "rebuilt by each boot",
+    # The advertised-models listener: each boot binds one to its own dashboard
+    # state's ``models_changed`` broadcast (``dashboard.server``), replacing the last.
+    ("kiro_crew.model_registry", "_advertised_models_changed"): "rebuilt by each boot",
     ("kiro_crew.platform.governance_profiles", "_PROFILE_GENERATION"): "counter",
     # Host facts re-probed on their own TTL or backoff: the user login session
     # behind cgroup scopes and the machine's own host names. A boot that
@@ -484,9 +633,11 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_IN_FLIGHT"): "host names",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_NEXT_TRY"): "host probe clock",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_STAMP"): "host probe clock",
+    # The host's time zone and when it was read: the overnight wait reads it at each
+    # boot (``update_overnight.sleep_until_next``), from the host, not the home.
+    ("kiro_crew.host_timezone", "_STATE"): "host zone, re-read by each boot",
     # Per-boot objects the next boot replaces wholesale before any read; they
     # hold references, not home-derived decisions a later request would act on.
-    ("kiro_crew.apps.builtins.auto_improvement.backend.crew", "_runtime"): "replaced per boot",
     ("kiro_crew.apps.hook_reconcile", "_cron_service"): "replaced per boot",
     ("kiro_crew.apps.hooks_integration", "_lifecycle_dispatcher"): "replaced per boot",
     ("kiro_crew.apps.hooks_integration", "_route_registry"): "replaced per boot",
@@ -525,6 +676,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.apps.dev_mode", "_dev_apps_cache"): "keyed cache",
     ("kiro_crew.apps.manager_builtins", "_orphaned_builtins_cache"): "keyed cache",
     ("kiro_crew.autonudge", "_MAINTENANCE_LOCKS"): "keyed cache",
+    ("kiro_crew.memory_stores", "_DECLARED_MEMO"): "keyed; rewritten after a late config migrate",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_cache"): "keyed cache",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_ts"): "keyed cache",
     ("kiro_crew.mcp_discovery_probe_state", "_probe_cache"): "keyed cache",
@@ -559,10 +711,14 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_memory_background_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_recall_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_image_pool"): "lazy thread pool",
+    ("kiro_crew.executors", "_temp_copy_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_stt_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
+    ("kiro_crew.executors", "_channel_settings_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
+    ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",
+    ("kiro_crew.hook_fire_timing", "_prepare_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_resolve_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_probe_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_transfer_pool"): "lazy thread pool",
@@ -572,8 +728,6 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.vector_memory_lifecycle", "_loop_lock_sites"): "log-once warning dedup",
     # Task handles of loops the harness reaps at teardown (docstring, item 4);
     # only the dead handle remains.
-    ("kiro_crew.apps.builtins.auto_research.handlers", "_watchdog_task"): "reaped task handle",
-    ("kiro_crew.apps.builtins.code_review_sage.backend.routes", "_TASKS"): "reaped task handles",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_task"): "reaped task handle",
     ("kiro_crew.sandbox_wrap", "_warm_thread"): "finished probe thread handle",
 }
@@ -624,6 +778,13 @@ async def test_a_second_boot_touches_only_known_module_globals(gateway_boot, mon
     config_paths.valid_scratch_root_override()
     async with gateway_boot() as gw:
         await gw.get_json("/api/health", auth=False)
+        # The warm-up boot must get as far as a boot here can, or a process-once
+        # global it never reached is first set by the second boot. The update
+        # coordinator starts after the channel transports, past the HTTP bind.
+        await async_wait_until(
+            lambda: gw.orchestrator._update_check_task is not None,
+            describe=lambda: "the warm-up boot never started its update coordinator",
+        )
     before = _module_globals()
     async with gateway_boot() as gw:
         await gw.get_json("/api/health", auth=False)
@@ -641,17 +802,19 @@ async def test_a_second_boot_touches_only_known_module_globals(gateway_boot, mon
 @pytest.mark.asyncio
 async def test_a_boot_inherits_no_cooldown_or_cached_count(gateway_boot) -> None:
     """A path-resolver stall cooldown, a load-probe count, a thread's wait
-    allowance and the cached status counts are what a fresh process starts
-    without, so a boot here must start without them too. The witness above
+    allowance, the cached status counts and the recall pool's settings memo are
+    what a fresh process starts without, so a boot here must start without them too. The witness above
     cannot see most of that: an inherited dict entry changes no identity and,
     once the boot adds its own, no size. So one of each is seeded under a key
     no boot uses, and both reset points must drop it."""
+    from kiro_crew import recall_pool
     from kiro_crew.dashboard import status_counts
     from kiro_crew.security import paths
 
     prefix = paths._stall_prefix(os.path.join(os.sep, "kc-integration-unresolved", "leaf"))
     synthetic_tid = -1  # thread idents are positive, so no real caller collides
     seeded_counts = (987_654, 876_543)
+    seeded_settings = (0, 987_654)  # pool off, with a cap no real read returns
 
     def _seed() -> None:
         until = paths._path_resolve_clock() + 1_000.0
@@ -661,6 +824,11 @@ async def test_a_boot_inherits_no_cooldown_or_cached_count(gateway_boot) -> None
             paths._path_resolve_thread_waits[synthetic_tid] = (until, 1.0)
         status_counts._counts_cache = seeded_counts
         status_counts._counts_cache_ts = time.monotonic()
+        recall_pool._settings_cache = (recall_pool._now() + 1_000.0, seeded_settings)
+
+    def _recall_settings_seeded() -> bool:
+        cached = recall_pool._settings_cache
+        return cached is not None and cached[1] == seeded_settings
 
     def _still_seeded() -> list[str]:
         held = {
@@ -668,6 +836,7 @@ async def test_a_boot_inherits_no_cooldown_or_cached_count(gateway_boot) -> None
             "_path_resolve_load_probes": prefix in paths._path_resolve_load_probes,
             "_path_resolve_thread_waits": synthetic_tid in paths._path_resolve_thread_waits,
             "_counts_cache": status_counts._counts_cache == seeded_counts,
+            "_settings_cache": _recall_settings_seeded(),
         }
         return [name for name, present in held.items() if present]
 
@@ -680,6 +849,8 @@ async def test_a_boot_inherits_no_cooldown_or_cached_count(gateway_boot) -> None
         if status_counts._counts_cache == seeded_counts:
             status_counts._counts_cache = (None, None)
             status_counts._counts_cache_ts = float("-inf")
+        if _recall_settings_seeded():
+            recall_pool._settings_cache = None
 
     try:
         async with gateway_boot():
@@ -794,6 +965,18 @@ async def test_a_run_that_dies_on_its_own_is_still_shut_down(gateway_boot) -> No
     leaked = _live_tasks() - tasks_before - {asyncio.current_task()}
     assert not [t.get_name() for t in leaked]
     assert _process_is_clean()
+
+
+def _mcp_probe_threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name.startswith("mc-mcpprobe")]
+
+
+@pytest.mark.asyncio
+async def test_a_boot_leaves_no_mcp_probe_thread_running(gateway_boot) -> None:
+    """Teardown joins the boot's MCP probe threads (conftest docstring, item 3)."""
+    async with gateway_boot():
+        await async_wait_until(_mcp_probe_threads, describe=lambda: "the boot ran no MCP probe")
+    assert not _mcp_probe_threads()
 
 
 @pytest.mark.asyncio

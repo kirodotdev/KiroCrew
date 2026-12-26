@@ -11,6 +11,8 @@ import asyncio
 import io
 import json
 import types
+import urllib.error
+import urllib.request
 
 import pytest
 from aiohttp import web
@@ -44,7 +46,16 @@ def _client_ns(**over):
 
 @pytest.mark.parametrize(
     ("backend", "expected"),
-    [("kas", True), ("kiro", False), ("claude", False)],
+    [
+        ("kas", True),
+        ("kiro", False),
+        ("", False),
+        ("claude", True),
+        ("strands", True),
+        ("goose", True),
+        ("opencode", False),
+        ("deepseek", True),
+    ],
 )
 def test_the_chat_backend_decides_custody(monkeypatch, backend, expected):
     import kiro_crew.config as config
@@ -56,7 +67,7 @@ def test_the_chat_backend_decides_custody(monkeypatch, backend, expected):
             lambda cls: types.SimpleNamespace(agent=types.SimpleNamespace(acp_backend=backend))
         ),
     )
-    assert crew_oauth._chat_backend_is_kas() is expected
+    assert crew_oauth._chat_backend_bridged() is expected
 
 
 def test_an_unreadable_config_keeps_todays_custody(monkeypatch):
@@ -66,7 +77,7 @@ def test_an_unreadable_config_keeps_todays_custody(monkeypatch):
         raise OSError("unreadable")
 
     monkeypatch.setattr(config.KiroCrewConfig, "load", classmethod(_boom))
-    assert crew_oauth._chat_backend_is_kas() is False
+    assert crew_oauth._chat_backend_bridged() is False
 
     import kiro_crew.config.loader as loader
 
@@ -74,7 +85,6 @@ def test_an_unreadable_config_keeps_todays_custody(monkeypatch):
         raise ValueError("bad json")
 
     monkeypatch.setattr(loader, "read_config_for_update", _bad)
-    monkeypatch.setattr(crew_oauth.platform_compat, "IS_WINDOWS", False)
     assert crew_oauth.enabled() is False
 
 
@@ -87,7 +97,7 @@ def test_an_unreadable_vault_is_unknown_not_absent(monkeypatch):
 
     monkeypatch.setattr(crew_oauth, "TokenStore", _Broken)
     assert crew_oauth.holds_grant("github") is None
-    assert crew_oauth.holds_grant("asana") is False
+    assert crew_oauth.holds_grant("hubspot") is False
 
 
 def test_the_sign_in_uses_the_products_one_pkce_implementation():
@@ -234,6 +244,66 @@ async def test_disconnect_deletes_an_entry_it_cannot_read(tmp_path):
     assert not store.present("github")
 
 
+def _seal_under_another_key(tmp_path, name: str) -> None:
+    """Put *name* into the vault at *tmp_path* as another install's vault sealed it."""
+    SecretVault(tmp_path / "other").set_sync(name, Tokens("a1", "r1", None, "").to_json())
+    theirs = json.loads((tmp_path / "other" / ".vault" / "secrets.enc").read_text())
+    path = tmp_path / ".vault" / "secrets.enc"
+    ours = json.loads(path.read_text())
+    ours["entries"][name] = theirs["entries"][name]
+    path.write_text(json.dumps(ours))
+
+
+@pytest.mark.asyncio
+async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_removes_it(
+    tmp_path,
+):
+    """An entry sealed under another key reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
+    store = TokenStore(vault)
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_grant("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(tmp_path):
+    """A pair whose nonce is not hex reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    store = TokenStore(vault)
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    path = tmp_path / ".vault" / "secrets.enc"
+    doc = json.loads(path.read_text())
+    doc["entries"][crew_oauth.token_entry_name("github")]["nonce"] = "not hex"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_grant("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+    assert vault.get("OTHER_SECRET").reveal() == "opens"
+
+
+@pytest.mark.asyncio
+async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_path):
+    """A wrong key is one fix (restore it) for every entry, never a reason to drop a pair."""
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
+    for call in (crew_oauth.access_grant, crew_oauth.disconnect):
+        with pytest.raises(Exception) as err:
+            await call("github", store=store)
+        assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
+    assert store.present("github")
+
+
 @pytest.mark.asyncio
 async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
     seen: list = []
@@ -248,6 +318,41 @@ async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
         }
     finally:
         await server.close()
+    assert store.read("github") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issued_by", "sent", "outcome"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("Iv1.old", False, "partial"),
+        ("Iv1.abc", True, "ok"),
+        # An older store kept no issuing client: revoked with today's, as before.
+        (None, True, "ok"),
+    ],
+)
+async def test_a_github_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, issued_by, sent, outcome
+):
+    import base64
+
+    seen: list = []
+    audits: list = []
+    server = await _with_vendor(monkeypatch, {"token": (200, "{}"), "revoke": 204}, seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda slug: _client_ns())
+    monkeypatch.setattr(crew_oauth, "_audit", lambda *args: audits.append(args))
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, "", None, issued_by))
+    try:
+        result = await crew_oauth.disconnect("github", store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent}
+    assert [(kind, base64.b64decode(auth[6:]).decode(), body) for kind, auth, body in seen] == (
+        [("revoke", "Iv1.abc:sec", {"access_token": "a1"})] if sent else []
+    )
+    assert audits == [("connections_crew_oauth_disconnect", outcome, "github")]
     assert store.read("github") is None
 
 
@@ -299,7 +404,43 @@ async def test_connect_runs_through_the_mint_row_to_granted(
 
 
 @pytest.mark.asyncio
-async def test_a_declined_consent_fails_the_row(monkeypatch, github_on_port_zero):
+@pytest.mark.parametrize("draw", ["_state", "_challenge"])
+async def test_a_draw_shaped_like_a_key_id_still_reaches_waiting(
+    monkeypatch, github_on_port_zero, draw
+):
+    """``state`` and the PKCE challenge are random draws; the gate reads the rest of the link."""
+    mint = github_on_port_zero
+    # "akia" + 16 alphanumerics: the key-id shape the gate matches regardless of case.
+    drawn = "akia" + "q" * 16 + "x" * 23
+
+    class _Drawn(crew_oauth.SignIn):
+        def __init__(self, slug, *args):
+            super().__init__(slug, *args)
+            setattr(self, draw, drawn)
+
+    monkeypatch.setattr(crew_oauth, "SignIn", _Drawn)
+    await crew_oauth.start_mint_row("github")
+    row = mint._mints["github"]
+    assert row["state"] == "waiting"
+    assert drawn in row["oauth_url"]
+    await row["client"].shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_client_id_carrying_a_key_id_fails_the_row(monkeypatch, github_on_port_zero):
+    mint = github_on_port_zero
+    key_id = "AKIA" + "IOSFODNN7EXAMPLE"
+    monkeypatch.setattr(crew_oauth, "_client", lambda slug: _client_ns(client_id=key_id))
+    await crew_oauth.start_mint_row("github")
+    row = mint._mints["github"]
+    assert row["state"] == "failed"
+    assert row["reason"] == "mint_url_rejected"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_consent_fails_the_row_with_its_closed_code(
+    monkeypatch, github_on_port_zero
+):
     import aiohttp
 
     mint = github_on_port_zero
@@ -309,10 +450,10 @@ async def test_a_declined_consent_fails_the_row(monkeypatch, github_on_port_zero
     state = dict(p.split("=", 1) for p in row["oauth_url"].split("?", 1)[1].split("&"))["state"]
     async with aiohttp.ClientSession() as http:
         callback = f"http://127.0.0.1:{sign_in.bound_port}/callback"
-        async with http.get(callback, params={"state": state}) as resp:
+        async with http.get(callback, params={"state": state, "error": "access_denied"}) as resp:
             assert resp.status == 200
     await async_wait_until(lambda: mint._mints["github"].get("state") == "failed")
-    assert mint._mints["github"]["reason"] == "crew_oauth_consent_declined"
+    assert mint._mints["github"]["reason"] == "crew_oauth_callback_access_denied"
 
 
 @pytest.mark.asyncio
@@ -343,6 +484,30 @@ async def test_a_busy_callback_port_fails_the_row(monkeypatch, github_on_port_ze
 
 
 @pytest.mark.asyncio
+async def test_a_busy_callback_port_names_its_port_to_the_card(monkeypatch, github_on_port_zero):
+    from kiro_crew.connections import registry
+    from kiro_crew.dashboard.handlers import connections
+
+    mint = github_on_port_zero
+    registry.get_provider("github")["auth"]["redirect_port"] = 49680
+
+    async def _held(self):
+        raise OSError(10048, "address in use")
+
+    monkeypatch.setattr(web.TCPSite, "start", _held)
+    await crew_oauth.start_mint_row("github")
+    assert mint._mints["github"].get("port") == 49680
+
+    app = web.Application()
+    app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/connections/mint", params={"slug": "github"})
+        body = await resp.json()
+    assert body["reason"] == "crew_oauth_callback_port_busy"
+    assert body.get("port") == 49680
+
+
+@pytest.mark.asyncio
 async def test_a_superseding_connect_waits_for_the_first_listener(monkeypatch, github_on_port_zero):
     from kiro_crew import security
 
@@ -350,7 +515,7 @@ async def test_a_superseding_connect_waits_for_the_first_listener(monkeypatch, g
     gate = asyncio.Event()
     scans: list[str] = []
 
-    def _scan(url):
+    def _scan(url, _server=None):
         scans.append(url)
         if len(scans) == 1:
             asyncio.run_coroutine_threadsafe(gate.wait(), loop).result()
@@ -384,13 +549,18 @@ async def test_a_superseded_row_is_left_alone(monkeypatch, github_on_port_zero):
 # --- the in-session bridge's transport --------------------------------------
 
 
-def test_the_bridge_talks_to_the_gateway_socket_only(monkeypatch, tmp_path):
-    import kiro_crew.config.loader as loader
-    import kiro_crew.dashboard.urls as urls
-    import kiro_crew.loopback_http as loopback_http
-    from kiro_crew import kas_connection_bridge
+def _no_tcp(*_a, **_k):
+    raise AssertionError("POSIX never sends to the proxy over TCP")
 
-    monkeypatch.setattr(loader, "read_local_secret", lambda port: "s3cret")
+
+def test_the_bridge_talks_to_the_gateway_socket_only(monkeypatch, tmp_path):
+    import kiro_crew.config.loader_locations as loader_locations
+    import kiro_crew.config.paths as paths
+    import kiro_crew.loopback_http as loopback_http
+    from kiro_crew import kas_connection_bridge, platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(loader_locations, "read_local_secret", lambda port: "s3cret")
     calls: list = []
 
     def _urlopen(request, timeout, *, socket_path, verify_peer):
@@ -398,7 +568,9 @@ def test_the_bridge_talks_to_the_gateway_socket_only(monkeypatch, tmp_path):
         return io.BytesIO(b"")
 
     monkeypatch.setattr(loopback_http, "unix_socket_urlopen", _urlopen)
-    monkeypatch.setattr(urls, "dashboard_socket_path", lambda port: tmp_path / f"d-{port}.sock")
+    # No socket file exists under this home: still the socket, never TCP.
+    monkeypatch.setattr(loopback_http, "tcp_verified_urlopen", _no_tcp)
+    monkeypatch.setattr(paths, "config_dir", lambda: tmp_path)
     doc = {"port": 8123, "version": "v1", "bridge_token": "tok", "connection": "github"}
     bridge = kas_connection_bridge.build_bridge(
         doc, server="github", out=io.BytesIO(), err=io.StringIO()
@@ -408,17 +580,47 @@ def test_the_bridge_talks_to_the_gateway_socket_only(monkeypatch, tmp_path):
         5,
     )
     url, _headers, path = calls[0]
-    assert url.endswith("/api/connection-proxy") and path.endswith("d-8123.sock")
+    assert url.endswith("/api/connection-proxy") and path == str(tmp_path / "dashboard-8123.sock")
     sent = bridge._request_headers()
     assert sent["X-Crew-Bridge"] == "v1" and sent["X-Crew-Bridge-Token"] == "tok"
     assert sent["X-Internal-Secret"] == "s3cret" and "Authorization" not in sent
 
 
+def test_the_bridge_on_windows_talks_to_the_gateway_over_verified_tcp(monkeypatch):
+    import kiro_crew.cli_server_peer as cli_server_peer
+    import kiro_crew.loopback_http as loopback_http
+    from kiro_crew import kas_connection_bridge, platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(loopback_http, "unix_socket_urlopen", _no_tcp)
+    calls: list = []
+
+    def _tcp(request, timeout, *, verify_peer):
+        calls.append(request.full_url)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(loopback_http, "tcp_verified_urlopen", _tcp)
+    opener = kas_connection_bridge._GatewayOpener(8123)
+    opener.open(urllib.request.Request("http://127.0.0.1:8123/api/connection-proxy"), 5)
+    assert calls == ["http://127.0.0.1:8123/api/connection-proxy"]
+    verdict = cli_server_peer._ConnectedPeerVerdict
+    denied: list = []
+    monkeypatch.setattr(cli_server_peer, "_audit_peer_denied", lambda *a: denied.append(a))
+    monkeypatch.setattr(cli_server_peer, "_connected_peer_verdict", lambda sock: verdict.MISMATCH)
+    with pytest.raises(PermissionError):
+        opener._verify_peer(object())
+    assert [a[:2] for a in denied] == [("connection_bridge", 8123)]
+    monkeypatch.setattr(cli_server_peer, "_connected_peer_verdict", lambda sock: verdict.MATCH)
+    opener._verify_peer(object())
+    assert len(denied) == 1
+
+
 def test_the_bridge_refuses_a_socket_not_answered_by_the_gateway(monkeypatch):
     import kiro_crew.cli_server_peer as cli_server_peer
     import kiro_crew.mcp_gateway.socketsec as socketsec
-    from kiro_crew import kas_connection_bridge
+    from kiro_crew import kas_connection_bridge, platform_compat
 
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     opener = kas_connection_bridge._GatewayOpener(8123)
     monkeypatch.setattr(
         socketsec, "check_peer_is_self", lambda sock: socketsec.PeerCredResult.MISMATCH
@@ -484,6 +686,107 @@ async def test_the_route_handler_refuses_a_non_internal_caller():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("windows", [False, True])
+async def test_an_internal_tcp_caller_is_taken_on_windows_only(monkeypatch, windows):
+    """POSIX keeps the Unix socket as the only way in; Windows takes loopback TCP,
+    with the peer pid from the kernel table, and pins it like the Unix arm."""
+    import os
+
+    import kiro_crew.member_memory_auth as member_memory_auth
+    from kiro_crew import platform_compat
+    from kiro_crew.connections import crew_oauth_proxy
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda request: os.getpid())
+    monkeypatch.setattr(platform_compat, "current_user_sid", lambda: "S-1-5-21-me")
+    monkeypatch.setattr(platform_compat, "process_owner_sid", lambda pid: "S-1-5-21-me")
+    monkeypatch.setattr(crew_oauth, "manages", lambda slug: False)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: False)
+    monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
+    crew_oauth_proxy.register_bridge(
+        version="v1",
+        token="tok",
+        session_key="s",
+        server="github",
+        slug="github",
+        mcp_url="http://127.0.0.1:1/mcp",
+    )
+
+    @web.middleware
+    async def _auth(request, handler):
+        request["internal_auth"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth])
+    app.router.add_post(crew_oauth_proxy.PROXY_PATH, crew_oauth_proxy.handle)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            crew_oauth_proxy.PROXY_PATH,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={
+                crew_oauth_proxy.BRIDGE_HEADER: "v1",
+                crew_oauth_proxy.BRIDGE_TOKEN_HEADER: "tok",
+            },
+        )
+        # Admitted on Windows (then stopped by the switched-off Connection).
+        expected = "crew_oauth_off" if windows else "internal_unix_required"
+        assert (await resp.json())["code"] == expected
+    if windows:
+        assert crew_oauth_proxy._bridges["v1"].pid == os.getpid()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("me", "owner"),
+    [("S-1-5-21-me", "S-1-5-21-other"), (None, None), ("S-1-5-21-me", None)],
+)
+async def test_a_windows_tcp_peer_this_user_does_not_own_is_refused(monkeypatch, me, owner):
+    """The Windows TCP arm admits a peer only when its owner SID is this user's;
+    another account's peer, or an unreadable owner, is refused and never pinned."""
+    import os
+
+    import kiro_crew.member_memory_auth as member_memory_auth
+    from kiro_crew import platform_compat
+    from kiro_crew.connections import crew_oauth_proxy
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda request: os.getpid())
+    monkeypatch.setattr(platform_compat, "current_user_sid", lambda: me)
+    monkeypatch.setattr(platform_compat, "process_owner_sid", lambda pid: owner)
+    monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
+    monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
+    crew_oauth_proxy.register_bridge(
+        version="v1",
+        token="tok",
+        session_key="s",
+        server="github",
+        slug="github",
+        mcp_url="http://127.0.0.1:1/mcp",
+    )
+
+    @web.middleware
+    async def _auth(request, handler):
+        request["internal_auth"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth])
+    app.router.add_post(crew_oauth_proxy.PROXY_PATH, crew_oauth_proxy.handle)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            crew_oauth_proxy.PROXY_PATH,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={
+                crew_oauth_proxy.BRIDGE_HEADER: "v1",
+                crew_oauth_proxy.BRIDGE_TOKEN_HEADER: "tok",
+            },
+        )
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "bridge_unregistered"
+    assert crew_oauth_proxy._bridges["v1"].pid is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("code", "status", "refusal"),
     [
@@ -506,11 +809,12 @@ async def test_only_a_dead_grant_asks_the_user_to_reconnect(monkeypatch, code, s
     monkeypatch.setattr(origin, "request_is_unix_socket", lambda request: True)
     monkeypatch.setattr(socketsec, "get_peer_pid", lambda sock: os.getpid())
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
 
-    async def _token(slug, *, force=False, store=None):
+    async def _token(slug, *, force=False, refused=None, store=None):
         raise CrewOAuthError(code)
 
-    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
     monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
     crew_oauth_proxy.register_bridge(
         version="v1",
@@ -548,9 +852,9 @@ async def test_disconnect_revokes_a_pair_that_replaced_the_one_it_read(tmp_path,
     store.replace("github", Tokens("a1", "r1", None, ""))
     revoked: list[str] = []
 
-    async def _revoke(slug, access):
-        revoked.append(access)
-        if access == "a1":
+    async def _revoke(slug, tokens):
+        revoked.append(tokens.access)
+        if tokens.access == "a1":
             # A writer that took no part in this Disconnect's lock, e.g. a second
             # gateway on the same data home, rotates the pair mid-revoke.
             store.replace("github", Tokens("a2", "r2", None, ""))
@@ -573,8 +877,8 @@ async def test_disconnect_waits_for_a_refresh_holding_the_lock(tmp_path, monkeyp
     store.replace("github", Tokens("a1", "r1", None, ""))
     order: list[str] = []
 
-    async def _revoke(slug, access):
-        order.append(f"revoke:{access}")
+    async def _revoke(slug, tokens):
+        order.append(f"revoke:{tokens.access}")
         return True
 
     monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
@@ -600,6 +904,7 @@ def test_test_is_refused_only_for_an_entry_routed_through_crew(monkeypatch, head
     from kiro_crew.dashboard.handlers import connections
 
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     server = types.SimpleNamespace(
         name="github", url="https://api.githubcopilot.com/mcp/", headers=headers
     )
@@ -619,10 +924,11 @@ def test_status_custody_matches_routing(monkeypatch, headers):
     from kiro_crew.connections import registry, status
 
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     url = "https://api.githubcopilot.com/mcp/"
     server = types.SimpleNamespace(name="github", url=url, headers=headers)
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
-    routed = kas_env_launch.crew_connection_slug("github", {"url": url, "headers": headers})
+    routed = kas_env_launch.crew_connection_slug("github", {"url": url, "headers": headers}, "kas")
     crew = status._crew_managed_slugs([registry.get_provider("github")])
     assert ("github" in crew) is bool(routed)
 
@@ -651,3 +957,22 @@ async def test_the_card_shows_no_sharing_hint_for_a_crew_held_grant(tmp_path, mo
     gh = next(s for s in statuses if s["slug"] == "github")
     assert gh["grantPresent"] is True and "grantSharedWith" not in gh
     assert all("github" not in slugs for slugs in called)
+    # The card hides Test (kiro-cli's grant, refused 409) only for this row.
+    assert gh["crewHeld"] is True
+    assert all("crewHeld" not in s for s in statuses if s["slug"] != "github")
+
+
+@pytest.mark.asyncio
+async def test_a_native_grant_is_not_marked_crew_held(tmp_path, monkeypatch):
+    """Flag off (or kiro-cli backend): no row carries ``crewHeld``, so Test stays."""
+    from kiro_crew.connections import status
+
+    data_home = tmp_path / "crew-home"
+    data_home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(data_home))
+    monkeypatch.setattr(crew_oauth, "manages", lambda slug: False)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: False)
+    monkeypatch.setattr(status, "_provider_grant_presence", lambda url: False)
+    monkeypatch.setattr(status, "reconcile_connected_since", lambda statuses, now: {})
+    statuses = await status.collect_connection_statuses()
+    assert statuses and all("crewHeld" not in s for s in statuses)

@@ -21,7 +21,9 @@ from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew import session_cleanup_leftovers as _leftovers
 from kiro_crew import session_cleanup_spare as _spare
+from kiro_crew import session_cleanup_token_sweep as _token_sweep
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_RUNTIME_RECONCILE
 from kiro_crew.process_identity import (
@@ -32,7 +34,21 @@ from kiro_crew.process_identity import (
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
+from kiro_crew.session_idle_clock import SweepTally as _SweepTally
+from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_parts.policy import BACKGROUND_KEY
+from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
+from kiro_crew.session_rss_rebound import (
+    RssFootprint,
+    RssHold,
+    RssRecycle,
+    judge_rss_reading,
+    last_release_by_pid,
+    prune_rss_records,
+    reading_settling,
+    rss_recycle_reason,
+)
 from kiro_crew.watchdog import SessionWatchdog
 
 if TYPE_CHECKING:
@@ -54,13 +70,6 @@ _SWEEP = "session_cleanup sweep"
 #: a 1536 MB ceiling, so the hold must survive an ordinary workflow
 #: at ~1.6-1.7x while still cutting off a runaway before it grows unbounded.
 HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR = 2
-
-#: How long after an RSS recycle a session crossing the ceiling again counts as
-#: the replacement climbing straight back. A recycled session restarts its
-#: process on its next message, which can be hours after an idle recycle, so
-#: the window spans a day. A crossing inside it suggests the ceiling sits below
-#: the workload's steady footprint rather than one session leaking.
-RSS_REBOUND_WINDOW_SECS = 86400.0
 
 
 class ShutdownSignal(Protocol):
@@ -109,6 +118,8 @@ class CleanupOwner(Protocol):
     _watchdog: SessionWatchdog
     on_session_expire: Callable[[str], None] | None
     on_stuck_turn: Callable[[str, float], None] | None
+    on_idle_expired: Callable[[str], None] | None
+    on_rss_hold: Callable[[str, RssHold], None] | None
 
     async def _cleanup_loop(self) -> None: ...
 
@@ -129,6 +140,7 @@ class CleanupOwner(Protocol):
         skip_if_injecting: bool = False,
         clear_conversation: bool = False,
         ends_conversation: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _fire_recycle_callback(self, key: str, *, reason: str) -> None: ...
@@ -185,16 +197,21 @@ class CleanupState:
     # at most once per ``PROBE_FAILURE_WARN_INTERVAL_SECS`` across all keys,
     # never once per candidate per tick.
     probe_failure_warned_at: float | None = None
-    # Session key -> (monotonic time, tree RSS in MiB) of its last RSS recycle,
-    # kept for ``RSS_REBOUND_WINDOW_SECS``. The next crossing by that key pops
-    # its entry, so the rebound warning fires once per recycle cycle.
-    rss_recycled: dict[str, tuple[float, int]] = field(default_factory=dict)
+    # Session key -> its last RSS recycle, kept for ``RSS_REBOUND_WINDOW_SECS``
+    # and judged by ``session_rss_rebound`` at every later crossing by that key.
+    rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
+    # Runtime pid -> the tree the watchdog found it at (``session_rss_rebound``).
+    rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
+    # Busy session key -> leftover pids last reported this turn (session_cleanup_leftovers).
+    leftover_noticed: dict[str, frozenset[int]] = field(default_factory=dict)
     # When the agent-scope reap hook last failed loudly. A failure there stops
     # every scope from being reclaimed, so it surfaces at WARNING at most once
     # per ``PROBE_FAILURE_WARN_INTERVAL_SECS``; a clean pass re-arms it.
     scope_reap_failure_warned_at: float | None = None
     stuck_reported: dict[str, float] = field(default_factory=dict)
     last_pycache_gc: float | None = None
+    # When the session-token mapping prune last ran (``SESSION_TOKEN_PRUNE_INTERVAL_SECS``).
+    last_session_token_prune: float | None = None
     active_dashboard_slots: set[str] | None = None
     # Every session key a dashboard slot has owned since boot, which is what
     # makes "this session's owner is gone" answerable for a key of ANY shape.
@@ -278,6 +295,7 @@ class CleanupDeps:
     provider_has_active_turn: Callable[[LLMProvider], bool]
     emit_counter: Callable[[str, dict[str, str | int | bool | float]], None]
     get_persistent_keys: Callable[[], frozenset[str]]
+    idle_kept_keys: Callable[[], frozenset[str]]  # the ones the idle sweep never ends
     get_channel_prefix: Callable[[], str]
     get_stuck_turn_report_secs: Callable[[], float]
     get_pycache_gc_interval_secs: Callable[[], float]
@@ -306,6 +324,9 @@ class CleanupDeps:
     provider_background_launch: Callable[[LLMProvider], tuple[float, str] | None] = (
         _no_background_launch
     )
+    idle_held_keys: Callable[[], frozenset[str]] = frozenset  # SessionManager.set_idle_hold
+    # SessionManager.set_rss_job_relief: True when a background job was stopped instead.
+    rss_job_relief: Callable[[str, int, int, int], bool] = lambda _k, _rss, _lim, _pid: False
 
 
 class SessionCleanup:
@@ -536,6 +557,7 @@ class SessionCleanup:
                 if self._owner.get_pid(key) == pid:
                     keys.append(key)
             except Exception:
+                # A key whose pid cannot be read is not matched.
                 continue
         return keys
 
@@ -764,69 +786,63 @@ class SessionCleanup:
                     "Runtime reconcile: could not notify %s", key, exc_info=True
                 )
 
+    def session_runtime_pids(self) -> list[tuple[str, int, SessionEntry]]:
+        """(key, runtime pid, session) per live session, under owner._lock; RSS tick + memory guard."""
+        pairs = ((k, self._owner.get_pid(k), s) for k, s in self._owner._sessions.items())
+        return [(k, pid, s) for k, pid, s in pairs if pid is not None]
+
     async def _rss_threshold_check(self) -> None:
         if not self.state.rss_max_mb:
             return
 
         now = self._deps.monotonic()
-        last_recycles = self.state.rss_recycled
-        for stale, (at, _) in list(last_recycles.items()):
-            if now - at > RSS_REBOUND_WINDOW_SECS:
-                del last_recycles[stale]
 
+        # A session with a turn in flight is never recycled; it is only reported
+        # (``session_cleanup_leftovers.report_busy_sessions``).
         candidates: list[tuple[str, int, SessionEntry]] = []
+        busy: list[tuple[str, int, SessionEntry]] = []
         persistent_keys = self._deps.get_persistent_keys()
         channel_prefix = self._deps.get_channel_prefix()
         async with self._owner._lock:
-            for key, session in self._owner._sessions.items():
+            for key, pid, session in self.session_runtime_pids():
                 if key in persistent_keys or key.startswith(channel_prefix):
                     continue
-                if session.semaphore.locked():
-                    continue
-                pid = self._owner.get_pid(key)
-                if pid is not None:
-                    candidates.append((key, pid, session))
+                (busy if session.semaphore.locked() else candidates).append((key, pid, session))
+        prune_rss_records(self.state, now, {pid for _key, pid, _session in candidates + busy})
 
-        # The warm-pool spare is owned by no session, so it never appears above;
-        # its own pass (see ``session_cleanup_spare``) measures and recycles it,
-        # sharing the one /proc snapshot built here whenever either pass has work
-        # -- a spare can be over the ceiling with no chat session open at all.
+        # The warm-pool spare is owned by no session, so its own pass
+        # (``session_cleanup_spare``) measures and recycles it off the same snapshot.
         spare_providers = _spare.spare_providers_over_ceiling_eligible(self)
-        victims: list[tuple[str, int, int, SessionEntry]] = []
+        victims: list[tuple[str, int, int, int, SessionEntry, int]] = []
         loop = asyncio.get_running_loop()
         measure: Callable[[int], int] | None = None
-        if candidates or spare_providers:
+        if candidates or spare_providers or busy:
             measure = await _spare.build_rss_measure(self, loop)
-
+        # A RUNTIME's tree, so measured once per runtime, not per co-tenant session.
+        # Cached within the tick only: the next tick re-measures, as the tree grows.
+        rss_by_pid: dict[int, int] = {}
         if candidates and measure is not None:
-            # The figure is a RUNTIME's tree, so it is measured per runtime, not
-            # per session: co-tenants would otherwise pay N identical tree walks
-            # to read one number. Cached within the tick only -- the next tick
-            # re-measures, because the tree grows.
-            rss_by_pid: dict[int, int] = {}
+            released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
                 rss = rss_by_pid.get(pid)
                 if rss is None:
-                    rss = await loop.run_in_executor(
-                        self._deps.get_maintenance_executor(),
-                        measure,
-                        pid,
-                    )
+                    executor = self._deps.get_maintenance_executor()
+                    rss = await loop.run_in_executor(executor, measure, pid)
                     rss_by_pid[pid] = rss
-                if rss > self.state.rss_max_mb:
-                    previous = last_recycles.pop(key, None)
-                    if previous is not None:
-                        self._deps.logger.warning(
-                            "RSS recycle rebound: session %s tree rss=%dMB is back above "
-                            "%dMB %.0fs after a recycle at %dMB; "
-                            "session.watchdog_rss_max_mb may be set too low for this workload",
-                            key,
-                            rss,
-                            self.state.rss_max_mb,
-                            now - previous[0],
-                            previous[1],
-                        )
-                    victims.append((key, pid, rss, session))
+                    _spare.note_rss_measured(pid, rss)
+                ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
+                if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
+                    continue
+                limit = _spare.rss_limit_for(self, pid, rss)
+                # ``None`` leaves the session running: it is under the ceiling, its
+                # runtime's own footprint is over it, or recycling it cannot help.
+                notify, log = self._owner.on_rss_hold, self._deps.logger
+                tick = self.MAX_TICK_INTERVAL_SECS
+                rebounds = judge_rss_reading(
+                    self.state, key, pid, rss, limit, now=now, tick=tick, logger=log, notify=notify
+                )
+                if rebounds is not None:
+                    victims.append((key, pid, rss, limit, session, rebounds))
 
         # One RECLAIM per runtime per tick. The threshold was crossed by a
         # process, and every session on it reads the same figure, so recycling
@@ -836,7 +852,7 @@ class SessionCleanup:
         # reset that actually happened, not on an attempt: a victim the guards
         # below decline has reclaimed nothing, so a co-tenant is still eligible.
         recycled_pids: set[int] = set()
-        for key, pid, rss, session in victims:
+        for key, pid, rss, limit, session, rebounds in victims:
             if pid in recycled_pids:
                 self._deps.logger.debug(
                     "RSS recycle: runtime %d already recycled a session this tick; "
@@ -846,6 +862,7 @@ class SessionCleanup:
                 )
                 continue
             try:
+                before = await _leftovers.snapshot(self, pid, loop)
                 # A free semaphore only proves the parent's OWN turn is over.
                 # Sub-agents spawned by that turn keep running on this session's
                 # runtime, so a reset here discards their work. reset() only
@@ -857,7 +874,7 @@ class SessionCleanup:
                         "but has attached sub-agent work; skipping",
                         key,
                         rss,
-                        self.state.rss_max_mb,
+                        limit,
                     )
                     continue
                 # Ask the injection counter AGAIN, here. The wrapper above asks
@@ -875,6 +892,11 @@ class SessionCleanup:
                         key,
                     )
                     continue
+                # A chat with a running job keeps its session; one job stops instead.
+                if self._deps.rss_job_relief(key, rss, limit, pid):
+                    recycled_pids.add(pid)  # this runtime's one reclaim for the tick
+                    self._deps.logger.warning("RSS recycle: %s stopped a job instead", key)
+                    continue
                 # The harness's own background work, which neither the
                 # semaphore nor the sub-agent probe can see: Claude Code keeps a
                 # backgrounded command or Workflow running in this tree after
@@ -891,14 +913,14 @@ class SessionCleanup:
                 if (
                     launch is not None
                     and launch[0] <= hold
-                    and rss <= self.state.rss_max_mb * HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
+                    and rss <= limit * HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
                 ):
                     self._deps.logger.info(
                         "RSS recycle: session %s tree rss=%dMB exceeds %dMB but its "
                         "harness launched background work %.0fs ago (%s); skipping",
                         key,
                         rss,
-                        self.state.rss_max_mb,
+                        limit,
                         launch[0],
                         launch[1],
                     )
@@ -918,15 +940,16 @@ class SessionCleanup:
                 if not recycled:
                     continue
                 recycled_pids.add(pid)
-                self.state.rss_recycled[key] = (self._deps.monotonic(), rss)
+                await _leftovers.end_after_recycle(self, key, pid, before, loop)
+                self.state.rss_recycled[key] = RssRecycle(self._deps.monotonic(), rss, rebounds)
                 self._deps.logger.warning(
                     "RSS recycle: session %s tree rss=%dMB exceeds %dMB",
                     key,
                     rss,
-                    self.state.rss_max_mb,
+                    limit,
                 )
                 self._deps.stats_factory().inc_session_cleaned()
-                reason = f"memory limit ({rss}MB)"
+                reason = rss_recycle_reason(rss, limit, rebounds)
                 # Name the launched work only while the launch is still inside
                 # the hold — in practice, a hard-ceiling recycle. A recycle let
                 # through PAST the hold just presumed that work finished (that
@@ -944,8 +967,9 @@ class SessionCleanup:
                 # One victim cannot suppress the rest of this tick.
                 self._deps.logger.exception("RSS recycle failed for session %s", key)
 
-        # The warm-pool spare(s): same ceiling and same discard action as above,
-        # on a runtime no session owns (see ``session_cleanup_spare``).
+        await _leftovers.report_busy_sessions(self, busy, measure, rss_by_pid, loop)
+        _spare.note_tick_sizes(candidates + busy, rss_by_pid, self._owner._sessions)
+        # The warm-pool spare(s): same ceiling and discard action, on a runtime no session owns.
         if spare_providers and measure is not None:
             await _spare.recycle_over_ceiling_spares(self, spare_providers, measure, loop)
 
@@ -1075,18 +1099,22 @@ class SessionCleanup:
                 for key, session in self._owner._sessions.items():
                     if not session.semaphore.locked():
                         continue
-                    handle = getattr(session.provider, "_handle", None)
+                    handle = _watchdog_handle_of(session.provider)
                     if handle is None:
                         continue
                     parked_for = getattr(handle, "parked_for_secs", None)
                     if not callable(parked_for):
                         continue
                     parked = float(parked_for())
+                    since_attr = "parked_since"
+                    if parked <= self._deps.get_stuck_turn_report_secs():  # time the first event
+                        parked = float(getattr(handle, "first_event_wait_secs", lambda: 0.0)())
+                        since_attr = "first_event_due_since"
                     if parked <= self._deps.get_stuck_turn_report_secs():
                         continue
                     if getattr(handle, "awaiting_permission", False):
                         continue
-                    began = getattr(handle, "parked_since", None)
+                    began = getattr(handle, since_attr, None)
                     ident = float(began) if isinstance(began, (int, float)) else parked
                     live_parks[key] = ident
                     if self.state.stuck_reported.get(key) == ident:
@@ -1099,7 +1127,7 @@ class SessionCleanup:
             for key, parked in stuck:
                 self._deps.logger.warning(
                     "Turn on session %s has not been pulled for %.0fs — its "
-                    "consumer is parked, so the in-band watchdog cannot run",
+                    "consumer is parked or no first event came, so the in-band watchdog cannot run",
                     key,
                     parked,
                 )
@@ -1224,7 +1252,7 @@ class SessionCleanup:
             await self._sweep_session_roots()
             await self._sweep_sandbox_artifacts()
             await self._sweep_session_pid_mappings()
-            await self._sweep_session_token_mappings()
+            await self._maybe_sweep_session_token_mappings()
             await self._sweep_member_pid_bindings()
             await self._sweep_session_staging_temps()
             await self._sweep_shell_audit_log()
@@ -1319,38 +1347,12 @@ class SessionCleanup:
                 type(exc).__name__,
             )
 
+    async def _maybe_sweep_session_token_mappings(self) -> None:
+        await _token_sweep.maybe_sweep_session_token_mappings(self)
+
     async def _sweep_session_token_mappings(self) -> None:
-        """Retract ``session_token_*.sig`` mappings unrefreshed past their age limit.
-
-        Every started session publishes one, and the pass that removes them,
-        ``session_pid._prune_stale_session_token_files``, is otherwise reached
-        only from ``cleanup_orphaned_sessions`` (startup and graceful shutdown).
-        A gateway that keeps running, or that is only ever stopped by a kill,
-        would hold one file per session it has started. The pass needs nothing
-        added, only a caller on a bounded cadence, which this tick is.
-
-        Age is the pass's only signal and it is safe at any cadence: a live
-        session republishes its mapping at the start of every turn, before
-        anything in that turn can call a tool, so the TTL never costs a
-        live session its identity. Blocking glob and unlinks over the same-uid
-        agent-writable data home, so it runs on the maintenance executor like
-        the session-pid mapping sweep.
-        """
-        try:
-            removed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.prune_session_token_mappings,
-            )
-            if removed:
-                self._deps.logger.info(
-                    "Periodic sweep: retracted %d stale session-token mappings",
-                    removed,
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "session token mapping sweep failed: %s",
-                type(exc).__name__,
-            )
+        """Retract aged ``session_token_*.sig`` mappings (``session_cleanup_token_sweep``)."""
+        await _token_sweep.sweep_session_token_mappings(self)
 
     async def _sweep_member_pid_bindings(self) -> None:
         """Collect aged per-pid member-memory binding records.
@@ -1688,24 +1690,24 @@ class SessionCleanup:
         return key.startswith("dashboard:") or key in self.state.slot_owned_keys
 
     def _idle_exempt_keys(self) -> frozenset[str]:
-        """The keys ``session.idle_exempt_keys`` takes off the idle clock.
+        """The keys ``session.idle_exempt_keys`` lists and the idle hold names, off the idle clock.
 
         Read at every sweep, so a config write applies at the next one. Only the
         idle axis asks: a listed session whose slot has closed is still reaped as
         orphaned, and the RSS recycle never consults the list.
         """
-        return frozenset(self._owner._cfg.session.idle_exempt_keys)
+        return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
 
-    async def _expire_idle(self, timeout_secs: int) -> None:
+    async def _expire_idle(self, timeout_secs: int, tally: _SweepTally) -> None:
         now = self._deps.monotonic()
-        # The session object travels with its key: every judgement below is
-        # about THAT incarnation, and the reset must not land on a different one
-        # that took the key while this sweep was suspended.
+        # The session object travels with its key: every judgement below is about THAT
+        # incarnation, never one that took the key while this sweep was suspended.
         expired: list[tuple[str, bool, SessionEntry]] = []
         total_checked = 0
-        persistent_keys = self._deps.get_persistent_keys()
+        persistent_keys = self._deps.idle_kept_keys()
         channel_prefix = self._deps.get_channel_prefix()
         idle_exempt_keys = self._idle_exempt_keys()
+        automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
         async with self._owner._lock:
             for key, session in self._owner._sessions.items():
                 if key in persistent_keys or key.startswith(channel_prefix):
@@ -1713,10 +1715,8 @@ class SessionCleanup:
                 total_checked += 1
                 if session.semaphore.locked():
                     continue
-                idle = (
-                    key not in idle_exempt_keys
-                    and now - _last_activity(session, timeout_secs) > timeout_secs
-                )
+                limit = _idle_limit(session, timeout_secs, automated_timeout_secs)
+                idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
                 orphaned = self._owner_is_gone(key)
                 if idle or orphaned:
                     expired.append((key, orphaned, session))
@@ -1736,16 +1736,8 @@ class SessionCleanup:
             live_now = self.state.active_dashboard_slots or set()
             self.state.slot_owned_keys &= set(self._owner._sessions) | live_now
 
-        if expired:
-            self._deps.logger.warning(
-                "Idle sweep: %d checked, %d expired",
-                total_checked,
-                len(expired),
-            )
-        elif total_checked:
-            self._deps.logger.debug("Idle sweep: %d checked, 0 expired", total_checked)
-
-        for key, is_orphan, scanned in expired:
+        # the caller writes the summary, so it counts resets, not candidates
+        for key, is_orphan, scanned in tally.walk(expired, total_checked):
             # BOTH axes, before the split. A turn already committed to this
             # session must not be reset under it, and the axis that found the
             # session says nothing about that: the idle clock can elect a
@@ -1837,13 +1829,15 @@ class SessionCleanup:
                     launch[1],
                 )
                 continue
-            # Then the clock, on the idle axis only. A turn that started AND
-            # finished inside the await released the semaphore again but bumped
-            # ``last_used`` on its way in, so the session is not idle now.
-            # The orphan axis ignores the clock and re-asks the live set below.
-            if (
-                not is_orphan
-                and self._deps.monotonic() - _last_activity(scanned, timeout_secs) <= timeout_secs
+            # Then the clock and the exemption, on the idle axis only. A turn that
+            # started AND finished inside the await released the semaphore again but
+            # bumped ``last_used`` on its way in, so the session is not idle now, and
+            # the idle hold may name the key by now. The orphan axis ignores both and
+            # re-asks the live set below.
+            limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
+            if not is_orphan and (
+                key in self._idle_exempt_keys()
+                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
             ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
@@ -1882,9 +1876,8 @@ class SessionCleanup:
             if hold_reason is not None:
                 self._deps.logger.warning("Idle sweep: %s %s", key, hold_reason)
 
-            # Preserve the historical attempt counter: it increments before the
-            # race-safe reset, while the hang-resilience counter below is gated
-            # on reset actually succeeding.
+            # The historical attempt counter increments before the race-safe reset;
+            # the hang-resilience counter below is gated on the reset succeeding.
             self._deps.stats_factory().inc_session_cleaned()
             try:
                 entry = self._owner._sessions.get(key)
@@ -1893,7 +1886,7 @@ class SessionCleanup:
             except Exception:
                 turn_active = False
 
-            if self._owner.on_session_expire:
+            if self._owner.on_session_expire and key != BACKGROUND_KEY:  # no chat to learn from
                 try:
                     self._deps.sel_factory().log_api_access(
                         caller="session_manager",
@@ -1943,22 +1936,21 @@ class SessionCleanup:
             # declines on a mismatch, so a fresh incarnation keeps its runtime
             # instead of inheriting a verdict about its predecessor. A key-only
             # idle reset would shut down exactly that replacement runtime.
-            #
-            # Both paths also pass ``skip_if_injecting``, because both reach
-            # ``reset`` and ``reset`` suspends on the registry lock, so on either
-            # one an injection can begin after this sweep's own read and before
-            # the pop.
+            # ``reset`` suspends on the registry lock, so an injection or a claim
+            # (``last_used`` moves) can begin before the pop: both are re-read there.
             #
             # Expiry recycles a PROCESS; the conversation survives on disk and
             # resumes through ``session/load``. So this is not a parent end, and
             # the session's in-flight sub-agent runs are left alone -- they have
             # a conversation to deliver into, and their own run timeout bounds
             # them. That is why the call does not pass ``ends_conversation``.
+            used_at = scanned.last_used
             reset_done = await self._owner.reset(
                 key,
                 expect_session=scanned,
                 skip_if_busy=True,
                 skip_if_injecting=True,
+                refuse_if=lambda: scanned.last_used != used_at,
             )
             if not reset_done:
                 # The release above ran BEFORE the reset, so a reset that
@@ -1990,11 +1982,19 @@ class SessionCleanup:
                     key,
                 )
             else:
+                tally.ended.append(key)
                 self._deps.emit_counter(
                     self._deps.get_session_idle_expired_event(),
                     {"turn_active": turn_active, "orphaned": bool(is_orphan)},
                 )
                 # Tell the chat, which otherwise resets with no explanation.
                 # After ``reset``, so nothing here reopens a pre-reset window.
+                if not is_orphan and self._owner.on_idle_expired:
+                    try:
+                        self._owner.on_idle_expired(key)
+                    except Exception:
+                        self._deps.logger.warning(
+                            "on_idle_expired callback failed for %s", key, exc_info=True
+                        )
                 if hold_reason is not None:
                     await self._owner._fire_recycle_callback(key, reason=hold_reason)

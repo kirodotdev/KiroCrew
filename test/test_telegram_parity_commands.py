@@ -15,8 +15,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture registers by import
-    _AWS_KEY,
     _drop_live_config_snapshot,
     _forum_msg,
     _msg,
@@ -26,9 +26,10 @@ from test_telegram import _dispatcher, _dm
 
 from kiro_crew.telegram.commands import COMMAND_SPEC, bot_command_payload, parse_command
 
-# ---------------------------------------------------------------------------
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # The command surface
-# ---------------------------------------------------------------------------
 
 
 class TestCommandSurface:
@@ -197,9 +198,11 @@ class TestTitleCommand:
         dispatcher, _, _ = _dispatcher({1})
         log = MagicMock()
         dispatcher.conv_log = log
-        await dispatcher.handle_message(_msg(f"/title a\n\nb  c {_AWS_KEY} " + "z" * 200))
+        # A GitHub token: an AWS key ID is an identifier the redactor keeps visible.
+        token = github_classic(seed=210)
+        await dispatcher.handle_message(_msg(f"/title a\n\nb  c {token} " + "z" * 200))
         title = log.set_title.call_args.args[1]
-        assert _AWS_KEY not in title and "\n" not in title and len(title) <= 80
+        assert token[:8] not in title and "\n" not in title and len(title) <= 80
 
     @pytest.mark.asyncio
     async def test_a_write_failure_is_reported_not_raised(self) -> None:
@@ -615,6 +618,29 @@ class TestAgentPicker:
             "crew-684020c058dd1862549784a6": "No crew (crew-6840…)",
             "crew-bbbbbbbbbbbbbbbbbbbbbbbb": "No crew (crew-bbbb…)",
         }
+
+    def test_the_first_crewmates_copy_is_labelled_as_the_dashboard_labels_it(self) -> None:
+        """The first crewmate's key is ``mate``, an id nobody chose: with no display
+        name its button reads "Bot", as the Bots page does (``agent_files.member_label``).
+        A display name still wins."""
+        from kiro_crew.agent_discovery import AgentInfo
+        from kiro_crew.config import loader
+        from kiro_crew.telegram import transport_dispatch as td
+
+        copy = AgentInfo(
+            name="crew-dddddddddddddddddddddddd",
+            filename="crew-dddddddddddddddddddddddd.json",
+            description="",
+            model="auto",
+            private_to="mate",
+        )
+        for display_name, shown in (("", "Bot"), ("  ", "Bot"), ("Mia", "Mia")):
+            crews = {"mate": SimpleNamespace(kiro_agent=copy.name, display_name=display_name)}
+            with (
+                patch.object(td, "list_agents", lambda: [copy]),
+                patch.object(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents=crews)),
+            ):
+                assert td.TelegramDispatcher._agent_labels() == {copy.name: shown}
 
     @pytest.mark.asyncio
     async def test_a_crewless_copy_is_labelled_and_still_selects_its_id(
@@ -1203,6 +1229,22 @@ class TestServiceAndDashboardCharacterization:
         client = self._dm_dashboard(_dashboard, "/kirocrew dashboard", "https://dash.example")
         assert [kw["outcome"] for kind, kw in _dashboard["order"] if kind == "sel"] == ["error"]
         assert client.sent[-1][0] == "⚠️ Could not generate dashboard link: boom"
+
+    def test_the_local_fallback_names_the_held_loopback_literal(
+        self, _dashboard: dict[str, Any]
+    ) -> None:
+        # While another process holds the loopback family the gateway could not
+        # bind, the fallback link names the literal the gateway holds.
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        client = self._dm_dashboard(_dashboard, "/kirocrew dashboard", "")
+        assert client.sent[-1][0] == (
+            f"🔗 Dashboard link (valid 1h):\nhttp://127.0.0.1:{port}/?token=tok123"
+        )
 
 
 class TestHostListingAudienceCharacterization:

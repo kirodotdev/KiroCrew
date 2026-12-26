@@ -10,6 +10,8 @@ grant -- refuses:
 * ``safety_override`` arming -- session-wide and scoped.
 * ``is_active`` / ``is_scope_active`` / ``renew_scoped`` -- the consult points that
   honour a LIVE grant.
+* ``renew`` -- the one path that can arm a grant that already LAPSED
+  (``test_approval_modes_renew.py``).
 
 It also pins WHEN the verdict is computed, which is the design property the rest of
 the module rests on: ``approval_mode_permitted("yolo")`` is resolved ONCE per ceiling,
@@ -18,9 +20,8 @@ module-level flag with no filesystem access, no TTL and no third "not resolved y
 state. A deny arriving that way destroys live grants at the moment it is installed
 rather than when something next asks.
 
-The scope governs ``yolo`` only. ``trust`` / ``trust_reads`` are non-deniable (a
-policy naming them is refused at parse time), because their consumption predicates
-are not gated -- so there is deliberately nothing here asserting Trust enforcement.
+The ``trust`` / ``trust_reads`` half of the scope has its own pushed verdict and is
+pinned in ``test_approval_modes_trust_policy.py``.
 
 Every refusal must also be SEL-audited: a governance denial that leaves no trace is
 indistinguishable from the request never having been made, which is exactly the
@@ -39,6 +40,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import safety_override as so_mod
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 from kiro_crew.platform import context as ctx_mod
@@ -101,10 +103,8 @@ def _deny(*modes: str) -> None:
 def _install_unrelated_ceiling() -> None:
     """Install a DIFFERENT ceiling that still permits ``yolo``.
 
-    Names a real scope rather than another mode: ``approval_modes`` may only deny
-    ``yolo`` (the other three are non-deniable and a policy naming one is refused at
-    parse time), so an install that changes something without touching this verdict
-    has to change a different scope.
+    Names a real scope rather than another mode, so an install that changes something
+    without touching any approval-mode verdict has to change a different scope.
     """
     from kiro_crew.config.loader import KiroCrewConfig
 
@@ -301,13 +301,21 @@ class TestTheVerdictIsResolvedAtCeilingInstall:
 
         monkeypatch.setattr(so, "approval_mode_permitted", _boom)
 
-        _install_no_policy()
+        _deny("yolo", "trust")  # a ceiling rule that narrows the trust modes
 
         assert so.yolo_policy_permits() is False
-        assert so.cached_disabled_approval_modes() == ["yolo"], (
+        # The trust modes are read from the installed ceiling's rule alone (no
+        # governance read), so they follow that rule: `trust` denied, `trust_reads` not,
+        # and approve-for-me (the oss edition) allowed, as the deny rule leaves it out.
+        assert so.cached_disabled_approval_modes() == ["trust", "yolo"], (
             "reporting nothing-denied on a resolve error would unhide a mode the "
             "gate is refusing"
         )
+
+        # With no ceiling rule, the trust modes keep main's answer; YOLO keeps its own
+        # fail-closed verdict.
+        _install_no_policy()
+        assert so.cached_disabled_approval_modes() == ["yolo"]
 
     def test_a_resolve_failure_is_visible_at_warning_level(self, monkeypatch, caplog):
         """Fail-closed silently is a misattribution, not just a missing log line.
@@ -647,7 +655,8 @@ class TestTheVerdictFailsClosedWhileANewCeilingIsBeingResolved:
         seen: list[bool] = []
 
         def _sampling(mode: str) -> bool:
-            seen.append(override.is_active())
+            if mode == "yolo":
+                seen.append(override.is_active())
             return real(mode)
 
         monkeypatch.setattr(so, "approval_mode_permitted", _sampling)
@@ -732,7 +741,8 @@ class TestTheVerdictFailsClosedWhileANewCeilingIsBeingResolved:
         during: list[bool] = []
 
         def _sampling(mode: str) -> bool:
-            during.append(override.has_grant())
+            if mode == "yolo":
+                during.append(override.has_grant())
             return real(mode)
 
         monkeypatch.setattr(so, "approval_mode_permitted", _sampling)
@@ -796,7 +806,8 @@ class TestInheritedTrustIsSuspendedWhileANewCeilingResolves:
         def _sampling(mode):
             # Exactly what ``admission.parent_trusted`` reads, sampled from INSIDE the
             # post-publication resolve: the new ceiling is live here.
-            seen.append(policies["dashboard:s1"])
+            if mode == "yolo":
+                seen.append(policies["dashboard:s1"])
             return real(mode)
 
         monkeypatch.setattr(so, "approval_mode_permitted", _sampling)
@@ -840,7 +851,7 @@ class TestInheritedTrustIsSuspendedWhileANewCeilingResolves:
         monkeypatch.setattr(
             so,
             "approval_mode_permitted",
-            lambda m: (during.append(policies["dashboard:s1"]), real(m))[1],
+            lambda m: (m == "yolo" and during.append(policies["dashboard:s1"]), real(m))[1],
         )
         _install_unrelated_ceiling()
 
@@ -1421,6 +1432,8 @@ class TestTheApprovalCardDoesNotRestoreTrustAfterADeny:
     async def test_a_deny_during_the_policy_write_leaves_no_inherited_auto(
         self, tmp_path, monkeypatch
     ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         from kiro_crew import safety_override as so
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -1495,6 +1508,13 @@ class TestOnlyOneSurfaceWritesGrantDerivedTrust:
     #: ``<path under src/kiro_crew>`` -> why its grant-derived write is safe.
     WRITERS = {
         "dashboard/chat_api/slot_approval.py": (
+            "apply_approval_mode arms yolo, then ends in finish_approval_change, which "
+            "runs sync_session_policies, which writes each slot's approval_policy from "
+            "the grants as they read live then, not from the ActivationResult, so a deny "
+            "that landed after the arm leaves no 'auto' from this arm and standing trust "
+            "stays."
+        ),
+        "dashboard/chat_api/slot_approve.py": (
             "api_chat_slot_approve's action=yolo branch writes approval_policy='auto' "
             "onto every slot from the ActivationResult, then re-reads the verdict and "
             "clears what it just set if policy now denies -- preserving standing trust "
@@ -1653,8 +1673,8 @@ class TestNothingResolvesGovernanceOffTheInstallPath:
 
         snap = state.status_snapshot()
 
-        # ``["trust", "yolo"]`` was the shape an earlier revision asserted here; the
-        # backend can never emit it, because those modes are non-deniable.
+        # Never ``["trust", "yolo"]``: the backend cannot emit that shape, because
+        # those modes are non-deniable.
         assert snap["disabled_approval_modes"] == ["yolo"]
         assert so.yolo_policy_permits() is False
 
@@ -1911,8 +1931,7 @@ class TestALapsedGrantIsNotTornDownTwice:
     """
 
     def test_a_deny_after_a_natural_lapse_fires_no_second_teardown(self, monkeypatch):
-        import time as _time
-
+        from kiro_crew import platform_compat
         from kiro_crew import safety_override as so
 
         _install_no_policy()
@@ -1927,7 +1946,7 @@ class TestALapsedGrantIsNotTornDownTwice:
         # Force the deadline into the past, then let is_active reconcile it. That is
         # the natural-expiry path: it clears _active and leaves _expires_at set.
         with override._lock:
-            override._expires_at = _time.monotonic() - 1.0
+            override._expires_at = platform_compat.deadline_now() - 1.0
 
         assert override.is_active() is False
         assert seen == ["dashboard"], "the natural lapse fires its own teardown, once"

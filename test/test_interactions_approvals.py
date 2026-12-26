@@ -36,9 +36,7 @@ DRAFT_KEY = "C1|ts1|abc"
 RESPONSE_URL = "https://hooks.slack.com/actions/T1/fake"
 
 
-# ---------------------------------------------------------------------------
 # Doubles and fixtures
-# ---------------------------------------------------------------------------
 
 
 class _Http:
@@ -64,7 +62,9 @@ class _Session:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def post(self, url: str, json: dict | None = None) -> SimpleNamespace:
+    async def post(
+        self, url: str, json: dict | None = None, proxy: str | None = None
+    ) -> SimpleNamespace:
         if self._http.fail:
             raise RuntimeError("response_url unreachable")
         self._http.posts.append((url, json or {}))
@@ -97,6 +97,11 @@ def _make_orch() -> MagicMock:
     orch.slack.views_open = AsyncMock()
     orch.slack.is_dm = AsyncMock(return_value=True)
     orch.sessions = MagicMock()
+    orch.sessions.dequeue = MagicMock(return_value=None)
+    # The router surface the revision turn registers with; its end drains an empty queue.
+    orch._handler_tasks = set()
+    orch._session_tasks = {}
+    orch._pending_queue = {}
     return orch
 
 
@@ -114,6 +119,8 @@ def orch(monkeypatch: pytest.MonkeyPatch, http: _Http, drafts: Any, gate: AsyncM
     o = _make_orch()
     monkeypatch.setattr(ix, "_orch", o)
     monkeypatch.setattr(ix, "is_owner", lambda uid: uid == OWNER)
+    # A requester is someone the bot still admits (the owner or a shared user).
+    monkeypatch.setattr(ix, "is_allowed_user", lambda uid: bool(uid))
     return o
 
 
@@ -214,9 +221,7 @@ def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == LOGGER]
 
 
-# ---------------------------------------------------------------------------
 # Native tool approval
-# ---------------------------------------------------------------------------
 
 
 class TestNativeToolApproval:
@@ -261,7 +266,11 @@ class TestNativeToolApproval:
         await ix._handle_tool_approval(payload, "trust_tool", "D1", "m1", "U1")
         assert prompt.future.result() == sh._OUTCOME_APPROVED
         assert "slack:th1" in sh._trusted_sessions
-        assert _rows(sel_log) == [("slack.interactive.approval", "allowed")]
+        # The grant has its own row naming who turned Trust on (newest first).
+        assert _rows(sel_log) == [
+            ("slack.interactive.approval", "allowed"),
+            ("slack.interactive.trust", "allowed"),
+        ]
         interaction.assert_awaited_once_with(
             "D1",
             "m1",
@@ -345,9 +354,7 @@ class TestNativeToolApproval:
         orch.slack.update_message.assert_awaited_once_with("C1", "m1", text="✅ Approved")
 
 
-# ---------------------------------------------------------------------------
 # Shared review helpers
-# ---------------------------------------------------------------------------
 
 
 class TestReviewHelpers:
@@ -392,9 +399,7 @@ class TestReviewHelpers:
         assert "Failed to post review auth-denied ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Approve
-# ---------------------------------------------------------------------------
 
 
 class TestReviewApprove:
@@ -472,9 +477,7 @@ class TestReviewApprove:
         assert "Failed to delete review ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Edit button and edit submission
-# ---------------------------------------------------------------------------
 
 
 class TestReviewEdit:
@@ -577,9 +580,7 @@ class TestReviewEditSubmit:
         assert sh._review_drafts_get(DRAFT_KEY) == ("draft", REQUESTER)
 
 
-# ---------------------------------------------------------------------------
 # Cancel
-# ---------------------------------------------------------------------------
 
 
 class TestReviewCancel:
@@ -613,9 +614,7 @@ class TestReviewCancel:
         assert "Failed to delete review ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Revise button and revise submission
-# ---------------------------------------------------------------------------
 
 
 class TestReviewRevise:
@@ -781,6 +780,19 @@ class TestReviewReviseSubmit:
         assert sh._review_drafts_get(DRAFT_KEY) == ("", "")
         assert _outcomes(audit) == [("slack.review_revise_submit", "allowed")]
         assert f"Review revision requested by {REQUESTER} in C1" in _messages(caplog)
+
+    @pytest.mark.asyncio
+    async def test_the_revision_turn_follows_a_configured_auto_mode(
+        self,
+        orch: MagicMock,
+        audit: MagicMock,
+        turns: AsyncMock,
+    ) -> None:
+        orch._approval_mode = None
+        orch._cfg.agent.approval_mode = "auto"
+        sh._review_drafts_set(DRAFT_KEY, "the first draft", REQUESTER)
+        assert len(await _submit_and_join(_revise_submission(REQUESTER, "shorter"))) == 1
+        assert turns.await_args.kwargs["approval_mode"] == sh.APPROVAL_AUTO
 
     @pytest.mark.asyncio
     async def test_a_failing_revision_turn_is_audited_as_an_error(

@@ -8,16 +8,18 @@ import { SIDEBAR_MAX, SIDEBAR_MIN } from '../chat/sidebarWidth'
 import type { TagColumn, TagColumnMode, ChatFolder, ChatSlot } from '../../types'
 
 /** The row fields `crewLaneSets` reads. */
-type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
+type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
 import { crewWorkCounts } from '../../lib/crewWork'
 import { crewRootOf } from '../../lib/crewMode'
 import { api } from '../../api/client'
 import { loadChatConfig } from '../chat/ChatSettings'
+import { useChatSetting } from '../../hooks/useChatSetting'
+import { safeAreaSideX } from '../../lib/safeAreaSideX'
 import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
-import { SESSION_LANES, inferLane, type LaneExtras } from '../chat/sessionLane'
-import { normalizeRunSessionKey } from '../../apps/workflows/runModel'
+import { SESSION_LANES, hasRunningWork, inferLane, type LaneExtras } from '../chat/sessionLane'
+import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import type { Slot } from './types'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
 
@@ -32,16 +34,16 @@ const BOARD_CHAT_RESERVE = 520
 
 /** How wide the sidebar must be for `count` board columns to fit without
  *  horizontal scrolling — clamped to the sidebar's own ceiling and to what the
- *  viewport can spare once the nav rail and a usable chat pane are subtracted.
+ *  shell row can spare once the nav rail and a usable chat pane are subtracted.
  *  Returns the CURRENT width when nothing wider is available, so the caller can
  *  only ever widen. On a narrow window the strip keeps a little horizontal
  *  scroll rather than burying the conversation: four 220px lanes and a readable
  *  chat pane genuinely do not both fit below roughly 1700px.
  */
-export function boardSidebarWidth(count: number, current: number, viewport: number): number {
+export function boardSidebarWidth(count: number, current: number, rowWidth: number): number {
   if (count <= 0) return current
   const wanted = count * BOARD_COL_MIN_W + (count - 1) * BOARD_COL_GAP + BOARD_STRIP_PAD
-  const spare = viewport - LAYOUT.NAV_WIDTH - BOARD_CHAT_RESERVE
+  const spare = rowWidth - LAYOUT.NAV_WIDTH - BOARD_CHAT_RESERVE
   const ceiling = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, spare))
   return Math.max(current, Math.min(wanted, ceiling))
 }
@@ -52,6 +54,8 @@ export function useBoardColumns() {
   const {
     data: rawColumns = [],
     isFetched: tagColumnsSettled,
+    isPending: columnsPending,
+    isSuccess: columnsReady,
     isError: columnsFailed,
     error: columnsError,
     refetch: refetchColumns,
@@ -64,12 +68,16 @@ export function useBoardColumns() {
   const [hideEmptyFolderBody, setHideEmptyFolderBody] = useState(() => loadChatConfig().hideEmptyFolderBody)
   // Opt-in, through the same listener: a folder's count adds its subfolders'.
   const [countSubfolderContents, setCountSubfolderContents] = useState(() => loadChatConfig().countSubfolderContents)
+  const [hideEmptyFolders, setHideEmptyFolders] = useState(() => loadChatConfig().hideEmptyFolders)
+  // Title-only cards also follow a save in another tab (`storage`), not only this tab's event.
+  const compactSessionCards = useChatSetting('compactSessionCards')
   useEffect(() => {
     const onChange = () => {
       const cfg = loadChatConfig()
       setTagColumnsEnabled(cfg.tagColumnsEnabled)
       setHideEmptyFolderBody(cfg.hideEmptyFolderBody)
       setCountSubfolderContents(cfg.countSubfolderContents)
+      setHideEmptyFolders(cfg.hideEmptyFolders)
     }
     window.addEventListener('mc-config-changed', onChange)
     return () => window.removeEventListener('mc-config-changed', onChange)
@@ -81,9 +89,15 @@ export function useBoardColumns() {
     const columns: TagColumn[] = tagColumnsEnabled ? rawColumns : []
     return [...columns].sort((a, b) => a.order - b.order)
   }, [rawColumns, tagColumnsEnabled])
+  // Until the query succeeds, `rawColumns` is the `[]` default, not the board:
+  // nothing may read it as "this board has no lanes". A no-data retry stays
+  // pending until its response arrives, so the board keeps its loading state.
   return {
     rawColumns, tagColumnsSettled, columnsFailed, columnsError, refetchColumns, tagColumnsEnabled,
-    hideEmptyFolderBody, countSubfolderContents, orderedColumns,
+    columnsReady, boardColumnsLoading: tagColumnsEnabled && columnsPending,
+    hideEmptyFolderBody, countSubfolderContents, compactSessionCards, orderedColumns,
+    // List view only: the board (any column, see `renderedLane`) draws every folder.
+    hideEmptyFolders: hideEmptyFolders && orderedColumns.length === 0,
   }
 }
 
@@ -161,11 +175,13 @@ export function useColumnPopover() {
 }
 
 /** Column writes and the state-lane seeding. */
-export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, paintedWidthRef, widenForBoard, setSeedError }: {
+export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, columnsReady, paintedWidthRef, widenForBoard, setSeedError }: {
   queryClient: QueryClient
   setBoardError: Dispatch<SetStateAction<string>>
   orderedColumns: TagColumn[]
   rawColumns: TagColumn[]
+  /** `useBoardColumns().columnsReady`: `rawColumns` is the loaded board. */
+  columnsReady: boolean
   /** The width the sidebar is painted at, which a window narrower than the
    *  saved width holds below it (see sidebarPaintWidth). */
   paintedWidthRef: MutableRefObject<number>
@@ -240,9 +256,10 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
    *  decides uniqueness by `state_key` under its write lock and returns the
    *  existing lane instead of creating a second one. */
   const missingLanes = useMemo(() => {
+    if (!columnsReady) return []
     const present = new Set(rawColumns.filter(c => c.source === 'state').map(c => c.state_key))
     return SESSION_LANES.filter(lane => !present.has(lane.key))
-  }, [rawColumns])
+  }, [rawColumns, columnsReady])
 
   /** Add the four derived state lanes to the board.
    *
@@ -262,15 +279,20 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
    *    every session. It is one click to remove and is not ours to delete.
    *  - Re-running is harmless, which is what makes the pending-guard on the
    *    menu items a second line of defence rather than the only one.
+   *
+   *  It refuses, writing nothing, until the columns have loaded: a lane the
+   *  user deleted is "missing" from the unloaded `[]`, and would come back.
    */
   const seedStateLanesMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<number | null> => {
+      if (!columnsReady) return null
       for (const lane of missingLanes) {
         await api.createTagColumn({ source: 'state', state_key: lane.key, tag_ids: [], mode: 'any' })
       }
       return rawColumns.length + missingLanes.length
     },
-    onSuccess: (columnCount: number) => {
+    onSuccess: (columnCount: number | null) => {
+      if (columnCount === null) return
       queryClient.invalidateQueries({ queryKey: ['tag-columns'] })
       // A board is a horizontal strip inside a 260px-default sidebar, so lanes
       // that do not fit are reachable only by discovering the resize handle.
@@ -279,7 +301,7 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
       // saved width wider than this window allows is clipped on screen, so it
       // says nothing about whether the lanes fit.
       const painted = paintedWidthRef.current
-      const next = boardSidebarWidth(columnCount, painted, window.innerWidth)
+      const next = boardSidebarWidth(columnCount, painted, window.innerWidth - safeAreaSideX())
       // Remembering what the user had (the saved width, not the painted one)
       // is the width owner's job (widenForBoard).
       if (next !== painted) widenForBoard(next)
@@ -311,7 +333,7 @@ export interface LaneSignals {
   subagentApprovalCounts: Record<string, number>
   workflowActiveSet: Set<string>
   automationRunningSet: Set<string>
-  /** Sessions one of whose opened sessions is mid-turn (`crewLaneSets`). Absent: none. */
+  /** Sessions one of whose opened sessions has a turn or a sub-agent batch running (`crewLaneSets`). Absent: none. */
   crewBusySet?: Set<string>
   /** Sessions whose ledger has open work still moving (`crewLaneSets`). Absent: none. */
   crewOpenSet?: Set<string>
@@ -324,7 +346,7 @@ export interface LaneSignals {
 }
 
 /** Key sets for the lane signals, from the live rows at `now`: busy is a session
- *  one of whose opened sessions is mid-turn; open is one whose ledger has open
+ *  one of whose opened sessions is working (`hasRunningWork`); open is one whose ledger has open
  *  work not on a person (moving or gone quiet); person is one whose ledger has an
  *  item on a person. Only rows that opened a session or carry `crew_work` can land
  *  in any. */
@@ -341,7 +363,9 @@ export function crewLaneSets(slots: readonly CrewLaneRow[], now: number): { busy
   const stalled = new Set<string>()
   const person = new Set<string>()
   for (const s of slots) {
-    if (!s.running) continue
+    // A started or queued turn, as before, or a sub-agent batch between its turns
+    // (`hasRunningWork`): the worker's own card is Working in each of these.
+    if (!s.running && !hasRunningWork(s)) continue
     if (s.created_by) busy.add(s.created_by)
     const root = crewRootOf(s)
     if (root) busy.add(root)

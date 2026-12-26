@@ -15,7 +15,7 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_data``, ``_thread_to_session``.
+Instance fields written: ``_data``, ``_staged_slack_links``, ``_thread_to_session``.
 
 Instance fields read: none.
 """
@@ -44,6 +44,11 @@ if TYPE_CHECKING:
 
 #: The map's own logger: this code logs under ``kiro_crew.session_map``.
 logger = logging.getLogger("kiro_crew.session_map")
+
+#: The gateway's owner-DM mark on a Slack link (``owner_dm_mark``). Stored with the
+#: coordinates it was minted for, in the same write, and dropped by every write that
+#: changes or clears them.
+_SLACK_MARK = "slack_owner_dm_mark"
 
 
 class ConversationOwnershipConflict(RuntimeError):
@@ -179,6 +184,7 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
     evicted: list[str] = []
     for other_key, other_entry in self._data.items():
         if other_key != key and other_entry.get("slack_thread_ts") == thread_ts:
+            other_entry.pop(_SLACK_MARK, None)
             other_entry.pop("slack_thread_ts", None)
             other_entry.pop("slack_channel_id", None)
             evicted.append(other_key)
@@ -193,7 +199,14 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
 
 
 @_guarded
-def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionMap,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Creates entry if needed.
 
     A thread has at most one owner: a non-derived claim evicts every other
@@ -219,6 +232,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
     """
     key = canonical_key(key)
     entry = self._data.get(key)
+    # *owner_dm_mark* is the gateway's mark for the new link, minted only by
+    # ``dashboard.chat_slack.link_slot_to_slack``; it lands in the same write.
     evicted = self._evict_rival_claimants(key, thread_ts) if thread_ts else []
     if entry:
         if (
@@ -228,8 +243,10 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
             if thread_ts:
                 if evicted:
                     self._thread_to_session[thread_ts] = key
-                else:
-                    self._thread_to_session.setdefault(thread_ts, key)
+                elif thread_ts not in self._thread_to_session:
+                    self._thread_to_session[thread_ts] = key
+                    # Rebuilt at load, so nothing is written, but readers must see it move.
+                    self._touch()
             # Only the eviction is a mutation on this branch now. The pause
             # is deliberately NOT touched here — see the docstring.
             if evicted:
@@ -238,11 +255,15 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         # REBIND: the mute belonged to the binding being replaced, so it goes
         # with it rather than carrying onto a thread the user never muted.
         entry.pop("slack_paused", None)
+        # A changed link never keeps the mark of the one it replaces.
+        entry.pop(_SLACK_MARK, None)
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
         old_ts = entry.get("slack_thread_ts")
         if old_ts and old_ts != thread_ts:
             self._thread_to_session.pop(old_ts, None)
-        entry["slack_thread_ts"] = thread_ts
-        entry["slack_channel_id"] = channel_id
+        # One step: get_slack_link reads the pair without the lock.
+        entry.update(slack_thread_ts=thread_ts, slack_channel_id=channel_id)
     else:
         self._data[key] = {
             "sid": "",
@@ -250,6 +271,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
             "slack_channel_id": channel_id,
         }
         entry = self._data[key]
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
     # A NEW binding (this branch is only reached when the coordinates changed
     # or the entry is new) gets its own identity; the clear sentinel carries
     # none. See ``_new_binding_nonce``.
@@ -275,13 +298,138 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         self._note_bind(key)
 
 
-@_guarded
 def get_slack_link(self: SessionMap, key: str) -> tuple[str | None, str | None]:
-    """Return (thread_ts, channel_id) for a session."""
-    entry = self._data.get(canonical_key(key))
+    """Return (thread_ts, channel_id) for a session.
+
+    Lock-free, like the other single-key probes (the class docstring's threading
+    contract): it reads one copy of the entry. A rebind writes the pair in one step,
+    so a read never pairs one binding's thread with another's channel; a clear pops
+    the thread first, so a read in the middle of it answers no thread, as the clear
+    leaves it.
+    """
+    entry = _copy(self._data.get(canonical_key(key)))
     if not entry:
         return None, None
     return entry.get("slack_thread_ts"), entry.get("slack_channel_id")
+
+
+# ── A staged Slack link (``ctx.slack.link_thread``) ──
+#
+# A link an app asks for must be on disk before anything acts on it: the inbound router
+# resolves a reply through ``_thread_to_session`` and the outbound mirror reads the entry's
+# Slack fields through ``get_slack_link``, so a binding either of them could see before its
+# write landed would route a reply, or mirror a turn, on a link a restart may never have.
+# So the claim is staged OUTSIDE ``_data`` and the index, in ``_staged_slack_links``, which
+# no reader reads: only the file write sees it (``_persisted_entries``, the payload
+# ``_serialize`` writes). Once a flush has landed it, ``commit_slack_link`` moves it into
+# the entry and the index in one guarded step; a write that fails only drops the claim, and
+# there is nothing to roll back. The staged fields are a person's link's own (the
+# coordinates and a nonce): which app made a link is recorded only outside the sandbox's
+# reach (``apps.app_slack_posts.record_link``), never in this file.
+
+
+def _staged_link_fields(thread_ts: str, channel_id: str, nonce: str) -> dict:
+    """The entry fields a staged link writes, on disk and, once committed, in memory."""
+    return {"slack_thread_ts": thread_ts, "slack_channel_id": channel_id, "slack_link_nonce": nonce}
+
+
+@_guarded
+def _slack_thread_taken(self: SessionMap, key: str, thread_ts: str) -> bool:
+    """Whether *key* may not take *thread_ts*: someone else holds or stages it, or *key* is linked.
+
+    Every entry is read, not only the index, so a claimant the index does not route (a
+    self-derived ``slack:<ts>`` beside another) still counts.
+    """
+    if self._thread_to_session.get(thread_ts) not in (None, key):
+        return True
+    if any(k != key and e.get("slack_thread_ts") == thread_ts for k, e in self._data.items()):
+        return True
+    if any(c[0] == thread_ts for k, c in self._staged_slack_links.items() if k != key):
+        return True
+    entry = self._data.get(key) or {}
+    return bool(entry.get("slack_thread_ts") or entry.get("slack_channel_id"))
+
+
+@_guarded
+def stage_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str) -> str:
+    """Stage a link of *thread_ts* to *key*, for the next write and no reader; its nonce.
+
+    ``""``, staging nothing, when another entry holds or stages *thread_ts*, the index routes
+    it elsewhere, or *key* is linked or has a link staged already: a staged link never
+    takes a thread over. The caller lands it with ``aflush`` and then calls
+    :func:`commit_slack_link`, or :func:`drop_slack_link_claim` when the write failed.
+    """
+    key = canonical_key(key)
+    if not (thread_ts and channel_id) or key in self._staged_slack_links:
+        return ""
+    if self._slack_thread_taken(key, thread_ts):
+        return ""
+    nonce = self._new_binding_nonce()
+    self._staged_slack_links[key] = (thread_ts, channel_id, nonce)
+    # Owes the file a write; nothing a reader sees has changed.
+    self._save()
+    return nonce
+
+
+@_guarded
+def commit_slack_link(self: SessionMap, key: str, nonce: str) -> bool:
+    """Make the staged link *nonce* *key*'s Slack link, once a flush has written it.
+
+    The file already holds it (every write since it was staged carried it), so this only
+    moves it into the entry and the reverse index, both in this one guarded step, and
+    announces the binding. ``False``, committing nothing, when no such claim is staged or
+    the thread or *key* was linked meanwhile; the claim is dropped then, and the file is
+    owed a write without it.
+    """
+    key = canonical_key(key)
+    claim = self._staged_slack_links.get(key)
+    if claim is None or claim[2] != nonce:
+        return False
+    del self._staged_slack_links[key]
+    thread_ts, channel_id, _nonce = claim
+    if self._slack_thread_taken(key, thread_ts):
+        self._save()
+        return False
+    entry = self._data.setdefault(key, {"sid": ""})
+    entry.pop("slack_paused", None)
+    entry.update(_staged_link_fields(thread_ts, channel_id, nonce))
+    self._thread_to_session[thread_ts] = key
+    self._touch()
+    self._note_bind(key)
+    return True
+
+
+@_guarded
+def drop_slack_link_claim(self: SessionMap, key: str, nonce: str) -> None:
+    """Forget the staged link *nonce* of *key*; a write that landed it is owed one without it."""
+    key = canonical_key(key)
+    claim = self._staged_slack_links.get(key)
+    if claim is not None and claim[2] == nonce:
+        del self._staged_slack_links[key]
+        self._save()
+
+
+def _with_staged_link(entry: dict | None, claim: tuple[str, str, str]) -> dict:
+    """A copy of *entry* (or a new entry) carrying the staged link *claim*."""
+    staged = dict(entry or {"sid": ""})
+    staged.pop("slack_paused", None)
+    staged.update(_staged_link_fields(*claim))
+    return staged
+
+
+@_guarded
+def _persisted_entries(self: SessionMap) -> dict[str, dict]:
+    """The entries a write puts in the file: ``_data``, with every staged link applied.
+
+    A new dict only while a link is staged; ``_data`` itself is never changed here.
+    """
+    staged = self._staged_slack_links
+    if not staged:
+        return self._data
+    return {
+        **{k: _with_staged_link(e, staged[k]) if k in staged else e for k, e in self._data.items()},
+        **{k: _with_staged_link(None, c) for k, c in staged.items() if k not in self._data},
+    }
 
 
 @_guarded
@@ -304,12 +452,23 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
     entry.pop("slack_thread_ts", None)
     entry.pop("slack_channel_id", None)
     entry.pop("slack_link_nonce", None)
+    entry.pop(_SLACK_MARK, None)
     # The mute dies with the binding it muted. A marker left behind would
     # silently re-mute whatever link the user establishes next.
     was_paused = entry.pop("slack_paused", None) is not None
     if had_link or was_paused:
         self._save()
     return had_link
+
+
+@_guarded
+def slack_owner_dm_mark(self: SessionMap, key: str) -> str:
+    """The gateway's owner-DM mark on *key*'s Slack link, ``""`` when it carries none."""
+    entry = self._data.get(canonical_key(key))
+    if not entry or not entry.get("slack_thread_ts"):
+        return ""
+    mark = entry.get(_SLACK_MARK)
+    return mark if isinstance(mark, str) else ""
 
 
 @_guarded
@@ -359,6 +518,24 @@ def is_slack_paused(self: SessionMap, key: str) -> bool:
 def get_session_for_thread(self: SessionMap, thread_ts: str) -> str | None:
     """Return the session key linked to a Slack thread_ts, or None."""
     return self._thread_to_session.get(thread_ts)
+
+
+@_guarded
+def slack_thread_owners(self: SessionMap, channel_id: str) -> list[str]:
+    """Return the session keys that own a Slack thread in *channel_id*.
+
+    Read off the same index as :func:`get_session_for_thread`, so a session is
+    listed while it still owns its thread, with or without a session ID and with
+    its dashboard tab open or closed. Under the map's lock, unlike that one-key
+    lookup: it reads the index and each owner's channel, and a thread handed from
+    one session to another in between must not read as owned by neither.
+    """
+    owners: list[str] = []
+    for key in list(self._thread_to_session.values()):
+        entry = self._data.get(key)
+        if entry and entry.get("slack_channel_id") == channel_id:
+            owners.append(key)
+    return owners
 
 
 # ── Channel-neutral outbound mirror binding (generalizes Slack linking) ──
@@ -542,18 +719,38 @@ def _mirror_key(self: SessionMap, key: str) -> str:
     binding on the canonical key always wins, so a rebind supersedes the
     legacy row rather than being shadowed by it.
     """
+    return _mirror_row(self, key)[0]
+
+
+def _mirror_row(sessions: SessionMap, key: str) -> tuple[str, dict | None]:
+    """``(key, a copy of its row)`` for the row :func:`_mirror_key` names, read without the lock.
+
+    It only reads: at most three ``dict.get`` calls on the map, each row copied in
+    one step. When the canonical row holds no binding, it is read again after the
+    legacy row: a rebind that lands between the two reads then answers its new
+    binding, and a clear pops the legacy row first, so no read returns the
+    superseded legacy binding a locked read could not.
+    """
+    data = sessions._data
     canon = canonical_key(key)
-    entry = self._data.get(canon)
+    entry = _copy(data.get(canon))
+    if (entry and entry.get("mirror") is not None) or not is_channel_session_key(canon):
+        return canon, entry
+    legacy_key = legacy_dashboard_mirror_key(canon)
+    legacy = _copy(data.get(legacy_key))
+    entry = _copy(data.get(canon))
     if entry and entry.get("mirror") is not None:
-        return canon
-    if is_channel_session_key(canon):
-        legacy = self._data.get(legacy_dashboard_mirror_key(canon))
-        if legacy and legacy.get("mirror") is not None:
-            return legacy_dashboard_mirror_key(canon)
-    return canon
+        return canon, entry
+    if legacy and legacy.get("mirror") is not None:
+        return legacy_key, legacy
+    return canon, entry
 
 
-@_guarded
+def _copy(entry: dict | None) -> dict | None:
+    """One-step copy of a map row, so its fields are read as they stood at one moment."""
+    return entry.copy() if entry else None
+
+
 def get_mirror_link(self: SessionMap, key: str) -> ChannelLink | None:
     """Return a session's outbound mirror target as a channel-neutral link.
 
@@ -576,8 +773,11 @@ def get_mirror_link(self: SessionMap, key: str) -> ChannelLink | None:
     link projection and the containment probe read this method too and would
     each have needed one. The thread, not the channel type, is what separates
     a binding from bookkeeping: a real Slack mirror always names its thread.
+
+    Lock-free, like :func:`get_slack_link`: it reads one copy of the row
+    :func:`_mirror_row` picks.
     """
-    entry = self._data.get(self._mirror_key(key))
+    entry = _mirror_row(self, key)[1]
     if not entry:
         return None
     raw = entry.get("mirror")
@@ -759,7 +959,9 @@ def clear_mirror_link(
         rows.append(legacy_dashboard_mirror_key(canon))
     lost: list[tuple[str, ChannelLink]] = []
     cleared = False
-    for row_key in rows:
+    # The legacy row first: a lock-free read between the two pops still answers the
+    # canonical binding, never the legacy one it superseded (see _mirror_row).
+    for row_key in reversed(rows):
         entry = self._data.get(row_key)
         if not entry or entry.get("mirror") is None:
             continue
@@ -773,7 +975,7 @@ def clear_mirror_link(
             lost.append((row_key, inbound))
     if cleared:
         self._save()
-        for row_key, inbound in lost:
+        for row_key, inbound in reversed(lost):
             self._note_inbound_unbind(row_key, inbound, reason)
         return True
     # No explicit ``mirror`` on either spelling: the only mirror left to clear

@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from redaction_structured_cases import github_classic
+
 from kiro_crew import snapshot_redact as redact
 
-KEY = "AKIAIOSFODNN7EXAMPLE"
+KEY = github_classic(seed=51)
 
 
 def _stage(tmp_path: Path) -> Path:
@@ -80,6 +82,8 @@ class TestTheRedactedFileCarriesNoCredential:
         db = stage / "memory.db"
         db.parent.mkdir(parents=True, exist_ok=True)
         with redact.sqlite3.connect(str(db)) as conn:
+            # Debian and Ubuntu build SQLite with this on, which zeroes the freed page.
+            conn.execute("PRAGMA secure_delete = OFF")
             conn.execute("CREATE TABLE semantic(id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
             conn.executemany(
                 "INSERT INTO semantic(key, value) VALUES(?, ?)",

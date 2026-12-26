@@ -58,6 +58,7 @@ _OMISSION_NOTES: dict[str, str] = {
     _omissions.BACKGROUND: "Background sections the admission pool had no room for.",
     _omissions.MEMBER_BRIEFING: "A member briefing cut at its character cap.",
     _omissions.FOLDER_STEERING: "Folder steering documents a collection or size ceiling left out.",
+    _omissions.MEMBER_GUIDES: "A member's guide documents left out whole at the essential-context cap.",
 }
 _OMISSION_KINDS: tuple[tuple[str, str], ...] = tuple(
     (kind, _OMISSION_NOTES[kind]) for kind in _omissions.KINDS
@@ -400,6 +401,35 @@ TYPES: tuple[EntryType, ...] = (
                 note="Written only for a host-made decision; absent for a person's answer.",
             ),
             Field("cause", JSON_STRING, note="Host's reason code for an auto-decline."),
+        ),
+    ),
+    EntryType(
+        "approval/bridged",
+        "An action on an approval, taken from a chat app through the notification bridge.",
+        (
+            Field("turn", JSON_INT, note="The turn that asked; absent when unknown."),
+            Field("approval_id", JSON_STRING, required=True, note="Same id as the request."),
+            Field("transport", JSON_STRING, required=True, note="Chat transport id."),
+            Field(
+                "outcome",
+                JSON_STRING,
+                required=True,
+                enum=("approved", "denied", "expired", "refused"),
+                note="What the action did; approved and denied resolved the decision.",
+            ),
+            Field(
+                "reason",
+                JSON_STRING,
+                enum=("already_answered", "expired", "not_owner", "invalid_choice", "unknown"),
+                note="Why the action was not admitted; absent when it was.",
+            ),
+            Field("channel", JSON_STRING, note="Source notification channel, when known."),
+            Field("actor", JSON_STRING, note="Who took the action, on the transport."),
+            Field("owner", JSON_STRING, note="The verified owner the prompt was bridged to."),
+        ),
+        note=(
+            "Additive: an admitted action resolves the decision future, and the waiter "
+            "writes approval/decided as it does for any surface."
         ),
     ),
     # -- model, compaction, plan -------------------------------------------- #

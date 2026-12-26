@@ -14,8 +14,10 @@ Instance fields read: ``_deps``, ``_owner``, ``state``.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+import functools
+from typing import TYPE_CHECKING, Any, Collection
 
+from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
     END_REASON_SHUTDOWN,
@@ -25,6 +27,31 @@ from kiro_crew.session_pool import pool_kiro_agent
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService, _SessionEntry
+
+
+def _take_all(queue: asyncio.Queue) -> list[Any]:
+    """Every provider queued in *queue*, removed without awaiting."""
+    taken: list[Any] = []
+    while True:
+        try:
+            provider, _ = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            return taken
+        taken.append(provider)
+
+
+async def _discard_taken(owner: Any, taken: list[Any], context: str) -> None:
+    """Discard every provider in *taken*; on an interruption, hard-kill the rest.
+
+    They have left the queue, so no later drain or shutdown would find them.
+    """
+    for index, provider in enumerate(taken):
+        try:
+            await owner._discard_pool_provider(provider, context)
+        except BaseException:
+            for remaining in taken[index + 1 :]:
+                owner._dispatch_hard_kill(remaining)
+            raise
 
 
 async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> None:
@@ -72,21 +99,21 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = provider_factory
+            owner._factory_cfg = cfg
             # The warm pool's shape is config too: size, agent, cwd and TTL
             # are captured into WarmPoolState at construction, so a refresh
-            # that rebuilt the factory but left them alone kept spawning the
-            # OLD pool size and agent, and the TTL was never re-adopted by
-            # any path. Same clamp as WarmSessionPool._state_from_owner.
+            # that rebuilt the factory but left them alone would keep spawning
+            # the OLD pool size and agent, and keep the old TTL. Same clamp as
+            # WarmSessionPool._state_from_owner.
             owner._pool_size = min(constants.max_pool, max(0, cfg.session.pool_size))
             owner._pool_agent = pool_kiro_agent(cfg)
             owner._pool_ttl_secs = max(0, cfg.session.pool_ttl_secs)
             owner._pool_cwd = pool_cwd
-            while not owner._warm_pool.empty():
-                try:
-                    provider, _ = owner._warm_pool.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                await owner._discard_pool_provider(provider, "Default changed")
+            # Emptied in this step, before the first discard awaits: a claim
+            # takes no lock, so a provider still queued during a shutdown
+            # could be claimed under the config just installed.
+            drained = _take_all(owner._warm_pool)
+            await _discard_taken(owner, drained, "Default changed")
     # The health sweep returns early on an empty pool, so a drained pool
     # must be explicitly restarted with the new factory.
     owner._pool_started = False
@@ -104,11 +131,107 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
     )
 
 
-async def reload_provider_factory(self: SessionLifecycleService, cfg: Any = None) -> None:
+def _turn_holds(session: Any) -> bool:
+    """Whether a turn holds *session* right now, so a deferred reset waits for it.
+
+    The turn semaphore is held from admission to the turn's end. A channel member
+    holds its lease for its whole listening life instead (``lifecycle_lease``), so
+    waiting on it would never end; such a session is reset at once, as before.
+    """
+    semaphore = getattr(session, "semaphore", None)
+    if semaphore is None or not semaphore.locked():
+        return False
+    return not getattr(session, "lifecycle_lease", False)
+
+
+async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
+    """Reset *session* under *key* once no turn holds it.
+
+    Waits on the turn semaphore, then resets with ``skip_if_busy``. A turn that took
+    the semaphore first declines that reset, so the loop waits for that turn too.
+    It ends once the reset lands or another path has replaced the session.
+    """
+    owner = lifecycle._owner
+    while owner._sessions.get(key) is session:
+        async with session.semaphore:
+            pass
+        if owner._sessions.get(key) is not session:
+            return
+        try:
+            if await owner.reset(key, expect_session=session, skip_if_busy=True):
+                return
+        except Exception:
+            lifecycle._deps.logger.debug("Deferred reset of session %s failed", key, exc_info=True)
+            return
+
+
+def _defer_reset(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
+    """Reset *session* under *key* once no turn holds it, unless that is already pending."""
+    owner = lifecycle._owner
+    pending = owner._deferred_resets.get(key)
+    if pending is not None and pending[0] is session and not pending[1].done():
+        return
+
+    def forget_deferred_reset(done: asyncio.Task[Any], key: str) -> None:
+        pending = owner._deferred_resets.get(key)
+        if pending is not None and pending[1] is done:
+            owner._deferred_resets.pop(key)
+
+    task = asyncio.create_task(_reset_after_turn(lifecycle, key, session))
+    owner._deferred_resets[key] = (session, task)
+    owner._background_tasks.add(task)
+    task.add_done_callback(owner._background_tasks.discard)
+    task.add_done_callback(functools.partial(forget_deferred_reset, key=key))
+
+
+async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*: a busy one when its turn ends, any other at once.
+
+    The per-session half of ``reload_provider_factory(defer_busy=True)``, for a
+    change that reaches only some sessions (an MCP server whose launch was swapped
+    in the running broker), with the same split: a session a turn holds is reset
+    when that turn ends, and every other one, a channel member holding its
+    lifetime lease included (``_turn_holds``), is retired now. Returns how many
+    sessions it reset or scheduled.
+    """
+    owner = self._owner
+    now: list[tuple[str, Any]] = []
+    count = 0
+    async with owner._lock:
+        for key in keys:
+            session = owner._sessions.get(key)
+            if session is None:
+                continue
+            count += 1
+            if _turn_holds(session):
+                _defer_reset(self, key, session)
+                continue
+            owner._advance_session_generation(key)
+            owner._sessions.pop(key, None)
+            now.append((key, session))
+        await record_sessions_ended([key for key, _ in now], end_reason=END_REASON_RETIRED)
+
+    async def _shutdown(key: str, sess: Any) -> None:
+        try:
+            await sess.provider.shutdown()
+        except Exception:
+            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
+
+    await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+    return count
+
+
+async def reload_provider_factory(
+    self: SessionLifecycleService, cfg: Any = None, *, defer_busy: bool = False
+) -> None:
     """Reload the provider factory and tear down providers from the old one.
 
     ``cfg`` is the already-loaded config the live applier hands in so the
     switch does no filesystem work on the loop; ``None`` loads it here.
+
+    ``defer_busy`` leaves a session a turn holds (a cron run, a chat reply) in
+    place on its old provider and resets it when that turn ends, so a settings
+    change never cuts a running turn. Without it every session is torn down now.
     """
     owner = self._owner
     logger = self._deps.logger
@@ -116,11 +239,13 @@ async def reload_provider_factory(self: SessionLifecycleService, cfg: Any = None
     if cfg is None:
         cfg = self._deps.load_config()
     stale: list[tuple[str, Any]] = []
+    deferred: list[tuple[str, Any]] = []
     async with owner._pool_fill_lock:
         pool_cwd = await asyncio.to_thread(self._deps.default_project_dir)
         async with owner._lock:
             owner._cfg = cfg
             owner._provider_factory = self._deps.build_provider_factory(cfg)
+            owner._factory_cfg = cfg
             # The same four pool fields refresh_defaults adopts: a reset
             # handler that loads a disk-edited pool_ttl_secs must not evict
             # the warm pool at the stale TTL until the watcher's next cycle.
@@ -128,29 +253,29 @@ async def reload_provider_factory(self: SessionLifecycleService, cfg: Any = None
             owner._pool_agent = pool_kiro_agent(cfg)
             owner._pool_ttl_secs = max(0, cfg.session.pool_ttl_secs)
             owner._pool_cwd = pool_cwd
-            while not owner._warm_pool.empty():
-                try:
-                    provider, _ = owner._warm_pool.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                await owner._discard_pool_provider(provider, "Stale pool drain")
-            # Intentionally clear only the registry: the original reload
-            # path does not rewrite session-map or compaction state here.
-            stale = list(owner._sessions.items())
+            await _discard_taken(owner, _take_all(owner._warm_pool), "Stale pool drain")
+            # Intentionally clear only the registry: this reload rewrites no
+            # session-map or compaction state.
+            for item in list(owner._sessions.items()):
+                (deferred if defer_busy and _turn_holds(item[1]) else stale).append(item)
             for stale_key, _ in stale:
                 owner._advance_session_generation(stale_key)
-            owner._sessions.clear()
-            # Same tick as the clear. This removal had no end record, so a
-            # replacement under a reused key inherited the old start and
-            # reported a lifetime spanning two sessions. Recorded as one set,
-            # so the awaited unlink cannot be cancelled between two keys and
-            # leave the rest behind as fabricated crashes.
+                owner._sessions.pop(stale_key, None)
+            # Same tick as the clear: without an end record, a replacement
+            # under a reused key would inherit the old start and report a
+            # lifetime spanning two sessions. Recorded as one set, so the
+            # awaited unlink cannot be cancelled between two keys and leave
+            # the rest behind as fabricated crashes.
             await record_sessions_ended(
                 [stale_key for stale_key, _ in stale], end_reason=END_REASON_RETIRED
             )
-    # Shutdown remains outside both locks. Queue unlinking and companion
-    # runtime release are intentionally not added to this historical path.
-    for key, sess in stale:
+
+    # Shutdown stays outside both locks. This path deliberately neither
+    # unlinks queues nor releases companion runtimes.
+    # Concurrent, as ``reset_sessions`` shuts its drained providers down: each
+    # shutdown waits out its runtime's exit, so in series a reset answered only
+    # after the sum of them (about 25 s for nine idle chats on one approval).
+    async def _shutdown(key: str, sess: Any) -> None:
         try:
             await sess.provider.shutdown()
         except Exception:
@@ -159,15 +284,21 @@ async def reload_provider_factory(self: SessionLifecycleService, cfg: Any = None
                 key,
                 exc_info=True,
             )
+
+    await asyncio.gather(*(_shutdown(key, sess) for key, sess in stale))
+
+    for key, sess in deferred:
+        _defer_reset(self, key, sess)
     owner._pool_started = False
     if owner._pool_health_task and not owner._pool_health_task.done():
         owner._pool_health_task.cancel()
         owner._pool_health_task = None
     await owner.start_pool(blocking=False)
     logger.info(
-        "Provider factory reloaded: provider=%s, cleared %d sessions",
+        "Provider factory reloaded: provider=%s, cleared %d sessions, %d reset after their turn",
         cfg.agent.provider,
         len(stale),
+        len(deferred),
     )
 
 
@@ -184,8 +315,8 @@ async def drain_active_turns(self: SessionLifecycleService, timeout: float | Non
         providers = [session.provider for session in owner._sessions.values()]
     # Already-cancelled turns can report inactive before the native done ack;
     # unfinished is the signal that the native lock may still be held. A turn that
-    # runs on outside this gateway (a Kiro Cloud turn) is not drained; the flag is
-    # read as an exact True so only a provider that declares it counts.
+    # runs on outside this gateway is not drained; the flag is read as an exact
+    # True so only a provider that declares it counts.
     unfinished = [
         provider
         for provider in providers
@@ -263,8 +394,8 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
     try:
         await owner.drain_active_turns(timeout=drain_timeout)
     except Exception:
-        # CancelledError is intentionally not caught: callers use an outer
-        # wait_for deadline as the hard restart cap.
+        # CancelledError is intentionally not caught: the caller's outer
+        # deadline is the hard restart cap (``restart_session_close``).
         logger.debug("close_all: drain_active_turns failed", exc_info=True)
 
     if owner._cleanup_task:
@@ -281,7 +412,9 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         # return_exceptions=True absorbs the task's own CancelledError without
         # swallowing a cancellation aimed at close_all itself (CancelledError
         # propagates from gather when the *caller* cancels, not the gathered
-        # task).  This keeps close_all cancellable by its wait_for deadline.
+        # task).  This keeps close_all cancellable by its caller's deadline. A
+        # gathered task that outlives its cancel still holds this await, so a
+        # restart waits on close_all as a task it can leave at the deadline.
         await asyncio.gather(owner._cleanup_task, return_exceptions=True)
 
     # Pool-health and spawn tasks are registered in the same owned-task set.
@@ -326,16 +459,27 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         except Exception:
             logger.debug("close_all: displaced subagent runtime cleanup failed", exc_info=True)
 
+    # Providers whose engine holds nothing, by identity: their record is deleted
+    # once their shutdown below is confirmed (``kas_record_retirement``).
+    never_prompted: dict[int, str] = {}
     # Drain queued warm providers. This intentionally does not call the
     # public pool drain helper, whose informational log is not present on
     # the close_all path.
-    pool_providers: list[Any] = []
-    while not owner._warm_pool.empty():
-        try:
-            provider, _ = owner._warm_pool.get_nowait()
-            pool_providers.append(provider)
-        except asyncio.QueueEmpty:
-            break
+    pool_providers = _take_all(owner._warm_pool)
+    for provider in pool_providers:
+        # An unclaimed pooled process never ran; no key maps it, so nothing to mark.
+        if unused := never_prompted_session(provider):
+            never_prompted[id(provider)] = unused
+
+    def _resumable(key: str) -> bool:
+        """Whether the next start resumes *key*'s conversation: never the background
+        key, and a stateless key only when it is continuable."""
+        if key == constants.background_key:
+            return False
+        stateless = key in constants.stateless_keys or any(
+            key.startswith(prefix) for prefix in constants.stateless_prefixes
+        )
+        return not stateless or owner._is_continuable_key(key)
 
     async with owner._lock:
         acp_provider_type = self._deps.get_acp_provider_type()
@@ -345,57 +489,39 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             # discarded_sid. Do not map the live child's sid back at shutdown.
             if sess.retire_on_identity_change:
                 continue
-            cwd_str = sess.provider.cwd
+            cwd_str = "" if sess.cwd_retracted else sess.provider.cwd
             if isinstance(sess.provider, acp_provider_type):
                 sid = sess.provider.client._session_id
                 # A replay-pending fresh child is not yet the durable
                 # conversation. Allocation retained the prior full-history
                 # SID; shutdown must not overwrite it before the replay
                 # settlement in chat_runner commits the fresh transcript.
-                if (
-                    sid
-                    and not sess.provider_switch_replay
-                    and key != constants.background_key
-                    and (
-                        not (
-                            key in constants.stateless_keys
-                            or any(
-                                key.startswith(prefix) for prefix in constants.stateless_prefixes
-                            )
-                        )
-                        or owner._is_continuable_key(key)
-                    )
-                ):
+                if sid and not sess.provider_switch_replay and _resumable(key):
                     provider_label = self._deps.provider_label(sess.provider)
                     owner._session_map.set(
                         key,
                         sid,
                         provider=provider_label,
                         cwd=cwd_str,
+                        kas_memory=getattr(sess.provider, "kas_memory_mode", ""),
                     )
+                if sid and never_prompted_session(sess.provider) == sid:
+                    # Before the flush below, the last durable write: the next boot
+                    # must not resume an id whose record is deleted after the close.
+                    owner._session_map.mark_sid_unlanded(key, sid)
+                    never_prompted[id(sess.provider)] = sid
             elif claude_code_provider_type is not None and isinstance(
                 sess.provider,
                 claude_code_provider_type,
             ):
                 sid = sess.provider.session_id
-                if (
-                    sid
-                    and key != constants.background_key
-                    and (
-                        not (
-                            key in constants.stateless_keys
-                            or any(
-                                key.startswith(prefix) for prefix in constants.stateless_prefixes
-                            )
-                        )
-                        or owner._is_continuable_key(key)
-                    )
-                ):
+                if sid and _resumable(key):
                     owner._session_map.set(
                         key,
                         sid,
                         provider=constants.provider_label_claude,
                         cwd=cwd_str,
+                        kas_memory="",
                     )
 
         # set() defers disk writes. aclose() is the durability point before
@@ -412,6 +538,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             owner._advance_session_generation(session_key)
         owner._sessions.clear()
         owner._compact_cooldown_until.clear()
+        owner._compact_timeout_backoff.clear()
         self._suppress_replay.clear()
         owner._compact_pending_verdict.clear()
         # Same lock hold as the clear: the whole drained set is accounted for
@@ -423,7 +550,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
 
     # Provider shutdown can enqueue multiple blocking process-maintenance
-    # jobs, so keep the original bounded fan-out.
+    # jobs, so the fan-out stays bounded.
     close_sem = asyncio.Semaphore(constants.close_all_concurrency)
 
     async def _close_one(provider: Any) -> None:
@@ -431,7 +558,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             try:
                 await provider.shutdown()
             except Exception:
-                pass
+                return
+            sid = never_prompted.get(id(provider))
+            if sid:
+                try:
+                    await asyncio.to_thread(retire_never_prompted, provider, sid)
+                except Exception:
+                    logger.debug("close_all: KAS record delete not scheduled", exc_info=True)
 
     all_providers = [session.provider for session in sessions.values()] + pool_providers
     if not all_providers:
@@ -453,7 +586,9 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
     logger.info("All sessions closed (active=%d)", len(sessions))
 
 
-async def drain_all_providers(self: SessionLifecycleService) -> list[Any]:
+async def drain_all_providers(
+    self: SessionLifecycleService, *, keep_busy: bool = False
+) -> list[Any]:
     """Pop every registered session and return its providers.
 
     Records an end per popped key even though the one current caller drains
@@ -461,6 +596,9 @@ async def drain_all_providers(self: SessionLifecycleService) -> list[Any]:
     which clears and records). An unrecorded mass pop here would not lose
     samples, it would manufacture crashes: every crumb left behind is
     reported as ``crashed`` at the next boot.
+
+    ``keep_busy`` leaves in place a session a turn holds: the reload that came
+    first resets it when that turn ends, or it was created by the new factory.
     """
     owner = self._owner
     providers: list[Any] = []
@@ -469,6 +607,8 @@ async def drain_all_providers(self: SessionLifecycleService) -> list[Any]:
         keys = list(owner._sessions.keys())
         ended: list[str] = []
         for key in keys:
+            if keep_busy and _turn_holds(owner._sessions.get(key)):
+                continue
             session = owner._sessions.pop(key, None)
             owner._advance_session_generation(key)
             if session:

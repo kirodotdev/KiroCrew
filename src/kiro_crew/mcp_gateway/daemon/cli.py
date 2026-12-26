@@ -18,7 +18,9 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.crash_guard import _task_lines
 from kiro_crew.executors import configure_default_executor
+from kiro_crew.mcp_gateway import agent_socket
 from kiro_crew.mcp_gateway.admission import DEFAULT_CAPACITY, DEFAULT_CEILING, DEFAULT_FLOOR
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.host_budget import resolve_limits
@@ -134,6 +136,25 @@ def _build_argparser() -> argparse.ArgumentParser:
         "a later gateway that may run different code. 0 (default) disables it.",
     )
     p.add_argument(
+        "--owner-start",
+        dest="owner_start",
+        default="",
+        help="The owning gateway's own process start token, read by that gateway "
+        "before the spawn. When set, it is the baseline the owner checks compare "
+        "against, so a process that took a recycled --owner-pid before this daemon "
+        "started is not taken for the owner. Ignored without --owner-pid.",
+    )
+    p.add_argument(
+        "--owner-port",
+        dest="owner_port",
+        type=int,
+        default=0,
+        help="Port the owning gateway's listener already bound, passed when that "
+        "gateway spawns this daemon after its bind. Pooled Kiro Crew control-plane "
+        "backends are bound to it. 0 (default) waits for the owner to announce it. "
+        "Ignored without --owner-pid.",
+    )
+    p.add_argument(
         "--spawn-concurrency",
         dest="spawn_concurrency",
         type=int,
@@ -177,7 +198,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="Ceiling on backend processes this daemon is answerable for (pooled, "
-        "private and fallback alike). 0 derives it from --host-available-mb and "
+        "private and fallback alike). 0 derives it from --host-memory-mb and "
         "--max-backends.",
     )
     p.add_argument(
@@ -196,12 +217,16 @@ def _build_argparser() -> argparse.ArgumentParser:
         "process). 0 derives it from the process's RLIMIT_NOFILE soft limit.",
     )
     p.add_argument(
+        "--host-memory-mb",
+        # The old spelling stays accepted, so a daemon started by a gateway of the
+        # previous build across an upgrade still parses its command line.
         "--host-available-mb",
-        dest="host_available_mb",
+        dest="host_memory_mb",
         type=float,
         default=-1.0,
-        help="Available host memory (MiB) sampled by the supervising gateway, used "
-        "only to derive an automatic process ceiling. Negative = unknown.",
+        help="Memory (MiB) the supervising gateway may use: host total RAM clamped "
+        "to a container memory limit. Used only to derive an automatic process "
+        "ceiling. Negative = unknown.",
     )
     p.add_argument(
         "--log-level",
@@ -214,6 +239,8 @@ def _build_argparser() -> argparse.ArgumentParser:
 
 async def _amain(argv: Optional[list[str]] = None) -> int:
     args = _build_argparser().parse_args(argv)
+    # Out of this process's env before it starts anything, so no child inherits it.
+    backend_agent_socket = agent_socket.take_daemon_socket()
     logging.basicConfig(
         level=args.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -239,7 +266,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         exc = context.get("exception")
         msg = context.get("message", "unhandled event loop error")
         if exc is not None:
-            logger.error("gatewayd event-loop exception: %s", msg, exc_info=exc)
+            task_suffix = "".join(f"\n{line}" for line in _task_lines(context))
+            logger.error("gatewayd event-loop exception: %s%s", msg, task_suffix, exc_info=exc)
         else:
             logger.error("gatewayd event-loop error: %s | context=%r", msg, context)
 
@@ -283,7 +311,10 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             prewarm_count=args.prewarm_count,
             keep_alive_servers=frozenset(args.keep_alive_servers),
             credential_watch_paths=[Path(p) for p in args.credential_watch_paths],
+            backend_agent_socket=backend_agent_socket,
             owner_pid=max(0, int(args.owner_pid or 0)),
+            owner_start=str(args.owner_start or ""),
+            owner_port=max(0, int(args.owner_port or 0)),
             spawn_concurrency=args.spawn_concurrency,
             spawn_concurrency_min=args.spawn_concurrency_min,
             spawn_concurrency_max=args.spawn_concurrency_max,
@@ -293,9 +324,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
                 max_procs=max(0, int(args.host_budget_max_procs)),
                 max_rss_mb=max(0, int(args.host_budget_max_rss_mb)),
                 max_fds=max(0, int(args.host_budget_max_fds)),
-                available_mb=(
-                    float(args.host_available_mb) if args.host_available_mb >= 0 else None
-                ),
+                memory_mb=(float(args.host_memory_mb) if args.host_memory_mb >= 0 else None),
                 max_backends=args.max_backends,
             ),
         )

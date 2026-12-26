@@ -19,14 +19,17 @@ from kiro_crew.mcp_dashboard_caller_scope import (
     _visible_chat_slots,
 )
 from kiro_crew.mcp_dashboard_folder_tree import (
+    SESSION_SORT_MANUAL,
     _chat_folder_created,
     _chat_folder_order,
     _chat_folder_paths,
     _chat_folder_render_order,
     _chat_folder_siblings,
     _chat_folder_sort_mode,
+    _chat_session_sort_mode,
     _free_slot_order,
     _sidebar_group_order,
+    _stored_pin_order_note,
 )
 from kiro_crew.mcp_dashboard_references import (
     _MAX_FOLDER_NAME,
@@ -106,6 +109,14 @@ def _run_chat_folder_tree(args: dict[str, Any], ctx: ToolContext) -> str:
                 "(made before the stamp existed) list last, in the stored (custom) "
                 "order, not by date."
             )
+    if any(r.get("pinned") for r in chat_slots):
+        # Pinned rows list in their stored order, the one chat_session_pin_move's
+        # anchors refer to. The sidebar draws that order only under the Manual
+        # session sort; say so under any other, or an agent will move a pin,
+        # re-read this tree, and report a change the person never sees.
+        session_sort, session_sort_err = _chat_session_sort_mode()
+        if session_sort != SESSION_SORT_MANUAL:
+            tree_lines.append(_stored_pin_order_note(session_sort, session_sort_err))
     # Sidebar ORDER, not alphabetical (unless the person's mode IS by name).
     # This tool is how an agent reads the tree before repositioning a folder,
     # so listing it in any order the sidebar does not draw would show a
@@ -197,6 +208,19 @@ def _run_chat_folder_create(args: dict[str, Any], ctx: ToolContext) -> str:
         d = ctx.client.post("/api/chat/folders", body, session_key=caller_key)
     except DashboardError as refused:
         return redact(f"Error: {refused.error}{made_note}")
+    if d.get("reused"):
+        # The endpoint handed back this caller's own same-name folder (200, not
+        # 201), as the path walk above reads it: nothing new exists.
+        d = {k: v for k, v in d.items() if k != "reused"}
+        reused_id = str(d.get("id") or "?")
+        # The returned row is the authority: the snapshot read before the POST
+        # may hold a stale name for the same id.
+        chat_folders = [f for f in chat_folders if str(f.get("id") or "") != reused_id]
+        chat_folders.append(d)
+        reused_path = _chat_folder_paths(chat_folders).get(reused_id) or str(d.get("name") or "?")
+        return redact(
+            f"Folder `{reused_path}` already exists (id={reused_id}); reused it.{made_note}"
+        )
     chat_folders.append(d)
     new_id = str(d.get("id") or "?")
     new_path = _chat_folder_paths(chat_folders).get(new_id) or str(d.get("name") or "?")

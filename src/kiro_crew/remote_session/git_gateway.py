@@ -442,13 +442,25 @@ def _helper_value(value: str, exec_path: str, git: str = "") -> Optional[str]:
     return "!" + shlex.join(argv) if argv else ""
 
 
+def _prefix_bin(exec_path: str) -> list[str]:
+    """``<prefix>/bin`` for an exec-path shaped ``<prefix>/libexec/git-core``, else none."""
+    core = os.path.normpath(exec_path) if exec_path else ""
+    libexec = os.path.dirname(core)
+    if os.path.basename(core).lower() != "git-core":
+        return []
+    if os.path.basename(libexec).lower() != "libexec":
+        return []
+    return [os.path.join(os.path.dirname(libexec), "bin")]
+
+
 def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str]]:
     """The validated argv a configured helper selects; ``[]`` for git's list reset.
 
     None when the value names nothing trusted: a configured shell program, an
     unknown helper, or a binary that fails the protected-install walk. ``git``
     (the already-validated git binary) is used only on Windows, where helpers
-    run directly: Git Credential Manager ships beside it, and git's builtin
+    run directly: Git Credential Manager ships beside it or in the bin of
+    ``exec_path``'s prefix, and git's builtin
     helpers (``store``, ``cache``) have no dashed executable there, so they run
     as ``git credential-<name>``.
     """
@@ -482,9 +494,12 @@ def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str
     name = f"git-credential-{value}{suffix}"
     system_dirs = [d for d in (trusted_system_path() or "").split(os.pathsep) if d]
     if windows and git:
-        # Git for Windows ships Git Credential Manager beside git.exe
-        # (mingw64\\bin), outside its exec-path; the same walk vouches for it.
-        system_dirs.insert(0, os.path.dirname(git))
+        # Git for Windows ships Git Credential Manager in its prefix's bin
+        # (mingw64\\bin, ucrt64\\bin), outside its exec-path, while the trusted
+        # git is often the cmd\\git.exe redirector, so search both the git
+        # binary's folder and the bin beside the exec-path's libexec\\git-core;
+        # the same walk vouches for either.
+        system_dirs[:0] = [os.path.dirname(git), *_prefix_bin(exec_path)]
     candidates = [os.path.join(exec_path, name)]
     if windows and git:
         # Run directly, a missing exec-path entry is skipped here rather than
@@ -886,6 +901,11 @@ async def login_status(host: str) -> str:
         except asyncio.TimeoutError:
             await _kill_child(process)
             continue
+        except asyncio.CancelledError:
+            # The check runs in its own session, so a cancel that skipped the
+            # kill would leave it running with no owner.
+            await _kill_child(process)
+            raise
         if code == 0:
             return "signed_in"
     return "unchecked" if "git-credential" in spec.sources else "not_signed_in"
@@ -994,14 +1014,32 @@ def _strict_refusal(what: str, *, unverifiable: bool) -> str:
     )
 
 
+async def lending_refusal() -> str:
+    """Why no gateway login reaches an agent here: ``unsupported``, ``withheld`` or "".
+
+    ``unsupported`` on a Windows gateway that cannot verify its own account,
+    ``withheld`` under the ``strict`` sandbox tier. The one gate both
+    :func:`git_readiness` and remote-dispatch headroom read.
+    """
+    if await lending_unverifiable_off_loop():
+        return "unsupported"
+    if not await asyncio.to_thread(gateway_logins_lent):
+        return "withheld"
+    return ""
+
+
+def readiness_tool(host: str) -> Optional[str]:
+    """The CLI whose sign-in :func:`login_status` asks for *host*, or None when it asks none."""
+    return next((name for name in HOSTS[host].sources if name in _STATUS_ARGV), None)
+
+
 async def git_readiness() -> dict[str, str]:
     """Per proxied host: ``login_status``, ``withheld`` for all under ``strict``, or
     ``unsupported`` for all on a Windows gateway that cannot verify its own account
     (no source is asked)."""
-    if await lending_unverifiable_off_loop():
-        return {host: "unsupported" for host in HOSTS}
-    if not await asyncio.to_thread(gateway_logins_lent):
-        return {host: "withheld" for host in HOSTS}
+    refusal = await lending_refusal()
+    if refusal:
+        return {host: refusal for host in HOSTS}
     return dict(zip(HOSTS, await asyncio.gather(*(login_status(h) for h in HOSTS))))
 
 
@@ -1559,7 +1597,10 @@ class GitProxyChannel:
                 for start in range(0, len(replay), _CHUNK):
                     yield bytes(replay[start : start + _CHUNK])
 
+        from kiro_crew.http_proxy import resolve_proxy
+
         session = await self._session()
+        proxy = await asyncio.to_thread(resolve_proxy, request.upstream_url())
         for _attempt in range(2):
             if credential:
                 headers["Authorization"] = credential
@@ -1572,6 +1613,7 @@ class GitProxyChannel:
                 headers=headers,
                 data=data,
                 allow_redirects=False,  # a redirect could leave the host with the header
+                proxy=proxy,
             ) as response:
                 status = response.status
                 if status == 401 and credential:

@@ -43,8 +43,14 @@ async def _dm_owner(state: DashboardState, text: str) -> None:
     """
     safe_text, _ = redact_exfiltration_urls(text)
     safe_text, _ = redact_credentials(safe_text)
-    slack_client = state.slack_client
     owner_id = state.owner_id
+    if owner_id:
+        # Imported here: this body runs on the dashboard server module's globals.
+        from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+
+        # A reconnect may have taken the client: DM through the one it publishes.
+        await wait_for_slack_reconnect(state)
+    slack_client = state.slack_client
     if slack_client and owner_id:
         try:
             dm_channel = await slack_client.open_dm(owner_id)
@@ -92,8 +98,12 @@ async def _notify_owner_channels(state: DashboardState, safe_text: str) -> None:
         try:
             if not transport.capabilities.supports_proactive_send:
                 continue
+            # A learned target (someone who only messaged the bot) is no configured
+            # person, so it is never a candidate for the operator.
             candidates.extend(
-                (channel_type, transport, target) for target in transport.configured_targets()
+                (channel_type, transport, target)
+                for target in transport.configured_targets()
+                if not getattr(target, "learned", False)
             )
         except Exception:
             logger.debug("Owner notice enumeration failed for %s", channel_type, exc_info=True)
@@ -107,9 +117,22 @@ async def _notify_owner_channels(state: DashboardState, safe_text: str) -> None:
     channel_type, transport, target = candidates[0]
     if not target.available:
         return
+    # A channel with an explicit owner setting (Discord's ``owner_id``) has
+    # already named its owner: the lone candidate must be that owner, and an
+    # owner it cannot name (not allow-listed) leaves nobody. Imported here: owner
+    # functions run on the facade's globals, where this module's imports are not bound.
+    from kiro_crew.messaging.transport import explicit_owner
+
+    def _named_elsewhere() -> bool:
+        named = explicit_owner(transport)
+        return named is not None and target.target_id != named
+
+    if _named_elsewhere():
+        return
     try:
         resolved = await transport.resolve_configured_target(target.target_id)
-        if not resolved:
+        # Asked again after the await: a reload may have named another owner.
+        if not resolved or _named_elsewhere():
             return
         conversation_id, thread_id = resolved
         await transport.send_message(conversation_id, safe_text, thread_id)

@@ -25,7 +25,7 @@ from kiro_crew.discord.client import DiscordInteraction
 from kiro_crew.discord.renderer import DiscordApprovalDecider
 from kiro_crew.messaging import spawn_approval_delivery as seam
 from kiro_crew.messaging.display_safety import canonicalize_display
-from kiro_crew.subagent import SpawnApprovalUnreachable
+from kiro_crew.subagent import HostSpawnDecision, SpawnApprovalUnreachable
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -415,6 +415,32 @@ async def test_the_task_preview_cannot_break_out_of_its_code_block() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_id", "description", "heading"),
+    [
+        ("spawn:a1", "spawn_run(workflow_run(x))", "Approve sub-agent spawn?"),
+        ("workflow:a1", "workflow_run(tidy the notes)", "Approve workflow start?"),
+        ("workflow:a1", "workflow_rerun_subtree(wf_3 from call 2)", "Approve workflow start?"),
+    ],
+)
+async def test_the_heading_names_what_an_approve_starts(
+    request_id: str, description: str, heading: str
+) -> None:
+    d, cli, _ = _dispatcher({"u1"})
+    key = d._session_key("u1")
+
+    task = asyncio.ensure_future(d.deliver_spawn_approval(request_id, description, key))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    text, _components = cli.sent[-1]
+    assert text == f"🔐 {heading}\n```\n{description}\n```"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
 async def test_a_credential_split_by_invisible_characters_is_not_displayed() -> None:
     """The preview is cleared in the form Discord renders, not in the form it arrives.
 
@@ -423,12 +449,12 @@ async def test_a_credential_split_by_invisible_characters_is_not_displayed() -> 
     """
     d, cli, _ = _dispatcher({"u1"})
     key = d._session_key("u1")
-    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    secret = "Qh4Tm2Vx9KpRc/Z8Nw3Hd/" + "Jf1Lb5Gs0Ye9Ua2WkE"
     split = secret[:6] + "\u200b" + secret[6:]
+    # Under its label: a bare 40-character run with no key name is no credential.
+    call = f"spawn_run(deploy with AWS_SECRET_ACCESS_KEY={split})"
 
-    task = asyncio.ensure_future(
-        d.deliver_spawn_approval("spawn:a1", f"spawn_run(deploy using {split})", key)
-    )
+    task = asyncio.ensure_future(d.deliver_spawn_approval("spawn:a1", call, key))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
 
@@ -796,7 +822,12 @@ async def test_a_channel_that_stops_being_a_thread_mid_wait_answers_none() -> No
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_short_wait")
 async def test_an_unpressed_wait_on_a_still_authorized_channel_still_denies() -> None:
-    """Negative control: nothing was withdrawn, so the elapsed wait is a real deny."""
+    """Negative control: nothing was withdrawn, so the elapsed wait is a real deny.
+
+    It is the host's deny: nobody pressed anything.
+    """
+    from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+
     d, cli, _ = _dispatcher({"u1"}, allowed_threads={"t1"})
 
     direct = asyncio.ensure_future(
@@ -806,8 +837,8 @@ async def test_an_unpressed_wait_on_a_still_authorized_channel_still_denies() ->
         d.deliver_spawn_approval("spawn:a2", "spawn_run(t)", d._session_key("u1", "t1"))
     )
 
-    assert await direct is False
-    assert await thread is False
+    assert await direct == HostSpawnDecision(False, DENY_CAUSE_APPROVAL_TIMEOUT)
+    assert await thread == HostSpawnDecision(False, DENY_CAUSE_APPROVAL_TIMEOUT)
 
 
 @pytest.mark.asyncio

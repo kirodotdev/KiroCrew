@@ -9,11 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import pinned_fs
 from kiro_crew import skills as skills_mod
 from kiro_crew.dashboard.handlers import prompts as H
 from kiro_crew.skills import AutoSkillProvenance, PendingApprovalRefused, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 _OMITTED = object()
 
@@ -175,7 +177,7 @@ async def test_pin_rejects_non_bool_pinned(loader):
     name = loader.approve_pending_skill_checked("deploy-helper")
     assert name == "auto/deploy-helper"
     # JSON string "false" must be rejected, not coerced to truthy (which would
-    # pin instead of unpin) — GPT MEDIUM.
+    # pin instead of unpin).
     resp = await H.api_skill_pin(_Req(loader, body={"name": name, "pinned": "false"}))
     assert resp.status == 400
     resp2 = await H.api_skill_pin(_Req(loader, body={"name": name, "pinned": 1}))
@@ -610,13 +612,39 @@ def test_non_pinned_verdict_returns_before_any_candidate_inspection(
         (pdir / "extra.txt").write_text("planted\n", encoding="utf-8")
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
 
-    def unexpected_inspection(*args, **kwargs):
+    _real_scandir = os.scandir
+    _real_lstat = os.lstat
+
+    def _guarded_lstat(path, *args, **kwargs):
+        # Pass through calls that are not under the candidate directory --
+        # coverage.py resolves source-file paths via os.lstat during its
+        # _should_trace callback on the first entry into _pending_scripts_verdict
+        # in this xdist worker.  Those calls land on paths outside pdir (e.g.
+        # the CodeBuild runner root) and are not candidate inspection.
+        try:
+            p = os.fspath(path)
+        except TypeError:
+            p = str(path)
+        if not p.startswith(os.fspath(pdir)):
+            return _real_lstat(path, *args, **kwargs)
+        pytest.fail("non-pinned verdict attempted candidate inspection")
+
+    def _guarded_scandir(path, *args, **kwargs):
+        try:
+            p = os.fspath(path)
+        except TypeError:
+            p = str(path)
+        if not p.startswith(os.fspath(pdir)):
+            return _real_scandir(path, *args, **kwargs)
+        pytest.fail("non-pinned verdict attempted candidate inspection")
+
+    def _unexpected_is_link(*args, **kwargs):
         pytest.fail("non-pinned verdict attempted candidate inspection")
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(os, "scandir", unexpected_inspection)
-        scoped.setattr(os, "lstat", unexpected_inspection)
-        scoped.setattr(skills_mod, "is_link_or_junction", unexpected_inspection)
+        scoped.setattr(os, "scandir", _guarded_scandir)
+        scoped.setattr(os, "lstat", _guarded_lstat)
+        scoped.setattr(skills_mod, "is_link_or_junction", _unexpected_is_link)
         assert loader._pending_scripts_verdict(pdir) is None
 
 
@@ -782,7 +810,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
     assert "script_validation" not in entry or entry["script_validation"] is None
 
 
-# ---------------------------------------------------------------------------
 # Parity property: the badge's predict-the-refusal contract.
 #
 # The list verdict exists to predict what the approve path will refuse. The
@@ -801,7 +828,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
 # neither exercised by a mutation here nor explicitly classified as not
 # predictable from a poll. A new refusal class therefore cannot ship an
 # under-predicting badge silently — it fails until someone classifies it.
-# ---------------------------------------------------------------------------
 
 
 def _predicts(reason):
@@ -836,12 +862,10 @@ def _mutate_scripts_regular_file(pdir, tmp_path):
 
 @_predicts("invalid_layout")
 def _mutate_symlinked_scripts_dir(pdir, tmp_path):
-    import os
-
     outside = tmp_path / "outside-scripts"
     outside.mkdir()
     (outside / "x.py").write_text("x = 1\n", encoding="utf-8")
-    os.symlink(str(outside), str(pdir / "scripts"))
+    make_dir_link(pdir / "scripts", outside)
 
 
 @_predicts("script_validation_failed")
@@ -1188,9 +1212,12 @@ def test_validation_report_counts_all_truncation_once(loader):
 def test_validation_report_redacts_before_shortening(loader):
     cap = skills_mod._VALIDATION_REPORT_MAX_STRING_CHARS
     # Put a credential across the cut: shortening first leaks its prefix.
-    text = "z" * (cap - 5) + " AKIAIOSFODNN7EXAMPLE"
+    from redaction_structured_cases import github_classic
+
+    token = github_classic(seed=58)
+    text = "z" * (cap - 5) + " " + token
     bounded = loader._redact_validation_report({text: [text]})
-    assert "AKIA" not in json.dumps(bounded)
+    assert token[:4] not in json.dumps(bounded)
     key = next(iter(bounded))
     assert key == loader._redact_text(text)[:cap]
     assert bounded[key] == [key]
@@ -1535,7 +1562,7 @@ async def test_the_review_is_reported_done_only_once_the_queued_candidate_is_gon
     real_rmtree = skills_review.shutil.rmtree
 
     def _rmtree(path, *a, **k):
-        if Path(path) == queued and not queue_removable:
+        if same_path(path, queued) and not queue_removable:
             return None  # a held file lock: ignore_errors swallows the failure
         return real_rmtree(path, *a, **k)
 

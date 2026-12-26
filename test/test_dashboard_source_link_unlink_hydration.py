@@ -8,6 +8,7 @@ Shared links, slots and request builders live in
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -235,7 +236,7 @@ class TestEveryHydrationPathRestoresOrDefers:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         hkey = "dashboard:resume1"
-        self._seed(state, hkey, key, PR_A, PR_B)
+        await asyncio.to_thread(self._seed, state, hkey, key, PR_A, PR_B)
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/resume1/resume", json={"key": hkey})
@@ -248,7 +249,8 @@ class TestEveryHydrationPathRestoresOrDefers:
     def test_every_metadata_applying_bind_site_restores_dismissals(self):
         """Structural pin: discover every dashboard function that applies a
         transcript's metadata (proxy: it assigns ``slot.autocompact_pct`` from
-        ``meta``) or hydrates a slot's rows (calls ``hydrate_slot_from_history``),
+        ``meta``, directly or through ``seed_autocompact_from_disk``) or hydrates a
+        slot's rows (calls ``hydrate_slot_from_history``),
         and require each to call ``_restore_dismissed_source_links``. A new
         hand-rolled bind path that skips the mirror fails HERE, by name, instead
         of regressing to a resurrected chip.
@@ -270,10 +272,22 @@ class TestEveryHydrationPathRestoresOrDefers:
                 restores = False
                 for node in ast.walk(fn):
                     # A restore site ASSIGNS the transcript's value onto the slot:
-                    # ``slot.autocompact_pct = _validate_autocompact_pct(meta[...])``.
+                    # ``slot.autocompact_pct = _validate_autocompact_pct(meta[...])``,
+                    # or hands it to ``seed_autocompact_from_disk``, which does.
                     # The save path only READS the attribute into the metadata
                     # line, and the ``/autocompact`` endpoint assigns a REQUEST
                     # value; neither sources from ``meta``, so neither matches.
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "seed_autocompact_from_disk"
+                        and any(
+                            isinstance(n, ast.Name) and n.id == "meta"
+                            for arg in node.args
+                            for n in ast.walk(arg)
+                        )
+                    ):
+                        applies_meta = True
                     if (
                         isinstance(node, ast.Assign)
                         and any(
@@ -338,7 +352,9 @@ class TestEveryHydrationPathRestoresOrDefers:
         state = _make_state(tmp_path)
         key = _identity_key(PR_A)
         for hkey, with_rows in (("cron:forgot-rows", True), ("cron:forgot-empty", False)):
-            state.conversation_log.update_metadata(hkey, {"dismissed_source_links": [key]})
+            await asyncio.to_thread(
+                state.conversation_log.update_metadata, hkey, {"dismissed_source_links": [key]}
+            )
             slot = _ChatSlot(hkey.replace(":", "-"))
             slot.linked_session_key = hkey  # bound, nothing else touched
             if with_rows:

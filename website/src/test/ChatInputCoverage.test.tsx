@@ -9,6 +9,7 @@ import { api, ApiError } from '../api/client'
 import { crewLogProjectionsKey } from '../hooks/useWebSocket'
 import { SlotProvider } from '../providers/SlotContext'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { pressMouse } from './mousePress'
 
 // Collapsed-paste tokens are the composer's most intricate keyboard surface:
 // the token is a literal string in the textarea, so every delete / arrow /
@@ -576,18 +577,37 @@ describe('ChatInput + menu trigger shortcuts', () => {
     expect(screen.queryByText('Use a skill')).toBeNull()
   })
 
+  it.each([
+    ['Use a skill', {}],
+    ['Reference a file', { onFileSelect: vi.fn() }],
+    ['Slash commands', {}],
+  ])('reopening + after "%s" closes that picker instead of stacking over it', (item, extra) => {
+    function Harness() {
+      const [value, setValue] = React.useState('')
+      return <ChatInput {...base} {...extra} value={value} onChange={setValue} />
+    }
+    renderWithProviders(<Harness />)
+    openPlusMenu()
+    const pick = screen.queryByTitle(item) ?? screen.getByText(item)
+    fireEvent.click(pick)
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    openPlusMenu()
+    expect(screen.getByText('Use a skill')).toBeInTheDocument()
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
   it('a mousedown outside the portaled menu closes it', () => {
     renderWithProviders(<ChatInput {...base} onChange={vi.fn()} />)
     openPlusMenu()
     expect(screen.getByTitle('Slash commands')).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByTitle('Slash commands')).toBeNull()
   })
 
   it('a mousedown INSIDE the portaled menu keeps it open', () => {
     renderWithProviders(<ChatInput {...base} onChange={vi.fn()} />)
     openPlusMenu()
-    fireEvent.mouseDown(screen.getByTitle('Slash commands'))
+    pressMouse(screen.getByTitle('Slash commands'))
     expect(screen.getByTitle('Slash commands')).toBeInTheDocument()
   })
 
@@ -721,11 +741,83 @@ describe('ChatInput context-usage popover', () => {
     expect(screen.queryByText('Remaining')).toBeNull()
   })
 
-  it('a mousedown outside the popover closes it', () => {
+  it('a press outside the popover closes it', async () => {
     renderWithProviders(<ChatInput {...base} contextPct={10} contextWindowTokens={100_000} />)
     fireEvent.click(screen.getByLabelText('Context usage'))
-    fireEvent.mouseDown(document.body)
+    // The shared Popover arms its outside-press listener one tick after it
+    // opens, and dismisses on the release of a press outside.
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(document.body)
     expect(screen.queryByText('Remaining')).toBeNull()
+  })
+
+  it('says a slot with no reading yet is unknown rather than 0%', () => {
+    renderWithProviders(
+      <ChatInput {...base} contextPct={0} contextUnknown contextWindowTokens={200_000} showContextPct />,
+    )
+    const chip = screen.getByLabelText('Context usage')
+    expect(chip).toHaveAttribute('title', 'No context reading yet')
+    expect(screen.getByTestId('context-bar-unknown')).toBeInTheDocument()
+    expect(chip).toHaveTextContent('—')
+    expect(chip).not.toHaveTextContent('0%')
+    fireEvent.click(chip)
+    // Used and remaining have no measurement; the window is still known.
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByText('0%')).toBeNull()
+    expect(screen.getByText('200K')).toBeInTheDocument()
+  })
+
+  it('shows a window no source knows as unknown, not a guessed total', () => {
+    // A pick no harness has reported on yet: no reading and no window (0).
+    renderWithProviders(
+      <ChatInput {...base} contextPct={0} contextUnknown contextWindowTokens={0} showContextPct />,
+    )
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    expect(screen.getByText('Total').nextSibling).toHaveTextContent('—')
+  })
+
+  it('derives no percentage after a switch to a model whose window is unknown', () => {
+    // The switch shape (used kept, pct and window dropped) on a model no
+    // source knows: the measured used count stays, every figure needing the
+    // window reads unknown instead of 0% of nothing.
+    renderWithProviders(
+      <ChatInput {...base} contextPct={0} contextWindowTokens={0} contextUsedTokens={120_000} derivePctFromUsed showContextPct />,
+    )
+    const chip = screen.getByLabelText('Context usage')
+    expect(chip).toHaveTextContent('—')
+    expect(chip).not.toHaveTextContent('0%')
+    fireEvent.click(chip)
+    expect(screen.getByText('Used').nextSibling).toHaveTextContent('120K')
+    expect(screen.getByText('Remaining').nextSibling).toHaveTextContent('—')
+    expect(screen.getByText('Total').nextSibling).toHaveTextContent('—')
+    expect(screen.queryByText('0%')).toBeNull()
+  })
+
+  it('reads — for a tokens-only readout when the window is unknown', () => {
+    // A reported percentage but no window: there is no token segment to show.
+    renderWithProviders(
+      <ChatInput {...base} contextPct={40} contextWindowTokens={0} showContextPct={false} showContextTokens />,
+    )
+    expect(screen.getByLabelText('Context usage')).toHaveTextContent('—')
+  })
+
+  it('renders a measured 0% as a reading, not as unknown', () => {
+    renderWithProviders(<ChatInput {...base} contextPct={0} contextWindowTokens={200_000} showContextPct />)
+    const chip = screen.getByLabelText('Context usage')
+    expect(chip).toHaveAttribute('title', 'Context: 0%')
+    expect(screen.queryByTestId('context-bar-unknown')).toBeNull()
+    expect(chip).toHaveTextContent('0%')
+  })
+
+  it('portals the popover out of the composer, so the subagent bar cannot cover it', () => {
+    // Rendered inline, the card was capped by the composer's own stacking
+    // context and the subagent bar above the composer painted over it.
+    const { container } = renderWithProviders(<ChatInput {...base} contextPct={10} contextWindowTokens={100_000} />)
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    const card = screen.getByTestId('context-usage-popover')
+    expect(container.contains(card)).toBe(false)
+    expect(card.closest('[data-radix-popper-content-wrapper]')?.parentElement).toBe(document.body)
   })
 
   it('renders no context chip at all when the host reports no percentage', () => {
@@ -759,6 +851,29 @@ describe('ChatInput context-usage popover', () => {
     expect(await screen.findByText('Following global (70%)')).toBeInTheDocument()
     expect(screen.getByText('70%')).toBeInTheDocument()
     expect(screen.queryByText(/Reset to global/)).toBeNull()
+  })
+
+  it('on KAS following the global, says KAS compacts on its own instead of claiming the global threshold', async () => {
+    // KAS ignores the global session.autocompact_pct (#33224): the popover must
+    // not say the chat follows it.
+    vi.spyOn(api, 'chatSlotAutocompact').mockResolvedValue({ pct: null, global_pct: 70, agent_pct: null, agent: null, harness_managed: 'kas', min: 5, max: 90 })
+    renderWithSlot(<ChatInput {...base} contextPct={42} contextWindowTokens={200_000} />)
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    expect(await screen.findByText('Auto-compact at')).toBeInTheDocument()
+    expect(screen.queryByText(/Following global/)).toBeNull()
+    expect(screen.getByText('Set by KAS')).toBeInTheDocument()
+    expect(screen.getByTestId('autocompact-harness-managed-note').textContent)
+      .toBe('This chat runs on KAS, which compacts on its own. Set a threshold here to compact sooner.')
+  })
+
+  it('on KAS with an explicit threshold, shows that threshold and the reset link as today', async () => {
+    vi.spyOn(api, 'chatSlotAutocompact').mockResolvedValue({ pct: 50, global_pct: 70, harness_managed: 'kas', min: 5, max: 90 })
+    renderWithSlot(<ChatInput {...base} contextPct={42} contextWindowTokens={200_000} />)
+    fireEvent.click(screen.getByLabelText('Context usage'))
+    expect(await screen.findByText('Reset to global (70%)')).toBeInTheDocument()
+    expect(screen.getAllByText('50%').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Set by KAS')).toBeNull()
+    expect(screen.queryByTestId('autocompact-harness-managed-note')).toBeNull()
   })
 
   it('shows the agent default and a note naming the agent when it declares one', async () => {

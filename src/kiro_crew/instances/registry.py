@@ -42,7 +42,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import _DEFAULT_PORT, config_dir
 from kiro_crew.instances.constants import (
     HOP_LEASE_DEADLINE_CAP_SECS,
@@ -50,7 +50,7 @@ from kiro_crew.instances.constants import (
     TTL_PATTERN,
 )
 from kiro_crew.instances.validation import _AWS_PROFILE_RE as _validation_aws_profile_re
-from kiro_crew.instances.validation import split_ecs_target, ssm_target_matches
+from kiro_crew.instances.validation import split_ecs_target, split_ssm_resolver, ssm_target_matches
 from kiro_crew.slugs import slug_hash_fallback
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,8 @@ _REMOTE_BIN_RE = re.compile(r"^[A-Za-z0-9._/~\- ]{0,512}\Z")
 
 # ssm_target (i-<hex>, mi-<hex>, or ecs:<cluster>_<taskId>_<runtimeId> for Fargate)
 # is matched by validation.ssm_target_matches, imported rather than re-spelled so
-# both lanes always accept the same charset.
+# both lanes always accept the same charset; an ssm row's asg:/param: resolver by
+# validation.split_ssm_resolver, for the same reason.
 # aws_profile: named profile in ~/.aws/config; no shell metacharacters ('+' is
 # legal: SSO-derived profiles use "<account>+<permission-set>"). Owned by
 # validation.py; the empty "default credential chain" value is handled by the
@@ -85,7 +86,7 @@ _REMOTE_BIN_RE = re.compile(r"^[A-Za-z0-9._/~\- ]{0,512}\Z")
 _AWS_PROFILE_RE = _validation_aws_profile_re
 # aws_region: standard AWS region shape (e.g. us-east-1, eu-west-2). Empty
 # string means "use the profile's/environment's default region".
-_AWS_REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d{1,2}\Z|^\Z")
+_AWS_REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]{1,2}\Z|^\Z")
 # ssm_run_as: the remote POSIX user that SSM commands are wrapped in
 # (``sudo -u <user> -i``). Unix username shape, matching the charset
 # cloud.ssm.run_command validates at the chokepoint. Defaults to the
@@ -171,8 +172,21 @@ class InstanceDisabledError(InstancesError):
     """The crew is disabled, so no tunnel may be opened for it."""
 
 
+class InstanceStoppedError(InstanceDisabledError):
+    """The crew's cloud machine was stopped from the panel, so no tunnel may be opened."""
+
+
 class InvalidInstanceError(InstancesError):
     """Raised when an instance record fails validation."""
+
+
+class RegistryUnreadableError(InstancesError):
+    """``instances.json`` exists but cannot be read, so a mutation would replace it.
+
+    Raised by every mutator before anything is written: the file is left exactly
+    as it is, and the caller reports the failure instead of saving a registry that
+    holds only the change it was asked to make.
+    """
 
 
 def _slugify(name: str) -> str:
@@ -301,6 +315,10 @@ class Instance:
     # ``was_connected`` intent, but no tunnel is opened for it -- not by a click,
     # not by auto-connect, not by the startup revive -- until it is enabled again.
     disabled: bool = False
+    # The owner stopped this crew's EC2 instance from the panel. Like ``disabled``
+    # no tunnel is opened for it, and the panel shows it as Stopped with Start as
+    # the way back; the cloud Start route clears it.
+    cloud_stopped: bool = False
 
     def validate(self) -> None:
         """Raise :class:`InvalidInstanceError` if any field is malformed."""
@@ -348,12 +366,18 @@ class Instance:
             # ``ssm_target`` as typed, and ``validate_ssm_target`` (the layer that
             # strips) runs later, at connect time. A pasted ``i-``/``mi-`` id with
             # a trailing space or newline is refused here rather than stored.
-            if not self.ssm_target or not ssm_target_matches(self.ssm_target):
+            # An ``asg:``/``param:`` resolver is stored as typed and looked up
+            # each time a forward is built (never written back here).
+            if not self.ssm_target or not (
+                ssm_target_matches(self.ssm_target)
+                or split_ssm_resolver(self.ssm_target) is not None
+            ):
                 # No regex in the message — it reaches the Settings form verbatim.
                 raise InvalidInstanceError(
                     f"invalid ssm_target {self.ssm_target!r}: must be an EC2/SSM "
                     f"managed-instance id (i-... or mi-...) followed by 8 to 17 "
-                    f"hex digits"
+                    f"hex digits, asg:<Auto Scaling group name>, or "
+                    f"param:<SSM parameter name>"
                 )
             self._validate_aws_coordinates()
             if not _SSM_RUN_AS_RE.match(self.ssm_run_as):
@@ -488,6 +512,7 @@ class Instance:
             "forwarder_sig": self.forwarder_sig,
             "forwarder_argv_sig": self.forwarder_argv_sig,
             "disabled": self.disabled,
+            "cloud_stopped": self.cloud_stopped,
         }
 
     @classmethod
@@ -503,19 +528,6 @@ class Instance:
                 return int(value)  # type: ignore[call-overload]
             except (TypeError, ValueError):
                 return default
-
-        def _as_epoch(value: object, default: float) -> float:
-            """Coerce a stored epoch second with this loader's own tolerance.
-
-            A file written before the reservation existed has no such key, and a
-            hand-edited one may hold anything, so an unreadable value reads as
-            "none outstanding" rather than raising out of the loader. The cost of
-            that is one port becoming allocatable early -- which is exactly the
-            behaviour before the field existed.
-            """
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return default
-            return default if float(value) < 0 else float(value)
 
         return cls(
             id=str(data.get("id", "")),
@@ -551,6 +563,7 @@ class Instance:
             # A record written before this field existed has no key: enabled.
             # `is True`: a hand-edited "false" string must not switch a crew off.
             disabled=data.get("disabled", False) is True,
+            cloud_stopped=data.get("cloud_stopped", False) is True,
         )
 
 
@@ -687,6 +700,9 @@ class InstancesRegistry:
     dashboard edit, the server's own reads -- cannot interleave a read with a
     write and drop one another's records.
 
+    A mutation refuses a file it cannot read (:class:`RegistryUnreadableError`)
+    rather than starting from the empty document the readers fall back to.
+
     That lock spans threads, not processes. A separate process writing the same
     file serialises only on :func:`atomic_write`'s rename, which keeps the file
     readable at all times but leaves a read-modify-write pair non-atomic across
@@ -708,17 +724,59 @@ class InstancesRegistry:
     # ── persistence ──────────────────────────────────────────────────────
 
     def _read(self) -> _RegistryDoc:
-        """Load the registry document from disk, tolerating absence/corruption."""
+        """Load the registry document from disk, tolerating absence/corruption.
+
+        For readers only (``list``, ``get``, ``get_last_active``, the lease reads):
+        one damaged file must not fail every instances route. A mutator reads
+        through :meth:`_read_for_update` instead, because writing back the empty
+        document this returns for a damaged file would replace every record in it.
+        ``json.loads`` gets the bytes, so it reads UTF-8 with or without a
+        byte-order mark, UTF-16 (what Windows PowerShell 5.1 writes by default)
+        and UTF-32; bytes none of them decode are treated like a parse error.
+        """
         if not self._path.exists():
             return _RegistryDoc()
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as e:
+            raw = json.loads(read_bytes_with_retry(self._path))
+        except (ValueError, OSError) as e:
             logger.warning("Failed to read %s: %s — treating as empty", self._path, e)
             return _RegistryDoc()
         if not isinstance(raw, dict):
             logger.warning("%s is not a JSON object — treating as empty", self._path)
             return _RegistryDoc()
+        return self._doc_from_raw(raw)
+
+    def _read_for_update(self) -> _RegistryDoc:
+        """The document a mutation starts from; raises rather than degrading.
+
+        A missing file is a fresh registry. A present file is read with the
+        Windows sharing-violation retry and decoded like :meth:`_read`; any other
+        read error, a decode or parse error, a non-object root or a non-list
+        ``instances`` raises :class:`RegistryUnreadableError`, so the caller's
+        ``_write`` never runs and the records still in the file survive.
+        """
+        try:
+            data = read_bytes_with_retry(self._path)
+        except FileNotFoundError:
+            return _RegistryDoc()
+        except OSError as e:
+            raise RegistryUnreadableError(
+                f"{self._path} could not be read ({e}); not saving over it"
+            ) from e
+        try:
+            raw = json.loads(data)
+        except ValueError as e:
+            raise RegistryUnreadableError(
+                f"{self._path} is not valid JSON ({e}); not saving over it"
+            ) from e
+        if not isinstance(raw, dict) or not isinstance(raw.get("instances", []), list):
+            raise RegistryUnreadableError(
+                f"{self._path} is not an instances registry; not saving over it"
+            )
+        return self._doc_from_raw(raw)
+
+    def _doc_from_raw(self, raw: dict) -> _RegistryDoc:
+        """Build the registry document from a parsed JSON object, dropping bad entries."""
         raw_list = raw.get("instances", [])
         instances: list[Instance] = []
         if isinstance(raw_list, list):
@@ -745,9 +803,9 @@ class InstancesRegistry:
             # lapses one cap after the last write and frees its port on its own.
             #
             # The clock is the anchor only when the file cannot be stat'ed -- it was
-            # removed between the existence check at the top of this method and here, so
-            # there is no write time to anchor to. A fresh home does not reach this line
-            # at all: no file means the early return above.
+            # removed between the caller's read and here, so there is no write time to
+            # anchor to. A fresh home does not reach this line at all: both readers
+            # return early when there is no file.
             try:
                 clamped_at = self._path.stat().st_mtime
             except OSError:
@@ -861,7 +919,7 @@ class InstancesRegistry:
         which is the only layer that sees the whole chain.
         """
         with self._lock:
-            doc = self._read()
+            doc = self._read_for_update()
             existing_ids = {inst.id for inst in doc.instances}
 
             if instance_id:
@@ -942,6 +1000,7 @@ class InstancesRegistry:
             "via_instance_id",
             "via_remote_port",
             "disabled",
+            "cloud_stopped",
         }
         unknown = set(changes) - allowed
         if unknown:
@@ -951,7 +1010,7 @@ class InstancesRegistry:
         if "name" in changes:
             validate_instance_name(str(changes["name"]))
         with self._lock:
-            doc = self._read()
+            doc = self._read_for_update()
             target = _find(doc, instance_id)
             if target is None:
                 raise InstanceNotFoundError(f"no instance with id {instance_id!r}")
@@ -991,7 +1050,7 @@ class InstancesRegistry:
         now = time.time()
         capped = min(float(until), now + HOP_LEASE_DEADLINE_CAP_SECS)
         with self._lock:
-            doc = self._read()
+            doc = self._read_for_update()
             kept = {p: u for p, u in doc.hop_leases.items() if u > now}
             # Only a NEW port can push the count up; re-leasing one already held just
             # moves its deadline, so a refresh of a live lease is never refused.
@@ -1038,7 +1097,7 @@ class InstancesRegistry:
         subtree FIRST, deepest first, matching this order.
         """
         with self._lock:
-            doc = self._read()
+            doc = self._read_for_update()
             if not any(i.id == instance_id for i in doc.instances):
                 return []
             doomed = [*reversed(descendant_ids(list(doc.instances), instance_id)), instance_id]
@@ -1061,7 +1120,7 @@ class InstancesRegistry:
     def remove(self, instance_id: str) -> bool:
         """Remove an instance. Returns ``True`` if it existed, ``False`` otherwise."""
         with self._lock:
-            doc = self._read()
+            doc = self._read_for_update()
             before = len(doc.instances)
             doc.instances = [i for i in doc.instances if i.id != instance_id]
             if len(doc.instances) == before:

@@ -749,11 +749,13 @@ async def _run_as_far_as_it_goes(route: asyncio.Task[Any]) -> None:
         await asyncio.sleep(0)
 
 
-async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
+async def _drive_cron_turn(
+    *, ending: str, children: int = 1, mark: Any = _mark_under_the_live_turn
+) -> dict[str, Any]:
     """The real cron callback over a real lease. The turn's ``spawn_sub_agents``
-    reply is written and marked through the real endpoint; each child's completion
-    then reaches the real cron route on its own task while the turn is still
-    answering. The turn then ends as *ending* says:
+    reply is written and marked through the real endpoint (*mark*); each child's
+    completion then reaches the real cron route on its own task while the turn is
+    still answering. The turn then ends as *ending* says:
 
     * ``lands`` -- the stream returns a synthesized answer;
     * ``deadline`` -- cancelled, as the job's deadline ``wait_for`` cancels ``_execute``;
@@ -785,7 +787,7 @@ async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
 
     async def stream(_client: Any, _message: Any, **kw: Any) -> str:
         seen["turn_session"] = sessions._sessions[key]
-        _mark_under_the_live_turn(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
+        mark(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
         seen["routes"] = [
             asyncio.create_task(
                 orch._finish_subagent_cron_or_notify(
@@ -831,12 +833,12 @@ async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["deadline", "failure", "reap"])
+@pytest.mark.parametrize("ending", ["deadline", "failure"])
 async def test_a_cron_turn_that_does_not_land_still_delivers_the_returned_result(
     ending: str,
 ) -> None:
     """GPT 6.1's BLOCK (comment 6036084771). The turn's reply was written, but the
-    deadline, a failure or a reap ends the turn before it lands. The completion is
+    deadline or a failure ends the turn before it lands. The completion is
     neither acknowledged nor tombstoned while the turn is live, returns from
     ``_on_done`` at once, and is injected once after the turn's release."""
     seen = await _drive_cron_turn(ending=ending)
@@ -854,6 +856,25 @@ async def test_a_cron_turn_that_does_not_land_still_delivers_the_returned_result
     assert seen["injected"] == [info.id], f"injected={seen['injected']!r}"
     assert info._report_delivered is True
     seen["orch"].subagent_mgr.settle_queued_delivery.assert_awaited_once()
+    assert seen["orch"]._cron_injecting == {}
+    assert seen["orch"]._inline_parked == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reaped_cron_turn_leaves_its_returned_result_to_the_bell() -> None:
+    """The reap ended the run's session before the turn landed. A ``cron:`` key is
+    stateless, so a session started for the parked completion would hold none of
+    the run: none is started, nothing is injected, and the report stays
+    undelivered for the next start to announce."""
+    seen = await _drive_cron_turn(ending="reap")
+    (info,) = seen["infos"]
+
+    assert seen["routes_returned_while_live"], "the route waited inside _on_done"
+    assert seen["injected"] == [], "the completion was injected into a new session"
+    assert "cron:j1:r1" not in seen["sessions"]._sessions, "a session was started"
+    assert info._report_undelivered is True
+    assert info._report_delivered is False
+    seen["orch"].subagent_mgr.settle_queued_delivery.assert_not_awaited()
     assert seen["orch"]._cron_injecting == {}
     assert seen["orch"]._inline_parked == {}
 
@@ -1294,8 +1315,8 @@ async def test_a_turn_bracket_notes_a_landed_verdict_on_its_session() -> None:
 def test_every_engine_that_settles_a_turn_notes_its_landing() -> None:
     """Each turn engine settles its landed verdict (``rollback_skill_bodies``); each
     also notes it, so its release can confirm the results it received inline. The
-    dashboard tab's own turns (``chat_turn/prompt_assembly``) note nothing: a
-    dashboard-born parent's tab route acknowledges on the mark."""
+    dashboard tab's own turns settle in ``chat_turn/prompt_assembly`` and note
+    their landing in ``chat_turn/turn_stats``."""
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
@@ -1363,12 +1384,14 @@ async def test_a_completion_parked_through_a_restart_is_re_announced(tmp_path, m
     sessions.note_turn_landed(key)
     sessions.release(key)
     await asyncio.wait_for(asyncio.gather(*getattr(orch, "_inline_tasks", ())), 30)
-    await async_wait_until(
-        lambda: (tmp_path / info.id / "tombstone.json").exists(),
+    text = await async_wait_until(
+        lambda: (tmp_path / info.id / "tombstone.json").read_text(encoding="utf-8"),
         timeout=10,
+        off_loop=True,
+        ignoring=(FileNotFoundError, PermissionError),
         describe=lambda: "the settle never wrote the tombstone",
     )
-    tomb = json.loads((tmp_path / info.id / "tombstone.json").read_text(encoding="utf-8"))
+    tomb = json.loads(text)
     assert tomb["cause"] == "delivered"
     assert info.id not in [o.get("id") for o in list_orphans()]
 

@@ -16,9 +16,7 @@ import pytest
 from kiro_crew.slack.blocks import build_working_blocks, session_task_card
 from kiro_crew.slack.format import LINK_DASHBOARD_ACTION
 
-# ---------------------------------------------------------------------------
 # build_working_blocks
-# ---------------------------------------------------------------------------
 
 
 class TestBuildWorkingBlocks:
@@ -57,9 +55,7 @@ class TestBuildWorkingBlocks:
         assert any(e.get("action_id") == LINK_DASHBOARD_ACTION for e in elements), elements
 
 
-# ---------------------------------------------------------------------------
 # session_task_card — End button
-# ---------------------------------------------------------------------------
 
 
 class TestSessionTaskCard:
@@ -113,9 +109,7 @@ class TestSessionTaskCard:
         assert emoji in blocks[0]["title"]
 
 
-# ---------------------------------------------------------------------------
 # _handle_inline_stop
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -253,6 +247,7 @@ class TestHandleInlineStop:
     async def test_idle_outcome_shows_nothing_running(self, setup_interactions, mock_orch):
         """stop_turn returns 'idle' → shows 'Nothing running.'"""
         interactions = setup_interactions
+        mock_orch.sessions.is_busy = MagicMock(return_value=False)
         mock_orch.sessions.stop_turn.return_value = "idle"
         payload = {"user": {"id": "U_OWNER"}}
         action = {"value": "idle-sess"}
@@ -266,6 +261,26 @@ class TestHandleInlineStop:
         calls = mock_orch.slack.update_message.call_args_list
         final_text = calls[-1][1]["text"] if calls[-1][1] else calls[-1][0][2]
         assert "Nothing running" in final_text
+
+    @pytest.mark.asyncio
+    async def test_idle_outcome_on_a_still_held_session_shows_stopped(
+        self, setup_interactions, mock_orch
+    ):
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop ``stop_turn`` recorded ends it before the prompt goes out."""
+        interactions = setup_interactions
+        mock_orch.sessions.is_busy = MagicMock(return_value=True)
+        mock_orch.sessions.stop_turn.return_value = "idle"
+        payload = {"user": {"id": "U_OWNER"}}
+        action = {"value": "held-sess"}
+
+        with patch("kiro_crew.slack.interactions.sel") as mock_sel:
+            mock_sel.return_value.log_api_access = MagicMock()
+            mock_sel.return_value.log_tool_invocation = MagicMock()
+            await interactions._handle_inline_stop(payload, action, "C1", "ts1", "U_OWNER")
+
+        mock_orch.slack.update_message.assert_awaited_with("C1", "ts1", text="⏹ Execution stopped.")
+        mock_orch.sessions.is_busy.assert_any_call("held-sess")
 
     @pytest.mark.asyncio
     async def test_compacting_decline_arms_and_the_repeat_press_forces(
@@ -336,9 +351,7 @@ class TestHandleInlineStop:
         assert _rows(audit) == [("slack.inline_stop", "U_OWNER", "invalid")]
 
 
-# ---------------------------------------------------------------------------
 # _handle_session_end — key fallback logic
-# ---------------------------------------------------------------------------
 
 
 class TestHandleSessionEnd:
@@ -372,7 +385,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.sessions.find_key_by_sid.assert_called_once_with(value)
-        mock_orch.sessions.remove.assert_called_once_with(removed)
+        mock_orch.sessions.remove.assert_called_once_with(removed, forget_unused_start=True)
         assert _ended(audit) == [("slack.session_end", value)]
 
     @pytest.mark.asyncio
@@ -417,7 +430,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.consolidator.consolidate_session.assert_called_once_with("key-1")
-        mock_orch.sessions.remove.assert_called_once_with("key-1")
+        mock_orch.sessions.remove.assert_called_once_with("key-1", forget_unused_start=True)
         # The consolidation is audited against the resolved key, not the raw value.
         assert _ended(audit) == [
             ("slack.session_end", "sid-with-consol"),
@@ -444,9 +457,7 @@ class TestHandleSessionEnd:
         assert "ended" in call_args[1]["text"]
 
 
-# ---------------------------------------------------------------------------
 # handle_message — inline stop button post is best-effort
-# ---------------------------------------------------------------------------
 
 
 class TestWorkingBlockPostFailure:
@@ -486,9 +497,7 @@ class TestWorkingBlockPostFailure:
         assert deleted <= posted, "deleted a message that was never posted"
 
 
-# ---------------------------------------------------------------------------
 # handle_message — turn-start "Link to Dashboard" gate
-# ---------------------------------------------------------------------------
 
 
 def _link_ids(blocks):
@@ -587,3 +596,151 @@ class TestWorkingBlockDashboardLinkGate:
         assert _link_ids(working), working
         assert footers, "footer not posted"
         assert not any(_link_ids(f) for f in footers), footers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("streaming", "click_on", "question", "rotate", "wait"),
+    [
+        # The answer streams through chat.startStream and is half written.
+        (True, "append_stream", "hi", False, False),
+        # Only the placeholders are up: no answer message exists yet.
+        (False, "post", "hi", False, False),
+        # A voice memo: its Slack message has no text, so no question row is imported.
+        (True, "append_stream", "", False, False),
+        # Slack refuses the next append, so the rest streams into a new message.
+        (True, "append_stream", "hi", True, False),
+        # Then a wait seals that answer and the text after it opens another message.
+        (True, "append_stream", "hi", True, True),
+    ],
+)
+async def test_a_mid_turn_link_ends_with_the_turns_final_answer(
+    tmp_path, monkeypatch, streaming, click_on, question, rotate, wait
+):
+    """The Link click lands mid-turn and the import reads the thread as it stands
+    then; the slot still ends on the final answer, with no placeholder row."""
+    import importlib
+
+    from chat_test_helpers import _make_state
+
+    from conftest import MockSlackClient
+    from kiro_crew.acp.types import EVENT_TOOL_CALL
+    from kiro_crew.dashboard import chat_persistence
+    from kiro_crew.providers.base import LLMEvent
+    from kiro_crew.slack import handler, interactions
+
+    handler_tests = importlib.import_module("test_slack_handler")
+    provider = handler_tests.FakeProvider(
+        [
+            LLMEvent(kind="text_chunk", text="the first half, "),
+            LLMEvent(kind="text_chunk", text="then the rest. "),
+            *(
+                [
+                    LLMEvent(
+                        kind=EVENT_TOOL_CALL, title="wait", tool_name="wait", tool_call_id="w1"
+                    ),
+                    LLMEvent(kind="text_chunk", text="after the wait"),
+                ]
+                if wait
+                else []
+            ),
+        ]
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(chat_persistence, "save_slot_off_loop", AsyncMock(return_value=True))
+    state = _make_state(tmp_path)
+
+    class _Slack(MockSlackClient):
+        imported: list[str] | None = None
+        refuse = False
+
+        async def fetch_thread_replies(
+            self, channel, thread_ts, limit=200, warn_on_pagination=True
+        ):
+            # ``conversations.replies``: the thread as the posts and edits so far left it.
+            thread = {"msg1": {"user": "U1", "text": question, "ts": "msg1"}}
+            for kind, action in self.actions:
+                if kind in ("post", "blocks", "start_stream"):
+                    thread[action["ts"]] = {
+                        "bot_id": "B1",
+                        "text": action["text"] or "",
+                        "ts": action["ts"],
+                    }
+                elif kind in ("update", "append_stream") and action["ts"] in thread:
+                    old = thread[action["ts"]]["text"] if kind == "append_stream" else ""
+                    thread[action["ts"]]["text"] = old + action["text"]
+                elif kind == "delete":
+                    thread.pop(action["ts"], None)
+            self.imported = [m["text"] for m in thread.values()]
+            return list(thread.values())
+
+        async def _click(self, kind):
+            if kind == click_on and self.imported is None:
+                assert await interactions._import_thread_to_slot(self, state, "C1", "thread1")
+
+        async def post_message(self, channel, text, thread_ts=None):
+            ts = await super().post_message(channel, text, thread_ts)
+            await self._click("post")
+            return ts
+
+        async def append_stream(self, channel, ts, text):
+            if self.refuse and self.imported is not None:
+                self.refuse = False
+                return False
+            ok = await super().append_stream(channel, ts, text)
+            await self._click("append_stream")
+            return ok
+
+    slack = _Slack()
+    slack.refuse = rotate
+    slack._stream_enabled = streaming
+    with (
+        patch.object(handler, "_dashboard_state", state),
+        patch.object(handler, "get_dashboard_state", return_value=state),
+    ):
+        await handler.handle_message(
+            slack, handler_tests.FakeSessionManager(provider), "C1", "hi", "thread1", "msg1", "U1"
+        )
+
+    # The click came while the turn ran: Working was up and the answer unfinished.
+    assert slack.imported and "Working…" in slack.imported, slack.imported
+    assert not any("then the rest" in text for text in slack.imported), slack.imported
+    assert sum(kind == "start_stream" for kind, _ in slack.actions) == (
+        int(streaming) + rotate + wait
+    )
+    slot = state.get_linked_slot("thread1")
+    # After a wait the imported row keeps the answer it read and the new text is
+    # appended: it never overwrites the answer from before the wait.
+    answer = (
+        [("assistant", "the first half, "), ("assistant", "after the wait")]
+        if wait
+        else [("assistant", "the first half, then the rest.")]
+    )
+    assert [(m["role"], m["content"]) for m in slot.messages] == [
+        *([("user", question)] if question else []),
+        *answer,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside_code_channel", [True, False])
+async def test_a_shared_user_stops_their_turn_outside_a_code_channel_only(
+    setup_interactions, mock_orch, outside_code_channel: bool
+) -> None:
+    """slack.shared_access: an admitted shared user's Stop works, except in a code channel."""
+    interactions = setup_interactions
+    mock_orch.sessions.stop_turn = AsyncMock(return_value="soft")
+    with (
+        patch("kiro_crew.slack.interactions.is_allowed_user", return_value=True),
+        patch(
+            "kiro_crew.slack.interactions_sessions._outside_code_channel",
+            AsyncMock(return_value=outside_code_channel),
+        ),
+        patch("kiro_crew.slack.interactions.sel") as mock_sel,
+    ):
+        mock_sel.return_value.log_api_access = MagicMock()
+        mock_sel.return_value.log_tool_invocation = MagicMock()
+        await interactions._handle_inline_stop(
+            {"user": {"id": "U_SHARED"}}, {"value": "sess-k"}, "C1", "ts1", "U_SHARED"
+        )
+    assert mock_orch.sessions.stop_turn.await_count == (1 if outside_code_channel else 0)

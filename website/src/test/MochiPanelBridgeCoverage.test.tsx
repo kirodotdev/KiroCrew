@@ -664,6 +664,53 @@ describe('panelBridge connection indicator tracks the socket', () => {
     }
   })
 
+  it('takes a random part off each delay and keeps growing after an early drop', async () => {
+    vi.useFakeTimers()
+    // The largest random part: each delay loses just under half.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.999)
+    try {
+      const bridge = await loadBridge()
+      bridge.onChatDone(() => undefined)
+      socket().onopen?.()
+      const first = MockSocket.instances.length
+      socket().onclose?.()
+      vi.advanceTimersByTime(500)
+      expect(MockSocket.instances.length).toBe(first)
+      vi.advanceTimersByTime(1) // 1000 less 499
+      expect(MockSocket.instances.length).toBe(first + 1)
+      // Opened and dropped at once: the gateway is not healthy, so 2000 less 999.
+      socket().onopen?.()
+      socket().onclose?.()
+      vi.advanceTimersByTime(1000)
+      expect(MockSocket.instances.length).toBe(first + 1)
+      vi.advanceTimersByTime(1)
+      expect(MockSocket.instances.length).toBe(first + 2)
+    } finally {
+      random.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts the backoff over once a socket stayed open long enough', async () => {
+    vi.useFakeTimers()
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      const bridge = await loadBridge()
+      bridge.onChatDone(() => undefined)
+      const first = MockSocket.instances.length
+      socket().onclose?.() // never opened: the next delay doubles to 2000
+      vi.advanceTimersByTime(1000)
+      socket().onopen?.()
+      vi.advanceTimersByTime(10_000)
+      socket().onclose?.()
+      vi.advanceTimersByTime(1000)
+      expect(MockSocket.instances.length).toBe(first + 2)
+    } finally {
+      random.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('an error closes the socket rather than leaving it half-dead', async () => {
     vi.useFakeTimers()
     try {
@@ -1318,9 +1365,71 @@ describe('panelBridge edit-and-resend and file URLs', () => {
     })
   })
 
+  it('adds the row id when the edited message has one', async () => {
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('fixed text', '1712345678', 'mid-1')).toEqual({ ok: true })
+    expect(bodyOf(calls('/edit-resend', 'POST')[0])).toEqual({
+      ts: '1712345678',
+      content: 'fixed text',
+      at_message_id: 'mid-1',
+    })
+  })
+
   it('reports a failed edit so the caller can fall back to a plain send', async () => {
     route('/edit-resend', { reject: true }, 'POST')
     const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({ ok: false })
+  })
+
+  it('reports a rotated-chat refusal so the caller shows it instead of sending', async () => {
+    route(
+      '/edit-resend',
+      { ok: false, status: 409, body: { error: 'fork the chat to edit it', code: 'rewind_rotated_chat' } },
+      'POST',
+    )
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({
+      ok: false,
+      refused: true,
+      code: 'rewind_rotated_chat',
+      message: 'fork the chat to edit it',
+    })
+  })
+
+  it('reports a busy slot as a refusal, so the edit is not sent as a new prompt', async () => {
+    route('/edit-resend', { ok: false, status: 409, body: { error: 'slot is running', code: 'slot_running' } }, 'POST')
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({
+      ok: false,
+      refused: true,
+      code: 'slot_running',
+      message: 'slot is running',
+    })
+  })
+
+  it('reports any 409 that names a code as a refusal; only a bare 409 falls back', async () => {
+    route('/edit-resend', { ok: false, status: 409, body: { error: 'session is busy', code: 'edit_resend_session_busy' } }, 'POST')
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({
+      ok: false,
+      refused: true,
+      code: 'edit_resend_session_busy',
+      message: 'session is busy',
+    })
+    route('/edit-resend', { ok: false, status: 409, body: { error: 'conflict' } }, 'POST')
+    expect(await bridge.editResend('t', '1')).toEqual({ ok: false })
+  })
+
+  it('reports a failed save that names a code as a refusal; a bare 500 falls back', async () => {
+    route('/edit-resend', { ok: false, status: 503, body: { error: 'could not save', code: 'edit_resend_save_failed' } }, 'POST')
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({
+      ok: false,
+      refused: true,
+      code: 'edit_resend_save_failed',
+      message: 'could not save',
+    })
+    route('/edit-resend', { ok: false, status: 500, jsonThrows: true }, 'POST')
     expect(await bridge.editResend('t', '1')).toEqual({ ok: false })
   })
 

@@ -193,7 +193,10 @@
   .pr-todo-brief dd { margin: 0; color: var(--text, #e4e4e7); }
   /* The card's choices. Real buttons: picking one puts a reply in the chat box. */
   .pr-todo-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-  .pr-todo-opt { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  /* A choice shows its whole text, so a long one wraps inside the card instead of
+     running past it on a narrow screen. */
+  .pr-todo-opt { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 12px;
+    max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;
     border: 1px solid var(--border, #3a3a40); background: var(--bg, transparent);
     color: var(--text, #e4e4e7); cursor: pointer;
     transition: border-color var(--pr-motion-fast) var(--pr-ease), background var(--pr-motion-fast) var(--pr-ease); }
@@ -492,7 +495,7 @@
   <div class="pr-head">
     <div class="pr-titles">
       <div>
-        <div class="pr-eyebrow" id="pr-eyebrow" data-i18n="doing">What this Bot is doing</div>
+        <div class="pr-eyebrow" id="pr-eyebrow" data-i18n="doing">What this bot is doing</div>
         <div class="pr-title" id="pr-title">Project report</div>
       </div>
       <div class="pr-sentence" id="pr-sentence" style="margin-left:auto"></div>
@@ -524,10 +527,10 @@
     <span data-dashboard-field="items">&mdash;</span>,
     <span data-dashboard-field="omitted">&mdash;</span> <span data-i18n="note_more_not_shown">more not shown</span>,
     <span data-dashboard-field="series">&mdash;</span> <span data-i18n="note_with_spend">with spend</span>,
-    <span data-dashboard-field="for_you">&mdash;</span> <span data-i18n="note_raised">raised by the Bot</span>,
+    <span data-dashboard-field="for_you">&mdash;</span> <span data-i18n="note_raised">raised by the bot</span>,
     <span data-dashboard-field="verdict">&mdash;</span> <span data-i18n="note_verdict">verdict</span>,
     <span data-dashboard-field="ci">&mdash;</span>,
-    <span id="pr-note-pub"><span data-dashboard-field="published">&mdash;</span> <span data-i18n="note_published">published by the Bot</span>,</span>
+    <span id="pr-note-pub"><span data-dashboard-field="published">&mdash;</span> <span data-i18n="note_published">published by the bot</span>,</span>
     <span data-i18n="note_last_entry">last entry</span> <span data-dashboard-field="last_entry_at">&mdash;</span>.
   </div>
 </div>
@@ -543,23 +546,23 @@
   // override. The zh-CN strings are \u-escaped so the source stays ASCII.
   var I18N = {
     en: {
-      doing: 'What this Bot is doing', doing_session: 'What this session is doing',
+      doing: 'What this bot is doing', doing_session: 'What this session is doing',
       page_title: 'Project report',
       note_more_not_shown: 'more not shown', note_with_spend: 'with spend',
-      note_raised: 'raised by the Bot', note_verdict: 'verdict', note_last_entry: 'last entry',
+      note_raised: 'raised by the bot', note_verdict: 'verdict', note_last_entry: 'last entry',
       just_now: 'just now', ago: '{t} ago', quiet_prefix: 'quiet ',
       verdict_on_track: 'On track', verdict_needs_you: 'Needs you', verdict_blocked: 'Blocked',
       verdict_no_word: 'No word yet',
-      verdict_superseded_head: 'The Bot has not posted since the log last advanced.',
-      verdict_none_head: 'The Bot has not posted a verdict yet.',
+      verdict_superseded_head: 'The bot has not posted since the log last advanced.',
+      verdict_none_head: 'The bot has not posted a verdict yet.',
       verdict_past: 'Its last word was "{h}". Read it as a past reading.',
       verdict_blocker_label: 'The one in the way: ', crewmate_wrote: 'Bot wrote this',
-      note_published: 'published by the Bot', pub_title: 'Published by the Bot',
+      note_published: 'published by the bot', pub_title: 'Published by the bot',
       pub_none: 'none', pub_shown: 'showing {n} of {m}', pub_a_board: 'a board',
       pub_cols: 'columns capped at {n}', pub_yes: 'yes', pub_no: 'no',
-      empty_hint_published: 'No tasks tracked yet. Below is what this Bot last published.',
+      empty_hint_published: 'No tasks tracked yet. Below is what this bot last published.',
       vp_accepted: 'Accepted', vp_rejected: 'Rejected', vp_unblock: 'Unblock',
-      vp_answer: 'Answer', vp_awaiting: 'Awaiting Bot review',
+      vp_answer: 'Answer', vp_awaiting: 'Awaiting bot review',
       lanes_red: '{n} red', lanes_did_not_run: '{n} did not run',
       lane_never_started: 'lane never started \u2014 not a finding',
       rerun_it: 'rerun it', owner_maintainer: 'maintainer', owner_yours: 'yours',
@@ -610,15 +613,15 @@
       dr_result_empty: 'No output yet. A pull request, a branch or a handoff summary appears here when the task produces one.',
       pull_request: 'Pull request', accepted_by: 'Accepted by the conductor.',
       dr_lanes: 'Lanes',
-      dr_lanes_green: 'Every lane green on the last board the Bot read.',
-      dr_lanes_none: 'No lane board for this task. The Bot writes one when it reads a pull request\u2019s checks.',
+      dr_lanes_green: 'Every lane green on the last board the bot read.',
+      dr_lanes_none: 'No lane board for this task. The bot writes one when it reads a pull request\u2019s checks.',
       events_label: 'Events', of_word: 'of', ev_recorded_pre: 'This task recorded ',
       ev_recorded_post: ', and the page is no longer carrying their text.',
       ev_none: 'No events recorded against this task yet.',
       round_word: 'round', close_word: 'Close', task_word: 'task',
       show_only: 'Show only this workstream', pill_all: 'All',
       empty_all: 'No workstream yet. Nothing needs you, and nothing has been spent.',
-      empty_hint: 'Give this Bot a goal in the chat, and its work shows up here: what is in flight, what it cost, and anything waiting on you.',
+      empty_hint: 'Give this bot a goal in the chat, and its work shows up here: what is in flight, what it cost, and anything waiting on you.',
       empty_no_tree: 'No workstream yet, so there is no tree to show. What is below was not raised by a board.',
       no_workstream_dot: 'No workstream yet.',
       sent_done: 'done ', sent_spent: ', spent ', sent_in_flight: ' in flight, spent ',
@@ -810,6 +813,56 @@
 
   function txt(v) { return typeof v === 'string' && v.trim() ? v.trim() : null; }
   function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  //: A task's pull request as text, or null. The fold writes `pr` as an INT (the
+  //: `work_report` tool's `pr` is an integer), which `txt` alone reads as absent;
+  //: a non-empty string is read as text. 0 is the fold's "not a number", not a PR.
+  function prText(v) {
+    if (typeof v === 'number') return isFinite(v) && v > 0 && v % 1 === 0 ? String(v) : null;
+    return txt(v);
+  }
+  //: The PR number a `ci.pr` or a task's `pr` names, for matching the two: the
+  //: helper passes on whatever it was given (`123`, `#123`, a pull URL).
+  function prKey(v) {
+    var s = prText(v);
+    if (!s) return null;
+    var m = /^#?(\d+)$/.exec(s) || /\/pull\/(\d+)\/?(?:[?#].*)?$/.exec(s);
+    return m ? String(parseInt(m[1], 10)) : s;
+  }
+  function pullUrl(v) {
+    var s = prText(v);
+    var m = s && /^(https?:\/\/[^?#]*\/pull\/\d+)\/?(?:[?#].*)?$/i.exec(s);
+    return m ? m[1].toLowerCase() : null;
+  }
+  //: How many tasks on the page, across every board, *keep* returns true for.
+  function countTasks(keep) {
+    var n = 0, list = streams();
+    for (var i = 0; i < list.length; i++) {
+      var tasks = tasksOf(list[i]);
+      for (var j = 0; j < tasks.length; j++) if (keep(tasks[j])) n++;
+    }
+    return n;
+  }
+  //: Whether the page left any board or task out, so a count over it proves nothing.
+  function pageOmits() {
+    if ((num(fields().omitted) || 0) > 0) return true;
+    return streams().some(function (s) { return (num(s.tasks_omitted) || 0) > 0; });
+  }
+  //: Whether the `ci` board is this task's PR: the same pull URL, or else the same
+  //: number. A board whose `checks` name tasks (the helper's `--item`) is only for
+  //: those; an id repeats across boards only on a rebuilt board's copy of the task,
+  //: which carries the same PR. A board naming no task needs the only task with that
+  //: number on a page that left none out, because a bare number names no repository.
+  function boardIsFor(board, t) {
+    var ids = Object.keys(board.checks);
+    if (ids.length && ids.indexOf(txt(t.item_id) || '') < 0) return false;
+    var a = pullUrl(board.pr), b = pullUrl(t.pr);
+    if (a && b) return a === b;
+    var key = prKey(t.pr);
+    if (!key || prKey(board.pr) !== key) return false;
+    if (ids.length) return true;
+    if (pageOmits()) return false;
+    return countTasks(function (x) { return prKey(x.pr) === key; }) === 1;
+  }
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -976,8 +1029,10 @@
     var t = (text || '').replace(/`/g, '').trim();
     if (!t) return '';
     //: A sentence ends at . ! ? followed by space and a capital letter, so ".md",
-    //: "docs/." and "(incl. nested)" do not cut a sentence in half.
-    var parts = t.split(/(?<=[.!?])\s+(?=[A-Z])/);
+    //: "docs/." and "(incl. nested)" do not cut a sentence in half. The CJK 。！？,
+    //: the danda ।॥, the Arabic ؟ and the Urdu ۔ end one with or without a space;
+    //: a run of them ("！？") ends one sentence.
+    var parts = t.split(/(?<=[.!?])\s+(?=[A-Z])|(?<=[。！？।॥؟۔])\s*(?=[^\s.!?。！？।॥؟۔])/);
     var pick = '', k;
     for (k = 0; k < parts.length; k++) {
       if (STOP_WORDS.test(parts[k])) { pick = parts[k]; break; }
@@ -1048,12 +1103,15 @@
   }
 
   //: One task's build counts, or null. Read by `item_id` because that is the only
-  //: identifier the fold guarantees is stable across a render.
+  //: identifier the fold guarantees is stable across a render, and only when the
+  //: board's PR is this task's (`boardIsFor`): a task whose worker reported a new PR
+  //: keeps its id, and an id repeats across boards. A board naming no PR keeps them.
   function checksOf(t) {
     var board = ciBoard();
     if (!board) return null;
     var row = board.checks[txt(t.item_id) || ''];
     if (!row || typeof row !== 'object') return null;
+    if (board.pr && !boardIsFor(board, t)) return null;
     var pass = num(row.pass), fail = num(row.fail), running = num(row.running);
     if (pass === null && fail === null && running === null) return null;
     return { pass: pass || 0, fail: fail || 0, running: running || 0 };
@@ -1080,14 +1138,20 @@
     return null;
   }
 
+  //: The PR chip's words (its PR and its build mark), which the row draws.
+  function chipText(t) {
+    var chip = prChip(t);
+    return chip ? chip.textContent : null;
+  }
+
   //: What a row DRAWS, as one string. Only the drawn values: a row whose credits
   //: moved in the sixth decimal looks identical to a reader, and flashing it would
   //: teach them to ignore the mark.
   function rowDigest(t) {
     return [
-      txt(t.state), txt(t.status), txt(t.verdict), txt(t.summary), txt(t.pr),
+      txt(t.state), txt(t.status), txt(t.verdict), txt(t.summary), prText(t.pr),
       fmtCr(credits(t)), fmtDur(t.duration_ms), txt(t.last_report_at),
-      txt(t.decision), num(t.events_seen),
+      txt(t.decision), num(t.events_seen), chipText(t),
     ].join('\u0001');
   }
 
@@ -1129,9 +1193,11 @@
   //: OPEN items only, the rule the fold's own `needs_you` keeps. A worker's last word
   //: outlives the conductor's close, so a closed task can still read `question` or
   //: `blocked`; drawing it here would also raise the count, since `needsYou` lifts
-  //: the fold's number to the rows it draws.
+  //: the fold's number to the rows it draws. The fold's `awaits_person`, when sent, is
+  //: that rule per row: a report naming a person that no decide or steer answered.
   function needsMe(t) {
     if (txt(t.state) !== 'open') return false;
+    if (typeof t.awaits_person === 'boolean') return t.awaits_person;
     var st = txt(t.status);
     return st === 'question' || st === 'blocked';
   }
@@ -1695,7 +1761,7 @@
   //: is not a failure. Drawing both as red spends a reader's attention deciding
   //: which kind of red it is, every time.
   function prChip(t) {
-    var pr = txt(t.pr);
+    var pr = prText(t.pr);
     if (!pr) return null;
     var label = /^\d+$/.test(pr) ? 'PR ' + pr : pr;
     var c = checksOf(t);
@@ -1874,7 +1940,7 @@
       //: work out which is the one waiting.
       need.total
         ? (need.mine
-            ? need.mine + ' of them raised by the Bot'
+            ? need.mine + ' of them raised by the bot'
             : need.total === 1 ? i18n('kpi_one_answer') : i18n('kpi_answers'))
         //: Cards written before the person last wrote in the chat are not counted here,
         //: but they are not "nothing": the subtitle says how many were asked before that.
@@ -2042,10 +2108,6 @@
     }
     return { question: m[1].trim(), options: opts, rec: recIdx };
   }
-  function shortLabel(s) {
-    var t = txt(s) || '';
-    return t.length > 48 ? t.slice(0, 47).trimEnd() + '\u2026' : t;
-  }
   function refOf(title, id) {
     return '"' + (title || 'this item') + '"' + (id ? ' (' + id + ')' : '');
   }
@@ -2058,7 +2120,7 @@
       var wo = written.options.slice(0, OPT_MAX);
       for (k = 0; k < wo.length; k++) {
         if (!txt(wo[k])) continue;
-        out.push({ label: shortLabel(wo[k]), say: ref + ': ' + txt(wo[k]), rec: k === 0 });
+        out.push({ label: txt(wo[k]), say: ref + ': ' + txt(wo[k]), rec: k === 0 });
       }
     } else if (kind === 'approve') {
       out.push({ label: W('go'), say: ref + ': ' + W('go'), rec: true });
@@ -2070,7 +2132,7 @@
       var r = parseRuling(raw);
       if (r) {
         for (k = 0; k < r.options.length; k++) {
-          out.push({ label: shortLabel(r.options[k]), say: ref + ': ' + r.options[k],
+          out.push({ label: r.options[k], say: ref + ': ' + r.options[k],
             rec: k === r.rec });
         }
       } else {
@@ -2088,6 +2150,14 @@
   var deskPicked = {};
   function act(text) {
     try { parent.postMessage({ type: 'kirocrew-dashboard:act', text: text }, '*'); }
+    catch (e) { /* no host: the choice simply does nothing */ }
+  }
+  //: A FINISHED choice asks the host to send it in one click. The host sends only when
+  //: the person turned "Send replies in one click" on; otherwise, or on any refusal,
+  //: it fills the composer exactly as `act` does. The "own words" choice stays `act`:
+  //: its text is a starter the person finishes.
+  function send(text) {
+    try { parent.postMessage({ type: 'kirocrew-dashboard:send', text: text }, '*'); }
     catch (e) { /* no host: the choice simply does nothing */ }
   }
 
@@ -2372,7 +2442,7 @@
           b.type = 'button';
           b.title = c.say;
           b.addEventListener('click', function () {
-            act(c.say);
+            if (c.own) act(c.say); else send(c.say);
             deskPicked[row.key] = c.own ? W('own') : c.label;
             it.classList.add('pr-going');
             //: Redraw, so the other cards close the gap this one leaves; the picked
@@ -3143,7 +3213,7 @@
     //: finished task wants the thing it produced; a blank area there reads as a
     //: page that failed rather than as work that has not landed.
     var out = [];
-    if (txt(t.pr)) out.push(i18n('pull_request') + ' ' + txt(t.pr));
+    if (prText(t.pr)) out.push(i18n('pull_request') + ' ' + prText(t.pr));
     if (txt(t.state) === 'accepted') out.push(i18n('accepted_by'));
     body.appendChild(section(i18n('dr_result'), out.join(' \u00b7 '), i18n('dr_result_empty')));
 
@@ -3181,7 +3251,7 @@
     var sec = el('div', 'pr-dr-sec');
     sec.appendChild(el('div', 'pr-dr-k', i18n('dr_lanes')));
     var board = ciBoard();
-    var mine = board && txt(board.pr) && txt(board.pr) === txt(t.pr) ? redLanes(board) : [];
+    var mine = board && boardIsFor(board, t) ? redLanes(board) : [];
     if (!mine.length) {
       var c = checksOf(t);
       sec.appendChild(el('div', 'pr-dr-none', c && c.fail === 0 && c.pass > 0

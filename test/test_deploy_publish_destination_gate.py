@@ -39,13 +39,24 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def _cloud_deployment_admitted(_floor_monkeypatch):
+    """These pin the publish lists, not the platform gate, which withholds AWS on native Windows.
+
+    A test about the platform gate sets it to False itself.
+    """
+    from kiro_crew.dashboard.handlers import _shared
+
+    _floor_monkeypatch.setattr(_shared, "admits_cloud_deployment", lambda _t="aws": True)
+
+
 class _NonRestrictedState:
     _restricted_keys: set = set()
     _slots: dict = {}
 
 
-class _Req:
-    """Non-restricted dashboard request."""
+class _Req(dict):
+    """Non-restricted dashboard request (a mapping, like ``web.Request``)."""
 
     def __init__(self, body=None, *, match_info=None, headers=None):
         self._body = body or {}

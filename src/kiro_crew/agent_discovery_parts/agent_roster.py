@@ -238,21 +238,25 @@ def _with_edition_agents(disk_agents: list[AgentInfo]) -> list[AgentInfo]:
 
 def _global_agent_info(f: Path, data: dict[str, Any]) -> AgentInfo:
     """Build an :class:`AgentInfo` for a user-level (``~/.kiro/agents``) config."""
-    # Coerced BEFORE the package-detection below, which does
-    # ``stem.endswith(agent_name)``: a non-string name raised TypeError there, and
-    # the broad ``except`` around the caller's loop turned that into a silently
-    # DROPPED agent rather than a degraded one. Falling back to the filename stem
-    # keeps the row selectable under the name its file already implies.
+    # Coerced BEFORE the package-detection below: a non-string name (an int, say)
+    # would raise TypeError at ``len(agent_name)`` when the package prefix is
+    # sliced off, and the broad ``except`` around the caller's loop would turn
+    # that into a silently DROPPED agent rather than a degraded one. Falling back
+    # to the filename stem keeps the row selectable under the name its file
+    # already implies.
     agent_name = spec_str(data, "name", f.stem)
     stem = f.stem
 
     package = ""
     # Package-installed agents follow the "{package}-{name}.json" filename
     # convention (a generic package-manager convention, not tied to any specific
-    # tool). A plain "{name}.json" is built-in.
-    is_package_filename = agent_name and stem.endswith(agent_name) and stem != agent_name
+    # tool). A plain "{name}.json" is built-in, and so is a stem that merely
+    # ends with the name ("my_atlas", "myreviewer"): only a non-empty package
+    # followed by "-" and the name counts.
+    suffix = f"-{agent_name}"
+    is_package_filename = bool(agent_name) and stem.endswith(suffix) and len(stem) > len(suffix)
     if is_package_filename:
-        pkg_stem = f.stem
+        pkg_stem = stem
         if pkg_stem.startswith("local-"):
             pkg_stem = pkg_stem[len("local-") :]
         package = pkg_stem[: -(len(agent_name) + 1)]
@@ -315,8 +319,9 @@ def list_agents(
     ``session/set_mode``.
 
     With *project_dir*, both the user directory (``~/.kiro/agents``, or
-    *agents_dir*) and the project's (``<project>/.kiro/agents`` plus
-    ``<project>/.kiro/*.agent-spec.json``) are searched. A project agent SHADOWS
+    *agents_dir*) and the project's ``<project>/.kiro/agents`` are searched; the
+    legacy ``<project>/.kiro/*.agent-spec.json`` specs are not, because kiro-cli
+    cannot activate a name declared only there. A project agent SHADOWS
     a same-named user agent (logged), mirroring kiro-cli, which resolves
     ``--agent`` against its cwd first and is spawned with the project dir as cwd.
     The loser is unreachable, so it is not returned.
@@ -422,6 +427,19 @@ def list_agents(
             seen[a.name] = a
         elif a.package and not existing.package:
             seen[a.name] = a
+        elif not a.package and not existing.package:
+            # Two plain files declaring one name, such as a copy whose name was
+            # never edited: no package explains the second, and it still takes
+            # its own stem, so the drop is said where an operator sees it. The
+            # name and filenames are rendered with ``%r``: a newline in a
+            # declared name is escaped instead of starting a forged log record.
+            logger.warning(
+                "Duplicate agent name %r in %r and %r; keeping %r",
+                a.name,
+                existing.filename,
+                a.filename,
+                existing.filename,
+            )
         elif a.package and existing.package:
             if a.package == existing.package:
                 # A locally published package ships both "{package}-{name}.json"
@@ -436,7 +454,7 @@ def list_agents(
                 )
             else:
                 logger.warning(
-                    "Duplicate agent name '%s' from packages '%s' and '%s'; keeping '%s'",
+                    "Duplicate agent name %r from packages %r and %r; keeping %r",
                     a.name,
                     existing.package,
                     a.package,

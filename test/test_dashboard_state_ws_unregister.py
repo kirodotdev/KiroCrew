@@ -54,7 +54,10 @@ class TestWebSocketUnregisteredOnEveryExit:
 
         class Request(dict):
             def __init__(self) -> None:
-                super().__init__({"user": state.owner_id, "app": "", "is_dashboard_user": True})
+                # The owner's own session: with no owner configured that is the
+                # desktop app's subject.
+                owner = state.owner_id or "local-app"
+                super().__init__({"user": owner, "app": "", "is_dashboard_user": True})
                 self.app = {"state": state}
 
         class FakeWebSocket(dict):
@@ -78,7 +81,7 @@ class TestWebSocketUnregisteredOnEveryExit:
 
         fake_ws = FakeWebSocket()
         monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
-        monkeypatch.setattr(dashboard_ws.web, "WebSocketResponse", lambda **kwargs: fake_ws)
+        monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", lambda **kwargs: fake_ws)
         monkeypatch.setattr(source_providers, "schedule_check_refresh", MagicMock())
         monkeypatch.setattr(source_providers, "schedule_visibility_refresh", MagicMock())
 

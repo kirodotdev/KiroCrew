@@ -15,8 +15,9 @@ argv on purpose -- ``is_kiro_cli`` exists so a delegating spawn can route throug
 So a harness can carry the marker two ways: routed through the chokepoint directly, or
 spawned inside a marked tool tree. Either way it is an orphaned harness in the slice,
 in no record, past the age floor -- the one stray class this arm can reach. That is why
-the exclusion requires the marker AND a non-harness argv0, and why these tests pin the
-harness-routing sites rather than a separation that does not exist.
+the exclusion requires the marker AND a non-harness argv0. No core module routes a
+harness through the chokepoint; an installed app does (Auto-Improvement's agent runner
+spawns ``claude`` through it with ``start_new_session=True``).
 """
 
 from __future__ import annotations
@@ -40,6 +41,13 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_VALUE,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.ids import unallocatable_pids
+
+#: Fake slice pids no OS can issue: ``_unowned`` drops ``os.getpid()``, which a
+#: literal in the agent slice can equal on an xdist worker. Three tool/harness
+#: pairs; the second of each is the managed pid, so order-dependent kill
+#: assertions are unchanged.
+_TOOL_A, _CTRL_A, _TOOL_B, _HARNESS_B, _CTRL_C1, _CTRL_C2 = sorted(unallocatable_pids(6))
 
 _SRC = Path(sandbox.__file__).resolve().parent
 
@@ -48,17 +56,6 @@ _SRC = Path(sandbox.__file__).resolve().parent
 #: threads the ``is_kiro_cli`` delegation decision into it directly -- so a runtime this
 #: install starts as a leader carries no tool marker.
 _LEADER_SPAWN_SITES = ("acp/runtime.py", "acp/client.py", "acp/launch.py")
-
-#: Sites that route a MANAGED-HARNESS argv through the tool chokepoint, which is why
-#: the exclusion cannot rest on the marker alone. The pod child probe spawns
-#: ``kiro-cli`` through it with ``is_kiro_cli=delegate``; the auto-improvement agent
-#: runner spawns ``claude`` through it with ``start_new_session=True``. Both basenames
-#: are in ``session_pid._MANAGED_AGENT_BASENAMES``, both land in the slice through
-#: ``cgroup_scope_argv``, and neither is in any membership record.
-_HARNESS_ROUTING_SITES = (
-    "agent_sdk/pod_child_probe.py",
-    "apps/builtins/auto_improvement/spine/agent_runner.py",
-)
 
 
 def _marked_env() -> dict[str, str]:
@@ -214,27 +211,6 @@ def _referenced_names(relative: str) -> set[str]:
     }
 
 
-@pytest.mark.parametrize("relative", _HARNESS_ROUTING_SITES)
-def test_the_chokepoint_still_has_a_harness_named_caller(relative: str) -> None:
-    """Why the exclusion needs the argv conjunction, pinned where the need comes from.
-
-    The chokepoint accepts harness argv on purpose -- ``is_kiro_cli`` exists so a
-    delegating spawn can route through it instead of calling ``wrap_argv`` directly --
-    and these sites take that route with an argv0 in ``_MANAGED_AGENT_BASENAMES``. A
-    stranded one of them is an orphaned harness inside the slice carrying the tool
-    marker, which is the population the conjunction in ``_unowned`` keeps reachable.
-
-    This fails when a site stops routing that way, which is the moment to re-check
-    whether the conjunction still earns its place -- rather than discovering later that
-    it guards nothing, or that a third site reintroduced the case unnoticed.
-    """
-    chokepoint = "sandboxed_spawn" + "_argv"
-    assert chokepoint in _referenced_names(relative), (
-        f"{relative} no longer routes its harness spawn through the chokepoint -- "
-        "re-check whether _unowned still needs the managed-argv conjunction"
-    )
-
-
 @pytest.mark.parametrize("relative", _LEADER_SPAWN_SITES)
 def test_a_session_leader_spawn_reaches_the_wrap_directly(relative: str) -> None:
     """A runtime this install starts as a session leader carries no tool marker at all.
@@ -308,11 +284,11 @@ def test_a_sandbox_tool_leaves_the_population_before_it_is_counted() -> None:
     """
     killed: list[int] = []
     audited: list[tuple[int, str, str]] = []
-    # 4101 is the tool: marked, and not a harness. 4102 is the control harness.
+    # _TOOL_A is the tool: marked, and not a harness. _CTRL_A is the control harness.
     reconciler = _reconciler(
-        kernel={4101, 4102},
-        sandbox_tools={4101},
-        managed={4102},
+        kernel={_TOOL_A, _CTRL_A},
+        sandbox_tools={_TOOL_A},
+        managed={_CTRL_A},
         killed=killed,
         audited=audited,
     )
@@ -322,9 +298,9 @@ def test_a_sandbox_tool_leaves_the_population_before_it_is_counted() -> None:
     second = reconciler.run_once()
 
     assert second.unowned_alive == 1
-    assert killed == [4102], "the tool is spared and the control pid is signalled"
+    assert killed == [_CTRL_A], "the tool is spared and the control pid is signalled"
     assert all(
-        pid != 4101 for pid, _outcome, _why in audited
+        pid != _TOOL_A for pid, _outcome, _why in audited
     ), "an excluded pid collects no attribution row at all"
 
 
@@ -340,13 +316,16 @@ def test_a_harness_inside_a_tool_tree_stays_a_candidate() -> None:
     """
     killed: list[int] = []
     reconciler = _reconciler(
-        kernel={4111, 4112}, sandbox_tools={4111, 4112}, managed={4112}, killed=killed
+        kernel={_TOOL_B, _HARNESS_B},
+        sandbox_tools={_TOOL_B, _HARNESS_B},
+        managed={_HARNESS_B},
+        killed=killed,
     )
 
     reading = reconciler.run_once()
     assert reading.unowned_alive == 1, "the leaked harness is still counted"
     reconciler.run_once()
-    assert killed == [4112], "the harness is reachable and the tool is not"
+    assert killed == [_HARNESS_B], "the harness is reachable and the tool is not"
 
 
 def test_an_unreadable_marker_does_not_exclude() -> None:
@@ -356,12 +335,12 @@ def test_an_unreadable_marker_does_not_exclude() -> None:
     which is exactly where they sit on a host with no marker at all.
     """
     killed: list[int] = []
-    reconciler = _reconciler(kernel={4201, 4202}, tool_check_raises=True, killed=killed)
+    reconciler = _reconciler(kernel={_CTRL_C1, _CTRL_C2}, tool_check_raises=True, killed=killed)
 
     reading = reconciler.run_once()
     assert reading.unowned_alive == 2
     reconciler.run_once()
-    assert sorted(killed) == [4201, 4202]
+    assert sorted(killed) == [_CTRL_C1, _CTRL_C2]
 
 
 def test_the_exclusion_reads_the_marker_from_a_fixture_process_table(tmp_path: Path) -> None:

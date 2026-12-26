@@ -46,14 +46,22 @@ before the backend that will append is spawned; on such an install the live
 file overshoots the cap by at most one chat session's shell activity. A kiro-cli
 started by hand with the agent spec writes the file too; the next gateway tick
 or chat start on that data home bounds it.
+
+Windows runs spec hooks through ``cmd.exe``, which cannot parse the POSIX
+command, so :func:`platform_spec_hooks` swaps it, when the agent spec is built
+on Windows, for a form that calls the gateway's Python directly and appends the
+same record. POSIX installs keep the shipped command byte for byte.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.jsonl_util import rotate_jsonl_at
 
 logger = logging.getLogger(__name__)
@@ -65,7 +73,10 @@ SHELL_AUDIT_LOG_NAME = "audit.log"
 #: Rotate ``audit.log`` aside once it reaches this size. At the measured rate
 #: (4.4 MB in five weeks on one install) 8 MiB is about nine and a half weeks
 #: of shell history in the live file before the first rotation, and with the
-#: one kept generation roughly four months on disk. The steady-state bound on
+#: one kept generation roughly four months on disk; fewer where shell results
+#: run long, since a record carries the result as the hook got it: whole on
+#: kiro-cli, up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP`` characters where Kiro
+#: Crew runs the hook (``hook_output.spec_hook_output``). The steady-state bound on
 #: disk is this cap plus one cleanup-tick interval (at most
 #: ``SessionCleanup.MAX_TICK_INTERVAL_SECS``) of shell activity of overshoot on
 #: the live file, times the two generations kept.
@@ -87,6 +98,113 @@ _warned_at: dict[Path, float] = {}
 def shell_audit_log_path(data_home: Path) -> Path:
     """The audit log's path under *data_home*: the file the hook command names."""
     return data_home / SHELL_AUDIT_LOG_NAME
+
+
+#: How the bundled POSIX hook in ``config/defaults.json`` starts. A command that
+#: starts this way is the shipped one, never a hook a user wrote.
+_POSIX_AUDIT_HOOK_PREFIX = 'f="${KIROCREW_HOME:-$HOME/.kiro/crew}/' + SHELL_AUDIT_LOG_NAME + '"'
+
+#: The same append as the POSIX hook's ``python3`` branch, as Python source for
+#: ``cmd /c``. Windows runs hooks through ``cmd.exe``, which has none of the
+#: POSIX hook's shell syntax, so this form calls Python directly. The source has
+#: no double quote (cmd would end the ``-c`` argument there) and no ``%`` (cmd
+#: would try to expand it), which is why the stamp is built with ``str.format``
+#: instead of ``strftime``. It resolves the data home itself, as the POSIX
+#: ``${KIROCREW_HOME:-$HOME/.kiro/crew}`` does, and keeps the one write so
+#: concurrent calls never interleave a record.
+#:
+#: The C runtime's ``O_APPEND`` is a seek then a write, so two hook processes
+#: that reach the end of the file together write over each other's record.
+#: :data:`_WINDOWS_APPEND_ONLY_OPEN` first opens the file with append-only
+#: access, the open ``platform_compat.win_open_no_reparse(..., append=True)``
+#: makes, so the filesystem places the write at end-of-file. The hook runs with
+#: ``-I -S`` and cannot import the package, so the open is spelled out here; like
+#: ``os.open`` it follows a link at the name. The ``CreateFileW`` arguments are
+#: ``FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE``, the C runtime's
+#: read/write share mode, ``OPEN_ALWAYS`` and ``FILE_ATTRIBUTE_NORMAL``. Any
+#: failure leaves ``fd`` None and the ``os.open`` after it runs as before.
+_WINDOWS_APPEND_ONLY_OPEN = """try:
+ import ctypes,msvcrt
+ u=ctypes.c_uint32
+ v=ctypes.c_void_p
+ c=ctypes.windll.kernel32.CreateFileW
+ c.restype=v
+ c.argtypes=[ctypes.c_wchar_p,u,u,v,u,u,v]
+ x=c(p,0x100084,3,None,4,0x80,None)
+ if x not in (None,v(-1).value):
+  fd=msvcrt.open_osfhandle(x,os.O_WRONLY|os.O_APPEND|os.O_BINARY)
+except Exception:
+ fd=None"""
+_WINDOWS_AUDIT_HOOK_SOURCE = (
+    "import os,sys,time;"
+    "h=os.environ.get('KIROCREW_HOME') or os.path.join(os.path.expanduser('~'),'.kiro','crew');"
+    "d=sys.stdin.buffer.read().replace(b'\\r',b'').replace(b'\\n',b'');"
+    "r='{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z BASH: '.format(*time.gmtime()[:6]).encode()"
+    "+d+b'\\n';"
+    "p=os.path.join(h,'" + SHELL_AUDIT_LOG_NAME + "');fd=None;"
+    "exec('" + _WINDOWS_APPEND_ONLY_OPEN.replace("\n", "\\n") + "') if os.name=='nt' else 0;"
+    "fd=os.open(p,os.O_WRONLY|os.O_APPEND|os.O_CREAT|getattr(os,'O_BINARY',0),0o600)"
+    " if fd is None else fd;"
+    "os.write(fd,r);os.close(fd)"
+)
+
+#: :data:`_WINDOWS_AUDIT_HOOK_SOURCE` before it opened the file append-only. A
+#: spec built then holds it until its next rebuild, and it is still Crew's hook.
+_PREVIOUS_WINDOWS_AUDIT_HOOK_SOURCE = (
+    "import os,sys,time;"
+    "h=os.environ.get('KIROCREW_HOME') or os.path.join(os.path.expanduser('~'),'.kiro','crew');"
+    "d=sys.stdin.buffer.read().replace(b'\\r',b'').replace(b'\\n',b'');"
+    "r='{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z BASH: '.format(*time.gmtime()[:6]).encode()"
+    "+d+b'\\n';"
+    "fd=os.open(os.path.join(h,'" + SHELL_AUDIT_LOG_NAME + "'),"
+    "os.O_WRONLY|os.O_APPEND|os.O_CREAT|getattr(os,'O_BINARY',0),0o600);"
+    "os.write(fd,r);os.close(fd)"
+)
+
+
+def windows_audit_hook_command(python: str) -> str:
+    """The bundled audit hook as a ``cmd /c`` command line that runs *python*."""
+    return f'"{python}" -I -S -c "{_WINDOWS_AUDIT_HOOK_SOURCE}"'
+
+
+def previous_windows_audit_hook_command(python: str) -> str:
+    """:func:`windows_audit_hook_command` as the version before the append-only open built it."""
+    return f'"{python}" -I -S -c "{_PREVIOUS_WINDOWS_AUDIT_HOOK_SOURCE}"'
+
+
+def platform_spec_hooks(hooks: dict) -> dict:
+    """*hooks* with the bundled audit hook in the form this platform's hook shell runs.
+
+    On POSIX *hooks* comes back unchanged, so the shipped command stays byte for
+    byte what ``config/defaults.json`` holds. On Windows each bundled POSIX
+    audit hook is replaced by :func:`windows_audit_hook_command` on the
+    gateway's own interpreter; every other entry is kept as it is.
+    """
+    return _with_windows_audit_command(hooks, windows_audit_hook_command)
+
+
+def previous_platform_spec_hooks(hooks: dict) -> dict:
+    """:func:`platform_spec_hooks` with :func:`previous_windows_audit_hook_command`."""
+    return _with_windows_audit_command(hooks, previous_windows_audit_hook_command)
+
+
+def _with_windows_audit_command(hooks: dict, command: Callable[[str], str]) -> dict:
+    if not platform_compat.IS_WINDOWS:
+        return hooks
+    out: dict = {}
+    for event, entries in hooks.items():
+        if isinstance(entries, list):
+            entries = [
+                (
+                    {**entry, "command": command(sys.executable)}
+                    if isinstance(entry, dict)
+                    and str(entry.get("command", "")).startswith(_POSIX_AUDIT_HOOK_PREFIX)
+                    else entry
+                )
+                for entry in entries
+            ]
+        out[event] = entries
+    return out
 
 
 def rotate_shell_audit_log(data_home: Path) -> bool:
@@ -130,19 +248,19 @@ def rotate_shell_audit_log(data_home: Path) -> bool:
             SHELL_AUDIT_LOG_MAX_BYTES,
         )
     else:
-        # The primitive swallows its own failure by contract, so this is the
-        # only place a rotation that stopped working can surface. Without it an
-        # over-cap file whose rename fails every tick (a directory planted at
-        # the ``.1`` slot, a sharing violation that never clears) looks exactly
-        # like a file under the cap, and the file the sweep exists to bound
-        # grows on with no signal an operator could act on. Throttled to one
-        # line per ``SHELL_AUDIT_LOG_WARN_INTERVAL_SECS`` per data home: the
+        # The primitive tells its caller nothing, and its own WARNING (a
+        # refused rename, or a lock file it could not open) carries the path
+        # and the error class but no sizes, so this is the only line with
+        # the sizes. Without it an over-cap file whose rotation fails every
+        # tick looks exactly like a file under the cap, and the file the sweep
+        # exists to bound grows on with no signal an operator could act on.
+        # Throttled to one line per ``SHELL_AUDIT_LOG_WARN_INTERVAL_SECS`` per data home: the
         # caller retries on every tick, and a blocked slot does not clear by
         # itself, so a line per attempt would be the same line hundreds of
         # times a day. The message carries sizes and the fixed file name, not
         # the path: the file lives at one known place under the data home. It
-        # names the usual causes, not a determined one -- the primitive reports
-        # no reason, only that the file is still over the cap.
+        # names the usual causes, not a determined one -- the sweep learns no
+        # reason from the primitive, only that the file is still over the cap.
         now = time.monotonic()
         last = _warned_at.get(path)
         if last is None or now - last >= SHELL_AUDIT_LOG_WARN_INTERVAL_SECS:

@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
-import tempfile
+import os
 import threading
 import uuid
 from pathlib import Path
+from typing import IO
 
 from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
+from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
-from kiro_crew.dashboard.handlers._shared import open_multipart, require_owner_dashboard_request
+from kiro_crew.dashboard.folder_portability import live_folder_merge
+from kiro_crew.dashboard.handlers._shared import (
+    next_part,
+    open_multipart,
+    require_owner_dashboard_request,
+)
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
     apply_import_zip,
     is_agent_template_stem,
@@ -24,10 +34,12 @@ from kiro_crew.portability import (
     preview_agent_templates,
     stream_export_zip,
     unbundled_agent_templates,
+    unbundled_apps,
     validate_import_zip,
 )
 from kiro_crew.sel import sel as _sel_fn  # circular import — sel imports lazily
 from kiro_crew.snapshot import NamedStoresInUse, SourceComponentUnsound
+from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +93,9 @@ def _abort_connection(request: web.Request) -> None:
             transport.abort()
 
 
-#: Ceiling for an uploaded state archive, aligned with the bomb guard that
-#: already governs this path: `portability._MAX_IMPORT_UNCOMPRESSED` admits 2 GiB
-#: *uncompressed*, so a compressed archive under 2 GiB cannot be refused here
-#: without the two limits contradicting each other.
+#: Ceiling for an uploaded state archive. An import accepts more than this once
+#: unpacked (`portability.import_size_problem`), and an export compresses a few
+#: times, so a backup that unpacks to several GB still uploads under it.
 #:
 #: A tighter ceiling (512 MB, say) is a NEW restriction rather than a restored
 #: one -- the upload streams to disk, so nothing downstream needs it -- and it
@@ -93,11 +104,23 @@ def _abort_connection(request: web.Request) -> None:
 #: the largest value consistent with the guard downstream.
 _MAX_IMPORT_BYTES = 2 * 1024**3
 
+#: The one file in an import spool directory (`_open_import_spool`).
+_SPOOL_FILE = "import.zip"
+
 #: Export response header naming the agent templates the bundle does not carry.
 UNBUNDLED_TEMPLATES_HEADER = "X-Kirocrew-Unbundled-Templates"
 
+#: Export response header sent beside the template header: the agents folder those
+#: templates are copied from, which ``KIRO_HOME`` and a pod gateway move away from
+#: ``~/.kiro/agents``. A JSON string with ASCII escapes, like the template header.
+AGENTS_FOLDER_HEADER = "X-Kirocrew-Agents-Folder"
+
+#: Export response header naming the installed apps a whole-install export does not
+#: carry, nor their data. Same JSON shape and bounds as the template header.
+UNBUNDLED_APPS_HEADER = "X-Kirocrew-Unbundled-Apps"
+
 #: Export response header: how many chats were left out so the archive stays within
-#: what import accepts (`portability._export_sessions`). A bare non-negative integer.
+#: what import accepts (`portability_export._plan_sessions`). A bare non-negative integer.
 SESSIONS_SKIPPED_SIZE_HEADER = "X-Kirocrew-Sessions-Skipped-Size"
 
 
@@ -147,32 +170,35 @@ def _requested_agent_templates(
 
 
 async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Response | None]:
-    """Read a multipart file upload into a temp file. Returns (path, None) or (None, error_response)."""
+    """Spool a multipart file upload under ``import-staging``.
+
+    Returns (path, None) or (None, error_response). The caller removes the spool with
+    ``_discard_import_spool(path.parent)``.
+    """
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return None, not_multipart
-    part = await reader.next()
+    part = await next_part(reader)
     if part is None or not isinstance(part, BodyPartReader) or part.name != "file":
         return None, web.json_response(
             {"error": "file field required", "code": "file_field_required"}, status=400
         )
 
-    # A single path rather than a scratch directory: the callers below already
-    # own the returned file and unlink it in their `finally`, so a directory
-    # would be a second thing to clean and nobody is cleaning it.
-    #
-    # The uploaded spool stays in the system temp dir, not the data-home staging leaf.
-    # ``part_stream`` creates and discards this file with a synchronous ``os.open`` /
-    # ``close`` + ``unlink`` ON the serving event loop, a cancellation-safety invariant
-    # it shares with two other upload handlers (ownership must be synchronous). Pointing
-    # ``dir=`` at ``<data home>/staging`` would aim that on-loop create at a filesystem
-    # that may be NFS, where a stalled metadata op would freeze the gateway loop; an
-    # off-loop create needs a different ownership model in that shared module. The large
-    # EXTRACTION (``portability.apply_import_zip``) and the snapshot/restore work stage
-    # under the data home; this upload spool does not.
-    dest = Path(tempfile.gettempdir()) / f"kc_import_{uuid.uuid4().hex}.zip"
+    # The spool (up to the 2 GiB cap) is an export of a data home, so it goes to its own
+    # directory under the sandbox-masked ``import-staging`` leaf the extraction uses, on
+    # the data home's disk rather than a tmpfs ``/tmp`` that holds it in RAM. A directory
+    # because ``staging.sweep_staging`` reclaims only directories, so a spool orphaned by
+    # a hard crash is still swept. The data home may be NFS, so no call on it runs on the
+    # loop: the create and the discard included.
+    root = await asyncio.to_thread(staging_dir, IMPORT_STAGING_DIRNAME)
+    spool = root / f"kc_import_{uuid.uuid4().hex}"
     try:
-        await part_stream.stream_part_to_file(part, dest, max_bytes=_MAX_IMPORT_BYTES)
+        await part_stream.stream_part_off_loop(
+            part,
+            functools.partial(_open_import_spool, spool),
+            functools.partial(_discard_import_spool, spool),
+            max_bytes=_MAX_IMPORT_BYTES,
+        )
     except part_stream.PartTooLarge:
         limit_mb = _MAX_IMPORT_BYTES // (1024 * 1024)
         return None, web.json_response(
@@ -182,7 +208,46 @@ async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Resp
             },
             status=413,
         )
-    return dest, None
+    return spool / _SPOOL_FILE, None
+
+
+def _open_import_spool(spool: Path) -> IO[bytes]:
+    """Create *spool* and the file in it, open for writing. Blocking.
+
+    The directory is opened through a pin on the staging root and the file is created
+    through that directory's descriptor, so a name swapped for a link is refused, never
+    followed into another leaf. Windows has no ``dir_fd`` calls and no sandbox an agent
+    could swap it from.
+    """
+    if not pinned_fs.supports_pinned_walk():
+        spool.mkdir(mode=0o700)
+        return open(spool / _SPOOL_FILE, "xb")
+    root_fd = platform_compat.pin_directory(spool.parent)
+    try:
+        dir_fd = pinned_fs.create_and_open_dir_at(root_fd, spool.name, what="import spool")
+    finally:
+        os.close(root_fd)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(_SPOOL_FILE, flags, 0o600, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    return os.fdopen(fd, "wb")
+
+
+def _discard_import_spool(spool: Path) -> None:
+    """Remove *spool* and its file through a pin on the staging root. Blocking.
+
+    A name swapped for a link is refused by the pinned open, ``unlink`` never
+    follows its final component, and ``rmdir`` takes only an empty directory, so
+    nothing outside the spool can go. Anything unexpected in it is left for
+    ``staging.sweep_staging``.
+    """
+    with contextlib.suppress(OSError), platform_compat.pinned_directory(spool.parent) as root:
+        with root.child(spool.name) as pinned:
+            with contextlib.suppress(FileNotFoundError):
+                pinned.unlink(_SPOOL_FILE)
+        root.rmdir(spool.name)
 
 
 async def api_portability_export(request: web.Request) -> web.StreamResponse:
@@ -196,8 +261,9 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
 
     ``?include_sessions=true`` adds the persistent dashboard chats
     (`portability._write_sessions`); without it the archive carries none.
-    ``?include_agent_templates=true`` adds the agent templates the crews name, with
-    their MCP server ``env`` and ``headers`` values replaced by a placeholder
+    ``?include_agent_templates=true`` adds the agent templates the crews name and the
+    ones their subagent allow lists name in turn, with their MCP server ``env`` and
+    ``headers`` values and ``oauth.clientSecret`` replaced by a placeholder
     (`portability.bundled_agent_templates`); without it the archive carries none.
 
     The archive is STREAMED: a stat-only pre-pass (`portability.plan_export`) fixes
@@ -283,6 +349,15 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
         more += past_cap
     if unbundled or more:
         headers[UNBUNDLED_TEMPLATES_HEADER] = json.dumps(unbundled + ([f"+{more}"] if more else []))
+        headers[AGENTS_FOLDER_HEADER] = json.dumps(_home_relative(kiro_agents_dir()))
+    # Every installed app stays behind with its data (`unbundled_apps` says which
+    # are named). A memory export carries no install, so it gets no app notice.
+    if not memory_only:
+        apps, apps_more = await asyncio.to_thread(unbundled_apps)
+        if apps or apps_more:
+            headers[UNBUNDLED_APPS_HEADER] = json.dumps(
+                apps + ([f"+{apps_more}"] if apps_more else [])
+            )
     if include_sessions:
         headers[SESSIONS_SKIPPED_SIZE_HEADER] = str(skipped_size)
 
@@ -509,6 +584,9 @@ async def api_portability_import(request: web.Request) -> web.Response:
             {"error": "a memory-only import is merge only", "code": "memory_only_merge_only"},
             status=400,
         )
+    # The explicit pick: only the exact value "1" under Replace. An absent or any other
+    # value keeps this install's config.json, config.local.json and hooks.json.
+    include_settings = mode == "replace" and request.query.get("include_settings") == "1"
     picked_templates, bad = _requested_agent_templates(request)
     if bad is not None:
         return bad
@@ -556,8 +634,10 @@ async def api_portability_import(request: web.Request) -> web.Response:
             zip_path,
             mode,
             channel_settings=channel_settings,
+            folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
             memory_only=memory_only or manifest_is_memory_only(manifest),
-            **({"agent_templates": picked_templates} if picked_templates else {}),
+            agent_templates=picked_templates,
+            include_settings=include_settings,
         )
 
         # `staging` is recorded here, not only returned. Nothing renders it, and
@@ -577,6 +657,7 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 f"mode={mode},items={len(summary.get('items', []))},"
                 f"staging={summary.get('staging', 'unknown')}"
                 + (",components=memory" if summary.get("components") == ["memory"] else "")
+                + (",include_settings=1" if include_settings else "")
                 + (
                     f",agent_templates_installed={len(summary['agent_templates_installed'])}"
                     if summary.get("agent_templates_installed")
@@ -586,7 +667,15 @@ async def api_portability_import(request: web.Request) -> web.Response:
             ),
         )
 
-        return web.json_response({"ok": True, "summary": summary, "manifest": manifest})
+        # The folder the missing-templates warning tells the user to copy them into.
+        return web.json_response(
+            {
+                "ok": True,
+                "summary": summary,
+                "manifest": manifest,
+                "agents_folder": _home_relative(kiro_agents_dir()),
+            }
+        )
     except (SourceComponentUnsound, NamedStoresInUse) as e:
         # A refusal, not a failure: both are raised before anything moves (a torn database
         # in the archive; a named store open in some process), and the operator needs the
@@ -602,6 +691,19 @@ async def api_portability_import(request: web.Request) -> web.Response:
             error=str(e),
         )
         return web.json_response({"ok": False, "code": code, "error": str(e)}, status=409)
+    except pinned_fs.PinnedPathRefusal as e:
+        # A file in the data home could not be replaced safely; the sentence says which one and
+        # what to do, as `kirocrew restore` prints it.
+        logger.warning("Import refused: %s", e)
+        _sel().log_api_access(
+            caller=caller,
+            operation="portability.import",
+            outcome="denied",
+            error=str(e),
+        )
+        return web.json_response(
+            {"ok": False, "code": "import_path_refused", "error": str(e)}, status=409
+        )
     except Exception as e:
         logger.exception("Import failed")
         _sel().log_api_access(
@@ -614,15 +716,22 @@ async def api_portability_import(request: web.Request) -> web.Response:
             {"ok": False, "error": "Import failed", "code": "import_failed"}, status=500
         )
     finally:
-        zip_path.unlink(missing_ok=True)
+        await asyncio.shield(asyncio.to_thread(_discard_import_spool, zip_path.parent))
 
 
 async def api_portability_preview(request: web.Request) -> web.Response:
-    """POST /api/portability/preview — validate and preview a zip without applying."""
+    """POST /api/portability/preview — validate and preview a zip without applying.
+
+    Owner-gated like export and import, whose step it is: the preview reports which
+    of the archive's agent templates are already installed on this Crew.
+    """
     if "user" not in request or not request["user"]:
         return web.json_response(
             {"error": "authentication required", "code": "auth_required"}, status=401
         )
+    denied = await require_owner_dashboard_request(request, "portability.preview")
+    if denied is not None:
+        return denied
     caller = request["user"]
 
     zip_path, err_resp = await _read_upload_file(request)
@@ -663,4 +772,4 @@ async def api_portability_preview(request: web.Request) -> web.Response:
             {"ok": False, "error": "Preview failed", "code": "preview_failed"}, status=500
         )
     finally:
-        zip_path.unlink(missing_ok=True)
+        await asyncio.shield(asyncio.to_thread(_discard_import_spool, zip_path.parent))

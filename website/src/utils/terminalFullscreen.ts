@@ -1,18 +1,23 @@
+import { chordLetter } from '../lib/shortcutRegistry'
+
 /** Pure rules for the terminal's find and fullscreen affordances (the layout
  *  rules, the per-platform find/fullscreen chord match and the keycaps the
- *  menu shows), kept out of the components so they unit-test without
- *  rendering. */
+ *  dock shows) and the chord-letter match its key handler shares, kept out of
+ *  the components so they unit-test without rendering. */
 
-/** Whether a keydown is the F of the find/fullscreen chord. Matches the letter
- *  TYPED (`key`), so on a remapped Latin layout such as Dvorak, Ctrl+U on
- *  QWERTY's F position still reaches the shell as kill-line, and the key that
- *  types `f` opens find. Falls back to the physical position (`code === 'KeyF'`)
- *  only when the typed key is not a Latin letter, so non-Latin layouts (and
- *  macOS Option glyphs) keep a working chord. */
+/** Whether a keydown is the lowercase Latin `letter` of a terminal chord, by
+ *  the dashboard's one letter rule ({@link chordLetter}): the letter TYPED, so
+ *  on a remapped Latin layout such as Dvorak, Ctrl+U on QWERTY's F position
+ *  still reaches the shell as kill-line, and the key that types `f` opens find;
+ *  the physical position only when the typed key is not a Latin letter, so
+ *  non-Latin layouts (and macOS Option glyphs) keep a working chord. */
+export function isChordLetter(key: string, code: string, letter: string): boolean {
+  return chordLetter(key, code) === letter
+}
+
+/** Whether a keydown is the F of the find/fullscreen chord. */
 export function isFindChordKey(key: string, code: string): boolean {
-  const k = key.toLowerCase()
-  if (k.length === 1 && k >= 'a' && k <= 'z') return k === 'f'
-  return code === 'KeyF'
+  return isChordLetter(key, code, 'f')
 }
 
 /** What a keydown in a focused terminal (or its find bar) asks for, if
@@ -43,10 +48,16 @@ export function findKeycap(mac: boolean): string {
   return mac ? '⌘F' : 'Ctrl+Shift+F'
 }
 
-/** The keycap the overflow menu shows next to Fullscreen, or null where the
+/** The keycap the Fullscreen menu row and the Exit fullscreen tooltip show, or null where the
  *  platform has no fullscreen chord (Linux/Windows). */
 export function fullscreenKeycap(mac: boolean): string | null {
   return mac ? '⇧⌘F' : null
+}
+
+/** The fullscreen chord in `aria-keyshortcuts` form, or undefined where the
+ *  platform has none. */
+export function fullscreenAriaKeyshortcuts(mac: boolean): string | undefined {
+  return mac ? ['Meta', 'Shift', 'F'].join('+') : undefined
 }
 
 /** Whether the dock terminal may go fullscreen. Fullscreen fills the dashboard
@@ -57,20 +68,22 @@ export function isTerminalFullscreenAllowed(isMobile: boolean): boolean {
   return !isMobile
 }
 
-/** The stacking-context class `<main>` carries. `isolate` ONLY when the dock
- *  terminal is actually rendered AND maximized — the maximized panel is a later
- *  sibling of `<main>` and must paint above the in-content chat layers it covers.
- *  It tracks the dock's own render condition (`terminalEnabled && !terminalPoppedOut`),
- *  not the bare fullscreen flag: the flag persists across a pop-out and a disable,
- *  but no panel is on screen then, so isolating `<main>` would trap a page-level
- *  inline modal inside it for nothing. Docked-but-not-maximized, popped out,
- *  disabled, or closed: no stacking context, so the modal paints over the dock. */
+/** The stacking-context class `<main>` carries. Isolate while a relay connection
+ *  retries: main is inert and covered, so its inline modals and drawers must stay
+ *  under the reconnecting view. Otherwise isolate only when the dock terminal is
+ *  actually rendered AND maximized: the maximized panel is a later sibling of
+ *  `<main>` and must paint above the in-content chat layers it covers.
+ *  Track the dock's render condition (`terminalEnabled && !terminalPoppedOut`),
+ *  not the bare fullscreen flag, which persists across a pop-out and a disable.
+ *  Without either covering surface, add no stacking context so page-level inline
+ *  modals can paint over the dock. */
 export function mainStackingClass(opts: {
   isTerminalFullscreen: boolean
   terminalEnabled: boolean
   terminalPoppedOut: boolean
+  relayRetrying?: boolean
 }): string {
   const maximizedPanelOnScreen =
     opts.isTerminalFullscreen && opts.terminalEnabled && !opts.terminalPoppedOut
-  return maximizedPanelOnScreen ? 'isolate' : ''
+  return maximizedPanelOnScreen || opts.relayRetrying ? 'isolate' : ''
 }

@@ -10,12 +10,15 @@ No test here runs a real `gh`/`git`; the protocol parsers are fed captured outpu
 import asyncio
 import contextlib
 import os
+import re
 import stat
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
@@ -123,6 +126,39 @@ class TestParseArgv:
         # Refusing a path is what stops a planted `./gh` in the session's cwd from
         # ever being the file that runs.
         assert tc.parse_argv([name]) is None
+
+
+_CLIENT_TS = (
+    Path(__file__).resolve().parents[1] / "website" / "src" / "utils" / "terminalCompletion.ts"
+)
+
+
+class TestClientMirrorsParseArgv:
+    """The dashboard asks the command tier only for an argv `parse_argv` accepts
+    (`isProbeArgv` in terminalCompletion.ts), so a typed `./gradlew bui` earns no
+    400. If the two copies of these rules drift, normal typing earns refusals again
+    or loses completions the server would have answered."""
+
+    @staticmethod
+    def _client_const(name: str) -> str:
+        found = re.search(
+            rf"^const {name} = (.+)$", _CLIENT_TS.read_text(encoding="utf-8"), re.M
+        )
+        assert found, f"terminalCompletion.ts no longer defines `const {name} = ...`"
+        return found.group(1)
+
+    def test_the_command_name_pattern_is_the_servers(self):
+        assert self._client_const("COMMAND_NAME") == f"/{tc._COMMAND_NAME_RE.pattern}/"
+
+    @pytest.mark.parametrize("name", ["ARGV_MAX_WORDS", "ARGV_MAX_WORD_LEN"])
+    def test_the_word_limits_are_the_servers(self, name):
+        assert int(self._client_const(name)) == getattr(tc, name)
+
+    def test_the_unsafe_character_class_is_the_servers(self):
+        # The client spells the class `[\p{Cc}\p{Cs}]`: Cc is exactly U+0000-001F
+        # and U+007F-009F, and Cs under the `u` flag is a lone surrogate.
+        assert tc._UNSAFE_WORD_RE.pattern == r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]"
+        assert self._client_const("UNSAFE_NAME") == r"/[\p{Cc}\p{Cs}]/u"
 
 
 class TestProtocolFor:
@@ -302,10 +338,9 @@ class TestSanitizedPath:
         # writable by anything that can write the project — including the agent. A
         # planted `gh` there would run the moment the user types `gh`, before Enter.
         #
-        # The trusted-chain test is stubbed out so this isolates its own subject.
-        # Asserting against real system directories made it depend on host
-        # ownership, and it broke on CI runners where `/usr/local/bin` is not
-        # root-owned — a true fact about the runner, not about this filter.
+        # The trusted-chain check is stubbed so this tests only the location
+        # filter: real system directories would make it depend on who owns
+        # `/usr/local/bin` on the host, which differs across CI runners.
         monkeypatch.setattr(tc, "_is_trusted_dir", lambda _d: True)
         usr_bin, usr_local_bin = host_abs("usr", "bin"), host_abs("usr", "local", "bin")
         monkeypatch.setenv("PATH", os.pathsep.join([
@@ -326,9 +361,9 @@ class TestSanitizedPath:
         assert tc._is_project_local("/usr/lib/build-helpers") is False
 
     def test_matches_either_separator_on_any_host(self):
-        # Regression: splitting on `os.sep` alone made this silently stop matching
-        # POSIX-shaped paths on Windows — a security filter that quietly returns
-        # False while its own tests still pass on the authoring host.
+        # A filter that splits on `os.sep` alone stops matching POSIX-shaped
+        # paths on Windows: a security filter that quietly returns False while
+        # its tests still pass on the authoring host.
         assert tc._is_project_local(r"C:\Users\u\proj\.venv\Scripts") is True
         assert tc._is_project_local(r"C:\proj\node_modules\.bin") is True
         assert tc._is_project_local("/home/u/proj/.venv/bin") is True
@@ -964,9 +999,18 @@ def _sandbox_backend_available() -> bool:
     actually run, so they are skipped there rather than asserting a degradation
     they are not about. `TestProbeWithoutASandbox` covers that degradation and
     runs everywhere.
+
+    It runs at collection, before the isolation floor clears the sandbox markers a
+    Kiro Crew agent session exports. With them set the wrapper passes through as
+    a nested child and the probe says yes on a host where every test then fails,
+    so it clears them too.
     """
     try:
-        _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
+        # At collection, before the per-test guard keeps the tmux directory off the host.
+        with patch.dict(os.environ), no_host_tmux_socket_dir():
+            for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
+                os.environ.pop(marker, None)
+            _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
     except Exception:
         return False
     if cleanup:
@@ -1060,6 +1104,24 @@ class TestProbeWithoutASandbox:
         await tc._run_probe(["/bin/echo", "x"], None)
         assert "thread" in seen, "sandbox prep was never reached"
         assert seen["thread"] != threading.current_thread().name
+
+
+def test_the_collection_probe_does_not_see_an_agent_sessions_sandbox_markers(monkeypatch):
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    monkeypatch.setenv("KIROCREW_SANDBOX_LEVEL", "standard")
+    seen = []
+
+    def record(*_a, **_kw):
+        seen.append(
+            (os.environ.get("KIROCREW_SANDBOX_ACTIVE"), os.environ.get("KIROCREW_SANDBOX_LEVEL"))
+        )
+        return [], None, None
+
+    monkeypatch.setattr(tc, "sandboxed_spawn_argv", record)
+    assert _sandbox_backend_available()
+    assert seen == [(None, None)]
+    assert os.environ["KIROCREW_SANDBOX_ACTIVE"] == "1"
+    assert os.environ["KIROCREW_SANDBOX_LEVEL"] == "standard"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="probes are POSIX-only")
@@ -1193,10 +1255,14 @@ class TestRunProbe:
         # written only when this process recorded one (a sandboxed host, or one whose
         # kernel refuses unshare). `_set_inherited_userns_failure` overwrites or drops
         # any parent value, so it never carries an inherited one.
+        # `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` are the Linux launcher's
+        # `disabled:` bus stamps (exec_lockdown.scrub_env): written on every spawn,
+        # never inherited, so the `leaked-` check above still covers them.
         sandbox_injected = {"KIROCREW_HOST_PID", "KIROCREW_SANDBOX_ACTIVE",
                             "KIROCREW_SANDBOX_LEVEL", "KIROCREW_SANDBOX_TOOL",
                             "KIROCREW_SPAWNED", "GIT_SSH_COMMAND", "GRADLE_OPTS",
-                            "_KIROCREW_USERNS_FAILURE"}
+                            "_KIROCREW_USERNS_FAILURE",
+                            "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS"}
         shell_added = {"PWD", "SHLVL", "_"}
         # macOS injects __CF_USER_TEXT_ENCODING into every spawned process
         # unconditionally (CoreFoundation per-user encoding preference). This is

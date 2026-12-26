@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
 from kiro_crew.acp.client import AcpProcessDied
 from kiro_crew.acp.runtime import AcpRuntimeDead
-from kiro_crew.acp.session_handle import WatchdogSettings
+from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import AcpEvent, AcpPromptStats
+from kiro_crew.acp.types import (
+    METHOD_SESSION_UPDATE,
+    STOP_REASON_CANCEL_UNACKED,
+    STOP_REASON_CANCELLED,
+    AcpEvent,
+    AcpPromptStats,
+    JsonRpcMessage,
+)
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 
 def _make_handle(
@@ -38,6 +47,7 @@ def _make_handle(
     handle.reject_tool = AsyncMock()
     handle.cancel = AsyncMock()
     handle.wait_turn_done = AsyncMock(return_value=True)
+    handle.cancel_went_unacked = False
     return handle
 
 
@@ -498,6 +508,133 @@ class TestAcpSessionProviderCancel:
 
         result = await provider.cancel()
         assert result == "error"
+
+
+_PROMPT_REQ_ID = 7
+
+
+def _chunk_frame() -> JsonRpcMessage:
+    """One streamed text chunk of the in-flight turn, as the runtime routes it."""
+    return JsonRpcMessage(
+        method=METHOD_SESSION_UPDATE,
+        params={
+            "sessionId": "sA",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "still working "},
+            },
+        },
+    )
+
+
+def _stopper(via: str, session_provider: AcpSessionProvider) -> AcpSessionProvider | AcpProvider:
+    """The provider a Stop calls ``cancel`` on.
+
+    ``session_provider`` is a shared-runtime session reached directly (a
+    sub-agent run); ``acp_provider`` is the chat's ``AcpProvider``, whose client
+    is that session provider once startup has finished.
+    """
+    if via == "session_provider":
+        return session_provider
+    with patch("kiro_crew.providers.acp.AcpClient"):
+        wrapper = AcpProvider()
+    wrapper._client = session_provider  # type: ignore[assignment]
+    return wrapper
+
+
+_STOP_ENTRY_POINTS = pytest.mark.parametrize("via", ["session_provider", "acp_provider"])
+
+
+class TestAcpSessionProviderCancelOverRealHandle:
+    """``cancel`` over a real ``AcpSessionHandle`` whose dispatch loop is running.
+
+    The runtime is a double; the handle, its cancel and its dispatch loop are
+    the shipped code, so the outcome the provider reports is the one a Stop
+    reads, through either provider a Stop reaches the session by.
+    """
+
+    @staticmethod
+    def _turn_in_flight() -> tuple[AcpSessionHandle, MagicMock, asyncio.Queue]:
+        queue: asyncio.Queue = asyncio.Queue()
+        runtime = _make_runtime()
+        runtime.send_notification = AsyncMock()
+        handle = AcpSessionHandle("sA", queue, runtime)
+        handle._turn_done.clear()
+        return handle, runtime, queue
+
+    @staticmethod
+    async def _consume(handle: AcpSessionHandle) -> list[AcpEvent]:
+        return [ev async for ev in handle._dispatch_events(_PROMPT_REQ_ID, 30.0)]
+
+    @_STOP_ENTRY_POINTS
+    @pytest.mark.asyncio
+    async def test_turn_ended_on_the_unacked_cancel_terminal_is_a_timeout(self, via):
+        """The agent streams on and never answers the cancel; the dispatch loop
+        ends the turn on its own unacked terminal before the provider's wait
+        starts. That wait then finds the turn done, and the provider must still
+        answer ``timeout``: nothing ended the turn on the agent."""
+        handle, runtime, queue = self._turn_in_flight()
+
+        async def frames_flow_until_the_loop_gives_up(method, params):
+            # The cancel write takes the whole grace window and the agent keeps
+            # streaming meanwhile: the write returns only once the dispatch loop
+            # has ended the turn itself. Ageing the cancel's own stamp by the
+            # grace is that slow write, without a short window or a clock patch.
+            # The streamed frame wakes the loop, whose next pass finds the grace
+            # spent and ends the turn.
+            handle._cancel_ts -= handle._cancel_grace_secs
+            queue.put_nowait(_chunk_frame())
+            await await_until(handle._turn_done, what="the unacked-cancel terminal")
+
+        runtime.send_notification.side_effect = frames_flow_until_the_loop_gives_up
+        consumer = asyncio.create_task(self._consume(handle))
+        provider = _stopper(via, AcpSessionProvider(handle, runtime))
+
+        outcome = await provider.cancel(wait_ack_timeout=FALLBACK_TIMEOUT_SECS)
+        events = await await_until(consumer, what="the dispatch loop's terminal")
+
+        assert events[-1].kind == EVENT_COMPLETE
+        assert events[-1].stop_reason == STOP_REASON_CANCEL_UNACKED
+        assert outcome == "timeout"
+
+    @_STOP_ENTRY_POINTS
+    @pytest.mark.asyncio
+    async def test_agent_answering_the_prompt_cancelled_is_acked(self, via):
+        """The agent answers the cancelled prompt itself: that is the ack."""
+        handle, runtime, queue = self._turn_in_flight()
+
+        async def agent_acks(method, params):
+            queue.put_nowait(
+                JsonRpcMessage(id=_PROMPT_REQ_ID, result={"stopReason": STOP_REASON_CANCELLED})
+            )
+
+        runtime.send_notification.side_effect = agent_acks
+        consumer = asyncio.create_task(self._consume(handle))
+        provider = _stopper(via, AcpSessionProvider(handle, runtime))
+
+        outcome = await provider.cancel(wait_ack_timeout=FALLBACK_TIMEOUT_SECS)
+        events = await await_until(consumer, what="the dispatch loop's terminal")
+
+        assert events[-1].stop_reason == STOP_REASON_CANCELLED
+        assert outcome == "acked"
+
+    @pytest.mark.asyncio
+    async def test_next_turn_does_not_inherit_the_unacked_ending(self):
+        """The unacked mark belongs to the turn it ended: the next prompt's
+        reset clears it, so that turn's acked Stop is not read as unconfirmed."""
+        handle, runtime, queue = self._turn_in_flight()
+        handle._turn_done.set()
+        handle._cancel_unacked = True
+
+        async def answer_prompt(method, params, **_kw):
+            queue.put_nowait(JsonRpcMessage(id=8, result={"stopReason": "end_turn"}))
+            return 8
+
+        runtime.send_request = AsyncMock(side_effect=answer_prompt)
+        events = [ev async for ev in handle.prompt("next turn", timeout=FALLBACK_TIMEOUT_SECS)]
+
+        assert events[-1].kind == EVENT_COMPLETE
+        assert handle.cancel_went_unacked is False
 
 
 class TestAcpSessionProviderErrorPropagation:
@@ -1077,6 +1214,30 @@ class TestAcpSessionProviderRuntimeDeadTranslation:
         with pytest.raises(AcpAuthRequired):
             await provider.ensure_ready()
 
+    @pytest.mark.asyncio
+    async def test_a_kas_sign_in_prompt_names_this_runtimes_route(self, monkeypatch):
+        """The prompt names the route THIS runtime was spawned on, even
+        when another chat's spawn has since moved the process-wide one."""
+        from kiro_crew.acp import kas_route
+        from kiro_crew.acp.client import AcpAuthRequired
+        from kiro_crew.agent_sdk import host_auth
+
+        # Every route is Crew's own engine; this runtime's was started on a stored
+        # sign-in a KIRO_API_KEY waits behind, the later spawn's was not.
+        own = kas_route.KasRoute(key_waits=True)
+        monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
+        handle = _make_handle()
+        handle.approve_tool = AsyncMock(side_effect=AcpRuntimeDead("dead"))
+        runtime = _make_runtime(acp_backend="kas")
+        runtime.saw_not_logged_in = lambda: True
+        runtime.kas_spawn_route = own
+        provider = AcpSessionProvider(handle, runtime)
+        with pytest.raises(AcpAuthRequired) as caught:
+            await provider.approve_tool("req-1")
+        assert str(caught.value) == host_auth.signed_out_message("kas", route=own)
+        assert str(caught.value) != host_auth.signed_out_message("kas", route=kas_route.OWN_ENGINE)
+        assert "kiro-cli login" not in str(caught.value)
+
 
 class TestAcpSessionProviderContractParity:
     """Contract-parity deep-dive fixes: base-AcpRuntimeError translation, steer
@@ -1183,11 +1344,87 @@ class TestNewConversation:
 
         # Fresh session/new on the SAME runtime (cwd+agent from the runtime).
         runtime.create_session.assert_awaited_once_with(
-            cwd="/tmp/ws", agent="kirocrew", memory_mode="persistent", session_key=""
+            cwd="/tmp/ws",
+            agent="kirocrew",
+            crew_agent=None,
+            member_context=None,
+            harness_options=None,
+            memory_mode="persistent",
+            kas_memory_mode="",
+            session_key="",
+            member_session_key="",
+            channel_id="",
         )
         # Handle swapped to the fresh session → next prompt starts clean.
         assert provider._handle is new_handle
         assert provider.session_id == "fresh-session-2"
+
+    @pytest.mark.asyncio
+    async def test_on_kas_the_old_sessions_delete_goes_to_the_sweep(self):
+        """KAS's delete reads the engine's whole session store before it answers, on
+        the process this provider's next turn runs on, so the old session is closed
+        and its delete is left to ``released_sessions`` (``_release_ending``)."""
+        old = _make_handle(session_id="old-session-1")
+        seen: list[object] = []
+        old.destroy = AsyncMock(side_effect=lambda: seen.append(old.defer_record_delete))
+        runtime, _new_handle = self._runtime_with_new_session()
+        runtime.acp_backend = "kas"
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert seen == [True]
+
+    @pytest.mark.asyncio
+    async def test_on_kiro_the_old_session_is_torn_down_as_before(self):
+        old = _make_handle(session_id="old-session-1")
+        old.defer_record_delete = False
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        old.destroy.assert_awaited_once()
+        assert old.defer_record_delete is False
+
+    @pytest.mark.asyncio
+    async def test_a_joiner_on_a_shared_process_keeps_its_own_agent(self):
+        # On a shared chat runtime the process agent is the founder's (the lead);
+        # Edit & Resend on the conductor must not start it under the lead's spec.
+        old = _make_handle(session_id="old-session-1")
+        old.active_agent = "kirocrew-conductor"
+        runtime, _new_handle = self._runtime_with_new_session()
+        runtime._agent = "kirocrew-team-lead"
+        provider = AcpSessionProvider(
+            old,
+            runtime,
+            owns_runtime=True,
+            shared_runtime=True,
+            agent="kirocrew-conductor",
+            crew_agent="kirocrew-conductor",
+            member_context=False,
+        )
+
+        assert provider._agent == "kirocrew-conductor"
+        await provider.new_conversation()
+
+        kwargs = runtime.create_session.await_args.kwargs
+        assert kwargs["agent"] == "kirocrew-conductor"
+        assert kwargs["crew_agent"] == "kirocrew-conductor"
+        assert kwargs["member_context"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_pooled_provider_claimed_by_a_crew_keeps_that_crew_on_reset(self):
+        # A warm-pool provider is built before any crew claims it; the claim's
+        # rekey must reach the identity new_conversation passes, not only the runtime.
+        old = _make_handle(session_id="old-session-1")
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime, crew_agent="")
+
+        provider.rekey("dashboard:claimer", crew_agent="crew-ada")
+        await provider.new_conversation()
+
+        assert runtime.create_session.await_args.kwargs["crew_agent"] == "crew-ada"
 
     @pytest.mark.asyncio
     async def test_owning_shutdown_stops_in_flight_hook_executions(self):
@@ -1216,6 +1453,20 @@ class TestNewConversation:
         assert runtime.create_session.await_args.kwargs["session_key"] == "slot:owner"
 
     @pytest.mark.asyncio
+    async def test_a_bot_or_channel_chat_keeps_its_mount_and_channel(self):
+        # A Bot DM's dispatch tools and a Slack chat's channel ride session/new on a
+        # cold start; a chat's fresh conversation must carry them too.
+        old = _make_handle(session_id="old-session-1")
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime, session_key="member:bot")
+
+        await provider.new_conversation(member_session_key="member:bot", channel_id="C123")
+
+        kwargs = runtime.create_session.await_args.kwargs
+        assert kwargs["member_session_key"] == "member:bot"
+        assert kwargs["channel_id"] == "C123"
+
+    @pytest.mark.asyncio
     async def test_the_fresh_conversation_keeps_the_delete_delay(self):
         """A pooled worker sets the delay once; every later conversation inherits it."""
         old = _make_handle(session_id="old-session-1")
@@ -1226,6 +1477,25 @@ class TestNewConversation:
         await provider.new_conversation()
 
         assert new_handle.delete_delay_secs == 1800.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("routed", [True, False])
+    async def test_the_fresh_conversation_keeps_the_keepalive_routes_mark(self, routed):
+        """The registry ``/api/session-keepalive`` reads holds the provider, not the
+        handle: a fresh conversation still times its calls on Kiro Crew's servers
+        exactly when the old one did."""
+        old = _make_handle(session_id="old-session-1")
+        old.keepalive_routed = False
+        runtime, new_handle = self._runtime_with_new_session()
+        new_handle.keepalive_routed = False
+        provider = AcpSessionProvider(old, runtime)
+        if routed:
+            provider.mark_keepalive_routed()
+            assert old.keepalive_routed is True
+
+        await provider.new_conversation()
+
+        assert new_handle.keepalive_routed is routed
 
     def test_the_workflow_provider_passes_the_delete_delay_to_its_session(self):
         """A workflow worker holds an ``AcpProvider``; only its shared-runtime client
@@ -1289,6 +1559,34 @@ class TestNewConversation:
         old.destroy.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_fresh_conversation_clears_the_resumed_observation(self):
+        # A session restored via session/load reads resumed=True, which tells the
+        # turn path the backend already holds the history. The fresh session/new
+        # holds none, so a stale True would run the next turn on an empty context.
+        old = _make_handle(session_id="old-session-1")
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+        provider.resumed = True
+
+        await provider.new_conversation()
+
+        assert provider.resumed is False
+
+    @pytest.mark.asyncio
+    async def test_failed_create_keeps_the_resumed_observation(self):
+        old = _make_handle(session_id="old-session-1")
+        runtime, _ = self._runtime_with_new_session()
+        runtime.create_session = AsyncMock(side_effect=RuntimeError("session/new boom"))
+        provider = AcpSessionProvider(old, runtime)
+        provider.resumed = True
+
+        with pytest.raises(RuntimeError):
+            await provider.new_conversation()
+
+        # Still on the restored session, so it still holds its history.
+        assert provider.resumed is True
+
+    @pytest.mark.asyncio
     async def test_refuses_a_backend_that_does_not_evict_before_creating_anything(self):
         """A backend outside ``ACP_BACKENDS_SESSION_EVICTION`` must refuse warm reuse.
 
@@ -1315,20 +1613,24 @@ class TestNewConversation:
         assert provider._handle is old
 
     @pytest.mark.asyncio
-    async def test_allows_codex_now_that_its_teardown_evicts(self):
-        """codex joined the eviction set when its teardown became ``session/close``;
-        pooled warm reuse is the path that gain was for."""
+    async def test_refuses_codex_before_creating_anything(self):
+        """codex's ``session/close`` leaves the closed session's ``config.toml`` MCP
+        servers running, so a reuse on the live process would add a fleet each time.
+        The refusal is ``NotImplementedError``, the signal the pool and the chat's
+        fresh conversation already turn into a kill and respawn."""
         from kiro_crew.acp.types import ACP_BACKEND_CODEX
 
         old = _make_handle(session_id="old-session-1")
-        runtime, new_handle = self._runtime_with_new_session()
+        runtime, _ = self._runtime_with_new_session()
         runtime.acp_backend = ACP_BACKEND_CODEX
         provider = AcpSessionProvider(old, runtime)
 
-        await provider.new_conversation()
+        with pytest.raises(NotImplementedError, match="MCP servers"):
+            await provider.new_conversation()
 
-        assert provider._handle is new_handle
-        old.destroy.assert_awaited_once()
+        runtime.create_session.assert_not_awaited()
+        old.destroy.assert_not_awaited()
+        assert provider._handle is old
 
     @pytest.mark.asyncio
     async def test_allows_kas_which_evicts_on_teardown(self):
@@ -1407,6 +1709,22 @@ class TestNewConversation:
         await provider.new_conversation()
 
         new_handle.set_model.assert_not_awaited()
+        assert provider._handle is new_handle
+
+    @pytest.mark.asyncio
+    async def test_an_inherited_model_is_reapplied_as_inherited(self):
+        """An unpinned KAS session on kiro-cli's chat.defaultModel keeps it across a
+        fresh conversation, still as an inherited model, not a pin."""
+        old = _make_handle(session_id="old-session-1")
+        old.model = ""
+        old.inherited_model = "claude-opus-5.5"
+        runtime, new_handle = self._runtime_with_new_session()
+        new_handle.set_model = AsyncMock()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert new_handle.set_model.await_args_list == [call("claude-opus-5.5", inherit=True)]
         assert provider._handle is new_handle
 
     @pytest.mark.asyncio

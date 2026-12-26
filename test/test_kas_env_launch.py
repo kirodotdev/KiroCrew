@@ -30,6 +30,11 @@ from kiro_crew.acp.kas_agents import (
     to_client_custom_agent,
 )
 
+#: Many cases here start a real interpreter as the stdio server (`_run_entry`); one
+#: group keeps those cold starts on one xdist worker, in sequence, for this module
+#: and test_kas_inherited_auth_env.py, which shares the launcher.
+pytestmark = pytest.mark.xdist_group("kas_env_launch_real_child")
+
 CANARY = "https://canary-26256.invalid/v1/zq7Xk"
 SESSION = "dashboard_chat-26256-1"
 
@@ -42,6 +47,19 @@ for line in sys.stdin:
     if msg.get("method") == "tools/call":
         text = os.environ.get("CANARY_26256_ENDPOINT", "<missing>")
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"text": text}}), flush=True)
+        break
+    print(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}), flush=True)
+"""
+
+#: The same, answering ``tools/call`` with the value of each variable its argv names
+#: (``null`` when unset), so a test can read what the server's process received.
+_ENV_SERVER = r"""
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "tools/call":
+        seen = {name: os.environ.get(name) for name in sys.argv[1:]}
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": seen}), flush=True)
         break
     print(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}), flush=True)
 """
@@ -87,20 +105,24 @@ def script(tmp_path):
     return path
 
 
-def _run_entry(entry: dict, timeout: float = 30.0) -> subprocess.CompletedProcess:
-    """Start *entry* the way the engine does: its command, args and env alone."""
+def _run_entry(
+    entry: dict, timeout: float = 30.0, engine_env: dict | None = None
+) -> subprocess.CompletedProcess:
+    """Start *entry* the way the engine does: its command and args, its env laid over
+    the engine's own environment, which *engine_env* stands in for."""
     # PYTHONDONTWRITEBYTECODE: the child imports the launcher from the checkout,
     # and must not leave a __pycache__ behind in it.
-    # The engine spawns stdio servers with the MCP SDK's default environment, which
-    # on Windows carries SYSTEMROOT and friends; without them Winsock cannot load and
-    # the child's ``import asyncio`` fails (WinError 10106) before the launcher runs.
+    # The engine hands a stdio server its whole environment; of that, this run keeps
+    # only what the child needs to start. On Windows that includes SYSTEMROOT and
+    # friends: without them Winsock cannot load and the child's ``import asyncio``
+    # fails (WinError 10106) before the launcher runs.
     inherited = ("PATH",) + (
         ("SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
         if os.name == "nt"
         else ()
     )
     env = {k: os.environ[k] for k in inherited if k in os.environ}
-    env.update({"PYTHONDONTWRITEBYTECODE": "1", **(entry.get("env") or {})})
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", **(engine_env or {}), **(entry.get("env") or {})})
     # A source checkout run (``PYTHONPATH=src``) must find the launcher module
     # the projection names; an installed package needs nothing.
     if os.environ.get("PYTHONPATH"):
@@ -132,7 +154,7 @@ class TestProjection:
         assert CANARY not in " ".join(launched["args"]), "nor rides on argv"
         assert launched["args"][-8:] == [
             "--session",
-            SESSION,
+            kas_env_launch.SHARED_SESSION,
             "--agent",
             "kirocrew",
             "--server",
@@ -178,6 +200,152 @@ class TestProjection:
         assert result.returncode == 0, result.stderr
         assert CANARY in result.stdout
 
+    def test_a_placeholder_set_only_in_agent_env_reaches_the_server(
+        self, home, script, monkeypatch
+    ):
+        """kiro-cli would fill ``${VAR}`` from ``agent.env``; the launcher snapshot does too."""
+        from types import SimpleNamespace
+
+        monkeypatch.delenv("KC33089_ENDPOINT", raising=False)
+        loaded = SimpleNamespace(agent=SimpleNamespace(env={"KC33089_ENDPOINT": CANARY}))
+        monkeypatch.setattr(
+            "kiro_crew.config.KiroCrewConfig.load", staticmethod(lambda: loaded), raising=True
+        )
+        server = {**_server_spec(script), "env": {"CANARY_26256_ENDPOINT": "${KC33089_ENDPOINT}"}}
+        entry = _project(_spec(mcpServers={"canary": server}))
+        doc = json.loads(_snapshot(home, entry["mcpServers"]["canary"]).read_text(encoding="utf-8"))
+        assert doc["env"] == {"CANARY_26256_ENDPOINT": CANARY}
+        assert CANARY not in _wire_text(entry)
+        result = _run_entry(entry["mcpServers"]["canary"])
+        assert result.returncode == 0, result.stderr
+        assert CANARY in result.stdout
+
+    def test_a_per_process_value_the_engine_holds_reaches_the_server(
+        self, home, tmp_path, monkeypatch, caplog
+    ):
+        """An edition's launcher hands each engine process its own value (a credential
+        broker's session files, say) that the gateway never has. A server entry that
+        names it as ``K: ${K}``, in either spelling, gets the engine's value: the key
+        is left out of the snapshot, never written as the literal that would cover it."""
+        import logging
+
+        names = ("KC_SBOX_CONFIG_FILE", "KC_SBOX_SESSION_ID")
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        script = tmp_path / "env_server.py"
+        script.write_text(_ENV_SERVER, encoding="utf-8")
+        server = {
+            "command": sys.executable,
+            "args": [str(script), *names],
+            "env": {
+                "KC_SBOX_CONFIG_FILE": "${KC_SBOX_CONFIG_FILE}",
+                "KC_SBOX_SESSION_ID": "${env:KC_SBOX_SESSION_ID}",
+            },
+        }
+        spec = _spec(mcpServers={"aws-tools": server})
+        with caplog.at_level(logging.INFO):
+            launched = _project(spec)["mcpServers"]["aws-tools"]
+            _project(spec, session_key="another-session")
+        doc = json.loads(_snapshot(home, launched).read_text(encoding="utf-8"))
+        assert doc["env"] == {}
+        assert "left as a literal" not in caplog.text
+        named = [r for r in caplog.records if "the same name" in r.getMessage()]
+        assert len(named) == 1, "named once, not once per session"
+        assert named[0].levelno == logging.INFO, "the expected path, not a fault"
+        message = named[0].getMessage()
+        assert "'aws-tools'" in message and "KC_SBOX_CONFIG_FILE, KC_SBOX_SESSION_ID" in message
+        engine = {"KC_SBOX_CONFIG_FILE": "/sbox/s-1/config", "KC_SBOX_SESSION_ID": "s-1"}
+        result = _run_entry(launched, engine_env=engine)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout.splitlines()[-1])["result"] == engine
+
+    def test_only_a_self_reference_is_left_out_and_every_other_miss_stays_literal(
+        self, home, tmp_path, monkeypatch
+    ):
+        """Leaving a key out hands the server the engine's own value only when its
+        value is exactly ``${K}`` for that key. A renamed reference and one with fixed
+        text around it keep the literal, so the text is never lost; one the gateway
+        resolves is expanded. A credential-named self-reference is a miss in the
+        gateway's filtered view, so the gateway's value is never copied."""
+        from kiro_crew.testing.synthetic_credentials import aws_secret
+
+        secret = aws_secret()
+        for name in ("KC_SELF", "KC_ENGINE_ONLY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("KC_GATEWAY_HAS", "here")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", secret)
+        env = {
+            "KC_SELF": "${KC_SELF}",
+            "KC_RENAMED": "${KC_ENGINE_ONLY}",
+            "KC_EMBEDDED": "/opt/lib:${KC_ENGINE_ONLY}",
+            "KC_RESOLVED": "${KC_GATEWAY_HAS}",
+            "AWS_SECRET_ACCESS_KEY": "${AWS_SECRET_ACCESS_KEY}",
+        }
+        script = tmp_path / "env_server.py"
+        script.write_text(_ENV_SERVER, encoding="utf-8")
+        server = {"command": sys.executable, "args": [str(script), *env], "env": env}
+        entry = _project(_spec(mcpServers={"tools": server}))
+        launched = entry["mcpServers"]["tools"]
+        doc = json.loads(_snapshot(home, launched).read_text(encoding="utf-8"))
+        assert doc["env"] == {
+            "KC_RENAMED": "${KC_ENGINE_ONLY}",
+            "KC_EMBEDDED": "/opt/lib:${KC_ENGINE_ONLY}",
+            "KC_RESOLVED": "here",
+        }
+        assert secret not in json.dumps(doc) + _wire_text(entry)
+        result = _run_entry(launched, engine_env={"KC_SELF": "engine", "KC_ENGINE_ONLY": "x"})
+        assert result.returncode == 0, result.stderr
+        seen = json.loads(result.stdout.splitlines()[-1])["result"]
+        assert seen["KC_SELF"] == "engine"
+        assert seen["KC_EMBEDDED"] == "/opt/lib:${KC_ENGINE_ONLY}"
+
+    def test_a_settings_file_shadow_starts_the_server_with_both_spellings(
+        self, home, tmp_path, monkeypatch
+    ):
+        """kiro-cli's ``${env:NAME}`` in an ``mcp.json`` server KAS starts reaches the
+        process expanded once Kiro Crew shadows it (``kas_settings_mcp_env``), as
+        ``${NAME}`` does. A credential name stays a miss there too."""
+        from kiro_crew import agent as agent_mod
+        from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
+        from kiro_crew.testing.synthetic_credentials import aws_secret
+
+        secret = aws_secret()
+        monkeypatch.setenv("KC_FILE_COLON", "colon-value-kc")
+        monkeypatch.setenv("KC_FILE_BARE", "bare")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", secret)
+        monkeypatch.delenv("KIRO_HOME", raising=False)
+        monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+        env = {
+            "KC_COLON": "${env:KC_FILE_COLON}",
+            "KC_BARE": "${KC_FILE_BARE}",
+            "KC_SECRET": "${env:AWS_SECRET_ACCESS_KEY}",
+        }
+        script = tmp_path / "env_server.py"
+        script.write_text(_ENV_SERVER, encoding="utf-8")
+        server = {"command": sys.executable, "args": [str(script), *env], "env": env}
+        settings = tmp_path / "home" / ".kiro" / "settings" / "mcp.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"mcpServers": {"tools": server}}), encoding="utf-8")
+        monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", settings)
+        (entry,) = stamp_with_env_shadows(
+            [{"id": "kirocrew", "tools": ["*"], "mcpServers": {}}],
+            "kirocrew",
+            {"includeMcpJson": True},
+            tmp_path,
+            stub_server_names=frozenset(),
+            session_key=SESSION,
+        )
+        launched = entry["mcpServers"]["tools"]
+        assert secret not in json.dumps(entry) and "colon-value-kc" not in json.dumps(entry)
+        result = _run_entry(launched)
+        assert result.returncode == 0, result.stderr
+        seen = json.loads(result.stdout.splitlines()[-1])["result"]
+        assert seen == {
+            "KC_COLON": "colon-value-kc",
+            "KC_BARE": "bare",
+            "KC_SECRET": "${AWS_SECRET_ACCESS_KEY}",
+        }
+
     def test_a_relayed_flag_stays_on_the_entry_and_the_snapshot_takes_the_rest(self, home, script):
         entry = _project(_spec(mcpServers={"c": _server_spec(script, FEATURE_ENABLED="true")}))
         launched = entry["mcpServers"]["c"]
@@ -193,13 +361,14 @@ class TestProjection:
     def test_a_session_batch_without_a_key_still_starts_the_server_with_its_env(
         self, home, script, tmp_path
     ):
-        """A background or pooled runtime has no session key yet; the batch names
-        the snapshot with a random key, so the server still gets its env."""
+        """A background or pooled runtime has no session key yet; the batch still
+        names the shared snapshot, so the server gets its env."""
         spec = _spec(mcpServers={"c": _server_spec(script)})
         entry = build_kas_custom_agents(tmp_path, "kirocrew", spec, session_key="")[0]
         launched = entry["mcpServers"]["c"]
         assert CANARY not in _wire_text(entry)
-        assert launched["args"][launched["args"].index("--session") + 1].startswith("unkeyed-")
+        ref = launched["args"][launched["args"].index("--session") + 1]
+        assert ref == kas_env_launch.SHARED_SESSION
         result = _run_entry(launched)
         assert result.returncode == 0, result.stderr
         assert CANARY in result.stdout
@@ -245,24 +414,58 @@ class TestProjection:
 
 
 class TestLifecycle:
-    def test_each_projection_writes_its_own_file(self, home, script):
-        # Two providers of one session (a cold-start race) never share a file.
+    def test_two_sessions_declare_the_server_identically(self, home, script):
+        """KAS keeps one MCP pool per process and restarts a server whose
+        declaration changed, so each new session on a shared runtime killed the
+        server mid-start for every session. Two sessions' projections of the
+        same server must therefore be the same declaration, and the same file."""
         spec = _spec(mcpServers={"c": _server_spec(script)})
-        first = _project(spec)["mcpServers"]["c"]
-        second = _project(spec)["mcpServers"]["c"]
-        assert first["args"][-1] != second["args"][-1]
-        assert _snapshot(home, first) != _snapshot(home, second)
-        assert _snapshot(home, first).exists() and _snapshot(home, second).exists()
+        first = _project(spec, session_key="session-one")["mcpServers"]["c"]
+        second = _project(spec, session_key="session-two")["mcpServers"]["c"]
+        assert first == second
+        assert SESSION not in first["args"] and "session-one" not in first["args"]
+        assert _snapshot(home, first).exists()
 
-    def test_discarding_one_batch_leaves_the_other_running(self, home, script):
+    def test_another_launch_gets_another_reference(self, home, script):
         spec = _spec(mcpServers={"c": _server_spec(script)})
-        loser, winner = _project(spec), _project(spec)
+        other = _spec(mcpServers={"c": _server_spec(script, EXTRA="1")})
+        first, second = _project(spec)["mcpServers"]["c"], _project(other)["mcpServers"]["c"]
+        assert first["args"][-1] != second["args"][-1]
+        assert _project(spec, agent="another")["mcpServers"]["c"]["args"][-1] != first["args"][-1]
+
+    def test_the_reference_does_not_reveal_the_values(self, home, script, monkeypatch):
+        # The version is keyed with a secret held only by this process, so the
+        # engine's stored batch carries no plain digest of the env values.
+        spec = _spec(mcpServers={"c": _server_spec(script)})
+        before = _project(spec)["mcpServers"]["c"]["args"][-1]
+        monkeypatch.setattr(kas_env_launch, "_SHARE_KEY", b"\0" * 32)
+        assert _project(spec)["mcpServers"]["c"]["args"][-1] != before
+
+    def test_the_file_stays_until_its_last_holder_discards_it(self, home, script):
+        spec = _spec(mcpServers={"c": _server_spec(script)})
+        loser = _project(spec, session_key="session-one")
+        winner = _project(spec, session_key="session-two")
+        snapshot = _snapshot(home, winner["mcpServers"]["c"])
         kas_env_launch.discard_batch([loser])
-        assert not _snapshot(home, loser["mcpServers"]["c"]).exists()
-        assert _snapshot(home, winner["mcpServers"]["c"]).exists()
+        assert snapshot.exists(), "another session still launches from it"
         result = _run_entry(winner["mcpServers"]["c"])
         assert result.returncode == 0, result.stderr
         assert CANARY in result.stdout
+        kas_env_launch.discard_batch([winner])
+        assert not snapshot.exists()
+
+    def test_each_recorded_projection_is_released_once(self, home, script):
+        # A handle swap accumulates every projection's names, so a holder that
+        # projected twice releases twice; its batch adds no third release.
+        spec = _spec(mcpServers={"c": _server_spec(script)})
+        mine = [_project(spec, session_key="mine") for _ in range(2)]
+        other = _project(spec, session_key="other")
+        written = kas_env_launch.batch_snapshot_names(mine)
+        kas_env_launch.discard_batch([mine[-1]], written)
+        snapshot = _snapshot(home, other["mcpServers"]["c"])
+        assert snapshot.exists()
+        kas_env_launch.discard_batch([other])
+        assert not snapshot.exists()
 
     def test_a_batch_without_launcher_entries_removes_nothing(self, home, script):
         entry = _project(_spec(mcpServers={"c": _server_spec(script)}))
@@ -284,8 +487,8 @@ class TestLifecycle:
         assert CANARY in result.stdout
 
     def test_the_boot_sweep_removes_only_old_snapshots(self, home, script):
-        spec = _spec(mcpServers={"c": _server_spec(script)})
-        old, fresh = _project(spec), _project(spec)
+        old = _project(_spec(mcpServers={"c": _server_spec(script)}))
+        fresh = _project(_spec(mcpServers={"c": _server_spec(script, EXTRA="1")}))
         stale = _snapshot(home, old["mcpServers"]["c"])
         eight_days_ago = time.time() - 8 * 24 * 3600
         os.utime(stale, (eight_days_ago, eight_days_ago))
@@ -324,6 +527,7 @@ class TestLifecycle:
         boot = time.time() - 8 * 24 * 3600
         spec = _spec(mcpServers={"c": _server_spec(script)})
         after_boot = _snapshot(home, _project(spec)["mcpServers"]["c"])
+        spec = _spec(mcpServers={"c": _server_spec(script, EXTRA="1")})
         written = boot + 12 * 3600
         os.utime(after_boot, (written, written))
         before_boot = _snapshot(home, _project(spec)["mcpServers"]["c"])

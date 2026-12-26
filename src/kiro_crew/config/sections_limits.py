@@ -8,9 +8,13 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from kiro_crew.config.fields import _meta
+from kiro_crew.config.fields import _meta, _safe_int
 from kiro_crew.config.sections_agent import AgentConfig
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.config.sections_defaults import SectionReader
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -37,7 +41,6 @@ logger = logging.getLogger("kiro_crew.config.loader")
 # GET /api/config/kirocrew response (which serializes a freshly loaded config)
 # reports the clamped value rather than the tampered one.
 SUBAGENT_AUTO_MAX_CEILING = 64  # agent.subagent_auto_max — concurrent subagent ceiling
-SUBAGENT_MAX_TURNS_CEILING = 1000  # agent.subagent_max_turns — per-subagent turn budget
 POOL_SIZE_MAX = 10  # session.pool_size — pre-warmed process pool
 
 # agent.chat_turn_timeout_secs — wall-clock ceiling for one chat turn. The ACP
@@ -145,8 +148,8 @@ class AutocompactPctError(ValueError):
 def parse_autocompact_pct(value: int | float, *, name: str = "pct") -> float:
     """``value`` as a per-session threshold, or :class:`AutocompactPctError`.
 
-    The one finite and range check shared by the slot's "Auto-compact at" route
-    and ``session_create``. The caller has already refused a non-number (and a
+    The one finite and range check shared by the slot's "Auto-compact at" route,
+    ``session_create`` and a crew's ``PUT /api/agents/{name}``. The caller has already refused a non-number (and a
     bool) with its own code. Refused rather than clamped: a caller that asked
     for 95 learns it instead of silently running at 90.
     """
@@ -163,6 +166,25 @@ def parse_autocompact_pct(value: int | float, *, name: str = "pct") -> float:
             "pct_out_of_range",
         )
     return pct
+
+
+def crew_autocompact_pct_refusal(value: object) -> str | None:
+    """Why *value* is not a crew compaction threshold ``PUT /api/agents/{name}`` may
+    store, or ``None``.
+
+    0 inherits the global; any other value takes :func:`parse_autocompact_pct`, so a
+    refusal says what is wrong instead of the loader clamping it on the next read. A
+    bool is refused although it is an ``int``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "autocompact_pct must be a number: 0 inherits session.autocompact_pct"
+    if value == 0:
+        return None
+    try:
+        parse_autocompact_pct(value, name="autocompact_pct")
+    except AutocompactPctError as exc:
+        return str(exc)
+    return None
 
 
 # ``session.compact_wait_secs``: 0 is the sentinel for "use the built-in
@@ -182,12 +204,10 @@ COMPACT_WAIT_SECS_MAX = 3600.0
 # the same load/write asymmetry the security-relevant knobs also close.
 #
 # Defined HERE and imported by `_EDITABLE_CONFIG` rather than spelled twice, so
-# the write gate and the load clamp cannot drift. Three fields already clamped on
-# load but duplicated their literals across the two files; those now read from
-# these names too, which is the "two-literal drift" half of the same problem.
+# the write gate and the load clamp cannot drift.
 #
-# Bounds are the ones the write path already declared. This change does not
-# re-litigate any range; it makes the load path honour what the API promised.
+# Bounds are the ones the write path declares; the load path honours what the
+# API promises.
 COMPLETION_KEEP_CHARS_MIN = 0
 # Mirrors ``context_management.RESULT_FILE_MAX_BYTES`` (500 KB) rather than importing
 # it: ``context_management`` does ``from kiro_crew.config.loader import config_dir``, so
@@ -210,6 +230,12 @@ MCP_PROBE_TIMEOUT_MAX = 120
 # value is at least MIN, so a typo of 1 cannot spend an LLM call on every turn.
 TITLE_REFRESH_EVERY_TURNS_MIN = 4
 TITLE_REFRESH_EVERY_TURNS_MAX = 1000
+# ``dashboard.title_instructions``: the longest naming style kept on load, so a
+# pasted page cannot outweigh the conversation in a title prompt.
+TITLE_INSTRUCTIONS_MAX_CHARS = 1000
+# ``dashboard.privacy_ack_version``: the privacy notice version a user last
+# acknowledged. A small integer that only ever moves up by one per notice change.
+PRIVACY_ACK_VERSION_MAX = 1000
 RECENT_TINT_COUNT_MIN = 0
 RECENT_TINT_COUNT_MAX = 10
 # The sidebar's folder sort modes, spelled once for the same reason as the bounds
@@ -221,10 +247,13 @@ RECENT_TINT_COUNT_MAX = 10
 FOLDER_SORT_MODES: tuple[str, ...] = ("custom", "name", "created")
 FOLDER_SORT_DEFAULT = "custom"
 # The sidebar's session sort keys: last activity, creation time or title, each
-# both ways, and ``manual``, the person's own drag order (kept by
-# ``dashboard.pinned_session_order``). The loader normalizes to this set and the
-# PATCH allowlist accepts exactly it; the frontend's ``SortKey`` mirrors this
-# list. A build without ``manual`` reads it as the default, ``date-desc``.
+# both ways, ``manual``, the person's own drag order (kept by
+# ``dashboard.pinned_session_order``), ``active-then-date``, the running
+# sessions first and then the rest, and ``unread-then-date``, the unread sessions
+# first and then the rest, each part newest activity first. The loader
+# normalizes to this set and the PATCH allowlist accepts exactly it; the
+# frontend's ``SortKey`` mirrors this list. A build without a key reads it as
+# the default, ``date-desc``.
 SESSION_SORT_MODES: tuple[str, ...] = (
     "date-desc",
     "date-asc",
@@ -233,6 +262,8 @@ SESSION_SORT_MODES: tuple[str, ...] = (
     "name-asc",
     "name-desc",
     "manual",
+    "active-then-date",
+    "unread-then-date",
 )
 # The "Translucent panels" (Liquid Glass) switch as the workspace stores it: a
 # string like ``theme_mode``, with ``""`` for "never chosen here" so the browser's
@@ -249,9 +280,10 @@ SOFT_STOP_BUDGET_MAX = 60.0
 EXTRACTION_POOL_SIZE_MIN = 1
 EXTRACTION_POOL_SIZE_MAX = 10
 # Load-only bounds. Unlike the parity block above these are NOT consumed by
-# `_EDITABLE_CONFIG` — the field is config-file-only (no dashboard write path),
-# so the only clamp site is the loader. Kept out of the shared block so its
-# "every bound is shared with the write gate" claim stays true.
+# `_EDITABLE_CONFIG`, so the loader is their only clamp site. Kept out of the
+# shared block so its "every bound is shared with the write gate" claim stays
+# true. Settings -> Advanced's generic rule can write `session.kas_delete_delay_secs`
+# without these bounds, and the loader clamps a stored value outside them.
 EMPTY_RESPONSE_MAX_CONTINUES_MIN = 1
 EMPTY_RESPONSE_MAX_CONTINUES_MAX = 10
 # Also load-only, and a floor only: 0 keeps every turn's copies, so a negative
@@ -266,6 +298,10 @@ KAS_DELETE_DELAY_SECS_MAX = 86400
 # every search read a whole very large store.
 SEARCH_SCAN_WINDOW_MIN = 100
 SEARCH_SCAN_WINDOW_MAX = 100_000
+# The highest scan window a search may ask for past the newest one. It only rejects
+# nonsense input: 100 million sessions at the smallest window, so no store outgrows
+# the windows offered for it, and a window past the oldest session reads nothing.
+SEARCH_WINDOW_INDEX_MAX = 1_000_000
 # A hand-edited ``session.idle_exempt_keys`` can be any size, and every idle sweep copies it.
 # Each listed key can also keep a whole kiro-cli process and its MCP servers running, the
 # per-entry cost ``POOL_SIZE_MAX`` bounds for the warm pool, so the count shares that ceiling.
@@ -286,6 +322,16 @@ HARNESS_BACKGROUND_HOLD_SECS_MAX = 86400
 # 0 is meaningful (observe-only) and is the floor, so a negative clamps DOWN to it
 # and disables the arm rather than enabling it.
 RECONCILE_MAX_KILLS_MAX = 5
+# ``session.max_per_creator`` (default ``DEFAULT_MAX_PER_CREATOR``): how many live
+# sessions one creator may hold. Shared by the Settings write gate, the
+# ``_SECURITY_BOUNDED_FIELDS`` sweep and the read at each session create
+# (``dashboard.state.max_slots_per_creator``). The floor keeps a decomposed goal's
+# sessions startable. The ceiling is the live-session ceiling
+# (``dashboard.state.MAX_LIVE_SLOTS``, 500) minus a reserve of 50, so a creator at
+# the highest setting still leaves 50 sessions to everyone else. This module
+# cannot import the dashboard, so ``test_slot_cap_config.py`` pins that relation.
+MAX_PER_CREATOR_MIN = 10
+MAX_PER_CREATOR_MAX = 450
 # knowledge.* budgets. These share a floor of 0, but 0 is MEANINGFUL for several
 # of them (a zero budget disables that sweep), so the floor is deliberately not
 # enforced by clamping a negative up to 0 -- see `_safe_nonnegative_int`, which
@@ -301,13 +347,60 @@ EMBED_RATE_LIMIT_MAX = 10000
 # absurd hand-edited value so it cannot load verbatim into real work.
 IMPORT_CHUNK_BUDGET_MAX = 50000
 
+# dashboard.chat_entry_cache_max_entries / chat_entry_cache_max_bytes -- bounds
+# on the persisted-message entry memo in ``dashboard/chat_persistence.py``. The
+# right entry count is host-dependent: the cache's working set is roughly
+# ``active_slots x window_size``, so a gateway with many concurrent chat slots
+# overflows the entry bound while the byte bound still has headroom, and the LRU
+# then evicts each slot's window just before its next save (a zero-hit cliff,
+# every save re-paying redaction plus key derivation). The defaults match the
+# previous hardcoded values; raising the entry bound on a many-slot host is the
+# operator's call, with the byte ceiling still bounding memory.
+CHAT_ENTRY_CACHE_ENTRIES_MIN = 256
+CHAT_ENTRY_CACHE_ENTRIES_MAX = 262144
+CHAT_ENTRY_CACHE_ENTRIES_DEFAULT = 4096
+CHAT_ENTRY_CACHE_BYTES_MIN = 4 * 1024 * 1024
+CHAT_ENTRY_CACHE_BYTES_MAX = 512 * 1024 * 1024
+CHAT_ENTRY_CACHE_BYTES_DEFAULT = 32 * 1024 * 1024
+
+# dashboard.warm_task_brief_away_minutes -- how long a crewmate thread or Crew
+# Mode chat must be off screen before a return posts the "Since you left" brief.
+# The floor is the minimum docs/request-for-change/rfc-delayed-task-brief.md
+# section 3.2 accepts; the RFC sets no ceiling, so one day bounds a hand-edited value.
+WARM_TASK_BRIEF_AWAY_MINUTES_MIN = 30
+WARM_TASK_BRIEF_AWAY_MINUTES_MAX = 1440
+WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT = 30
+
+
+def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
+    """The stored away time, clamped to its bounds; unreadable reads as the default."""
+    return section.read(
+        "warm_task_brief_away_minutes",
+        _safe_int,
+        WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
+        WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
+    )
+
+
+# Upper bounds of ``max_processes`` and ``max_memory_mb``: the widths of the
+# Windows Job fields they fill. ``ActiveProcessLimit`` is a 32-bit DWORD and
+# ``JobMemoryLimit`` a 64-bit byte count (megabytes times 2**20), and ctypes
+# truncates a wider value without an error, so 2**32 + 3 processes ran as a
+# ceiling of 3 and 2**32 as none (kirodotdev/KiroCrew#58794). A larger value is
+# refused like any other out-of-range one, so the documented default applies on
+# every platform instead of a wrapped ceiling.
+MAX_PROCESSES_MAX = 0xFFFFFFFF
+MAX_MEMORY_MB_MAX = (1 << 44) - 1
+
 # Keys whose out-of-domain value has already been reported, so a knob read once
 # per spawn warns once per process instead of once per agent launch. Same shape
 # as ``_OBSERVED_DEGRADED_SECTIONS``; exposed for tests to reset.
 _WARNED_RESOURCE_LIMIT_KEYS: set[str] = set()
 
 
-def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> int | None:
+def _limit_int(
+    value: object, key: str, *, lo: int, hi: int | None = None, off: int | None = None
+) -> int | None:
     """Coerce one ``resource_limits`` value, or ``None`` when it is out of domain.
 
     ``None`` means "no usable value here" and is deliberately NOT a number: each
@@ -337,6 +430,8 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
       file; checking after truncation would let a value below the floor land back
       inside it (``int(-0.5) == 0`` passes a ``>= 0`` floor and then reads as
       "leave inherited", removing the ceiling entirely).
+    - ``off`` is the one value kept outside ``[lo, hi]``: a key whose off switch
+      lies below its range (``slice_reclaim_trigger_pct``: ``0``, then 50..99).
 
     Every refusal is logged once per key per process: the value is security
     relevant, so an operator must not have to infer it was dropped.
@@ -367,8 +462,11 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
     # ``int(-0.5) == 0`` satisfies a ``>= 0`` floor and then reads as this
     # block's "leave inherited" sentinel, REMOVING the ceiling the operator was
     # trying to set.
-    if value < lo or (hi is not None and value > hi):
-        _refuse(f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]")
+    if value != off and (value < lo or (hi is not None and value > hi)):
+        also = "" if off is None else f" or {off}"
+        _refuse(
+            f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]{also}"
+        )
         return None
     if isinstance(value, float) and not value.is_integer():
         # A fraction that truncates to zero is refused whatever its sign. Zero
@@ -386,8 +484,8 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
 class ResourceLimitsConfig:
     """Kernel confinement ceilings for spawned agent processes.
 
-    THREE mechanisms read this one block, and a key shared between two of them
-    does NOT mean the same thing on both. That is the whole reason this section
+    THREE mechanisms read this one block, and ``0`` does NOT mean the same
+    thing on each of them. That is the whole reason this section
     has a schema: without it every consumer parses the raw dict itself, leaving
     the incompatible domains written down nowhere and free to drift apart.
 
@@ -426,12 +524,28 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Max processes",
-            "READ BY TWO MECHANISMS with different meanings for 0. As "
-            "RLIMIT_NPROC it caps processes for the child's real UID, and 0 "
-            "leaves the inherited limit unchanged (the default -- see the "
-            "per-UID caveat in security._RLIMIT_DEFAULTS). As the cgroup "
-            "TasksMax it counts TASKS (threads) in the scope, where 0 is "
-            "rejected by systemd, so 0 or unset means the module default.",
+            "Per-scope TASK budget: the cgroup TasksMax on Linux, which counts "
+            "TASKS (threads), and the Job object ActiveProcessLimit on Windows. "
+            "0 is rejected by systemd, so 0 or unset means the module default. "
+            "It sets no POSIX rlimit; the per-user process cap is the separate "
+            "max_user_processes. Accepted up to 4294967295 (the Windows "
+            "field's width); a larger value uses the module default.",
+            nullable=True,
+            max=MAX_PROCESSES_MAX,
+        ),
+    )
+    max_user_processes: int | None = field(
+        default=None,
+        metadata=_meta(
+            "Max user processes",
+            "RLIMIT_NPROC on the tool and build processes the gateway spawns, "
+            "opt-in; the ACP session host and what it starts keep the "
+            "inherited limit. The kernel counts every process and thread of "
+            "the gateway's user, not one spawn's tree, so a cap below what "
+            "that user already runs stops those spawns from forking. 0 or "
+            "unset leaves the inherited limit unchanged (the default). Set it "
+            "only when the gateway runs as its own dedicated user. Not used by "
+            "the cgroup path.",
             nullable=True,
         ),
     )
@@ -439,12 +553,30 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Max memory (MB)",
-            "READ BY TWO MECHANISMS with different meanings for 0. As RLIMIT_AS "
-            "it caps virtual address space, and 0 leaves the inherited limit "
-            "unchanged (the default -- Node/V8 reserve huge VSZ, see the caveat "
-            "in security._RLIMIT_DEFAULTS). As the cgroup MemoryMax it is the "
-            "per-scope resident ceiling, where 0 is rejected by systemd, so 0 "
-            "or unset means the host-proportional module default.",
+            "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, "
+            "which counts resident memory. On Windows it is the Job object "
+            "JobMemoryLimit, which counts COMMITTED memory, so an allocation "
+            "is refused once commitments pass the limit even when little of "
+            "it is in RAM. 0 is rejected by "
+            "systemd, so 0 or unset means the host-proportional module "
+            "default. It sets no POSIX rlimit; the virtual address-space cap "
+            "is the separate max_address_space_mb. Accepted up to "
+            "17592186044415 (2^44 - 1, the Windows field's width in MB); a "
+            "larger value uses the module default.",
+            nullable=True,
+            max=MAX_MEMORY_MB_MAX,
+        ),
+    )
+    max_address_space_mb: int | None = field(
+        default=None,
+        metadata=_meta(
+            "Max address space (MB)",
+            "RLIMIT_AS: VIRTUAL address space per spawned process, opt-in. 0 "
+            "or unset leaves the inherited limit unchanged (the default). "
+            "Node/V8 (kiro-cli, npx MCP servers) and GraalVM native binaries "
+            "reserve far more address space than they touch and can fail to "
+            "start below about 64 GiB, so use max_memory_mb to cap resident "
+            "memory. Not used by the cgroup path.",
             nullable=True,
         ),
     )
@@ -467,6 +599,8 @@ class ResourceLimitsConfig:
             "range uses the module default. Emitted only when the cpu "
             "controller is delegated to the user manager.",
             nullable=True,
+            min=1,
+            max=10000,
         ),
     )
     max_cpu_percent: int | None = field(
@@ -518,6 +652,7 @@ class ResourceLimitsConfig:
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
             "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
+            max=100,
         ),
     )
     slice_reclaim_trigger_pct: int | None = field(
@@ -532,6 +667,9 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            min=50,
+            max=99,
+            off_value=0,
         ),
     )
     xdist_auto_cap: int | None = field(
@@ -560,8 +698,18 @@ class ResourceLimitsConfig:
             return cls()
         return cls(
             max_open_files=_limit_int(section.get("max_open_files"), "max_open_files", lo=0),
-            max_processes=_limit_int(section.get("max_processes"), "max_processes", lo=0),
-            max_memory_mb=_limit_int(section.get("max_memory_mb"), "max_memory_mb", lo=0),
+            max_processes=_limit_int(
+                section.get("max_processes"), "max_processes", lo=0, hi=MAX_PROCESSES_MAX
+            ),
+            max_user_processes=_limit_int(
+                section.get("max_user_processes"), "max_user_processes", lo=0
+            ),
+            max_memory_mb=_limit_int(
+                section.get("max_memory_mb"), "max_memory_mb", lo=0, hi=MAX_MEMORY_MB_MAX
+            ),
+            max_address_space_mb=_limit_int(
+                section.get("max_address_space_mb"), "max_address_space_mb", lo=0
+            ),
             max_cpu_seconds=_limit_int(section.get("max_cpu_seconds"), "max_cpu_seconds", lo=0),
             cpu_weight=_limit_int(section.get("cpu_weight"), "cpu_weight", lo=1, hi=10000),
             max_cpu_percent=_limit_int(section.get("max_cpu_percent"), "max_cpu_percent", lo=0),
@@ -575,7 +723,11 @@ class ResourceLimitsConfig:
                 section.get("scope_memory_high_pct"), "scope_memory_high_pct", lo=0, hi=100
             ),
             slice_reclaim_trigger_pct=_limit_int(
-                section.get("slice_reclaim_trigger_pct"), "slice_reclaim_trigger_pct", lo=0, hi=99
+                section.get("slice_reclaim_trigger_pct"),
+                "slice_reclaim_trigger_pct",
+                lo=50,
+                hi=99,
+                off=0,
             ),
             xdist_auto_cap=_limit_int(section.get("xdist_auto_cap"), "xdist_auto_cap", lo=-1),
         )

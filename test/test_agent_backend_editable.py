@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 import pytest
 
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_COPILOT,
@@ -17,6 +18,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -33,7 +35,9 @@ FIELD = "agent.acp_backend"
 #: exclusion rather than a defect, and it earns its place by naming what the id fails.
 #: Empty: an id whose tool calls bypass the PreToolUse gate stays out until its
 #: routing is verified (e.g. ``Routing.VERIFIED_GATE_EXTENSION``).
-NOT_SHIPPED_SELECTABLE: frozenset = frozenset()
+#: The removed Kiro CLI harness: its id is known so a stored "kiro" translates to
+#: KAS, and no build offers it (the docs/decisions entry that drops kiro-cli).
+NOT_SHIPPED_SELECTABLE: frozenset = frozenset({ACP_BACKEND_KIRO})
 
 
 @pytest.fixture
@@ -72,9 +76,9 @@ def test_the_allowlist_resolves_the_set_and_never_carries_a_literal():
 
 
 def test_the_allowlist_speaks_the_stored_vocabulary():
-    """A Kiro CLI pick is written as "kiro"; "" is "no choice", never Kiro CLI."""
+    """The removed Kiro CLI harness ("kiro") is not writable; "" is "no choice"."""
     allowed = _EDITABLE_CONFIG[FIELD]["values_fn"]()
-    assert acp_backends.STORED_BACKEND_KIRO in allowed
+    assert acp_backends.STORED_BACKEND_KIRO not in allowed
     assert acp_backends.STORED_BACKEND_KIRO == acp_backends.POLICY_ID_KIRO
 
 
@@ -118,7 +122,7 @@ def test_the_schema_endpoint_serves_the_same_set_as_the_allowlist():
     _supply_live_enum(entry)
     # The PATCH also takes "" ("no choice"), which is not an option to render.
     assert entry["enumValues"] == sorted(set(_EDITABLE_CONFIG[FIELD]["values_fn"]()) - {""})
-    assert acp_backends.STORED_BACKEND_KIRO in entry["enumValues"]
+    assert acp_backends.STORED_BACKEND_KIRO not in entry["enumValues"]
     assert "" not in entry["enumValues"]
 
 
@@ -153,7 +157,7 @@ def test_baseline_ships_every_known_backend():
     baseline: List[str] = sorted(acp_backends.BASELINE_SELECTABLE_BACKENDS)
     assert baseline == sorted(
         [
-            ACP_BACKEND_KIRO,
+            ACP_BACKEND_ANTIGRAVITY,
             ACP_BACKEND_CLAUDE,
             ACP_BACKEND_KAS,
             ACP_BACKEND_CODEX,
@@ -163,6 +167,7 @@ def test_baseline_ships_every_known_backend():
             ACP_BACKEND_DEEPSEEK,
             ACP_BACKEND_COPILOT,
             ACP_BACKEND_STRANDS,
+            ACP_BACKEND_MIMOCODE,
         ]
     )
     assert baseline == sorted(acp_backends.ACP_BACKENDS_KNOWN - NOT_SHIPPED_SELECTABLE)

@@ -14,6 +14,7 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
     _TestChatPermissionRequestHarness,
 )
+from redaction_structured_cases import github_classic
 
 _REPLY = "Use the staging bucket instead, then show me the diff."
 
@@ -28,8 +29,9 @@ class TestChatPermissionOtherReply(_TestChatPermissionRequestHarness):
             super().__init__(event, trace)
             self._steer_result = steer_result
 
-        async def steer(self, message):
+        async def steer(self, message, *, origin="user"):
             self.trace.append(("steer", message))
+            self.trace.append(("steer_origin", origin))
             if isinstance(self._steer_result, BaseException):
                 raise self._steer_result
             return self._steer_result
@@ -83,7 +85,9 @@ class TestChatPermissionOtherReply(_TestChatPermissionRequestHarness):
             monkeypatch, self._SteeringProvider, [key, _REPLY + "\n"]
         )
         # Audit first, then the person's words, then the wire -- never an approve.
-        assert self._kinds(trace) == ["sel", "steer", "reject"], trace
+        assert self._kinds(trace) == ["sel", "steer", "steer_origin", "reject"], trace
+        # The person typed it, so kiro is told it is the user's, not Crew's automation.
+        assert ("steer_origin", "user") in trace
         sel_row = next(t[1] for t in trace if t[0] == "sel" and t[1].get("outcome") == "denied")
         assert sel_row["error"] == "user_replied"
         # The reply is the person's message, not a decision: it is never audited.
@@ -115,7 +119,7 @@ class TestChatPermissionOtherReply(_TestChatPermissionRequestHarness):
     async def test_the_model_authored_title_is_redacted_in_the_reply_notice(self, monkeypatch):
         import kiro_crew.cli_chat as cli_chat
 
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=15)
         notice = cli_chat._user_reply_notice(f"upload with {secret}", _REPLY)
         assert secret not in notice
         assert notice.startswith(cli_chat._USER_REPLY_TAG)
@@ -128,7 +132,7 @@ class TestChatPermissionOtherReply(_TestChatPermissionRequestHarness):
         class _FailingSteer(self._NoSteerProvider):
             supports_refusal_steer = True
 
-            async def steer(self, message):
+            async def steer(self, message, *, origin="user"):
                 self.trace.append(("steer", message))
                 if isinstance(steer_result, BaseException):
                     raise steer_result

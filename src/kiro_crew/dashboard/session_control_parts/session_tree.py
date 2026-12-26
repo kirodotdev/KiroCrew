@@ -45,12 +45,18 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
 )
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
-    MAX_SLOTS_PER_CREATOR,
     SlotOrigin,
     _safe_folder_tree,
     append_and_surface,
+    bot_member,
+    count_restored_workers,
+    creator_slot_cap_refusal,
     load_window_off_loop,
+    note_new_worker,
+    read_worker_execution,
+    worker_cap_refusal,
 )
+from kiro_crew.mate_worker_conducts import thread_fork_conducts
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -119,12 +125,14 @@ async def fork_session(
     because a fork manufactures a session the caller then owns.
 
     What the child gets on top of the human fork: ``title`` (final; else the
-    fork's own ``Fork of <parent>``, which the fork's background title pass may
-    rename), ``folder_id`` (else the parent's folder, as the human
+    fork's own ``Fork of <parent>``, which the first message a person sends the
+    child may rename), ``folder_id`` (else the parent's folder, as the human
     fork inherits it), creator attribution (``created_by`` = the caller, so the
     other verbs reach it afterwards and the per-creator ceiling counts it) and the
     caller's session posture (``_trust`` / ``_trust_reads`` -- the same two
-    fields ``create_session`` carries, with the same exclusions). It starts IDLE:
+    fields ``create_session`` carries, with the same exclusions; a fork that
+    conducts carries neither and is seeded from its Bot's Profile instead,
+    ``mate_worker_conducts.thread_fork_conducts``). It starts IDLE:
     the copied transcript is history, and nothing runs until the caller
     ``session_send``\\ s into it or the person types.
 
@@ -136,6 +144,11 @@ async def fork_session(
     clean_title = _clean_new_session_title(
         title, cap=_MAX_FORK_TITLE_CHARS, not_done="session not forked"
     )
+    # The creator gate reads the code-channel store's loaded snapshot; load it
+    # off the loop first (see `create_session`).
+    # Loads the code-channel lineage, then warms the config cache as the LAST await
+    # before the synchronous gates (see `prewarm_enabled_check`).
+    await prewarm_enabled_check()
     caller_key = caller_slot_key(state, caller_session_key)
     if not caller_key:
         raise SessionControlError(
@@ -160,7 +173,7 @@ async def fork_session(
     # A fork manufactures a session the caller owns, so the caller must be an
     # eligible creator before anything else is read -- see the note on
     # `_refuse_ineligible_creator` for why this set mirrors `authorize_target`'s.
-    _refuse_ineligible_creator(state, caller_slot)
+    _refuse_ineligible_creator(state, caller_slot, operation="fork")
     # A fork opens a session too, so a paused crew may not fork one either. The
     # stored pause is read (off the loop) first, so a fork right after a restart
     # still sees it.
@@ -238,7 +251,7 @@ async def fork_session(
     live_caller = state.get_slot(caller_key)
     if live_caller is None or live_caller is not caller_slot:
         raise SessionControlError("caller session is not open", code="caller_not_open", status=404)
-    _refuse_ineligible_creator(state, live_caller)
+    _refuse_ineligible_creator(state, live_caller, operation="fork")
     if state.get_slot(source_slot.key) is not source_slot:
         raise SessionControlError(
             "the source session closed while the fork was being prepared",
@@ -264,12 +277,8 @@ async def fork_session(
             code="slot_cap_reached",
             status=409,
         )
-    if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-        raise SessionControlError(
-            f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-            code="creator_slot_cap_reached",
-            status=409,
-        )
+    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+        raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
 
     audit_caller = f"session:{caller_key}"
     # The copy below reads the source's rows: a source restored as a sidebar
@@ -299,6 +308,11 @@ async def fork_session(
     # see the child born with the grant they just withdrew. The values are
     # recorded for the audit line after the stamp has taken them.
     posture: dict[str, bool] = {}
+    # The child runs under the source's record, so a fork of a session that runs as
+    # a Bot takes a seat under its `max_workers`.
+    source_execution = await asyncio.to_thread(read_worker_execution, slot_history_key(source_slot))
+    if bot_member(source_execution):
+        await count_restored_workers(state)
 
     def _folder_exists_now() -> bool:
         # The COMMITTED folder list, read synchronously: folder mutations run on
@@ -307,7 +321,7 @@ async def fork_session(
         # its reader; the lock there exists for readers that hop off the loop.
         return any(str(f.get("id") or "") == folder_id for f in _safe_folder_tree(state._folders))
 
-    def _recheck() -> None:
+    def _recheck(child: Any = None) -> None:
         # Every containment answer above was read before `fork_slot` suspended
         # (transcript read, memory bind). Re-asserted synchronously at the two
         # points that matter -- the mint and the copy -- so a caller that lost
@@ -320,7 +334,7 @@ async def fork_session(
             raise SessionControlError(
                 "caller session is not open", code="caller_not_open", status=404
             )
-        _refuse_ineligible_creator(state, live)
+        _refuse_ineligible_creator(state, live, operation="fork")
         # A Pause all that landed during the transcript read: the child would open
         # outside the paused crew's snapshot and run while the crew is paused.
         session_create._refuse_if_crew_paused(caller_key, live)
@@ -356,12 +370,15 @@ async def fork_session(
             raise SessionControlError(
                 f"slot cap reached ({MAX_LIVE_SLOTS})", code="slot_cap_reached", status=409
             )
-        if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-            raise SessionControlError(
-                f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-                code="creator_slot_cap_reached",
-                status=409,
-            )
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+        # The check after the bind leaves out the child itself, which a parallel
+        # restore pass may have counted meanwhile.
+        worker_reason = worker_cap_refusal(
+            state, source_execution, exclude=getattr(child, "key", "")
+        )
+        if worker_reason is not None:
+            raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
 
     in_crew_tree = False
     # The caller's folder principal: an inherited folder in a mate's home stays
@@ -380,19 +397,38 @@ async def fork_session(
         nonlocal in_crew_tree
 
         child._created_by = caller_key
+        note_new_worker(child.key, source_execution)
+        # Marked by the rule a create follows: a fork the Bot's own thread makes is
+        # thread-born, any other caller's is plain. The mark follows the verified
+        # creator, the one ``_record_spawn`` writes below and a restart or a revive
+        # reads back, so a fork is the same before and after either.
+        from kiro_crew.members import note_worker_lineage
+
+        note_worker_lineage(child.key, caller_key)
         child._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
         child._lineage_minted = True
         from kiro_crew.dashboard.approval_posture import trust_carries
 
-        # A card-scoped trust ("Trust this crew member") covers the caller and the
-        # subagents it spawns, not a fork, so a fork does not inherit it
-        # (``trust_carries``).
-        posture["trust"] = trust_carries(live_caller)
-        posture["trust_reads"] = bool(getattr(live_caller, "_trust_reads", False))
+        # A fork that conducts takes the Bot's Profile posture once its record is
+        # bound, as a created worker does (``profile_worker`` in ``session_create``),
+        # never a copy of the thread's trust (``thread_fork_conducts``). One made
+        # while the switch is off copies it, and is held to its Profile's posture at
+        # its first turn on the conducting kit (``crewmate_approval``).
+        seeded_from_profile = thread_fork_conducts(caller_key, source_execution)
+        posture["profile_seeded"] = seeded_from_profile
+        # Any trust the caller holds, a card-scoped one ("Trust this crew member")
+        # included (``trust_carries``).
+        posture["trust"] = not seeded_from_profile and trust_carries(live_caller)
+        posture["trust_reads"] = not seeded_from_profile and bool(
+            getattr(live_caller, "_trust_reads", False)
+        )
         child._trust = posture["trust"]
+        child._trust_owner_set = False
         child._trust_reads = posture["trust_reads"]
-        # Follows the caller's later mode changes too (``approval_inheritance``).
-        child._posture_inherited = True
+        # Marked inherited, so a later mode change on the caller reaches the fork
+        # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
+        # its Profile seeds holds the Profile's mode, not the caller's.
+        child._posture_inherited = not seeded_from_profile
         if clean_title:
             child.title = clean_title
             child._titled = True
@@ -435,6 +471,15 @@ async def fork_session(
     if not isinstance(result, ForkResult):
         raise _fork_refusal(result)
     child = result.slot
+    if posture.get("profile_seeded"):
+        # Seeded now that its record is bound, as a created worker is, so the audit
+        # names what it was born with; its first turn on the kit still holds it to
+        # its Profile (``crewmate_approval.tighten_for_conducting``).
+        from kiro_crew.dashboard.crewmate_approval import seed_new_worker
+
+        await seed_new_worker(state, child, source_execution)
+        posture["trust"] = bool(child._trust)
+        posture["trust_reads"] = bool(child._trust_reads)
 
     # ``fork_slot`` has already un-hidden a ``folder_id`` named here, before
     # its own push.
@@ -564,7 +609,7 @@ def _replay_pending(state: "DashboardState", slot_key: str) -> bool | None:
 
     A slot with NO live session is one of those unknown answers, and asking for it
     explicitly is what makes the tri-state real.
-    ``SessionRegistry.provider_switch_replay_pending`` is ``bool(session is not None
+    ``SessionManager.provider_switch_replay_pending`` is ``bool(session is not None
     and session.provider_switch_replay)``, so a missing session and a live one that
     owes nothing both come back ``False`` -- and only ``False`` licenses the mapping.
     That collapse points at the very case the licence is least safe in: the mapping

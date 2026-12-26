@@ -16,20 +16,57 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import weakref
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, AsyncIterator
 
 from kiro_crew.apps.dependency_ledger import (
     CAPABILITY_DEP_TYPES,
     CAPABILITY_UNCLEANABLE_TYPES,
+    capability_dep_id,
     capability_dep_key,
     capability_dep_type,
+    get_entry,
+    kept_marks,
     record_install,
+    record_person_install,
+    record_person_uninstall,
     record_uninstall,
 )
 from kiro_crew.apps.manifest import Dependencies
+from kiro_crew.platform.interfaces import CapabilityResult
 
 logger = logging.getLogger(__name__)
+
+#: One lock per dependency, held over a manager call and the ledger access beside it, so
+#: one app's install and another app's uninstall of the same dependency never overlap. A
+#: lock goes with its last holder or waiter.
+_DEPENDENCY_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+#: The dependencies whose lock this call chain holds, tasks it started included.
+_HELD: ContextVar[frozenset[str]] = ContextVar("app_dependency_locks_held", default=frozenset())
+
+
+@asynccontextmanager
+async def _dependency_lock(dep_key: str) -> AsyncIterator[None]:
+    """Hold *dep_key*'s lock; raises at once if this call chain already holds it.
+
+    Nothing a manager runs asks for the same dependency again. One that did would wait
+    for itself until the manager call timed out, minutes later.
+    """
+    key = _fold(dep_key)
+    held = _HELD.get()
+    if key in held:
+        raise RuntimeError(f"{dep_key} is already being installed or uninstalled by this call")
+    lock = _DEPENDENCY_LOCKS.setdefault(key, asyncio.Lock())
+    async with lock:
+        token = _HELD.set(held | {key})
+        try:
+            yield
+        finally:
+            _HELD.reset(token)
 
 
 @dataclass
@@ -115,6 +152,26 @@ def _capability_manager() -> Any:
     return mgr
 
 
+def _fold(value: Any) -> str:
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
+async def _listed_ids(mgr: Any, dep_type: str) -> frozenset[str] | None:
+    """Every id the manager's installed rows answer to, or ``None`` when unknown."""
+    try:
+        rows = await (mgr.list_mcp() if dep_type == "mcp" else mgr.list_skills())
+        if not isinstance(rows, list):
+            raise TypeError(f"expected a list, got {type(rows).__name__}")
+        named = [
+            {_fold(row.get(k)) for k in ("server_id", "key", "name", "package")} - {""}
+            for row in rows
+        ]
+    except Exception as exc:
+        logger.warning("Cannot list installed %s: %s", dep_type, exc)
+        return None
+    return frozenset().union(*named) if all(named) else None
+
+
 async def _capability_install(mgr: Any, dep_type: str, dep_id: str) -> tuple[bool, str]:
     """Install one dependency through the seam. Returns (ok, message)."""
     if dep_type == "mcp":
@@ -137,13 +194,54 @@ async def _capability_uninstall(mgr: Any, dep_type: str, dep_id: str) -> tuple[b
     return (bool(res.ok), str(res.message or ""))
 
 
+async def install_for_person(mgr: Any, dep_type: str, dep_id: str) -> Any:
+    """Install what the person asked for in the dashboard; it is theirs even if an app's
+    install recorded it before. Returns the manager's result, or a failed one that asks
+    them to try again when it is installed but could not be recorded as theirs.
+    """
+    dep_key = capability_dep_key(dep_type, dep_id)
+    async with _dependency_lock(dep_key):
+        res = await (mgr.install_mcp if dep_type == "mcp" else mgr.install_skill)(dep_id)
+        if res.ok:
+            try:
+                await asyncio.to_thread(
+                    record_person_install, dep_key, capability_dep_type(dep_type)
+                )
+            except Exception as exc:
+                logger.warning("%r not recorded as the person's: %r", dep_key, exc)
+                res = CapabilityResult(
+                    ok=False,
+                    message=f"{dep_id} is installed, but Kiro Crew could not record it as "
+                    "yours, so uninstalling an app that uses it may remove it. Try again.",
+                )
+    return res
+
+
+async def uninstall_for_person(mgr: Any, dep_type: str, dep_id: str) -> Any:
+    """Uninstall what the person removes in the dashboard, and drop their mark on it.
+    Returns the manager's result.
+    """
+    dep_key = capability_dep_key(dep_type, dep_id)
+    async with _dependency_lock(dep_key):
+        res = await (mgr.uninstall_mcp if dep_type == "mcp" else mgr.uninstall_skill)(dep_id)
+        if res.ok:
+            try:
+                await asyncio.to_thread(record_person_uninstall, dep_key)
+            except Exception as exc:
+                logger.warning("%r removed, but its ledger row stays: %r", dep_key, exc)
+    return res
+
+
 async def resolve_dependencies(
     app_name: str,
     deps: Dependencies,
 ) -> DependencyResult:
     """Resolve and install app dependencies. Non-blocking — failures don't prevent install.
 
-    For ``managedBy="gateway"`` entries: installs via the ``CapabilityManager`` seam.
+    For ``managedBy="gateway"`` entries: installs via the ``CapabilityManager`` seam,
+    and records whether the dependency was listed just before its install (one whose
+    listing failed, or that is not listed after it either, counts as listed, so
+    uninstall leaves it).
     For ``managedBy="app"`` entries: only checks existence (no install).
     For ``commands``: checks ``shutil.which()`` and reports missing.
     For ``optionalCommands``: same probe, reported in ``missing_optional`` so an
@@ -199,24 +297,42 @@ async def resolve_dependencies(
 
             # Gateway manages — install through the edition's capability manager
             try:
-                ok, message = await _capability_install(mgr, dep_type, dep_id)
+                async with _dependency_lock(dep_key):
+                    marks = await asyncio.to_thread(kept_marks)
+                    listed = await _listed_ids(mgr, dep_type)
+                    preexisting = listed is None or _fold(dep_id) in listed
+                    if not preexisting:
+                        # Raises when the ledger cannot be read: installed unrecorded, the
+                        # dependency would pass for the person's own next time.
+                        await asyncio.to_thread(get_entry, dep_key, strict=True)
+                    ok, message = await _capability_install(mgr, dep_type, dep_id)
+                    if ok and not preexisting:
+                        # Not listed even now: the first listing could not have shown it.
+                        listed = await _listed_ids(mgr, dep_type)
+                        preexisting = listed is None or _fold(dep_id) not in listed
+                    # The ledger write takes a blocking file lock: keep it off the loop.
+                    recorded = ok and await asyncio.to_thread(
+                        record_install,
+                        dep_key,
+                        app_name,
+                        capability_dep_type(dep_type),
+                        preexisting=preexisting,
+                        kept_before=marks.get(dep_key),
+                    )
             except Exception as exc:
                 result.failed.append(dep_key)
-                logger.warning("Exception installing %s: %s", dep_key, exc)
+                logger.warning("Exception installing %s: %r", dep_key, exc)
                 continue
-            if ok:
+            if recorded:
                 result.installed.append(dep_key)
-                # The ledger write takes a blocking file lock: keep it off the loop.
-                await asyncio.to_thread(
-                    record_install, dep_key, app_name, capability_dep_type(dep_type)
-                )
                 logger.info("Installed dependency %s for app %s", dep_key, app_name)
             else:
                 result.failed.append(dep_key)
-                logger.warning(
-                    "Failed to install dependency %s for app %s: %s",
-                    dep_key, app_name, message[:200],
-                )
+                if not ok:
+                    logger.warning(
+                        "Failed to install dependency %s for app %s: %s",
+                        dep_key, app_name, message[:200],
+                    )
 
     # Check system commands — OFF the loop, in ONE hop for every probe.
     #
@@ -291,18 +407,31 @@ async def clean_dependencies(
             logger.info("Cannot uninstall %s: %s", dep_id, _CAPABILITY_UNAVAILABLE)
             continue
 
-        # dep_id is the full ledger key ("capability/mcp/name") — take the id.
-        pkg_name = dep_id.split("/")[-1] if "/" in dep_id else dep_id
         try:
-            ok, message = await _capability_uninstall(mgr, base_type, pkg_name)
+            async with _dependency_lock(dep_id):
+                # Another app may have installed it since the ledger let go of it: earlier
+                # uninstalls in this loop can take minutes. A row with no owner, or a kept
+                # one in any case of the id, means the person has it since. An unreadable
+                # ledger raises, so the dependency stays.
+                current = await asyncio.to_thread(get_entry, dep_id, strict=True)
+                kept = await asyncio.to_thread(kept_marks, strict=True)
+                if (current and current.installedBy != [app_name]) or _fold(dep_id) in map(
+                    _fold, kept
+                ):
+                    logger.info("Keeping %s: another app or the person has it now", dep_id)
+                    continue
+                ok, message = await _capability_uninstall(
+                    mgr, base_type, capability_dep_id(dep_id)
+                )
+                if ok:
+                    await asyncio.to_thread(record_uninstall, dep_id, app_name)
         except Exception as exc:
-            logger.warning("Exception uninstalling %s: %s", dep_id, exc)
+            logger.warning("Exception uninstalling %s: %r", dep_id, exc)
             continue
         if not ok:
             logger.warning("Failed to uninstall %s: %s", dep_id, message[:200])
             continue
 
-        await asyncio.to_thread(record_uninstall, dep_id, app_name)
         cleaned.append(dep_id)
         logger.info("Cleaned dependency %s for app %s", dep_id, app_name)
 

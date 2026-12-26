@@ -70,7 +70,7 @@ def _home(tmp_path, _floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(routes, "_member_names_for_slug", lambda cfg, slug: [MEMBER])
     _floor_monkeypatch.setattr(routes, "_deny_app_caller", _none)
-    _floor_monkeypatch.setattr(routes, "_owner_only", _none)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", _none)
     _floor_monkeypatch.setattr(routes, "_write_session", lambda slug, member: "")
     _floor_monkeypatch.setattr(routes, "_render", lambda *a, **k: None)
     yield
@@ -159,16 +159,20 @@ async def test_a_page_staged_in_the_same_millisecond_is_not_the_one_shown(
 
 
 @pytest.mark.asyncio
-async def test_keep_refuses_when_the_layout_is_locked() -> None:
+async def test_keep_lands_with_a_leftover_lock_file() -> None:
+    """The structure lock was removed; a lock file it left behind refuses nothing."""
+    from kiro_crew import agent_panel
+
     instance.adopt(SLUG, "fixture-board")
     staged_ms = _stage()
-    instance.set_structure_lock(SLUG, True)
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("{}", encoding="utf-8")
     async with _client() as (client, _):
         resp = await client.post(KEEP_URL, json={"staged_ms": staged_ms})
-        assert resp.status == 423
-        assert (await resp.json())["code"] == "dashboard_locked"
-    assert instance.read(SLUG).html == PAGE
-    assert instance.staged_preview(SLUG) is not None
+        assert resp.status == 200, await resp.text()
+    assert instance.read(SLUG).html != PAGE
+    assert instance.staged_preview(SLUG) is None
 
 
 @pytest.mark.asyncio
@@ -213,7 +217,7 @@ async def test_a_non_owner_is_refused(url: str, _floor_monkeypatch) -> None:
     async def deny(_request: Any, _operation: str) -> web.Response:
         return web.json_response({"error": "no", "code": "owner_only"}, status=403)
 
-    _floor_monkeypatch.setattr(routes, "_owner_only", deny)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", deny)
     instance.adopt(SLUG, "fixture-board")
     staged_ms = _stage()
     async with _client() as (client, _):
@@ -228,7 +232,9 @@ async def test_a_non_owner_is_refused(url: str, _floor_monkeypatch) -> None:
 async def test_the_real_owner_gate_guards_keep(_floor_monkeypatch) -> None:
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    _floor_monkeypatch.setattr(routes, "_owner_only", require_owner_dashboard_request)
+    _floor_monkeypatch.setattr(
+        routes, "require_owner_dashboard_request", require_owner_dashboard_request
+    )
 
     @asynccontextmanager
     async def as_user(user: str):
@@ -358,3 +364,48 @@ def test_the_deferred_binder_registers_both_routes() -> None:
     ):
         assert f'"/api/members/{{slug}}/dashboard/{path}"' in text
         assert f'_deferred("member_dashboard", "{name}")' in text
+
+
+@pytest.mark.asyncio
+async def test_a_bad_number_in_a_field_past_the_ceiling_never_reaches_the_read() -> None:
+    """A left-out field is sent by name only, so its NaN cannot break the page's JSON."""
+    from kiro_crew.dashboard_templates.manifest import (
+        MAX_FIELDS,
+        ManifestError,
+        parse_manifest,
+        wire_manifest,
+    )
+
+    wide = {**_manifest("fixture-wide"), "source": "builtin"}
+    wide["fields"] = {
+        f"f{i:03d}": {"type": "number", "source": {"fold": "usage", "path": "credits"}}
+        for i in range(MAX_FIELDS)
+    }
+    wide["fields"]["f_extra"] = {"type": "number", "source": float("nan")}
+    directory = catalog.builtin_dir() / "fixture-wide"
+    directory.mkdir()
+    (directory / "manifest.json").write_text(json.dumps(wide), encoding="utf-8")
+    (directory / "template.html").write_text(
+        "".join(f'<b data-dashboard-field="f{i:03d}"></b>' for i in range(MAX_FIELDS)),
+        encoding="utf-8",
+    )
+    instance.adopt(SLUG, "fixture-wide")
+
+    def refuse(token: str) -> Any:
+        raise ValueError(f"not JSON: {token}")
+
+    async with _client() as (client, _):
+        response = await client.get(READ_URL)
+        body = json.loads(await response.text(), parse_constant=refuse)
+    assert response.status == 200, body
+    assert body["state"] == instance.STATE_LIVE, body
+    manifest = body["manifest"]
+    assert sorted(manifest["fields"]) == [f"f{i:03d}" for i in range(MAX_FIELDS)]
+    assert manifest["left_out"] == ["f_extra"] and manifest["left_out_count"] == 1
+
+    # The same number in a LOADED field is refused by the loader, so it is never stored.
+    loaded = {**wide, "fields": {"f000": {"type": "number", "source": float("nan")}}}
+    with pytest.raises(ManifestError, match="must be finite"):
+        parse_manifest(loaded)
+    # A stored copy served without parsing (an ERROR record, a staged page) stays JSON.
+    assert json.dumps(wire_manifest(loaded), allow_nan=False)

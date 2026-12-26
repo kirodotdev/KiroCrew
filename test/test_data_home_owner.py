@@ -1,7 +1,8 @@
-"""A data home another account owns: refused root runs, found leftovers, the fix line."""
+"""A data home another account owns: refused root runs, found leftovers, the explanation."""
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 from pathlib import Path
@@ -21,11 +22,18 @@ def _home(tmp_path: Path) -> Path:
     return home
 
 
+def _found(tmp_path: Path, owner: str = "root") -> data_home_owner.DataHomeAccess:
+    return data_home_owner.DataHomeAccess(
+        home=str(tmp_path), foreign=(str(tmp_path / "config.json"),), owner=owner
+    )
+
+
 def test_a_home_this_account_owns_is_ok(tmp_path):
     access = data_home_owner.check_data_home(_home(tmp_path))
     assert access.ok
     assert access.foreign == ()
-    assert access.fix_command == ""
+    assert access.owner == ""
+    assert access.explain() == ""
 
 
 def test_missing_entries_are_not_reported(tmp_path):
@@ -34,40 +42,63 @@ def test_missing_entries_are_not_reported(tmp_path):
     assert data_home_owner.check_data_home(home).ok
 
 
-def test_files_another_account_owns_are_reported_with_the_fix(tmp_path, monkeypatch):
-    home = _home(tmp_path)
+def test_files_another_account_owns_are_reported_with_their_owner(tmp_path, monkeypatch):
+    home = _home(tmp_path).resolve()
     real = os.geteuid()
     # Seen from another account, every existing entry belongs to someone else.
     monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: real + 1)
     access = data_home_owner.check_data_home(home)
     assert not access.ok
     assert access.foreign == (str(home), str(home / "config.json"), str(home / "members"))
-    assert access.fix_command.startswith(f"sudo find {home} -xdev ! -user ")
-    assert access.fix_command.endswith(f" && chmod -R u+rwX {home}")
-    assert access.to_json()["ok"] is False
+    assert access.owner == data_home_owner._account_name(real)
+    assert access.to_json() == {
+        "ok": False,
+        "home": str(home),
+        "foreign": list(access.foreign),
+        "owner": access.owner,
+        "help_url": data_home_owner.HELP_URL,
+    }
 
 
-def test_the_privileged_part_skips_hard_links_and_symlink_targets(tmp_path):
-    import shlex
-
-    words = shlex.split(data_home_owner.fix_command(tmp_path))
-    privileged = words[: words.index("&&")]
-    assert privileged[:3] == ["sudo", "find", str(tmp_path.resolve())]
-    # Only another account's entries, on this filesystem, and a non-directory
-    # only while it has a single link.
-    assert privileged[3:6] == ["-xdev", "!", "-user"]
-    assert privileged[7:13] == ["(", "-type", "d", "-o", "-links", "1"]
-    # chown -h changes a symlink itself; nothing here follows one.
-    assert privileged[14:17] == ["-exec", "chown", "-h"]
-    assert "-R" not in privileged and "-L" not in privileged
+def test_the_explanation_names_folder_owner_cause_and_docs_but_no_command(tmp_path):
+    text = _found(tmp_path).explain()
+    assert f"Some Kiro Crew files in {tmp_path} belong to root" in text
+    assert str(tmp_path / "config.json") in text
+    assert "probably started as root once" in text and "Stop running it as root" in text
+    assert text.endswith(data_home_owner.HELP_URL)
+    # Kiro Crew offers no line that changes owners as root.
+    assert "chown" not in text and "sudo " not in text
 
 
-def test_a_linked_home_is_checked_and_repaired_at_its_real_folder(tmp_path):
-    real = _home(tmp_path)
+def test_the_docs_section_the_explanation_links_exists():
+    doc = Path(data_home_owner.__file__).parent / "docs" / "troubleshooting.md"
+    anchor = data_home_owner.HELP_URL.rsplit("#", 1)[1]
+    headings = [
+        line.lstrip("#").strip().lower().replace(" ", "-")
+        for line in doc.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#")
+    ]
+    assert anchor in headings
+
+
+def test_files_this_account_owns_but_cannot_use_have_no_other_owner(tmp_path, monkeypatch):
+    home = _home(tmp_path).resolve()
+    monkeypatch.setattr(
+        data_home_owner.os, "access", lambda path, mode: Path(path).name != "config.json"
+    )
+    access = data_home_owner.check_data_home(home)
+    assert access.foreign == (str(home / "config.json"),)
+    assert access.owner == ""
+    assert "can't be used by this account" in access.explain()
+
+
+def test_a_linked_home_is_checked_and_reported_at_its_real_folder(tmp_path):
+    real = _home(tmp_path).resolve()
     link = tmp_path / "linked"
     link.symlink_to(real)
-    assert data_home_owner.check_data_home(link).ok
-    assert data_home_owner.fix_command(link).startswith(f"sudo find {real} ")
+    access = data_home_owner.check_data_home(link)
+    assert access.ok
+    assert access.home == str(real)
 
 
 def test_a_symlinked_config_is_not_reported_or_followed(tmp_path, monkeypatch):
@@ -77,26 +108,14 @@ def test_a_symlinked_config_is_not_reported_or_followed(tmp_path, monkeypatch):
     (tmp_path / "elsewhere.json").write_text("{}", encoding="utf-8")
     real = os.geteuid()
     monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: real + 1)
-    assert str(home / "config.json") not in data_home_owner.check_data_home(home).foreign
+    foreign = data_home_owner.check_data_home(home).foreign
+    assert str(home.resolve() / "config.json") not in foreign
 
 
 def test_a_read_only_config_this_account_owns_is_usable(tmp_path):
     home = _home(tmp_path)
     (home / "config.json").chmod(0o400)
     assert data_home_owner.check_data_home(home).ok
-
-
-def test_an_unusable_file_this_account_owns_is_reported(tmp_path, monkeypatch):
-    home = _home(tmp_path)
-    monkeypatch.setattr(
-        data_home_owner.os, "access", lambda path, mode: Path(path).name != "config.json"
-    )
-    assert data_home_owner.check_data_home(home).foreign == (str(home / "config.json"),)
-
-
-def test_the_fix_line_quotes_a_path_with_spaces(tmp_path):
-    home = tmp_path / "my crew"
-    assert f"'{home}'" in data_home_owner.fix_command(home)
 
 
 @pytest.mark.skipif(IS_POSIX and os.geteuid() == 0, reason="needs a home root does not own")
@@ -115,10 +134,24 @@ def test_a_normal_account_is_never_refused(tmp_path):
     assert data_home_owner.root_run_refusal(_home(tmp_path), "gateway", ["gateway"]) == ""
 
 
-def test_root_in_roots_own_home_is_left_alone(monkeypatch):
+def test_root_in_roots_own_home_is_left_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: 0)
-    # The closest existing folder is "/", which root owns.
-    home = Path("/") / "kirocrew-test-absent" / "crew"
+    # The closest existing folder is root's. Its owner is stated here, not read off
+    # the host's "/", which a user namespace shows as the overflow uid 65534.
+    roots_folder = tmp_path / "roots-own"
+    roots_folder.mkdir()
+    home = roots_folder / "kirocrew-test-absent" / "crew"
+    real_stat = Path.stat
+
+    def _stat_owned_by_root(self, *args, **kwargs):
+        info = real_stat(self, *args, **kwargs)
+        if self == roots_folder:
+            fields = list(info)
+            fields[4] = 0  # st_uid
+            return os.stat_result(tuple(fields))
+        return info
+
+    monkeypatch.setattr(Path, "stat", _stat_owned_by_root)
     assert data_home_owner.root_run_refusal(home, "gateway", ["gateway"]) == ""
 
 
@@ -154,36 +187,179 @@ def test_the_cli_refuses_before_it_touches_the_data_home(monkeypatch, capsys, ar
     assert f"refused: {argv[0] if argv else None}" in capsys.readouterr().err
 
 
-def test_the_gateway_warning_names_the_files_and_the_fix(monkeypatch, caplog, tmp_path):
-    found = data_home_owner.DataHomeAccess(
-        home=str(tmp_path), foreign=(str(tmp_path / "config.json"),), fix_command="FIX"
-    )
+def test_the_gateway_warning_is_the_explanation(monkeypatch, caplog, tmp_path):
+    found = _found(tmp_path)
     monkeypatch.setattr(data_home_owner, "check_data_home", lambda home: found)
     with caplog.at_level("WARNING", logger=data_home_owner.__name__):
         data_home_owner.warn_if_data_home_not_owned(tmp_path)
-    assert str(tmp_path / "config.json") in caplog.text
-    assert "FIX" in caplog.text
+    assert found.explain() in caplog.text
 
 
 def test_the_gateway_is_quiet_when_this_account_owns_the_home(caplog, tmp_path):
     with caplog.at_level("WARNING", logger=data_home_owner.__name__):
         data_home_owner.warn_if_data_home_not_owned(tmp_path)
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == data_home_owner.__name__] == []
 
 
-def test_doctor_reports_the_files_and_the_fix(monkeypatch, capsys, tmp_path):
+def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object:
+    """Run ``kirocrew gateway`` with *found* as the ownership check; its exit code."""
+    from kiro_crew import cli
+
+    monkeypatch.setattr(data_home_owner, "check_data_home", lambda home: found)
+    monkeypatch.setattr(cli.sys, "argv", ["kirocrew", "gateway"])
+    monkeypatch.setattr(
+        cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
+    )
+    # The gateway path arms faulthandler on the real stderr descriptor.
+    monkeypatch.setattr(faulthandler, "enable", lambda *a, **k: None)
+    monkeypatch.setattr(cli.asyncio, "run", lambda *a, **k: pytest.fail("the gateway ran"))
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    return excinfo.value.code
+
+
+def test_a_refused_gateway_lock_names_who_owns_the_files(monkeypatch, capsys, tmp_path):
+    from unittest.mock import MagicMock
+
+    from kiro_crew import cli
+    from kiro_crew.gateway_lock import LockFileError
+
+    lock = tmp_path / "gateway.lock"
+    lock_cls = MagicMock()
+    lock_cls.return_value.acquire.side_effect = LockFileError(
+        tmp_path, f"could not open {lock}: Permission denied"
+    )
+    monkeypatch.setattr(cli, "GatewayLock", lock_cls)
+    found = _found(tmp_path)
+    assert _start_gateway(monkeypatch, found) == 1
+    err = capsys.readouterr().err
+    assert found.explain() in err
+    assert err.index(f"could not open {lock}") < err.index(found.explain())
+
+
+@pytest.mark.parametrize("owner", ["root", ""], ids=["another account", "this account"])
+def test_a_home_that_cannot_hold_files_names_who_owns_it(monkeypatch, capsys, tmp_path, owner):
+    from kiro_crew import cli
+
+    monkeypatch.setattr(
+        cli.platform_compat,
+        "probe_file_persistence",
+        lambda directory: f"cannot create files in {directory}: Permission denied",
+    )
+    monkeypatch.setattr(cli, "maybe_reexec", lambda argv: pytest.fail("reached maybe_reexec"))
+    found = _found(tmp_path, owner)
+    assert _start_gateway(monkeypatch, found) == 1
+    err = capsys.readouterr().err
+    if owner:
+        assert found.explain() in err
+        assert err.index("❌ Cannot persist state: ") < err.index(found.explain())
+    else:
+        # This account's own read-only home: the refusal line already names the cause.
+        assert found.explain() not in err
+
+
+def test_doctor_reports_the_files_owner_and_docs(monkeypatch, capsys, tmp_path):
     from kiro_crew.doctor_checks import install
 
-    found = data_home_owner.DataHomeAccess(
-        home=str(tmp_path), foreign=(str(tmp_path / "config.json"),), fix_command="FIX"
-    )
-    monkeypatch.setattr(data_home_owner, "check_data_home", lambda home: found)
+    monkeypatch.setattr(data_home_owner, "check_data_home", lambda home: _found(tmp_path))
     issues: list[str] = []
     install._doctor_data_home_owner(issues)
     out = capsys.readouterr().out
+    assert "some files belong to root" in out
     assert str(tmp_path / "config.json") in out
-    assert "fix: FIX" in out
-    assert issues == ["data home files belong to another user; run: FIX"]
+    assert "Stop running it as root" in out and data_home_owner.HELP_URL in out
+    assert "chown" not in out
+    assert issues == [f"data home files belong to root; see {data_home_owner.HELP_URL}"]
+
+
+def _main_fail_row(tmp_path: Path, whose: str) -> str:
+    """The owner row exactly as main prints it for ``_found(tmp_path)``."""
+    return (
+        f"  owner:       ❌ some files {whose}, so Kiro Crew can't read them:\n"
+        f"               {tmp_path / 'config.json'}\n"
+        "               Kiro Crew was probably started as root once (for example with sudo).\n"
+        "               Stop running it as root, then give the files back to your account:\n"
+        f"               {data_home_owner.HELP_URL}\n"
+    )
+
+
+_UNUSABLE = "can't be used by this account"
+
+
+def _run_row(monkeypatch, capsys, tmp_path, owner: str, confined) -> tuple[str, list[str]]:
+    from kiro_crew.doctor_checks import confinement, install
+
+    monkeypatch.setattr(data_home_owner, "check_data_home", lambda home: _found(tmp_path, owner))
+    monkeypatch.setattr(confinement, "_doctor_vantage_confined", confined)
+    issues: list[str] = []
+    install._doctor_data_home_owner(issues)
+    return capsys.readouterr().out, issues
+
+
+def test_doctor_in_a_confined_shell_skips_entries_this_account_owns(monkeypatch, capsys, tmp_path):
+    from kiro_crew.doctor_checks import render
+
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "", lambda: False)
+    assert out == _main_fail_row(tmp_path, _UNUSABLE)
+    assert issues == [f"data home files {_UNUSABLE}; see {data_home_owner.HELP_URL}"]
+
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "", lambda: True)
+    assert issues == []
+    shown = render._safe_display(str(tmp_path / "config.json"))
+    assert f"  owner:       ⏭  skipped — {shown} is not readable from this shell\n" in out
+    assert "your own terminal" in out and "started as root" not in out
+
+
+def test_doctor_in_a_confined_shell_fails_an_entry_whose_owner_cannot_be_read(
+    monkeypatch, capsys, tmp_path
+):
+    flagged = tmp_path / "config.json"
+    flagged.write_text("{}", encoding="utf-8")
+    real_lstat = Path.lstat
+
+    def _refused(self: Path) -> os.stat_result:
+        if self == flagged:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", _refused)
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "", lambda: True)
+    assert out == _main_fail_row(tmp_path, _UNUSABLE)
+    assert issues == [f"data home files {_UNUSABLE}; see {data_home_owner.HELP_URL}"]
+
+
+def test_doctor_fails_as_before_when_the_confinement_probe_raises(monkeypatch, capsys, tmp_path):
+    def _broken() -> bool:
+        raise RuntimeError("probe broke")
+
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "", _broken)
+    assert out == _main_fail_row(tmp_path, _UNUSABLE)
+    assert len(issues) == 1
+
+
+def test_doctor_fails_as_before_on_a_platform_without_uids(monkeypatch, capsys, tmp_path):
+    from kiro_crew import platform_compat
+
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(platform_compat, "effective_uid", lambda: None)
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "", lambda: True)
+    assert out == _main_fail_row(tmp_path, _UNUSABLE)
+    assert len(issues) == 1
+
+
+def test_doctor_in_a_confined_shell_still_fails_files_another_account_owns(
+    monkeypatch, capsys, tmp_path
+):
+    from kiro_crew import platform_compat
+
+    # The file exists and lstats, so the verdict comes from the uid comparison.
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(platform_compat, "effective_uid", lambda: os.geteuid() + 1)
+    out, issues = _run_row(monkeypatch, capsys, tmp_path, "root", lambda: True)
+    assert out == _main_fail_row(tmp_path, "belong to root")
+    assert issues == [f"data home files belong to root; see {data_home_owner.HELP_URL}"]
 
 
 def test_doctor_is_quiet_when_this_account_owns_the_home(monkeypatch, capsys, tmp_path):
@@ -204,9 +380,7 @@ async def test_api_status_carries_the_data_home_check(monkeypatch, tmp_path):
 
     from kiro_crew.dashboard import handlers_system
 
-    found = data_home_owner.DataHomeAccess(
-        home=str(tmp_path), foreign=(str(tmp_path / "config.json"),), fix_command="FIX"
-    )
+    found = _found(tmp_path)
     seen: list[Path] = []
 
     def check(home):
@@ -221,5 +395,6 @@ async def test_api_status_carries_the_data_home_check(monkeypatch, tmp_path):
         "ok": False,
         "home": str(tmp_path),
         "foreign": [str(tmp_path / "config.json")],
-        "fix_command": "FIX",
+        "owner": "root",
+        "help_url": data_home_owner.HELP_URL,
     }

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 from subagent_coverage_helpers import _info, _manager
 
 from conftest import absent_sysconf
@@ -27,6 +28,7 @@ from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_cost import _cost_log_path
 from kiro_crew.subagent_persistence_layout import _subagents_dir
 from kiro_crew.subagent_persistence_state import read_tombstone
+from kiro_crew.testing.clock import ManualClock
 
 # ── _safe_fire ────────────────────────────────────────────────────────────
 
@@ -441,6 +443,7 @@ class TestCpuJiffies:
     """
 
     def test_subtree_skips_already_seen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(sa.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(sa.platform_compat, "_proc_cpu_jiffies", lambda pid: 5)
         monkeypatch.setattr(
             sa.platform_compat, "_proc_children", lambda pid: [1] if pid == 1 else []
@@ -513,21 +516,70 @@ class TestContextGroups:
 
 class TestPidHelpers:
     def test_is_pid_alive_delegates_to_platform(self) -> None:
-        with patch.object(sa.platform_compat, "pid_exists", return_value=True) as probe:
+        with (
+            patch.object(sa.platform_compat, "pid_exists", return_value=True) as probe,
+            patch.object(sa.platform_compat, "pid_is_zombie", return_value=False),
+        ):
             assert SubagentManager._is_pid_alive(4242) is True
         probe.assert_called_once_with(4242)
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _started_at(started: float | None, *, ticks: int | None = 7):
+        """``/proc/<pid>/stat`` naming a process that started at the wall-clock *started*.
+
+        The check's wall clock is frozen at the instant the age is measured from,
+        so the start it reconstructs is exactly *started*.
+        """
+        stat = sa.platform_compat.ProcStat(start_ticks=ticks)
+        now = 1000.0
+        age = None if started is None else now - started
+        with (
+            pytest.MonkeyPatch.context() as monkeypatch,
+            patch.object(sa.platform_compat, "read_proc_stat", return_value=stat) as read,
+            patch.object(sa.platform_compat, "process_age_secs", return_value=age),
+        ):
+            ManualClock(start=now).install(monkeypatch, sa)
+            yield read
+
     def test_orphan_check_false_for_missing_proc(self) -> None:
-        with patch.object(os, "stat", side_effect=FileNotFoundError):
+        with patch.object(sa.platform_compat, "read_proc_stat", return_value=None):
             assert SubagentManager._is_orphan_process(4242, 100.0) is False
 
-    def test_orphan_check_true_when_created_before_spawn(self) -> None:
-        with patch.object(os, "stat", return_value=SimpleNamespace(st_ctime=99.0)):
+    def test_orphan_check_true_when_started_before_spawn(self) -> None:
+        with self._started_at(99.0) as read:
             assert SubagentManager._is_orphan_process(4242, 100.0) is True
+        read.assert_called_once_with(4242)
 
     def test_orphan_check_false_for_recycled_pid(self) -> None:
-        with patch.object(os, "stat", return_value=SimpleNamespace(st_ctime=500.0)):
+        with self._started_at(500.0):
             assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    def test_orphan_check_allows_two_seconds_of_skew(self) -> None:
+        with self._started_at(102.0):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is True
+        with self._started_at(102.5):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    def test_orphan_check_ignores_a_proc_inode_built_after_the_spawn(self) -> None:
+        """procfs stamps ``/proc/<pid>`` at its first lookup, not at the process start."""
+        late_inode = SimpleNamespace(st_ctime=5000.0)
+        with self._started_at(99.0), patch.object(os, "stat", return_value=late_inode):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is True
+
+    def test_orphan_check_false_when_the_start_time_is_unreadable(self) -> None:
+        with self._started_at(99.0, ticks=None):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+        with self._started_at(None):
+            assert SubagentManager._is_orphan_process(4242, 100.0) is False
+
+    @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+    def test_orphan_check_reads_a_real_process_start(self) -> None:
+        recorded_at = sa.time.time()
+        mine = os.getpid()
+        assert SubagentManager._is_orphan_process(mine, recorded_at) is True
+        # A record older than this process's start names an earlier process on its pid.
+        assert SubagentManager._is_orphan_process(mine, 0.0) is False
 
     @pytest.mark.asyncio
     async def test_kill_orphan_swallows_missing_process(self) -> None:
@@ -882,10 +934,9 @@ class TestReadSurfaces:
 
     def test_running_agents_for_redacts_task(self) -> None:
         mgr = _manager()
-        mgr._agents["a"] = _info(
-            "a", task="use AKIAIOSFODNN7EXAMPLE now", parent_session_key="dash:1"
-        )
-        assert "AKIAIOSFODNN7EXAMPLE" not in mgr.running_agents_for("dash:1")[0]["task"]
+        cred = github_classic(seed=42)
+        mgr._agents["a"] = _info("a", task=f"use {cred} now", parent_session_key="dash:1")
+        assert cred not in mgr.running_agents_for("dash:1")[0]["task"]
 
     def test_task_memory_rows_reports_sampled_flag(self) -> None:
         mgr = _manager()
@@ -924,6 +975,31 @@ class TestReadSurfaces:
         assert rows["fresh"]["procs"] is None
         assert rows["fresh"]["mcp"] is None
 
+    def test_task_memory_rows_report_credits_burned_so_far(self) -> None:
+        """The Sessions table charges a live task's spend to the session that
+        spawned it; a run with no settled prompt yet reports null, not zero."""
+        mgr = _manager()
+        burned = _info("burned", parent_session_key="dash:1")
+        burned.credits = 2.3456
+        mgr._agents.update({"burned": burned, "fresh": _info("fresh", parent_session_key="dash:1")})
+        rows = {r["id"]: r for r in mgr.task_memory_rows()}
+        assert rows["burned"]["credits"] == pytest.approx(2.346)
+        assert rows["fresh"]["credits"] is None
+
+    def test_task_memory_rows_count_the_prompt_in_flight(self) -> None:
+        """A prompt settles its credits only as it ends, which for a one-prompt
+        run is as the row leaves, so the row adds what the prompt has billed."""
+        mgr = _manager()
+        running = _info("running", parent_session_key="dash:1")
+        running.credits = 1.0
+        provider = SimpleNamespace(last_prompt_stats=SimpleNamespace(credits=0.0))
+        running._credit_accounting = sa._RunCreditAccounting(running)
+        running._credit_accounting.begin(provider)
+        # The runner installs fresh stats as the prompt starts; metering accrues there.
+        provider.last_prompt_stats = SimpleNamespace(credits=2.5)
+        mgr._agents["running"] = running
+        assert mgr.task_memory_rows()[0]["credits"] == pytest.approx(3.5)
+
     def test_task_memory_rows_skips_done_and_queued(self) -> None:
         mgr = _manager()
         mgr._agents["done"] = _info("done", done=True)
@@ -949,15 +1025,16 @@ class TestReadSurfaces:
         """A credential straddling the 80-char cut must not leak a fragment.
 
         Redacting after slicing would leave a cut key the credential regex cannot match.
-        The AKIA-shaped literal is inlined because a ``secret``-named variable trips
-        CodeQL's name-based sensitive-source heuristic.
+        The fabricated token is not held in a ``secret``-named variable, which
+        would trip CodeQL's name-based sensitive-source heuristic.
         """
-        # cut lands 8 chars into the fabricated 20-char key
-        task = "x" * 72 + "AKIAIOSFODNN7EXAMPLE" + " trailing"
+        cred = github_classic(seed=43)
+        # cut lands 8 chars into the fabricated 40-char token
+        task = "x" * 72 + cred + " trailing"
         mgr = _manager()
         mgr._agents["a"] = _info("a", task=task, parent_session_key="dash:1")
         row = {r["id"]: r for r in mgr.task_memory_rows()}["a"]
-        assert "AKIA" not in row["task"]
+        assert cred[:8] not in row["task"]
         assert len(row["task"]) <= 80
 
     def test_task_memory_rows_plain_task_truncation_unchanged(self) -> None:

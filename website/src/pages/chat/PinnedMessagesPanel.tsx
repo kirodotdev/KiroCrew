@@ -1,14 +1,16 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
-import { PinOff, Copy, Link2, Check, X } from 'lucide-react'
+import { PinOff, Copy, Link2, Check, X, CornerDownLeft } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { fmtDateTime } from '../../i18n/format'
 import { copyToClipboard } from '../../utils/clipboard'
 import { copySessionLink } from '../../utils/shareUrl'
-import { HOVER_NONE_ACTIONS_ROW_CLS } from '../../utils/touchActions'
+import { HOVER_NONE_ACTIONS_ROW_CLS, HOVER_NONE_ACTION_BTN_CLS } from '../../utils/touchActions'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
 import type { ChatPin } from '../../api/pins'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { useDoneFlash } from '../../hooks/useDoneFlash'
 
 interface PinnedMessagesPanelProps {
   pins: ChatPin[]
@@ -17,6 +19,9 @@ interface PinnedMessagesPanelProps {
   slotTitle?: string
   mode?: string
   onJumpToMessage: (messageTs: string, mid?: string) => void
+  /** Put a pinned USER message back in the composer (never sent). Absent: no such button. */
+  /** True when the text is in the composer now; anything else shows no done state. */
+  onPutInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin: (id: string) => void
 }
 
@@ -73,7 +78,7 @@ function pinEntryName(pin: ChatPin): string {
  * make Pins the only one that does, against the menu's return-focus contract.
  */
 const PinnedMessagesPanel = memo(function PinnedMessagesPanel({
-  pins, loading, slotKey, slotTitle, mode, onJumpToMessage, onUnpin,
+  pins, loading, slotKey, slotTitle, mode, onJumpToMessage, onPutInComposer, onUnpin,
 }: PinnedMessagesPanelProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [now, setNow] = useState(() => Date.now())
@@ -88,6 +93,8 @@ const PinnedMessagesPanel = memo(function PinnedMessagesPanel({
   // answer either way.
   const [copyFeedback, setCopyFeedback] = useState<{ id: string; ok: boolean } | null>(null)
   const [linkFeedback, setLinkFeedback] = useState<{ id: string; ok: boolean } | null>(null)
+  // The pin whose Put in composer just ran.
+  const [put, flashPut] = useDoneFlash<string>()
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const linkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // A success is spoken by the polite live region below; the button title and
@@ -179,6 +186,24 @@ const PinnedMessagesPanel = memo(function PinnedMessagesPanel({
             <div className="text-sm text-text line-clamp-2 leading-snug">
               {pin.preview}
             </div>
+            {/* Its own row, outside the hover row below, so that row does not grow. */}
+            {pin.role === 'user' && onPutInComposer && (
+              <div className="flex">
+                <Btn
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); if (onPutInComposer(pin.message_ts, pin.mid) === true) flashPut(pin.id) }}
+                  className={HOVER_NONE_ACTION_BTN_CLS}
+                  aria-label={i18nT('pages.chat.pins.put_in_composer')}
+                >
+                  {/* The text lands in the composer, which this panel can sit
+                      beside, so the button says it took for a moment. */}
+                  {put === pin.id ? <Check size={14} className="text-ok" aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />}
+                  {put === pin.id
+                    ? <span role="status" data-testid="pin-put-done">{i18nT('pages.chat.pins.put_in_composer_done')}</span>
+                    : i18nT('pages.chat.pins.put_in_composer')}
+                </Btn>
+              </div>
+            )}
             {/* Hover actions — forced visible + 40px targets where the pointer cannot hover */}
             <div data-testid="pin-actions" className={`flex items-center gap-1 mt-0.5 opacity-0 group-hover/pin:opacity-100 focus-within:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
               <button

@@ -190,11 +190,9 @@ def refusal_diagnostic(
     """Build the diagnostic for a refusal of *subject* by *rule* at *span*.
 
     ``span`` omitted means the whole subject, which is the honest reading for a
-    tier that decides on the argv as a whole rather than at an offset: an
-    argv-structural floor matches a command's SHAPE, so pointing at one region of
-    it would name a cause the reader could disprove. Out-of-range or inverted
-    offsets are clamped rather than rejected, because a diagnostic must never be
-    the thing that raises inside a gate that has already decided to refuse.
+    tier that decides on the argv as a whole rather than at an offset. Out-of-range
+    or inverted offsets are clamped rather than rejected, because a diagnostic must
+    never be the thing that raises inside a gate that has already decided to refuse.
     """
     if span is None:
         start, end = 0, len(subject)
@@ -224,3 +222,79 @@ def annotate_refusal(reason: str, diagnostic: RefusalDiagnostic) -> str:
     if not reason:
         return reason
     return f"{reason}\n{diagnostic.as_line()}"
+
+
+def refusal_rule_id(text: str) -> str:
+    """The ``rule`` id on the diagnostic line *text* carries, or ``""``.
+
+    Read from the LAST line carrying the prefix, and only from a line that STARTS
+    with it. :func:`annotate_refusal` appends the diagnostic on its own final line,
+    so the last such line is the gateway's own; an earlier one is inside the refusal
+    text, which can quote the subject that caused it. The token goes back through
+    :func:`_diagnostic_id`, so a value that is not a diagnostic id reads as ``""``.
+    """
+    for line in reversed(str(text or "").splitlines()):
+        if not line.startswith(REFUSAL_DIAGNOSTIC_PREFIX):
+            continue
+        for token in line[len(REFUSAL_DIAGNOSTIC_PREFIX) :].split():
+            if token.startswith("rule="):
+                value = _diagnostic_id(token[len("rule=") :])
+                return "" if value == _UNNAMED else value
+        return ""
+    return ""
+
+
+#: A shell name where it is expanded (``$S``, ``${S``, ``${#S``, ``${!S``) or
+#: assigned at the start of a word (``S=``, ``S+=``).
+_SHELL_NAME_SITE_RE = re.compile(
+    r"(?P<ref>\$\{?[#!]?)(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?<![^\s;&|()`])(?P<lhs>[A-Za-z_][A-Za-z0-9_]*)(?=\+?=)"
+)
+
+#: Ceiling on how much of a command :func:`case_distinct_names` reads, so the
+#: hint check never costs more than one more floor read of a bounded command.
+_MAX_NAME_SCAN_CHARS = 65536
+
+#: Extra sentence for an ssh-to-self or git/tar-to-self refusal that the deny gate
+#: traces to shell names that differ only in case (``refused_for_case_names``).
+#: Fixed text: it names no variable, so no command bytes reach the refusal.
+CASE_NAME_HINT = (
+    " This command was refused because two shell variable names differ only in"
+    " case (such as `S` and `s`): rename one of them and retry."
+)
+
+
+def case_distinct_names(command: str) -> "str | None":
+    """*command* with shell names that differ only in case renamed apart, or None
+    when it has no such names (or is longer than ``_MAX_NAME_SCAN_CHARS``).
+
+    Only ``$name`` / ``${name`` / ``name=`` sites are renamed; each name other than
+    the first spelling of its group gets a ``_kc<n>`` suffix no name in *command*
+    has. Presentation only: the deny gate reads this copy to decide whether a
+    refusal carries :data:`CASE_NAME_HINT`, never whether a command is refused.
+    """
+    if len(command) > _MAX_NAME_SCAN_CHARS:
+        return None
+    spellings: "dict[str, list[str]]" = {}
+    for match in _SHELL_NAME_SITE_RE.finditer(command):
+        name = match.group("name") or match.group("lhs")
+        seen = spellings.setdefault(name.lower(), [])
+        if name not in seen:
+            seen.append(name)
+    renamed: "dict[str, str]" = {}
+    taken = set(spellings)
+    for lowered, names in spellings.items():
+        n = 1
+        for name in names[1:]:
+            while f"{lowered}_kc{n}" in taken:
+                n += 1
+            renamed[name] = f"{lowered}_kc{n}"
+            taken.add(renamed[name])
+    if not renamed:
+        return None
+
+    def _rename(match: "re.Match[str]") -> str:
+        name = match.group("name") or match.group("lhs")
+        return (match.group("ref") or "") + renamed.get(name, name)
+
+    return _SHELL_NAME_SITE_RE.sub(_rename, command)

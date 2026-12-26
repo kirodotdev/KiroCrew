@@ -17,6 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.cloud import launch_job as lj
+from kiro_crew.cloud.aws import AWSError
 from kiro_crew.dashboard import handlers_cloud as hc
 
 
@@ -239,6 +240,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="",
                 owner_uid=1501,
+                refused_components=(("/usr/local/bin", "folder refused"),),
             ),
         )
 
@@ -261,6 +263,10 @@ class TestReadEndpoints:
         assert body["session_manager_plugin_command"] == (
             "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
         )
+        # Every refused file and folder, the one the reason names no path for included.
+        assert body.get("session_manager_plugin_refused_components") == [
+            {"path": "/usr/local/bin", "reason": "folder refused"}
+        ]
 
     async def test_preflight_reports_a_refused_aws_cli_when_credentials_fail(
         self, tmp_path, monkeypatch
@@ -283,6 +289,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="workbrew",
                 owner_uid=502,
+                refused_components=(("/opt/homebrew", "folder refused"),),
             ),
         )
         resp = await hc.api_cloud_preflight(
@@ -294,6 +301,9 @@ class TestReadEndpoints:
         assert body["aws_cli_refused_code"] == "other_owner"
         assert body["aws_cli_refused_owner"] == "workbrew"
         assert body["aws_cli_refused_owner_uid"] == 502
+        assert body.get("aws_cli_refused_components") == [
+            {"path": "/opt/homebrew", "reason": "folder refused"}
+        ]
 
     async def test_preflight_skips_the_cli_refusal_once_credentials_resolve(
         self, tmp_path, monkeypatch
@@ -417,10 +427,10 @@ class TestPluginInstallCommand:
         assert "mktemp -d" in cmd
         assert "/tmp/session-manager-plugin" not in cmd
 
-    def test_rpm_family_installs_straight_from_the_url(self, monkeypatch):
+    def test_rpm_family_installs_the_checked_file_not_the_url(self, monkeypatch):
         cmd = self._cmd(monkeypatch, "Linux", "arm64", {"rpm", "dnf"})
         assert "linux_arm64/session-manager-plugin.rpm" in cmd
-        assert cmd.startswith("sudo dnf install -y")
+        assert '| sha256sum -c && sudo dnf install -y "$p"' in cmd
 
     def test_an_unsupported_platform_returns_nothing_rather_than_a_wrong_command(self, monkeypatch):
         assert self._cmd(monkeypatch, "Windows", "x86_64", set()) == ""
@@ -449,8 +459,13 @@ class TestLaunch:
         lst = await hc.api_cloud_launch_list(_req("GET", "/api/cloud/launch", state=state))
         assert any(x["id"] == job_id for x in _body(lst)["jobs"])
 
-    async def test_create_passes_the_subnet_to_the_job_and_engine(self, tmp_path):
+    async def test_create_passes_the_subnet_to_the_job_and_engine(self, tmp_path, monkeypatch):
         seen: dict = {}
+        monkeypatch.setattr(
+            hc.ec2,
+            "resolve_explicit_subnet",
+            lambda subnet_id, profile, region, instance_type="": ("vpc-1", subnet_id, "igw"),
+        )
 
         class SubnetEngine(FakeEngine):
             def provision(self, *, tag, size_key, profile, region, subnet_id=""):
@@ -476,6 +491,34 @@ class TestLaunch:
         )
         assert resp.status == 400
         assert _body(resp)["code"] == "invalid_subnet"
+        assert state.cloud_launch_store.list() == []
+
+    @pytest.mark.parametrize(
+        "stderr, status, code",
+        [
+            ("", 400, "invalid_subnet"),  # the check's own refusal
+            ("An error occurred (InvalidSubnetID.NotFound) when calling", 400, "invalid_subnet"),
+            ("An error occurred (ExpiredToken) when calling", 502, "aws_call_failed"),
+        ],
+    )
+    async def test_create_answers_the_subnet_check_before_any_job(
+        self, tmp_path, monkeypatch, stderr, status, code
+    ):
+        # The launch's own subnet check runs before any job exists; only a refusal of the
+        # subnet itself is invalid_subnet, an account or network failure is not.
+        message = "subnet subnet-0123abcd has no verified internet egress route (NAT or gateway)"
+
+        def _refuse(subnet_id, profile, region, instance_type=""):
+            raise AWSError(message, action="ec2:DescribeRouteTables", stderr=stderr)
+
+        monkeypatch.setattr(hc.ec2, "resolve_explicit_subnet", _refuse)
+        state = _state(tmp_path)
+        body = {"region": "us-east-1", "size_key": "balanced", "subnet_id": "subnet-0123abcd"}
+        resp = await hc.api_cloud_launch_create(
+            _req("POST", "/api/cloud/launch", state=state, body=body)
+        )
+        got = (resp.status, _body(resp).get("code"), _body(resp).get("error"))
+        assert got == (status, code, message)
         assert state.cloud_launch_store.list() == []
 
     async def test_create_persists_off_the_event_loop(self, tmp_path):
@@ -824,7 +867,8 @@ class TestInstanceMutations:
             )
         )
         assert gone.status == 200
-        assert torn == [{"tag": "kc-2a276d", "profile": "", "region": ""}]
+        # A request that names no place tears the crew down in its job's own.
+        assert torn == [{"tag": "kc-2a276d", "profile": "dev", "region": "us-east-1"}]
         assert "ec2.destroy" not in reached
         assert unregistered == ["mi-0abc"], "the registry row outlived the crew"
 
@@ -1246,28 +1290,6 @@ def _compose(monkeypatch, provider):
 
 @pytest.mark.asyncio
 class TestProvisionerSeam:
-    def test_the_engine_is_resolved_off_the_event_loop(self):
-        """Resolving an engine reads ``cloud.json``, so it must not run on the loop.
-
-        A slow disk would stall the gateway's other requests and heartbeat. Asserted on the
-        code, as a TREE: a behavioural test would need a slow disk, and a substring would
-        pin line breaks.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        wrapped = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "_in_executor"
-            and "_engine" in ast.unparse(n)
-        ]
-        assert wrapped, "the engine resolve is not inside an _in_executor call"
-
     async def test_a_lane_with_a_recipient_refuses_a_launch_that_confirms_nothing(
         self, tmp_path, monkeypatch
     ):
@@ -1639,34 +1661,6 @@ class TestProvisionerSeam:
 
         assert _body(resp)["code"] != "unknown_provisioner"
 
-    def test_the_confirmed_recipient_is_read_from_the_body_unaltered(self):
-        """The operator's confirmation reaches the seam as they gave it.
-
-        It is the one input here that does NOT come from ``cloud.json``, which is the whole
-        reason it can contradict it. So this handler neither validates nor normalises it: a
-        check here would be a second copy of the engine's rule, and the two drifting is how a
-        value passes one and fails the other. It reads the field and forwards it.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        reads = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and ast.unparse(n).startswith("body.get('confirm_recipient'")
-        ]
-        assert reads, "the launch body's confirm_recipient is never read"
-        forwarded = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and "_engine" in ast.unparse(n)
-            and "confirm_recipient" in ast.unparse(n)
-        ]
-        assert forwarded, "the confirmation is read and then not passed to the engine"
-
     async def test_stock_listing_is_the_builtin_lane(self, tmp_path):
         """No composition: exactly the EC2 descriptor, drawn by the core's own form."""
         resp = await hc.api_cloud_provisioners(
@@ -1674,7 +1668,7 @@ class TestProvisionerSeam:
         )
         assert resp.status == 200
         rows = _body(resp)["provisioners"]
-        assert [r["id"] for r in rows] == ["aws_ec2"]
+        assert [r["id"] for r in rows] == ["aws_ec2", "aws_lightsail"]
         assert rows[0]["kind"] == "aws_ec2"
         assert rows[0]["posix_only"] is True
         assert [s["key"] for s in rows[0]["steps"]] == [

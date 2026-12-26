@@ -22,7 +22,7 @@ import re
 import sys as _sys
 import time
 import unicodedata
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine
 
 import aiohttp
 
@@ -41,10 +41,13 @@ from kiro_crew.dashboard.chat_utils import (
     slack_options_owner_keys_snapshot,
     slack_options_slot,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
+from kiro_crew.messaging.session_trust import is_session_trusted, trust_permitted
+from kiro_crew.row_cut import cut_text  # noqa: F401 -- re-bound for the facade
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -66,6 +69,12 @@ from kiro_crew.slack.allowlist import (
     persist_tracking_channel,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
+from kiro_crew.slack.events_queue import (
+    _configured_approval_mode,
+    _drain_slack_queue,
+    _spawn_tracked,
+    _track_router_task,
+)
 from kiro_crew.slack.format import (
     LINK_DASHBOARD_ACTION,
     OPTIONS_ACTION_PREFIX,
@@ -75,15 +84,19 @@ from kiro_crew.slack.format import (
     escape_mrkdwn,
     replace_options_blocks,
 )
+from kiro_crew.slack.handler import shared_user_refused_for_session  # noqa: F401
 from kiro_crew.slack.handler import (
     APPROVAL_INTERACTIVE,
     add_trusted_session,
     channel_agent_mismatch,
     channel_pinned_agent,
+    grant_own_trust,
     handle_interaction,
     handle_message,
     is_allowed_user,
     is_owner,
+    is_shared_listed,
+    is_shared_user,
     link_agent_mismatch,
     read_link_record,
     set_allowed_users,
@@ -107,6 +120,13 @@ from kiro_crew.slack.renderer import (
     split_approval_token,
 )
 from kiro_crew.slack.scope_probe import log_probe_failure, warn_unreadable_tracked_channels
+from kiro_crew.slack.shared_access import (
+    SHARED_OWNER_ONLY_TEXT,
+    prime_shared_user,
+    shared_action_permitted,
+    shared_command_refused,
+)
+from kiro_crew.slack.transport_dispatch import flat_dm_session_key
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -162,7 +182,12 @@ async def dispatch(payload: dict) -> None:
     user_id = payload.get("user", {}).get("id", "")
 
     # ── Access check — deny-by-default ──
-    if not is_allowed_user(user_id):
+    # A shared user (slack.shared_access) reaches only the buttons on their own
+    # work; every other control on a card stays the owner's.
+    await prime_shared_user(user_id, _orch)
+    _allowed = is_allowed_user(user_id) or is_shared_user(user_id)
+    _owner_only = is_shared_listed(user_id) and not shared_action_permitted(action_id)
+    if _owner_only or not _allowed:
         logger.warning(
             "Rejecting interactive payload from unauthorized user %s (action=%s)",
             user_id or "unknown",
@@ -174,15 +199,49 @@ async def dispatch(payload: dict) -> None:
             outcome="denied",
             source="slack",
             resources=action_id,
-            error="unauthorized user",
+            error="owner-only action" if _owner_only else "unauthorized user",
         )
+        from kiro_crew.slack.code_channels import agent_picker, approval_picker
+
+        refusal = (
+            SHARED_OWNER_ONLY_TEXT
+            if _owner_only
+            else "⛔ You are not authorized to use these buttons."
+        )
+        if action_id == agent_picker.AGENT_SELECT_ACTION_ID:
+            # Slack Code's agent picker records each change decision as its own.
+            agent_picker.audit_refused_pick(payload, "unauthorized user")
+            refusal = agent_picker.OWNER_ONLY_TEXT
+        elif action_id in (
+            approval_picker.APPROVAL_SELECT_ACTION_ID,
+            approval_picker.APPROVAL_CONFIRM_ACTION_ID,
+        ):
+            approval_picker.audit_refused_pick(payload, "unauthorized user")
+            refusal = approval_picker.OWNER_ONLY_TEXT
         if _orch and _orch.slack and channel and user_id:
             try:
-                await _orch.slack.post_ephemeral(
-                    channel, user_id, "⛔ You are not authorized to use these buttons."
-                )
+                await _orch.slack.post_ephemeral(channel, user_id, refusal)
             except Exception:
                 logger.debug("Failed to send ephemeral rejection", exc_info=True)
+        return
+    # A shared user presses nothing in a code channel, bound, revoked or one of ours
+    # Slack's UI opened (slack.shared_access), except in the one they opened: one
+    # check for every card there, including the buttons whose handlers act directly
+    # (approve, Kill Now). Each refused press is answered with why, privately.
+    from kiro_crew.slack.code_channels.routing import shared_user_refused_here, tell_owner_only
+
+    if is_shared_listed(user_id) and await shared_user_refused_here(
+        getattr(_orch, "slack", None), channel, user_id
+    ):
+        sel().log_api_access(
+            caller=user_id,
+            operation="slack.interactive",
+            outcome="denied",
+            source="slack",
+            resources=action_id,
+            error="code channel is owner-only",
+        )
+        await tell_owner_only(getattr(_orch, "slack", None), channel, user_id, throttle=False)
         return
 
     # ── "Open session" deep-link button — no-op ──
@@ -193,12 +252,138 @@ async def dispatch(payload: dict) -> None:
     if action_id == SESSION_LINK_ACTION:
         return
 
-    # ── OPTIONS choice buttons / "Choose several..." menu ──
+    # ── Slack shared access: Save / Cancel on a role or permission card ──
+    # New action ids, on neither list a shared user may press, so the access check
+    # above already refused a listed person. The handler admits the owner's press on
+    # a waiting card only (slack.permission_cards).
+    from kiro_crew.slack import permission_cards
+
+    if action_id in permission_cards.ACTION_IDS:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack permission card press dropped: denied by channels governance")
+            return
+        await permission_cards.handle_press(_orch, payload)
+        return
+
+    # ── Slack Code channel: the Workers tab's buttons ──
+    # Open in dashboard is a url button (no server work, like the session link
+    # above); Stop stops ONE worker's turn after the channel buttons' own gates,
+    # a check that the click came from this channel's own Workers tab, and the
+    # context-bar Stop's authorization (code_channels.worker_stop).
+    from kiro_crew.slack.code_channels.board.render import WORKER_OPEN_ACTION, WORKER_STOP_ACTION
+
+    if action_id == WORKER_OPEN_ACTION:
+        return
+    if action_id == WORKER_STOP_ACTION:
+        from kiro_crew.slack.code_channels.worker_stop import handle_stop_click
+
+        # Answered there, or (code channels off) by nobody: it never falls
+        # through to a handler that reads its value as something else.
+        await handle_stop_click(_orch, payload)
+        return
+
+    # ── Slack Code channel: the wrap-up's Archive button ──
+    # Answered there while slack.code_channels is on (origin-inherited
+    # authorization, SEL-audited); otherwise it falls through as before.
+    from kiro_crew.slack.code_channels.wrapup import ARCHIVE_ACTION_ID, handle_archive_click
+
+    if action_id == ARCHIVE_ACTION_ID:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack code channel archive dropped: denied by channels governance policy")
+            return
+        if await handle_archive_click(_orch, payload):
+            return
+
+    # ── Slack Code channel: the kickoff's agent picker ──
+    # Same shape: answered there while slack.code_channels is on (owner-only,
+    # SEL-audited, switched through the dashboard's agent-switch path).
+    from kiro_crew.slack.code_channels.agent_picker import AGENT_SELECT_ACTION_ID, handle_select
+
+    if action_id == AGENT_SELECT_ACTION_ID:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info(
+                "slack code channel agent pick dropped: denied by channels governance policy"
+            )
+            return
+        if await handle_select(_orch, payload):
+            return
+
+    # ── Slack Code: approval-card controls (owner-only, audited there) ──
+    from kiro_crew.slack.code_channels.worker_approvals import dispatch_card_click
+
+    if await dispatch_card_click(_orch, payload, action_id):
+        return
+
+    # ── Slack Code channel: the hand-off notice's Turn-on button ──
+    # Owner-only, SEL-audited; writes slack.code_channel_dispatch through the
+    # Settings card's audited save. Falls through when code channels are off.
+    from kiro_crew.slack.code_channels.handoff import HANDOFF_ACTION_ID, handle_handoff_click
+
+    if action_id == HANDOFF_ACTION_ID:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack code channel hand-off dropped: denied by channels governance policy")
+            return
+        if await handle_handoff_click(_orch, payload):
+            return
+
+    # ── Slack Code channel: the restart notice's Resume button ──
+    # Prefix-dispatched like the session-resume buttons below; owner-only and
+    # SEL-audited, it continues the channel's own interrupted work.
+    from kiro_crew.slack.code_channels.resume import (
+        RESUME_ACTION_PREFIX,
+        STOP_ACTION_PREFIX,
+        handle_resume_click,
+        handle_stop_click,
+    )
+
+    if action_id.startswith(RESUME_ACTION_PREFIX):
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack code channel resume dropped: denied by channels governance policy")
+            return
+        if await handle_resume_click(_orch, payload):
+            return
+
+    # ── Slack Code channel: the automatic-resume notice's Stop button ──
+    # Owner-only and SEL-audited; stops what the restart resumed, as the
+    # dashboard's Stop control does.
+    if action_id.startswith(STOP_ACTION_PREFIX):
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack code channel stop dropped: denied by channels governance policy")
+            return
+        if await handle_stop_click(_orch, payload):
+            return
+
+    # ── A Home-tab action button: a new thread in the clicker's DM ──
+    # A Home-tab payload carries no channel, so the OPTIONS gate below would
+    # judge an empty channel id; the handler gates the DM it posts into.
+    if _is_home_tab_action_button(payload, action):
+        await _handle_home_tab_action(payload, action, user_id)
+        return
+
+    # ── OPTIONS choice buttons / "Choose several..." button ──
     # A choice button RESOLVES an [OPTIONS:] choice: it edits the card to show
     # the answer AND re-dispatches it as a fresh turn. So a ``channels`` policy
     # that denies ``slack`` must stop it BEFORE that side effect — the
     # re-dispatched handle_message() is gated, but the message edit precedes it.
-    # Gate here. The menu only opens a modal, whose submission is gated again
+    # Gate here. Choose several only opens a modal, whose submission is gated again
     # before it answers. (``_done_`` is a spent-marker no-op that posts nothing,
     # so it stays exempt.)
     _is_options = action_id == OPTIONS_SEVERAL_ACTION or (
@@ -222,7 +407,7 @@ async def dispatch(payload: dict) -> None:
     if action_id in _RETIRED_OPTIONS_TOGGLE:
         return
 
-    # ── "Choose several..." in an OPTIONS card's ⋯ menu ──
+    # ── "Choose several..." on an OPTIONS card (a ⋯ menu item on an older card) ──
     if action_id == OPTIONS_SEVERAL_ACTION:
         await _open_options_several(payload, action, channel, msg_ts)
         return
@@ -301,6 +486,7 @@ async def dispatch(payload: dict) -> None:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
                     response_url,
+                    proxy=resolve_proxy(response_url),
                     json={
                         "replace_original": False,
                         "response_type": "ephemeral",
@@ -402,6 +588,7 @@ async def dispatch(payload: dict) -> None:
                 async with aiohttp.ClientSession() as sess:
                     await sess.post(
                         response_url,
+                        proxy=resolve_proxy(response_url),
                         json={
                             "replace_original": False,
                             "response_type": "ephemeral",
@@ -424,6 +611,7 @@ async def dispatch(payload: dict) -> None:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
                     response_url,
+                    proxy=resolve_proxy(response_url),
                     json={
                         "replace_original": False,
                         "response_type": "ephemeral",
@@ -537,7 +725,7 @@ async def dispatch(payload: dict) -> None:
         # approval / Trust escalation can never be resolved by an unauthorized
         # actor even if this branch is ever reached via another path. Mirrors
         # native _handle_tool_approval's explicit trust-escalation check.
-        if not is_allowed_user(user_id):
+        if not (is_allowed_user(user_id) or is_shared_user(user_id)):
             sel().log_api_access(
                 caller=user_id or "unknown",
                 operation="slack.transport_tool_approval",
@@ -547,8 +735,8 @@ async def dispatch(payload: dict) -> None:
                 error="unauthorized user",
             )
             return
-        is_trust = action_id.startswith(TOOL_TRUST_ACTION_PREFIX)
-        approved = is_trust or action_id.startswith(TOOL_APPROVE_ACTION_PREFIX)
+        pressed_trust = action_id.startswith(TOOL_TRUST_ACTION_PREFIX)
+        approved = pressed_trust or action_id.startswith(TOOL_APPROVE_ACTION_PREFIX)
         # value / action_id suffix carry the session-namespaced approval token
         # (session_key:request_id) so a click resolves ONLY its own session's
         # pending tool — kiro-cli request ids restart at 1 per session — plus the
@@ -558,6 +746,31 @@ async def dispatch(payload: dict) -> None:
         approval_key, press_nonce = split_approval_token(
             action.get("value", "") or action_id.rsplit("_", 1)[-1]
         )
+        # A shared user answers only their own turn's prompt, Trust included; the
+        # prompt stays pending for the person it belongs to.
+        _asker = getattr(SlackApprovalDecider._REGISTRY.get(str(approval_key)), "requester", "")
+        if is_shared_listed(user_id) and _asker != user_id:
+            sel().log_api_access(
+                caller=user_id,
+                operation="slack.transport_tool_approval",
+                outcome="denied",
+                source="slack",
+                resources=f"approval_key={approval_key}",
+                error="not the requester",
+            )
+            # Who can answer, while this card's window is still open; a closed or
+            # stale one is answered by nobody, so say that instead.
+            _live = bool(SlackApprovalDecider.session_for(approval_key, nonce=press_nonce))
+            _why = _owner_only_text(_asker) if _live else APPROVAL_NOT_WAITING_TEXT
+            _thread = payload.get("message", {}).get("thread_ts") or ""
+            await _tell_user(channel, user_id, _thread, _why)
+            return
+        if pressed_trust and is_shared_listed(user_id):
+            # A shared user's grant below reads the code-channel store with nothing
+            # awaited before the answer: load it off the loop here.
+            from kiro_crew.slack.code_channels.store import store as _code_channel_store
+
+            await asyncio.to_thread(_code_channel_store().load)
         # Inbound channels-governance gate: a button press resolves a tool approval
         # (executes the governed tool) or a Trust escalation, so a channels policy
         # that denies ``slack`` must stop it — same gate as an inbound message.
@@ -584,12 +797,41 @@ async def dispatch(payload: dict) -> None:
             return
         # Trust grants per-session auto-approve BEFORE resolving, so subsequent
         # tools in this session are auto-approved (mirrors native trust_tool).
-        if is_trust:
+        # The policy is read here, after the channels await, and the label and audit
+        # say "trusted" only when the grant really took: under a ``permission_mode``
+        # deny of ``trust`` the press approves this one tool.
+        is_trust = own_trust = _flat_dm = False
+        _shared_press = is_shared_listed(user_id)
+        # Asked again after the channels await: a shared user removed during it
+        # widens nothing.
+        if (
+            pressed_trust
+            and trust_permitted()
+            and (is_allowed_user(user_id) or is_shared_user(user_id))
+        ):
             sess_key = SlackApprovalDecider.session_for(approval_key, nonce=press_nonce)
             # No live prompt answers to this press, so there is no session to widen.
             # Granting on the empty key would escalate whatever later reads it.
-            if sess_key:
+            if sess_key and _shared_press:
+                # A shared user's press covers their own turns in this thread, never
+                # the session: the owner's turns and another shared user's still
+                # ask. Where the thread cannot hold that grant, the press approves
+                # this one tool. Granted before the answer, as the owner's is: the
+                # turn driver sends the tool after this press returns, so a gate
+                # that then blocks the tool leaves the grant, and the card's words
+                # ("Blocked tools stay blocked") still hold.
+                own_trust = grant_own_trust(
+                    _orch.sessions if _orch else None,
+                    sess_key,
+                    user_id,
+                    channel,
+                    payload.get("message", {}).get("thread_ts") or "",
+                )
+                # A single-session DM is one session: the grant covers all of it.
+                _flat_dm = sess_key == flat_dm_session_key(channel, None, enabled=True)
+            elif sess_key:
                 add_trusted_session(sess_key, _orch.sessions if _orch else None)
+                is_trust = is_session_trusted(sess_key)
         resolved = SlackApprovalDecider.resolve_global(approval_key, approved, nonce=press_nonce)
         if not resolved:
             label = "⏱ This approval already expired."
@@ -597,8 +839,14 @@ async def dispatch(payload: dict) -> None:
         elif is_trust:
             label = "🔓 Trusted this session — tools auto-approved"
             outcome = "trusted"
+        elif own_trust:
+            label = SHARED_TRUST_ON_TEXT.format(
+                where=SHARED_TRUST_IN_FLAT_DM if _flat_dm else SHARED_TRUST_IN_THREAD
+            )
+            outcome = "trusted_own_turns"
         elif approved:
-            label = "✅ Approved"
+            # A shared user's Trust press that granted nothing says so.
+            label = SHARED_TRUST_ONE_TOOL_TEXT if pressed_trust and _shared_press else "✅ Approved"
             outcome = "approved"
         else:
             label = "🚫 Denied"
@@ -617,12 +865,21 @@ async def dispatch(payload: dict) -> None:
                 logger.debug("Failed to update transport approval message", exc_info=True)
         return
 
+    # ── A bridged notification's action button (RFC bridge actions) ──
+    # Routed before the generic approval fallthrough, which would look this id up
+    # as a native approval it never was.
+    if action_id.startswith(BRIDGE_SLACK_ACTION_PREFIX):
+        await _handle_bridge_action(payload, action, action_id, channel, user_id)
+        return
+
     # ── Tool approval buttons (approve / trust / reject) ──
     if channel and msg_ts:
         await _handle_tool_approval(payload, action_id, channel, msg_ts, user_id)
 
 
 _resume_locks: dict[str, LoopBoundLock] = {}
+_MAX_RESUME_LOCKS = 1000
+_RESUME_LOCKS_EVICTED_PER_PASS = 200
 _RESUME_TAB_CLOSED_MSG = (
     "Resumed in Slack. The dashboard tab stays closed; reopen it from History to see it there."
 )
@@ -663,11 +920,10 @@ async def _handle_resume_choice(
     if not session_key:
         return
 
-    # Bounded eviction to prevent unbounded memory growth
-    if len(_resume_locks) > 1000:
+    if len(_resume_locks) > _MAX_RESUME_LOCKS:
         evicted = 0
         for k in list(_resume_locks):
-            if evicted >= 200:
+            if evicted >= _RESUME_LOCKS_EVICTED_PER_PASS:
                 break
             if not _resume_locks[k].locked():
                 _resume_locks.pop(k, None)
@@ -687,9 +943,12 @@ async def _handle_resume_choice(
                 try:
                     async with aiohttp.ClientSession() as sess:
                         await sess.post(
-                            response_url, json={"replace_original": True, "text": label}
+                            response_url,
+                            proxy=resolve_proxy(response_url),
+                            json={"replace_original": True, "text": label},
                         )
                 except Exception:
+                    # Updating the button message is cosmetic.
                     pass
             return
 
@@ -897,9 +1156,11 @@ async def _handle_resume_choice(
                 async with aiohttp.ClientSession() as sess:
                     await sess.post(
                         response_url,
+                        proxy=resolve_proxy(response_url),
                         json={"replace_original": True, "text": label},
                     )
             except Exception:
+                # Updating the button message is cosmetic.
                 pass
 
 
@@ -933,7 +1194,9 @@ from kiro_crew.slack.interactions_settings import _handle_channel_remove  # noqa
 from kiro_crew.slack.interactions_settings import _handle_channels_select  # noqa: E402
 from kiro_crew.slack.interactions_settings import _handle_track_channel  # noqa: E402
 from kiro_crew.slack.interactions_settings import _handle_users_select  # noqa: E402
+from kiro_crew.slack.interactions_options import _handle_home_tab_action  # noqa: E402
 from kiro_crew.slack.interactions_options import _handle_options  # noqa: E402
+from kiro_crew.slack.interactions_options import _is_home_tab_action_button  # noqa: E402
 from kiro_crew.slack.interactions_options import _open_options_several  # noqa: E402
 from kiro_crew.slack.interactions_options import _tell_user  # noqa: E402
 from kiro_crew.slack.interactions_options import _import_thread_to_slot  # noqa: E402
@@ -953,7 +1216,18 @@ from kiro_crew.slack.interactions_approvals import _handle_review_approve  # noq
 from kiro_crew.slack.interactions_approvals import _handle_review_cancel  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_review_edit  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_review_revise  # noqa: E402
+from kiro_crew.slack.interactions_approvals import BRIDGE_ACTION_STALE_NOTICE  # noqa: E402
+from kiro_crew.slack.interactions_approvals import _handle_bridge_action  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_tool_approval  # noqa: E402
+from kiro_crew.slack.interactions_approvals import _owner_only_text  # noqa: E402
+from kiro_crew.slack.interactions_approvals import APPROVAL_NOT_WAITING_TEXT  # noqa: E402
+from kiro_crew.slack.interactions_approvals import SHARED_TRUST_ON_TEXT  # noqa: E402
+from kiro_crew.slack.interactions_approvals import SHARED_TRUST_IN_FLAT_DM  # noqa: E402
+from kiro_crew.slack.interactions_approvals import SHARED_TRUST_IN_THREAD  # noqa: E402
+from kiro_crew.slack.interactions_approvals import SHARED_TRUST_ONE_TOOL_TEXT  # noqa: E402
+from kiro_crew.notifications.bridge_actions import (  # noqa: E402
+    SLACK_ACTION_PREFIX as BRIDGE_SLACK_ACTION_PREFIX,
+)
 
 # isort: on
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -978,16 +1252,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_context import VIEW_REGISTRY  # noqa: F401
     from kiro_crew.slack.interactions_context import ViewHandler  # noqa: F401
     from kiro_crew.slack.interactions_context import _probe_tracked_channel_scope  # noqa: F401
+    from kiro_crew.slack.interactions_context import _register_when_free  # noqa: F401
+    from kiro_crew.slack.interactions_context import _start_interaction_turn  # noqa: F401
     from kiro_crew.slack.interactions_context import ack_button  # noqa: F401
     from kiro_crew.slack.interactions_modals import _PRIVATE_METADATA_CAP  # noqa: F401
     from kiro_crew.slack.interactions_modals import _SHORTCUT_MAX_FILES  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_NAME_MAX  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_TEXT_MAX  # noqa: F401
     from kiro_crew.slack.interactions_modals import _fit_private_metadata  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_config_submission  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_voice_config_submission  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _redacted  # noqa: F401
     from kiro_crew.slack.interactions_settings import _refresh_channels_modal  # noqa: F401
+    from kiro_crew.slack.interactions_settings import _save_then_apply  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PAYLOAD_CAP  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PREFIX  # noqa: F401
     from kiro_crew.slack.interactions_options import _ALREADY_ANSWERED  # noqa: F401
+    from kiro_crew.slack.interactions_options import _IMPORT_THREAD_MAX_MESSAGES  # noqa: F401
+    from kiro_crew.slack.interactions_options import _shared_answer_refused  # noqa: F401
+    from kiro_crew.slack.interactions_options import _shared_destination_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _NOT_AUTHORIZED  # noqa: F401
     from kiro_crew.slack.interactions_options import _answer_options  # noqa: F401
     from kiro_crew.slack.interactions_options import _extract_selected_value  # noqa: F401
@@ -1002,14 +1285,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_options import _refuse_stale_options  # noqa: F401
     from kiro_crew.slack.interactions_options import _route_action_to_session  # noqa: F401
     from kiro_crew.slack.interactions_sessions import _clear_session_dismissed  # noqa: F401
+    from kiro_crew.slack.interactions_sessions import _outside_code_channel  # noqa: F401
     from kiro_crew.slack.interactions_sessions import _record_session_dismissed  # noqa: F401
+    from kiro_crew.slack.interactions_sessions import _shared_stop_refused  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import (  # noqa: F401
+        APPROVAL_OWNER_OR_ASKER_TEXT,
+    )
+    from kiro_crew.slack.interactions_approvals import APPROVAL_OWNER_ONLY_TEXT  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _REVIEW_AUTH_DENIED_MSG  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _refused_press_text  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _REVIEW_ROOT_SUFFIX  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _can_act_on_review_draft  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _delete_review_placeholder  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _handle_review_edit_submit  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _handle_review_revise_submit  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _parse_draft_key  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _post_review_auth_error  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _restore_review_card  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _revision_destination  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_BLOCK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_CALLBACK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_INPUT  # noqa: F401
@@ -1030,4 +1323,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.format import count_forwarded_files  # noqa: F401
     from kiro_crew.slack.format import forwarded_files_from_slack  # noqa: F401
     from kiro_crew.slack.handler import _SLACK_SECTION_TEXT_LIMIT  # noqa: F401
+    from kiro_crew.slack.message_gate import turn_admitted  # noqa: F401
 # isort: on

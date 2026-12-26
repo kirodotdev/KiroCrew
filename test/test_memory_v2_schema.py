@@ -78,9 +78,27 @@ _V1_TABLES = frozenset(
         "episodic_memories",
         "memory_events",
         "memory_meta",
+        "memory_reconcile_dirty",
+        "memory_reconcile_state",
+        "memory_record_incarnation",
+        "memory_record_life_note",
         "memory_record_meta",
         "memory_revisions",
         "sqlite_sequence",
+    }
+)
+
+#: The triggers the startup reconcile installs on a marked store: four that note
+#: changes and the three that start and keep a record's life.
+_RECONCILE_TRIGGERS = frozenset(
+    {
+        "memory_reconcile_semantic_memory_ins",
+        "memory_reconcile_semantic_memory_upd",
+        "memory_reconcile_episodic_memories_ins",
+        "memory_reconcile_episodic_memories_upd",
+        "memory_reconcile_new_life",
+        "memory_reconcile_life_kept",
+        "memory_reconcile_life_restored",
     }
 )
 
@@ -96,6 +114,10 @@ _CREW_TABLES = frozenset(
         "memory_items",
         "memory_events",
         "memory_meta",
+        "memory_reconcile_dirty",
+        "memory_reconcile_state",
+        "memory_record_incarnation",
+        "memory_record_life_note",
         "memory_record_meta",
         "memory_revisions",
         "schema_version",
@@ -364,6 +386,42 @@ class TestTheSiloPredicateIsPositive:
         with pytest.raises(UnknownMemoryStore):
             resolve_store_path(_ACME)
 
+    def test_an_untrusted_windows_share_is_never_resolved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On Windows, resolving a UNC path opens SMB to its host.
+
+        Only this module's ``os`` view says ``nt``: the global ``os.name`` would make
+        pathlib build Windows paths on a POSIX host. The spy answers a UNC resolve with
+        the path itself, so a red Windows run makes no network call either.
+        """
+        import os
+        import types
+
+        from kiro_crew import memory_stores
+        from kiro_crew.hooks import is_unc_shape
+
+        real_resolve = Path.resolve
+        unc_resolved: list[str] = []
+
+        def spy(self: Path, strict: bool = False) -> Path:
+            if is_unc_shape(str(self)):
+                unc_resolved.append(str(self))
+                return self
+            return real_resolve(self, strict)
+
+        monkeypatch.setattr(memory_stores, "os", types.SimpleNamespace(name="nt", path=os.path))
+        monkeypatch.setattr(Path, "resolve", spy)
+
+        assert named_store_of_db(Path("//evil-host/share/ws") / MEMORY_DB_FILE) == ""
+        assert unc_resolved == []
+
+        # The healthy side: a data home reached through a share spells its stores the
+        # way the resolved root does, and those are still resolved and named.
+        share_root = Path("//nas/sync/crew") / "memory_stores"
+        monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: share_root)
+        assert named_store_of_db(share_root / _FINANCE / MEMORY_DB_FILE) == _FINANCE
+
 
 # ── 2. The regression test ────────────────────────────────────────────────────
 
@@ -397,7 +455,8 @@ class TestTheDefaultStoreNeverGetsTheCrewLineage:
         assert tables == set(_V1_TABLES)
         assert "memory_items" not in tables
         assert _objects(default.db, "view") == set()
-        assert _objects(default.db, "trigger") == set()
+        # Only the startup reconcile's triggers; the schema adds none.
+        assert _objects(default.db, "trigger") == _RECONCILE_TRIGGERS
         assert _versions(default.db) == set(_V1_SCHEMA_VERSIONS)
         # v1's two relations are real TABLES here, which is also what makes
         # ``detect_lineage`` answer v1 for every file that exists on any install.
@@ -437,8 +496,9 @@ class TestASiloIsBornOnTheCrewLineage:
         assert silo._lineage == memory_schema.LINEAGE_CREW
         assert _objects(silo.db, "table") == set(_CREW_TABLES)
         assert _objects(silo.db, "view") == {*_V1_RELATIONS}
-        # ZERO triggers, permanently — see ``test_the_schema_carries_no_trigger``.
-        assert _objects(silo.db, "trigger") == set()
+        # The schema's own DDL carries ZERO triggers, permanently — see
+        # ``test_the_schema_carries_no_trigger``; only the startup reconcile adds these.
+        assert _objects(silo.db, "trigger") == _RECONCILE_TRIGGERS
         assert _versions(silo.db) == {memory_schema.CREW_SCHEMA_VERSION}
         # Neither v1 relation exists as a TABLE, which is what stops ``detect_lineage``
         # from running the v1 migrations against a view.

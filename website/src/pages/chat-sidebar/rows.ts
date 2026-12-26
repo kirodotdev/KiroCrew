@@ -23,7 +23,7 @@ import type { ChatTag } from '../../types'
 import type { GuideStepPlan } from '../../guide/guideActions'
 import type { PaletteBoost } from '../../utils/sessionColors'
 import { isChatPageSurface } from '../../utils/channelOrigin'
-import { compareBySort, compareManual, comparePinnedThenSort, lastActivityEpoch, slotActivityTs, type SortKey } from '../chat/sessionOrder'
+import { compareBySort, compareManual, comparePinnedThenSort, lastActivityEpoch, slotActivityTs, staleCollapseApplies, type SortKey } from '../chat/sessionOrder'
 import { crewOf } from '../../hooks/useInstanceSessions'
 import { isWithinRecentWindow } from '../recentWindow'
 import { splitStaleSlots, type StaleSplit } from '../staleCollapse'
@@ -31,6 +31,8 @@ import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import { sameCrewView, type CodeChannelCrewView } from './codeChannelCrew'
 import type { AgentInfo, FilterDimension, RevealBlockingFilter, SessionFilterKey, SidebarSourceLink, Slot } from './types'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 
 /** What the chip prints. The serializer decides it; this only covers its absence,
  * which means a bundle newer than the gateway it is talking to.
@@ -51,7 +53,8 @@ export interface LocalRowIndex {
   /** Local slot key -> the folder it is filed in (valid folders only). */
   folderOf: Readonly<Record<string, string>>
   pinned: ReadonlySet<string>
-  /** Position inside the pinned section (the manual pinned order). */
+  /** Position inside the pinned section as drawn: the manual pinned order
+   *  under Manual, the sort's order otherwise. */
   pinnedRank: ReadonlyMap<string, number>
   unread: ReadonlySet<string>
   /** The widened running signal: own turn, a live workflow or an active loop. */
@@ -65,6 +68,16 @@ export interface LocalRowIndex {
   /** Each unpinned row's position in the order it is drawn in now, whatever the
    *  sort: where a manual drop's insertion line goes. */
   drawnIndex: ReadonlyMap<string, number>
+  /** The chat open in the main pane, or null. The `OPEN_CHAT_CHIPS` let it through
+   *  while it is open instead of dropping the row the person is working in. */
+  openKey: string | null
+  /** The unread rows "Unread, then newest" draws first: `unread` plus the open chat
+   *  that was unread when it was opened, held while the list is hovered or pressed
+   *  (`unreadSort.ts`). Absent reads as `unread`. */
+  unreadFirst?: ReadonlySet<string>
+  /** The chat open in the main pane while "Unread, then newest" is on, else null:
+   *  the one row the held ring (`SessionRowView.heldUnread`) can mark. */
+  unreadOpenKey?: string | null
 }
 
 export interface SidebarRowFilters {
@@ -73,11 +86,14 @@ export interface SidebarRowFilters {
    *  clears it instead of leaving the row to be re-hidden mid-flight. */
   tags: { resolved: ReadonlySet<string>; raw: ReadonlySet<string> }
   /** The search box. `folderMatches` is the folders (with their subtrees) whose NAME
-   *  the query matched, or null when none did. */
-  search: { text: string; folderMatches: ReadonlySet<string> | null }
-  /** The status chips. A paused set keeps its chips and narrows nothing. `hidden` is
-   *  the chips whose eye button is on: their matches are dropped, paused or not. */
-  status: { active: ReadonlySet<SessionFilterKey>; hidden: ReadonlySet<SessionFilterKey>; paused: boolean; recentWindowMs: number }
+   *  the query matched, or null when none did. `scope` is the folder subtree the
+   *  search is scoped to ("Search in this folder"), or null: while it is set, a row
+   *  outside it never matches, even with an empty box. */
+  search: { text: string; folderMatches: ReadonlySet<string> | null; scope?: ReadonlySet<string> | null }
+  /** The status chips. `paused` is the active ones that keep their chip but narrow
+   *  nothing. `hidden` is the chips whose eye button is on: their matches are
+   *  dropped, paused or not. */
+  status: { active: ReadonlySet<SessionFilterKey>; hidden: ReadonlySet<SessionFilterKey>; paused: ReadonlySet<SessionFilterKey>; recentWindowMs: number }
   /** The filter menu's folder hides. `active` is false while the search box holds
    *  text, so a hidden folder never becomes a search dead end. `pinnedSubtree` is
    *  the folders a folder pin covers (the pinned folders and everything under
@@ -88,6 +104,9 @@ export interface SidebarRowFilters {
    *  vocabulary owns (`useSidebarModels`), already answering true for every row
    *  while nothing is selected; `active` is whether a selection narrows. */
   models: { passes: (slot: Slot) => boolean; active: boolean }
+  /** The Shared Crew "Started by" filter, the same shape as `models`: `passes`
+   *  comes from the creator vocabulary (`useSidebarCreators`). */
+  creators: { passes: (slot: Slot) => boolean; active: boolean }
 }
 
 /** How a reveal drops each dimension. Carried, never called, by this module. */
@@ -95,6 +114,8 @@ export interface SidebarRowClears {
   tags: () => void
   /** Drop the model selection and its direction. */
   models: () => void
+  /** Drop the "Started by" selection. */
+  creators: () => void
   search: () => void
   status: () => void
   /** Un-hide this folder and its ancestor chain; a no-op for `undefined`. */
@@ -161,10 +182,10 @@ export interface RowPlacement {
   scope: string
   navScope: string
   holdContainer: string
-  showDivider: boolean
-  /** Paint-order stamp, clamped by the facade. The row never reads it: it exists so a
-   *  row whose position moved compares unequal and re-renders for the layout spring. */
-  orderStamp: number
+  /** The row drawn below this one when a divider may separate the two, else null.
+   *  The row hides the divider while it or this next row is the open row, which it
+   *  reads from the row-status store (./rowStatus). */
+  dividerNext: Slot | null
   /** Layout projection on for this copy (the facade's displacement-window gate). */
   rowAnimEnabled: boolean
   /** The lane's first population is still settling: the row keeps its projection
@@ -190,10 +211,14 @@ export interface RowPlacement {
  *  row and nothing else does. */
 export interface RowShell {
   connected: boolean
+  /** `useGatewayConnecting()`: the page's first socket is still opening. */
+  gatewayConnecting: boolean
   mode: string | undefined
   /** A phone-width viewport or any touch screen: the single ⋯ menu instead of the
    *  hover-revealed action cluster. */
   isMobile: boolean
+  /** Show only each session title, hiding card metadata and activity details. */
+  compactSessionCards: boolean
   colorMode: string
   defaultAgent: string
   installedAgents: AgentInfo[]
@@ -207,6 +232,8 @@ export interface RowShell {
   recentTintCount: number
   /** `dashboard.show_unread_dot`: false hides the per-row unread dot. Absent reads as shown. */
   showUnreadDot?: boolean
+  /** `dashboard.expand_linked_items`: true starts each row's linked-items strip open. Absent reads as folded. */
+  expandLinkedItems?: boolean
   /** "Group by kind" splits the list (`./kindSections`): the unpinned rows are then
    *  no manual-order targets, like a ranked search, since the drawn order is the
    *  sections' and a place between two rows would not be the one the order saves.
@@ -220,21 +247,18 @@ export interface RowShell {
   activeDraggedDrawnIndex: number
   /** The sort is Manual: unpinned local rows show their drag handle. */
   manualSort: boolean
-  /** A guide step points at the open row's action group (`sessions.row-*`):
-   *  the open row keeps that group shown with no pointer on it. */
-  guideOnRowControl: boolean
+  /** The open row's action (`sessions.row-*`) a guide step points at: the
+   *  open row keeps its action group shown with no pointer on it. */
+  guideOnRowControl: string | undefined
 }
 
 /** The values one render shows rows with. */
 export interface RowScene {
-  /** The LOCAL slot the chat pane shows. */
-  activeSlot: string | null
   /** The crew window open over the pane, naming a peer's own slot by (crew, key), or
-   *  null. While one is open it is the active row, and no local row is. */
+   *  null. Every row withholds "Reference in chat" while one is open. */
   crewWindow: { instanceId: string; key: string } | null
-  /** The LOCAL Crew Mode root whose worker the chat pane shows, or null. Workers
-   *  are not listed, so the root's row is marked as the shown worker's parent. */
-  crewParent: string | null
+  // The open session, the crew-parent mark, Split View, a failed open and unread
+  // reach rows through the row-status store (./rowStatus).
   shell: RowShell
   /** Local state that only some rows carry, every member keyed by LOCAL slot key. */
   local: {
@@ -270,8 +294,7 @@ export interface SessionRowView {
   scope: string
   navScope: string
   holdContainer: string
-  showDivider: boolean
-  orderStamp: number
+  dividerNext: Slot | null
   rowAnimEnabled: boolean
   rowMotionHeld: boolean
   conductor: ConductorRowView | null
@@ -279,19 +302,9 @@ export interface SessionRowView {
   folderConductor: boolean
   /** See `RowPlacement.crew`. */
   crew: CodeChannelCrewView | null
-  isActive: boolean
-  /** Whether this row's own slot IS the sidebar's active slot — the raw
-   *  `key === activeSlot` test, independent of the crew-window logic `isActive`
-   *  folds in (a crew window over the pane makes `isActive` false while the
-   *  session is still the active one). The row menu's "Reference in chat" reads
-   *  it to refuse a self-reference, matching what the drop handler refuses. A
-   *  per-row view field so a chat switch re-renders only the two rows whose
-   *  answer flips, not every row (which carrying `activeSlot` in `rowActions`
-   *  would cause). */
-  isSidebarActiveSlot: boolean
-  /** This row is the Crew Mode root whose worker the chat pane shows: not the
-   *  active row, but the way the person found the worker, so it stays marked. */
-  isCrewParent: boolean
+  // Active, the open-row reclick, the crew-parent mark and unread are not view
+  // fields: the row reads them from the row-status store (./rowStatus), so a chat
+  // switch repaints only the rows whose answer flips.
   /** Whether a crew window is open over the chat pane. While it is, the active
    *  session's composer is hidden under an opaque cover (`ChatPaneChrome`), so a
    *  staged reference would land on a composer the user cannot see — the same
@@ -301,9 +314,11 @@ export interface SessionRowView {
   crewWindowCovers: boolean
   isOut: boolean
   isPinned: boolean
-  isUnread: boolean
   /** A peer row reports its own `running`; a local row the widened running set. */
   isRunning: boolean
+  /** "Unread, then newest" keeps this open chat in the unread part though it is
+   *  read: the row shows a hollow ring. */
+  heldUnread: boolean
   recent: number | undefined
   subagentCount: number
   subagentApprovalCount: number
@@ -340,9 +355,6 @@ export interface RowWindow {
 }
 
 export interface SidebarRowViews {
-  /** The active-row highlight: the peer row the open crew window names by its (crew,
-   *  key) pair, else the LOCAL row whose key is the active slot. */
-  isActive: (slot: Slot | null | undefined) => boolean
   view: (slot: Slot, placement: RowPlacement) => SessionRowView
   windowOf: (slot: Slot) => RowWindow
 }
@@ -356,11 +368,22 @@ export interface SidebarRows {
    *  the list right now? Then a visible pinned row may be there only because it is
    *  pinned, which the pinned-band caption says. */
   pinnedExemptNarrowing: boolean
+  /** Do pinned rows follow the other status chips (Pinned paused while another chip
+   *  narrows)? The filter pass and the chip counts read this same value, so a label
+   *  that names the mode cannot disagree with what the list shows. */
+  pinsFollowStatus: boolean
+  /** Is a dimension OTHER than the search box narrowing the list right now? Then a
+   *  search may be missing hits these filters hide. */
+  filtersNarrowing: boolean
   /** One entry per dimension, in declaration order: does it hide THIS row, and how to
    *  drop it. The reveal effect walks this instead of naming the dimensions. */
   revealBlockingFilters: RevealBlockingFilter[]
   /** Status-chip badges, counted over every row (the collection the filter renders). */
   statusCounts: Record<SessionFilterKey, number>
+  /** While the "Started by" filter narrows: of the rows every OTHER dimension keeps,
+   *  how many it shows (`matching`) and how many it leaves out (`hidden`). Both 0
+   *  while it is off. */
+  creatorCounts: CreatorCounts
   /** The one order every lane uses: the search relevance while a content search is
    *  active, otherwise the local pinned section first, then the sort key. */
   laneOrder: (a: Slot, b: Slot) => number
@@ -428,6 +451,9 @@ export interface SidebarRows {
   isPinned: (slot: Slot) => boolean
   /** A peer row's own `running`, else the widened local running set. */
   isRunning: (slot: Slot) => boolean
+  /** A row the sort draws above the dated rest: running under "In progress, then
+   *  newest", unread under "Unread, then newest"; false under every other sort. */
+  isLifted: (slot: Slot) => boolean
   /** The dormant-session split of one container's rows. Inert while the list is
    *  narrowed (a filter must reach every match) and under any sort but newest-first,
    *  which is the only order whose stale rows form a truthful contiguous tail. */
@@ -452,11 +478,13 @@ interface BuildMemos {
   folderOf: Memo<SidebarRows['folderOf']>
   isPinned: Memo<SidebarRows['isPinned']>
   isRunning: Memo<SidebarRows['isRunning']>
+  isLifted: Memo<SidebarRows['isLifted']>
   laneOrder: Memo<SidebarRows['laneOrder']>
   statusMatches: Memo<Record<SessionFilterKey, (slot: Slot) => boolean>>
   isRowStatusHidden: Memo<SidebarRows['isRowStatusHidden']>
   dimensions: Memo<FilterDimension[]>
   statusCounts: Memo<Record<SessionFilterKey, number>>
+  creatorCounts: Memo<CreatorCounts>
   filteredSlots: Memo<Slot[]>
   revealBlockingFilters: Memo<RevealBlockingFilter[]>
   isRowFolderHidden: Memo<SidebarRows['isRowFolderHidden']>
@@ -473,6 +501,9 @@ interface BuildMemos {
 
 const memosOf = new WeakMap<SidebarRows, BuildMemos>()
 const NO_ROWS: Slot[] = []
+
+export interface CreatorCounts { matching: number; hidden: number }
+const NO_CREATOR_COUNTS: CreatorCounts = { matching: 0, hidden: 0 }
 
 // Every closure the model hands out is made by a module-level factory below, from only
 // the values it is declared to read. A closure created inside `buildSidebarRows` would
@@ -507,6 +538,7 @@ function makeLaneOrder(
   pinnedRank: ReadonlyMap<string, number>,
   isPinned: SidebarRows['isPinned'],
   manualRank: ReadonlyMap<string, number>,
+  isLifted: SidebarRows['isLifted'],
 ): SidebarRows['laneOrder'] {
   // Search relevance, not the sort: pinning is a reachability promise for browsing,
   // not a ranking hint inside explicit search results. A peer row is never ranked,
@@ -516,13 +548,20 @@ function makeLaneOrder(
     return (key !== null && searchRanks ? searchRanks.get(key) : undefined) ?? Infinity
   }
   return (a, b) => {
-    if (searchRanks) return rank(a) - rank(b)
+    // Ranked rows first, best first. Two rows the server did not rank (a folder-name
+    // match, a title or PR-chip match it did not return, a peer row) subtract to
+    // NaN, which `sort` reads as a tie of unspecified order; they take the browsing
+    // order below instead.
+    if (searchRanks) {
+      const d = rank(a) - rank(b)
+      if (d) return d
+    }
     // The pinned SECTION is decided here, per origin; the pinned ORDER inside it
     // still has exactly one implementation, delegated to below.
     const aPinned = isPinned(a)
     const bPinned = isPinned(b)
     if (aPinned !== bPinned) return aPinned ? -1 : 1
-    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank)
+    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank, isLifted)
     if (sortKey === 'manual') {
       // Manual places are LOCAL, so a peer row, which no drag can place, sits
       // after the local rows instead of floating above them as unplaced.
@@ -531,8 +570,26 @@ function makeLaneOrder(
       if ((aLocal === null) !== (bLocal === null)) return aLocal === null ? 1 : -1
       return compareManual(a, b, slot => (localKeyOf(slot) === null ? undefined : manualRank.get(slot.key)))
     }
-    return compareBySort(a, b, sortKey)
+    return compareBySort(a, b, sortKey, isLifted)
   }
+}
+
+const NEVER_LIFTED: SidebarRows['isLifted'] = () => false
+
+/** The rows a `liftsRows` sort draws first. Unread is local-only: a peer row is never unread. */
+function makeIsLifted(sortKey: SortKey, isRunning: SidebarRows['isRunning'], unreadFirst: ReadonlySet<string>): SidebarRows['isLifted'] {
+  if (sortKey === 'active-then-date') return isRunning
+  if (sortKey === 'unread-then-date') return slot => { const key = localKeyOf(slot); return key !== null && unreadFirst.has(key) }
+  return NEVER_LIFTED
+}
+
+/** A scheduled job's tab (`cron-<job id>`, a run-stamped one `cron-<job id>-<run>`)
+ *  or a chat a job opened: the gateway stamps both `origin: "cron"`. The key shape
+ *  also counts, for a tab restored from a transcript written before the origin was
+ *  stored. */
+const CRON_TAB_KEY_RE = /^cron-[0-9a-f]{8}(?:-|$)/
+export function isCronChat(slot: Slot): boolean {
+  return slot.origin === 'cron' || CRON_TAB_KEY_RE.test(slot.key)
 }
 
 type StatusMatches = Record<SessionFilterKey, (slot: Slot) => boolean>
@@ -551,6 +608,7 @@ function makeStatusMatches(
     running: isRunning,
     pinned: slot => localKeyOf(slot) !== null && !!slot.pinned,
     crew: slot => !!slot.crew_mode_root,
+    cron: isCronChat,
     recent: slot => {
       const key = localKeyOf(slot)
       return key === null
@@ -588,11 +646,19 @@ function makeDimensions(
   searchRanks: ReadonlyMap<string, number> | null,
   folderOf: SidebarRows['folderOf'],
   clears: SidebarRowClears,
+  openKey: string | null,
+  pinsFollowStatus: boolean,
 ): FilterDimension[] {
-  const { tags, models, search, status, folders: folderFilter } = filters
-  // A paused set keeps its chips but narrows nothing, so the whole status dimension
-  // goes inert while the pause is on.
-  const activeStatus = status.paused ? [] : (Object.keys(matches) as SessionFilterKey[]).filter(key => status.active.has(key))
+  const { tags, models, creators, search, status, folders: folderFilter } = filters
+  // A paused filter keeps its chip but narrows nothing, so only the unpaused ones count.
+  const activeStatus = (Object.keys(matches) as SessionFilterKey[]).filter(key => status.active.has(key) && !status.paused.has(key))
+  // Is the search box in use? A query is an explicit request for a specific session,
+  // so it wins over the browsing filters: the tag filter and the status chips go
+  // inert while this is true (the folder filter does the same through
+  // `folders.active`, which the sidebar derives from the same trim), and the search
+  // dimension itself narrows only when this is true, so the three cannot disagree
+  // about when a search starts. The chips stay set: clearing the search resumes them.
+  const searching = search.text.trim() !== ''
   // A pinned session is one the person chose to keep in sight, and the pinned band is
   // the stable top of the list (`laneOrder`). The two property filters (tags, status
   // chips) therefore exempt it: the band stays, the narrowed rows sit under it, and the
@@ -609,64 +675,96 @@ function makeDimensions(
   // not pinned themselves (no band, no row glyph), so the exemption is the only
   // thing the two pins share. `folderOf` refuses a peer row, so a colliding peer
   // key cannot ride a local folder's pin into the list.
-  const inPinnedFolder = (slot: Slot): boolean => {
-    const folderId = folderOf(slot)
-    return !!folderId && folderFilter.pinnedSubtree.has(folderId)
-  }
+  const inPinnedFolder = makeInPinnedFolder(folderOf, folderFilter.pinnedSubtree)
   const pinnedBypass = (slot: Slot): boolean => matches.pinned(slot) || inPinnedFolder(slot)
+  const isOpen = makeIsOpen(openKey)
+  const passesChip = makePassesChip(matches, isOpen)
+  // Paused Pinned withdraws only the row pin's status-chip exemption; tags and folder pins keep theirs.
+  const statusBypass = (slot: Slot): boolean => (!pinsFollowStatus && matches.pinned(slot)) || inPinnedFolder(slot)
+  // Does the search keep this row? Text search: title and source links, never
+  // key/agent once the backend has ranked (rows it excluded) -- a badge id is a
+  // card-visible PROPERTY. Only meaningful while `searchNarrows`.
+  const searchKeeps = (slot: Slot): boolean => {
+    // A peer row is never in a local folder, so a folder scope never keeps one.
+    const container = folderOf(slot)
+    if (search.scope && !(container && search.scope.has(container))) return false
+    if (!searching) return true
+    const q = search.text.toLowerCase()
+    // The row's own CONTAINER matched by name: the query named the folder, so
+    // everything filed in it is what was asked for.
+    if (search.folderMatches && container && search.folderMatches.has(container)) return true
+    const titleMatch = includesFolded(slot.title || '', search.text)
+    // Both id spellings match by PREFIX, so progressive typing works while an
+    // interior run of the digits -- an accident, not an id -- does not.
+    const sourceMatch = (slot.source_links ?? []).some(link =>
+      String(link.number).startsWith(q)
+      || chipLabel(link).toLowerCase().startsWith(q))
+    // The ranks are LOCAL keys: a peer row matches on its own visible fields.
+    if (searchRanks) {
+      const key = localKeyOf(slot)
+      return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
+    }
+    return sourceMatch
+      || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
+  }
+  // While searching, the tag and status `hides` answer only for a row the SEARCH
+  // drops. List membership (`excluded`) is the wrong test there: the model, creator
+  // and status-hide filters keep narrowing during a search, so a row one of them
+  // dropped would read as hidden by the paused chips and its reveal would wipe them.
+  const searchDrops = (slot: Slot) => !searchKeeps(slot)
+  // The search dimension narrows while the box holds text or a folder scope is set
+  // ("Search in this folder"), which narrows even with an empty box. Only text
+  // pauses the chips: a scope alone is browsing one folder, not a query.
+  const searchNarrows = searching || Boolean(search.scope)
   return [
     {
-      // Tags. Unlike the folder filter this does NOT go inert while searching: it
-      // is a session property, so it behaves like the Unread/Pinned status chips.
-      filtersRow: slot => tags.resolved.size === 0 || pinnedBypass(slot) || (slot.tags ?? []).some(id => tags.resolved.has(id)),
-      narrows: () => tags.resolved.size > 0,
+      // Tags. Inert while searching, like the folder filter and the status chips
+      // below: a query must reach every match, so a tag the row does not carry can
+      // never become a search dead end. While searching, `hides` answers only for a
+      // row the SEARCH drops (`searchDrops`, not list membership): the reveal clears
+      // the search in the same one pass, that resumes this filter, and the resumed
+      // filter would hide the revealed row on the next commit, after the pass that
+      // could have cleared it. A row the search keeps is already on screen, and the
+      // filter stays set for when it resumes.
+      filtersRow: slot => searching || tags.resolved.size === 0 || pinnedBypass(slot) || (slot.tags ?? []).some(id => tags.resolved.has(id)),
+      narrows: () => !searching && tags.resolved.size > 0,
       exemptsPinned: true,
-      // The pinned exemption is restated here because this predicate does not go
-      // through `excluded`: a reveal of a pinned row must not clear a tag filter that
-      // was never hiding it.
-      hides: slot => tags.raw.size > 0 && !pinnedBypass(slot) && !(slot.tags ?? []).some(id => tags.raw.has(id)),
+      isSearch: false,
+      // The pinned exemption is restated here because this predicate never asks list
+      // membership: a reveal of a pinned row must not clear a tag filter that was
+      // never hiding it.
+      hides: slot => tags.raw.size > 0 && !pinnedBypass(slot) && (!searching || searchDrops(slot))
+        && !(slot.tags ?? []).some(id => tags.raw.has(id)),
       clear: () => clears.tags(),
     },
     {
-      // Text search: title and source links, never key/agent once the backend has
-      // ranked (rows it excluded) -- a badge id is a card-visible PROPERTY.
-      filtersRow: slot => {
-        if (!search.text) return true
-        const q = search.text.toLowerCase()
-        // The row's own CONTAINER matched by name: the query named the folder, so
-        // everything filed in it is what was asked for. A peer row is never in a
-        // local folder.
-        const container = folderOf(slot)
-        if (search.folderMatches && container && search.folderMatches.has(container)) return true
-        const titleMatch = (slot.title || '').toLowerCase().includes(q)
-        // Both id spellings match by PREFIX, so progressive typing works while an
-        // interior run of the digits -- an accident, not an id -- does not.
-        const sourceMatch = (slot.source_links ?? []).some(link =>
-          String(link.number).startsWith(q)
-          || chipLabel(link).toLowerCase().startsWith(q))
-        // The ranks are LOCAL keys: a peer row matches on its own visible fields.
-        if (searchRanks) {
-          const key = localKeyOf(slot)
-          return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
-        }
-        return sourceMatch
-          || ((slot.title || '') + slot.key + (slot.agent || '')).toLowerCase().includes(q)
-      },
-      narrows: () => Boolean(search.text),
+      // Text search (see `searchKeeps`). `hides` asks the same predicate, not list
+      // membership: a row the model filter or a status hide dropped is not the
+      // search's doing, and clearing the search for it would resume the chips.
+      filtersRow: slot => !searchNarrows || searchKeeps(slot),
+      narrows: () => searchNarrows,
       exemptsPinned: false,
-      hides: (slot, excluded) => Boolean(search.text) && excluded(slot),
+      isSearch: true,
+      hides: slot => searchNarrows && searchDrops(slot),
       clear: () => clears.search(),
     },
     {
       // Status chips. Active chips OR together: a row passes when any active chip
-      // matches it. A pinned row passes whatever the chips say (see `pinnedBypass`).
-      // `hides` restates the exemption too: `excluded` is list membership, not this
-      // dimension's verdict, so a pinned row the SEARCH dropped would otherwise read as
-      // hidden by the chips and a reveal would clear them.
-      filtersRow: slot => activeStatus.length === 0 || pinnedBypass(slot) || activeStatus.some(key => matches[key](slot)),
-      narrows: () => activeStatus.length > 0,
-      exemptsPinned: true,
-      hides: (slot, excluded) => activeStatus.length > 0 && !pinnedBypass(slot) && excluded(slot),
+      // matches it. A pinned row passes unless the Pinned chip is paused (see `statusBypass`),
+      // and the `OPEN_CHAT_CHIPS` pass the open chat (`LocalRowIndex.openKey`).
+      // Inert while searching too, for the same reason as tags above.
+      // `hides` also asks the chips' predicate, so a row only the search dropped never
+      // clears them. While searching it answers, like the tag `hides`, only for a row
+      // the search drops (`searchDrops`, not list membership). A chip paused by its own
+      // pause is not in `activeStatus`, so it hides nothing here either: clearing the
+      // search does not resume it.
+      filtersRow: slot => searching || activeStatus.length === 0 || statusBypass(slot) || activeStatus.some(key => passesChip(key, slot)),
+      narrows: () => !searching && activeStatus.length > 0,
+      exemptsPinned: !pinsFollowStatus,
+      isSearch: false,
+      hides: (slot, excluded) => activeStatus.length > 0 && !statusBypass(slot)
+        && (searching ? searchDrops(slot) : excluded(slot))
+        && !activeStatus.some(key => passesChip(key, slot)),
       clear: () => clears.status(),
     },
     {
@@ -675,6 +773,7 @@ function makeDimensions(
       filtersRow: null,
       narrows: null,
       exemptsPinned: false,
+      isSearch: false,
       hides: slot => {
         const folderId = folderOf(slot)
         return !!folderId && folderFilter.hiddenSubtree.has(folderId)
@@ -690,15 +789,14 @@ function makeDimensions(
       filtersRow: slot => !isRowStatusHidden(slot),
       narrows: () => status.hidden.size > 0,
       exemptsPinned: false,
-      // Unlike search and the include chips, a hide CAN answer for one row on its
-      // own: it hides exactly the rows its predicates match. Asking list membership
-      // instead would let a row the search dropped clear every hide on reveal, even
-      // hides that never matched it.
+      isSearch: false,
+      // A hide answers for the row itself; list membership would let a row the search
+      // dropped clear every hide on reveal.
       hides: slot => isRowStatusHidden(slot),
       clear: () => clears.hides(),
     },
     {
-      // Model. A session property like tags, so it is not suspended by search. The
+      // Model. Not suspended by search, unlike the tag and status chips above. The
       // vocabulary is the row list itself (no async fetch), so the selection is
       // settled on the same render as the rows: one predicate serves both roles.
       // No pinned exemption: the filter exists to find every session on a model,
@@ -707,10 +805,42 @@ function makeDimensions(
       filtersRow: models.passes,
       narrows: () => models.active,
       exemptsPinned: false,
+      isSearch: false,
       hides: slot => !models.passes(slot),
       clear: () => clears.models(),
     },
+    {
+      // "Started by". A session property like the model, with no pinned exemption
+      // for the same reason: it is asked to find whose sessions these are.
+      filtersRow: creators.passes,
+      narrows: () => creators.active,
+      exemptsPinned: false,
+      isSearch: false,
+      hides: slot => !creators.passes(slot),
+      clear: () => clears.creators(),
+    },
   ]
+}
+
+function makeInPinnedFolder(folderOf: SidebarRows['folderOf'], pinnedSubtree: ReadonlySet<string>): (slot: Slot) => boolean {
+  return slot => {
+    const folderId = folderOf(slot)
+    return !!folderId && pinnedSubtree.has(folderId)
+  }
+}
+
+/** The "Started by" line's two numbers: the rows every other dimension keeps,
+ *  split by whether this filter shows them. */
+function countCreators(rows: Slot[], dimensions: FilterDimension[], creators: SidebarRowFilters['creators']): CreatorCounts {
+  if (!creators.active) return NO_CREATOR_COUNTS
+  let matching = 0
+  let hidden = 0
+  for (const slot of rows) {
+    if (!dimensions.every(d => d.filtersRow === null || d.filtersRow === creators.passes || d.filtersRow(slot))) continue
+    if (creators.passes(slot)) matching += 1
+    else hidden += 1
+  }
+  return { matching, hidden }
 }
 
 /** Over every row -- the collection the filter RENDERS -- not over the local ones. The
@@ -718,10 +848,42 @@ function makeDimensions(
  *  locals made those two badges under-report by exactly the remote rows the filter goes
  *  on to show. `unread` and `pinned` are local-only predicates, so the wider collection
  *  cannot add a match to them. */
-function countStatus(rows: Slot[], matches: StatusMatches): Record<SessionFilterKey, number> {
+function countStatus(
+  rows: Slot[],
+  matches: StatusMatches,
+  status: SidebarRowFilters['status'],
+  pinsFollowStatus: boolean,
+  inPinnedFolder: (slot: Slot) => boolean,
+  openKey: string | null,
+): Record<SessionFilterKey, number> {
+  const keys = Object.keys(matches) as SessionFilterKey[]
   const counts = {} as Record<SessionFilterKey, number>
-  for (const key of Object.keys(matches) as SessionFilterKey[]) counts[key] = rows.filter(matches[key]).length
+  for (const key of keys) counts[key] = rows.filter(matches[key]).length
+  // A paused Pinned chip counts only the pinned rows the other status chips still list.
+  if (pinsFollowStatus) {
+    const narrowing = keys.filter(key => status.active.has(key) && !status.paused.has(key))
+    const passesChip = makePassesChip(matches, makeIsOpen(openKey))
+    counts.pinned = rows.filter(slot => matches.pinned(slot) && (inPinnedFolder(slot) || narrowing.some(key => passesChip(key, slot)))).length
+  }
   return counts
+}
+
+function makeIsOpen(openKey: string | null): (slot: Slot) => boolean {
+  return slot => openKey !== null && localKeyOf(slot) === openKey
+}
+
+/** The chips the open chat can stop matching while you are in it: opening it marks
+ *  it read, its turn ends, its last turn leaves the Recent window. Each passes it. */
+export const OPEN_CHAT_CHIPS: ReadonlySet<SessionFilterKey> = new Set(['unread', 'running', 'recent'])
+
+/** A status chip's admission: its own match, plus the open chat under `OPEN_CHAT_CHIPS`. */
+function makePassesChip(matches: StatusMatches, isOpen: (slot: Slot) => boolean): (key: SessionFilterKey, slot: Slot) => boolean {
+  return (key, slot) => matches[key](slot) || (OPEN_CHAT_CHIPS.has(key) && isOpen(slot))
+}
+
+/** Paused Pinned while another status chip narrows: pinned rows then follow the chips. */
+function pinnedFollowsStatus(status: Pick<SidebarRowFilters['status'], 'active' | 'paused'>): boolean {
+  return status.active.has('pinned') && status.paused.has('pinned') && [...status.active].some(key => !status.paused.has(key))
 }
 
 /** Peer rows are narrowed and ordered by exactly the same rules as local ones; only
@@ -732,8 +894,8 @@ function filterRows(rows: Slot[], dimensions: FilterDimension[], laneOrder: Side
     .sort(laneOrder)
 }
 
-/** Search and status defer to list membership: both rank against backend state
- *  (relevance, unread) that a single row cannot answer for alone. */
+/** Outside a search, the status chips defer to list membership: `unread` ranks
+ *  against backend state a single row cannot answer for alone. */
 function makeRevealRegistry(dimensions: FilterDimension[], filteredSlots: Slot[]): RevealBlockingFilter[] {
   const shown = new Set(filteredSlots.map(sessionRowIdentity))
   const excluded = (slot: Slot) => !shown.has(sessionRowIdentity(slot))
@@ -798,7 +960,7 @@ function makeFolderTree(filteredSlots: Slot[], allSlots: Slot[], folderOf: Sideb
 
 function makeStaleSplit(listNarrowed: boolean, sortKey: SortKey, clock: () => number): SidebarRows['staleSplit'] {
   return (list, stale) => {
-    const active = !listNarrowed && sortKey === 'date-desc'
+    const active = !listNarrowed && staleCollapseApplies(sortKey)
     return splitStaleSlots(list, active ? stale.collapseMs : 0, clock(), slot => lastActivityEpoch(slot) * 1000, stale.isExempt)
   }
 }
@@ -806,39 +968,37 @@ function makeStaleSplit(listNarrowed: boolean, sortKey: SortKey, clock: () => nu
 interface ViewModel {
   pinned: ReadonlySet<string>
   pinnedRank: ReadonlyMap<string, number>
-  unread: ReadonlySet<string>
   isRunning: (slot: Slot) => boolean
   searchRanks: ReadonlyMap<string, number> | null
   drawnIndex: ReadonlyMap<string, number>
+  /** The read open chat "Unread, then newest" still draws in the unread part. */
+  heldUnread: ReadonlySet<string>
 }
 
-/** The active row. A peer row is active only for the crew window open on its own
- *  (crew, key) PAIR -- its raw key alone can equal another crew's, or a local slot's.
- *  A local row is active only while no crew window is open, because the window then
- *  covers the pane its slot would show. */
-function isActiveIn(scene: RowScene, slot: Slot): boolean {
-  const key = localKeyOf(slot)
-  const win = scene.crewWindow
-  if (key === null) return !!win && win.instanceId === slot.peer_id && win.key === slot.key
-  return !win && scene.activeSlot === key
+const NO_KEYS: ReadonlySet<string> = new Set()
+
+/** The open chat "Unread, then newest" still draws in the unread part though it
+ *  is read. A row kept there only because the list is held still gets no mark:
+ *  it moves once the pointer or keyboard leaves, not when another chat opens. */
+function heldUnreadKeys(sortKey: SortKey, unreadFirst: ReadonlySet<string>, unread: ReadonlySet<string>, openKey: string | null): ReadonlySet<string> {
+  if (sortKey !== 'unread-then-date' || openKey === null || unread.has(openKey) || !unreadFirst.has(openKey)) return NO_KEYS
+  return new Set([openKey])
 }
 
 function makeViews(model: ViewModel): SidebarRows['views'] {
   return scene => {
-    const isActive = (slot: Slot | null | undefined) => !!slot && isActiveIn(scene, slot)
     return {
-      isActive,
       view: (slot, placement) => rowView(slot, placement, scene, model),
       windowOf: slot => {
         const key = localKeyOf(slot)
         const { renaming, revealFlash, nativeDragKey } = scene.local
         return {
-          title: slot.title && slot.title !== slot.key ? slot.title : slot.key,
-          // The active, renaming, dragged and revealed rows never stub: each holds state
-          // a remount would drop. The dnd-kit clause compares the raw key, as the drag id
-          // is one; no peer row can be dragged.
-          keepMounted: isActive(slot)
-            || (key !== null && revealFlash?.kind === 'session' && revealFlash.key === key)
+          title: sessionDisplayTitle(slot),
+          // The renaming, dragged and revealed rows never stub: each holds state a
+          // remount would drop (the open row too, which laneRows reads from the
+          // row-status store). The dnd-kit clause compares the raw key, as the drag
+          // id is one; no peer row can be dragged.
+          keepMounted: (key !== null && revealFlash?.kind === 'session' && revealFlash.key === key)
             || (key !== null && renaming.key === key)
             || (scene.drag?.type === 'session' && scene.drag.id === slot.key)
             || (key !== null && nativeDragKey === key),
@@ -853,7 +1013,7 @@ function makeViews(model: ViewModel): SidebarRows['views'] {
 export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRows | null): SidebarRows {
   const prev = previous ? memosOf.get(previous) : undefined
   const { rows, local, filters, clears, crewGroups, sortKey, clock, frozen } = inputs
-  const { folderOf: slotFolders, pinned, pinnedRank, unread, running, recent, searchRanks, manualRank, drawnIndex } = local
+  const { folderOf: slotFolders, pinned, pinnedRank, unread, running, recent, searchRanks, manualRank, drawnIndex, openKey } = local
   const { tags, search, status, folders: folderFilter } = filters
   // Read here, outside every compute: the drag freeze is the one place a build reads
   // the previous one's output.
@@ -866,26 +1026,39 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const isPinned = isPinnedMemo.value
   const isRunning = isRunningMemo.value
 
-  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank], () =>
-    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank))
+  // The running set re-sorts only `active-then-date` and the unread one only
+  // `unread-then-date`, the sorts that read them.
+  const unreadFirst = local.unreadFirst ?? unread
+  const liftedSet = sortKey === 'active-then-date' ? running : sortKey === 'unread-then-date' ? unreadFirst : null
+  const isLiftedMemo = reuse(prev?.isLifted, [sortKey, isRunning, liftedSet], () => makeIsLifted(sortKey, isRunning, unreadFirst))
+  const isLifted = isLiftedMemo.value
+  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank, liftedSet], () =>
+    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank, isLifted))
   const statusMatches = reuse(prev?.statusMatches, [unread, running, recent, status.recentWindowMs, clock], () =>
     makeStatusMatches(unread, isRunning, recent, status.recentWindowMs, clock))
+  const pinsFollowStatus = pinnedFollowsStatus(status)
   const isRowStatusHidden = reuse(prev?.isRowStatusHidden, [status.hidden, statusMatches.value], () =>
     makeIsRowStatusHidden(status.hidden, statusMatches.value))
   const dimensions = reuse(prev?.dimensions, [
     status.active, status.paused, status.hidden, tags.resolved, tags.raw, filters.models.passes, filters.models.active,
-    search.text, search.folderMatches, searchRanks,
+    filters.creators.passes, filters.creators.active,
+    search.text, search.folderMatches, search.scope, searchRanks,
     statusMatches.value, isRowStatusHidden.value, folderFilter.hiddenSubtree, folderFilter.pinnedSubtree, slotFolders,
-    clears.tags, clears.models, clears.search, clears.status, clears.folder, clears.hides,
-  ], () => makeDimensions(filters, statusMatches.value, isRowStatusHidden.value, searchRanks, folderOf, clears))
+    clears.tags, clears.models, clears.creators, clears.search, clears.status, clears.folder, clears.hides, openKey,
+  ], () => makeDimensions(filters, statusMatches.value, isRowStatusHidden.value, searchRanks, folderOf, clears, openKey, pinsFollowStatus))
 
   // Before the filter pass, as the chip counts always were: both read the clock for a
   // peer row's recency, and this keeps the two reads in their order.
-  const statusCounts = reuse(prev?.statusCounts, [rows, statusMatches.value], () => countStatus(rows, statusMatches.value))
+  const statusCounts = reuse(prev?.statusCounts, [rows, statusMatches.value, status.active, status.paused, folderFilter.pinnedSubtree, slotFolders, openKey], () =>
+    countStatus(rows, statusMatches.value, status, pinsFollowStatus, makeInPinnedFolder(folderOf, folderFilter.pinnedSubtree), openKey))
   const filteredSlots = reuse(prev?.filteredSlots, [rows, dimensions.value, laneOrder.value, frozen], () =>
     frozenList ?? filterRows(rows, dimensions.value, laneOrder.value))
+  const creatorCounts = reuse(prev?.creatorCounts, [rows, dimensions.value, filters.creators.passes, filters.creators.active], () =>
+    countCreators(rows, dimensions.value, filters.creators))
   const listNarrowed = dimensions.value.some(d => d.narrows !== null && d.narrows())
   const pinnedExemptNarrowing = dimensions.value.some(d => d.exemptsPinned && d.narrows !== null && d.narrows())
+    && !pinsFollowStatus
+  const filtersNarrowing = dimensions.value.some(d => !d.isSearch && d.narrows !== null && d.narrows())
   const revealBlockingFilters = reuse(prev?.revealBlockingFilters, [dimensions.value, filteredSlots.value], () =>
     makeRevealRegistry(dimensions.value, filteredSlots.value))
 
@@ -918,8 +1091,11 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     filteredSlots: filteredSlots.value,
     listNarrowed,
     pinnedExemptNarrowing,
+    pinsFollowStatus,
+    filtersNarrowing,
     revealBlockingFilters: revealBlockingFilters.value,
     statusCounts: statusCounts.value,
+    creatorCounts: creatorCounts.value,
     laneOrder: laneOrder.value,
     isRowFolderHidden: hidden,
     isRowStatusHidden: isRowStatusHidden.value,
@@ -936,12 +1112,13 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     folderOf,
     isPinned,
     isRunning,
+    isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
-    views: makeViews({ pinned, pinnedRank, unread, isRunning, searchRanks, drawnIndex }),
+    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread, local.unreadOpenKey ?? null) }),
   }
   memosOf.set(result, {
-    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo,
-    laneOrder, statusMatches, isRowStatusHidden, dimensions, statusCounts, filteredSlots, revealBlockingFilters,
+    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
+    laneOrder, statusMatches, isRowStatusHidden, dimensions, statusCounts, creatorCounts, filteredSlots, revealBlockingFilters,
     isRowFolderHidden, crewRows, main, crew, crewRowCount, flat, ungrouped, board, boardPeerCount, folderTree,
   })
   return result
@@ -965,27 +1142,20 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     scope: placement.scope,
     navScope: placement.navScope,
     holdContainer: placement.holdContainer,
-    showDivider: placement.showDivider,
-    orderStamp: placement.orderStamp,
+    dividerNext: placement.dividerNext,
     rowAnimEnabled: placement.rowAnimEnabled,
     rowMotionHeld: placement.rowMotionHeld ?? false,
     conductor: placement.conductor ?? null,
     folderConductor: placement.folderConductor ?? false,
     crew: placement.crew ?? null,
-    isActive: isActiveIn(scene, slot),
-    // Raw comparison, NOT isActiveIn: the self-reference refusal must hold even
-    // when a crew window covers the pane (where isActiveIn is false but the
-    // session is still active). Matches the key the drop handler refuses against.
-    isSidebarActiveSlot: local !== null && scene.activeSlot === local,
-    isCrewParent: local !== null && !scene.crewWindow && scene.crewParent === local,
     // A crew window covers the chat pane, so no composer is visible to stage a
     // reference into — withhold "Reference in chat" on every row, same reason as
     // the no-active-slot case.
     crewWindowCovers: scene.crewWindow !== null,
     isOut: local !== null && scene.local.poppedOut.has(local),
     isPinned: local !== null && model.pinned.has(local),
-    isUnread: local !== null && model.unread.has(local),
     isRunning: model.isRunning(slot),
+    heldUnread: local !== null && model.heldUnread.has(local),
     recent: local === null ? undefined : scene.local.recentRank.get(local),
     subagentCount: local === null ? 0 : (scene.local.subagentCounts[local] || 0),
     subagentApprovalCount: local === null ? 0 : (scene.local.subagentApprovalCounts[local] || 0),
@@ -1021,9 +1191,9 @@ export function opensElsewhereOf(slot: Slot): string | null {
  *  without a line here is a type error rather than a field equality never compares. */
 const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
-  holdContainer: true, showDivider: true, orderStamp: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
+  holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
   folderConductor: true, crew: true,
-  isActive: true, isSidebarActiveSlot: true, isCrewParent: true, crewWindowCovers: true, isOut: true, isPinned: true, isUnread: true, isRunning: true, recent: true,
+  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,
   opensElsewhere: true, shell: true,
@@ -1069,14 +1239,16 @@ export function sameRowView(a: SessionRowView, b: SessionRowView): boolean {
   return true
 }
 
-/** Whether a guide step points at a session row's action group: the row menu
- *  itself, a `ui.find` whose opener is it (a menu item under it), or a `ui.find`
- *  located on a row control (fork, ✕). */
-export function guideStepOnRowControl(step: GuideStepPlan | null | undefined): boolean {
+/** The session-row action a guide step points at (`sessions.row-*`), if any:
+ *  the row menu, also for a `ui.find` whose opener it is (a menu item under
+ *  it), or the row control a `ui.find` is located on (fork, ✕), and on a
+ *  title-only card (`compact`) at that find's open step too. */
+export function guideStepOnRowControl(step: GuideStepPlan | null | undefined, compact: boolean): string | undefined {
   const t = step?.target
+  const sought = compact && step?.complete.kind === 'reach' ? step.complete.targets[0] : undefined
   const id = t?.kind === 'location' ? t.id
-    : t?.kind === 'find-container' ? t.opener
+    : t?.kind === 'find-container' ? t.opener ?? (sought?.kind === 'find' ? sought.query.location : undefined)
       : t?.kind === 'find' ? t.query.location
         : undefined
-  return !!id?.startsWith('sessions.row-')
+  return id?.startsWith('sessions.row-') ? id : undefined
 }

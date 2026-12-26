@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import RestartButton from './RestartButton'
 import { api } from '../api/client'
+import { statusErrText } from '../api/apiError'
 import { confirmAction } from '../test/confirmAction'
 
 vi.mock('../api/client', async importOriginal => {
@@ -17,14 +18,16 @@ describe('RestartButton', () => {
   })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  it('asks first, saying what stays and what stops, and does nothing when declined', async () => {
+  it('asks first, saying what stays, what finishes first and what does not wait, and does nothing when declined', async () => {
     // The reassurance has to land at the moment of the click, not only in a
     // hover title: a reader who reads "Restart" as breaking something never
     // presses it, and a saved template change never reaches a running chat.
     render(<RestartButton />)
     fireEvent.click(screen.getByRole('button'))
     const dialog = await screen.findByRole('dialog', { name: /apply & restart/i })
-    expect(dialog).toHaveTextContent(/Your chats and their history stay; a reply in progress stops/)
+    // The reset waits for a turn in progress (reset_sessions defers busy sessions),
+    // so the confirm must not say a running reply stops.
+    expect(dialog).toHaveTextContent(/Chats and their history stay; a running reply or scheduled run finishes first\. Agents in a channel restart at once, and in-flight shared MCP calls fail\./)
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) })
     expect(restartSessions).not.toHaveBeenCalled()
   })
@@ -62,6 +65,19 @@ describe('RestartButton', () => {
     expect(screen.getByTestId('restart-button-error')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
     expect(screen.queryByTestId('restart-button-error')).not.toBeInTheDocument()
+  })
+
+  it('ends the sentence once when the reason is a proxy 502 page', async () => {
+    // The restart is pressed while a tunnel serves its own 502 page; the
+    // template adds the period after the reason, so the reason must not.
+    restartSessions.mockRejectedValue(new Error(statusErrText(502, '<!DOCTYPE html><html><body>502</body></html>')))
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button', { name: /apply & restart/i }))
+    await confirmAction(/apply & restart/i)
+    expect(await screen.findByTestId('restart-button-error')).toHaveTextContent(
+      'Could not restart — The server is temporarily unavailable (HTTP 502). Wait a moment, then press Apply & Restart again.',
+    )
   })
 
   it('falls back to the generic failure text for a non-Error rejection', async () => {
@@ -111,6 +127,62 @@ describe('RestartButton', () => {
     const notice = await screen.findByTestId('restart-button-error')
     expect(notice).toHaveTextContent(/mcp sync failed/i)
     expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it('reports shared MCP servers that did not restart instead of claiming success', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: true,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it('names the servers that did not restart when the MCP sync failed too', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: false,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    // One sentence for both failures: it says "Sessions restarted" once.
+    expect(notice).toHaveTextContent(/mcp sync failed and shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(notice.textContent?.match(/Sessions restarted/g)).toHaveLength(1)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('leaves out an empty server list (sync ok: %s)', async syncOk => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: syncOk,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: [],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart — check gateway logs/i)
+    expect(notice).not.toHaveTextContent('()')
   })
 
   it('still reports plain success when the reconcile is ok', async () => {

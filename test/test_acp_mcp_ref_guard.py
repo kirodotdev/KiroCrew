@@ -21,10 +21,11 @@ import inspect
 import json
 import logging
 import sys
-import time
 from typing import Any
 
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
+from redaction_structured_cases import github_classic
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp import client as client_mod
@@ -61,6 +62,24 @@ _CRON = {"command": "/opt/kirocrew", "args": ["mcp-cron"]}
 def _wire(*names: str) -> list[dict[str, Any]]:
     """A ``session/new`` ``mcpServers`` array carrying exactly *names*."""
     return [{"name": n, "command": "/bin/x", "args": [], "env": [], "type": "stdio"} for n in names]
+
+
+class _PyEqName(str):
+    """A ``str`` whose equality runs in Python, so an interpreter-work count sees
+    every comparison a membership test makes. Slicing and ``partition`` keep the
+    type, so the server name a ref parses to compares the same way."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return str.__eq__(self, other)
+
+    def __getitem__(self, key: Any) -> "_PyEqName":
+        return _PyEqName(str.__getitem__(self, key))
+
+    def partition(self, sep: str) -> tuple[str, str, str]:
+        head, mid, tail = str.partition(self, sep)
+        return _PyEqName(head), mid, tail
 
 
 class TestRefParsing:
@@ -118,21 +137,26 @@ class TestRefParsing:
 
         The spec is size-capped (``hooks.MAX_FILE_BYTES``) but not entry-capped, so a
         linear ``in`` over the result list would cost O(N**2) on session start. The
-        loose ceiling still separates linear from quadratic without flaking.
+        names compare through a Python ``__eq__``, so every membership comparison is
+        interpreter work the counter sees, and the work must grow linearly in N.
         """
-        n = 60_000
-        tools = [f"@srv{i}" for i in range(n)]
-        wire = [{"name": f"srv{i}"} for i in range(n)]
+        from denied_commands_security_helpers import _interpreter_work, _linear_work
 
-        start = time.monotonic()
-        grant_all, refs = parse_tools_refs(tools)
-        names = wire_server_names(wire)
-        elapsed = time.monotonic() - start
+        def parse(n: int) -> None:
+            tools = [_PyEqName(f"@srv{i}") for i in range(n)]
+            wire = [{"name": _PyEqName(f"srv{i}")} for i in range(n)]
+            grant_all, refs = parse_tools_refs(tools)
+            names = wire_server_names(wire)
+            assert grant_all is False
+            assert len(refs) == n
+            assert len(names) == n
+            # Plain ``str`` names compare in C, where the count sees nothing, so a
+            # parser that drops the type would make this check measure nothing.
+            assert all(type(name) is _PyEqName for name in refs), "refs lost _PyEqName"
+            assert all(type(name) is _PyEqName for name in names), "names lost _PyEqName"
 
-        assert grant_all is False
-        assert len(refs) == n
-        assert len(names) == n
-        assert elapsed < 5.0, f"parsing {n} refs took {elapsed:.1f}s -- shape is not linear"
+        work = [_interpreter_work(lambda n=n: parse(n)) for n in (1_000, 2_000, 3_000)]
+        assert _linear_work(work), f"parse work at 1k/2k/3k refs: {work} -- not linear"
 
     def test_dedup_is_set_backed_while_output_stays_ordered(self):
         """The property the timing test measures, stated directly.
@@ -326,7 +350,11 @@ class TestTheWarning:
                 gateway_enabled=False,
             )
         assert found == ["@kirocrew-core"]
-        records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        records = [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
         assert len(records) == 1
         text = records[0].getMessage()
         assert "codex" in text
@@ -384,7 +412,11 @@ class TestTheWarning:
                 )
                 == []
             )
-        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ] == []
 
     def test_a_credential_shaped_ref_is_redacted_before_it_is_logged(self, caplog):
         """A ref is untrusted text, and this warning fires in normal operation.
@@ -394,7 +426,7 @@ class TestTheWarning:
         ring fans out to the dashboard, so a credential-shaped ref would appear
         there verbatim. Redaction is not optional on a sink like that.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=24)
         spec = {"tools": [f"@{secret}"], "mcpServers": {}}
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
             found = warn_unresolved_server_refs(
@@ -412,7 +444,7 @@ class TestTheWarning:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert "\n" not in found[0]
-        assert len(caplog.records) == 1
+        assert len([r for r in caplog.records if r.name == mcp_ref_guard.__name__]) == 1
 
     def test_the_agent_name_is_redacted_on_the_same_line(self, caplog):
         """The agent name reaches the same sink and is config-derived too.
@@ -422,14 +454,15 @@ class TestTheWarning:
         second line was never the exposure there. Redaction is the half ``%r``
         cannot do: it would print a secret-shaped name in full, just quoted.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=24)
         spec = {"tools": ["@ghost"], "mcpServers": {}}
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
             warn_unresolved_server_refs(
                 spec, [], backend=ACP_BACKEND_CODEX, agent=secret, gateway_enabled=False
             )
-        assert len(caplog.records) == 1
-        assert secret not in caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        assert len(records) == 1
+        assert secret not in records[0].getMessage()
 
     def test_a_ref_is_length_bounded_in_the_line(self, caplog):
         spec = {"tools": ["@" + "x" * 5000], "mcpServers": {}}
@@ -465,7 +498,8 @@ class TestTheWarning:
             )
         # The parser already cut at the first slash, so no path segment is a ref.
         assert found == ["@host.example:8080", "@sneaky"]
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "host.example8080" in line  # still identifiable
         assert ":8080" not in line
         assert "passwd" not in line
@@ -473,11 +507,11 @@ class TestTheWarning:
     def test_the_rebuild_runs_after_the_redactors_not_instead_of_them(self, caplog):
         """Order is the load-bearing part: the alphabet alone would leak a key.
 
-        ``AKIAIOSFODNN7EXAMPLE`` is pure alphanumerics, so a rebuild would pass it
-        through verbatim. Redaction is what removes the secret; the rebuild removes
+        A GitHub token is letters, digits and ``_``, all inside the alphabet, so a
+        rebuild would pass it through verbatim. Redaction is what removes the secret; the rebuild removes
         the punctuation and the dataflow.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=24)
         assert mcp_ref_guard._log_safe(secret) == secret  # the alphabet alone: no help
         spec = {"tools": [f"@{secret}"], "mcpServers": {}}
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
@@ -498,7 +532,8 @@ class TestTheWarning:
                 agent="crew:9100/x",
                 gateway_enabled=False,
             )
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "crew9100" in line
         assert ":9100" not in line and "/x" not in line
 
@@ -644,7 +679,7 @@ class TestTheCompositionPath:
         guard's silent path rather than its finding.
         """
         client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=backend)
-        client._write_claude_local_settings()
+        client._write_settings_seed()
         client._mcp_ref_spec = client._read_mcp_ref_spec()
         return client
 
@@ -656,7 +691,7 @@ class TestTheCompositionPath:
         steps on that path.
         """
         wire = [
-            *(client._claude_session_mcp_servers() if client._is_claude else []),
+            *client._harness_session_mcp_servers(),
         ]
         client._begin_session_report(wire)
         client._guard_unresolved_mcp_refs(wire)
@@ -696,16 +731,16 @@ class TestTheCompositionPath:
         """
         self._spec(
             agents_dir,
-            servers={"kirocrew-core": dict(_CORE), "kirocrew-work": dict(_CORE)},
-            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-work"],
+            servers={"kirocrew-core": dict(_CORE), "kirocrew-guide": dict(_CORE)},
+            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-guide"],
         )
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
             wire, report = self._codex_wire(tmp_path)
         names = {e["name"] for e in wire}
         assert {"kirocrew-core", "kirocrew-cron"} <= names
-        assert "kirocrew-work" not in names
-        assert report.unresolved_refs == ("@kirocrew-work",)
-        assert "@kirocrew-work" in caplog.text
+        assert "kirocrew-guide" not in names
+        assert report.unresolved_refs == ("@kirocrew-guide",)
+        assert "@kirocrew-guide" in caplog.text
 
     def test_a_claude_session_whose_mirror_projects_the_server_is_silent(
         self, tmp_path, agents_dir, caplog
@@ -912,6 +947,9 @@ class TestTheRuntimeCallSitesAreWired:
             stack.enter_context(patch.object(rt, "_send_and_await", _send_and_await))
             stack.enter_context(patch.object(rt, "send_request", _send_request))
             stack.enter_context(
+                patch.object(rt, "send_request_for_answer", _answering_send_for_answer())
+            )
+            stack.enter_context(
                 patch.object(AcpSessionHandle, "_wait_for_response", _wait_for_response)
             )
             # codex is a mirrored host, so its array and the guard's snapshot arrive
@@ -943,10 +981,11 @@ class TestTheRuntimeCallSitesAreWired:
     def test_every_runtime_roster_handoff_is_paired_with_the_guard(self):
         """Both runtime call sites (session/new, session/load), held by structure.
 
-        ``begin_session(`` marks where the wire array is final. The guard must be the
-        next statement, and must take the SAME roster, so a new establishment path
-        that hands over a roster and forgets the guard -- or guards a different list
-        than it reported -- is the omission this pins.
+        ``_open_mcp_report(`` marks where the wire array is final: it begins the
+        session's report with that roster, together with the session's queue. The
+        guard that follows in the same function must take the SAME roster, so a new
+        establishment path that hands over a roster and forgets the guard -- or
+        guards a different list than it reported -- is the omission this pins.
         """
         from kiro_crew.acp import runtime as runtime_mod
 
@@ -955,20 +994,29 @@ class TestTheRuntimeCallSitesAreWired:
             inspect.getsource(sys.modules[name])
             for name in (runtime_mod.__name__, *runtime_mod._RUNTIME_OWNERS)
         ).splitlines()
-        handoffs = [i for i, ln in enumerate(lines) if ".begin_session(" in ln]
+        # One reset, inside the helper both paths call: a second one elsewhere
+        # would wipe what frames already reported.
+        assert sum(".begin_session(" in ln for ln in lines) == 1
+        handoffs = [i for i, ln in enumerate(lines) if "self._open_mcp_report(" in ln]
         assert len(handoffs) == 2, "a runtime session-establishment path was added or removed"
         for i in handoffs:
-            roster = lines[i].split(".begin_session(", 1)[1].rstrip(")")
+            roster = lines[i].split("_open_mcp_report(", 1)[1].rstrip(")").split(",")[1]
+            # The guard of the same function: the first one before the next ``def``.
             j = i + 1
-            while j < len(lines) and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
+            while j < len(lines) and not (
+                "self._guard_unresolved_mcp_refs(" in lines[j]
+                or lines[j].startswith(("def ", "async def "))
+            ):
                 j += 1
-            guard = lines[j]
+            guard = lines[j] if j < len(lines) else ""
             assert (
                 "self._guard_unresolved_mcp_refs(" in guard
             ), f"line {i} hands over a final roster and never reaches the guard: {guard!r}"
-            # The guard's LAST argument is the roster; it must be the one reported.
+            # The guard's FOURTH argument (``wire_servers``) is the roster; it must be
+            # the one reported. The mcp.json names the spec mounts follow it.
+            args = guard.split("_guard_unresolved_mcp_refs(", 1)[1].rstrip(")").split(",")
             assert (
-                guard.rstrip(")").split(",")[-1].strip() == roster.strip()
+                args[3].strip() == roster.strip()
             ), f"line {i}: report and guard read different rosters: {roster!r} vs {guard!r}"
 
     def test_the_runtime_guard_never_raises_out_of_the_call_site(self, monkeypatch):
@@ -1052,11 +1100,12 @@ class TestTheRuntimeCallSitesAreWired:
             return ["s"]
 
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", _pooled)
-        servers, spec = _pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = _pooled_session_servers_and_ref_spec(
             None, "kirocrew-worker", "kiro", "/tmp"
         )
         assert servers == ["s"]
         assert spec is None
+        assert mcp_json == ()
         # The overlay lookup was scoped by the ONE decider, at this call: kiro-cli
         # resolves ``--agent`` from the checkout itself, so its scope names it.
         assert seen == overlay_project_scope("kiro", "/tmp")
@@ -1183,7 +1232,11 @@ class TestGateWithheldServers:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert found == []
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
 
     def test_an_open_gate_ref_is_still_reported(self, monkeypatch):
         self._gate(monkeypatch, set())
@@ -1232,4 +1285,111 @@ class TestGateWithheldServers:
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
         src = inspect.getsource(acp_driver.agent_spec_mcp_refs)
-        assert "drop_gate_withheld(unresolved_server_refs(" in src
+        assert "drop_gate_withheld(" in src and "drop_opted_out(" in src
+        assert src.index("drop_gate_withheld(") < src.index("unresolved_server_refs(")
+
+
+class TestServersTheSpecExcludesWhole:
+    """A ref to a server the spec itself withholds whole names what it asked for."""
+
+    _SPEC = {"tools": ["@kirocrew-core", "@glean"], "excludedTools": ["@kirocrew-core"]}
+
+    @pytest.mark.parametrize(
+        "backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KIRO, ACP_BACKEND_KAS]
+    )
+    def test_it_is_not_reported_on_any_backend(self, backend):
+        found = warn_unresolved_server_refs(
+            self._SPEC, [], backend=backend, agent="a", gateway_enabled=False
+        )
+        assert found == ["@glean"]
+
+    def test_a_per_tool_exclusion_keeps_its_ref_reported(self):
+        spec = {"tools": ["@kirocrew-core"], "excludedTools": ["@kirocrew-core/spawn_run"]}
+        found = warn_unresolved_server_refs(
+            spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
+        )
+        assert found == ["@kirocrew-core"]
+
+
+class TestServersTheSpecMountsFromMcpJson:
+    """A ref to a server the spec's ``includeMcpJson`` mounts names something.
+
+    kiro-cli loads the user's ``mcp.json`` servers into an agent that opts in, so a
+    ``tools`` ref to one of them is served. Reported as "declared by the agent spec
+    but not configured", it reached a sub-agent's first prompt as "MCP servers are
+    NOT available", which the model believes.
+    """
+
+    _SPEC = {"tools": ["@local-chorus-mcp"], "includeMcpJson": True, "mcpServers": {}}
+
+    def _global(self, tmp_path, monkeypatch) -> None:
+        home = tmp_path / "kiro-home"
+        (home / "settings").mkdir(parents=True)
+        (home / "settings" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"local-chorus-mcp": {"command": "chorus"}}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", home / "settings" / "mcp.json")
+
+    @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE))
+    def test_a_named_mcp_json_server_satisfies_the_ref_off_the_wire(self, backend):
+        names = frozenset({"local-chorus-mcp"})
+
+        assert unresolved_server_refs(self._SPEC, [], backend=backend, mcp_json=names) == []
+        assert unresolved_server_refs(self._SPEC, [], backend=backend) == ["@local-chorus-mcp"]
+
+    def test_a_host_reached_only_by_the_array_is_judged_on_the_array(self):
+        """The names never stand in for the wire where the wire is the only channel."""
+        names = frozenset({"local-chorus-mcp"})
+
+        assert unresolved_server_refs(
+            self._SPEC, [], backend=ACP_BACKEND_CODEX, mcp_json=names
+        ) == ["@local-chorus-mcp"]
+
+    def test_the_client_hop_reads_the_names_and_the_guard_finds_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        self._global(tmp_path, monkeypatch)
+        monkeypatch.setattr(client_mod, "agent_spec_snapshot", lambda _a, **_k: dict(self._SPEC))
+        client = AcpClient(work_dir=tmp_path / "w", agent="kirocrew", acp_backend=ACP_BACKEND_KIRO)
+
+        client._prepare_spawn_workspace()
+        client._mcp_report.begin_session([])
+        client._guard_unresolved_mcp_refs([])
+
+        assert client._mcp_report.unresolved_refs == ()
+        assert "not configured" not in client._mcp_report.problem_summary()
+
+    def test_with_the_opt_in_off_the_ref_is_still_reported(self, tmp_path, monkeypatch):
+        self._global(tmp_path, monkeypatch)
+        spec = {**self._SPEC, "includeMcpJson": False}
+        monkeypatch.setattr(client_mod, "agent_spec_snapshot", lambda _a, **_k: dict(spec))
+        client = AcpClient(work_dir=tmp_path / "w", agent="kirocrew", acp_backend=ACP_BACKEND_KIRO)
+
+        client._prepare_spawn_workspace()
+        client._mcp_report.begin_session([])
+        client._guard_unresolved_mcp_refs([])
+
+        assert client._mcp_report.unresolved_refs == ("@local-chorus-mcp",)
+
+    def test_the_runtime_hop_reads_the_names_and_the_guard_finds_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        from unittest.mock import MagicMock
+
+        from kiro_crew.acp import runtime as runtime_mod
+        from kiro_crew.acp.runtime import AcpRuntime
+
+        self._global(tmp_path, monkeypatch)
+        monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(self._SPEC))
+        monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
+        servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
+            None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "w"
+        )
+        rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KIRO, expect_mcp_reports=False)
+        handle = MagicMock()
+
+        rt._guard_unresolved_mcp_refs(handle, spec, "kirocrew", servers, mcp_json)
+
+        assert mcp_json == ("local-chorus-mcp",)
+        assert handle.mcp_session_report.return_value.record_unresolved_refs.call_count == 0

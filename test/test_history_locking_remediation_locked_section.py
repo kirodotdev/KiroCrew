@@ -295,25 +295,25 @@ class TestReducedLockHold:
         assert [json.loads(line)["content"] for line in lines[1:]] == ["a", "b"]
 
     @pytest.mark.parametrize(("write", "applied"), _HOT_METADATA_WRITES)
-    def test_a_crlf_transcript_keeps_one_line_ending(self, tmp_path: Path, write, applied) -> None:
-        """A transcript written with CRLF endings is edited as text, not as raw lines.
+    def test_a_crlf_transcript_keeps_its_rows_byte_for_byte(
+        self, tmp_path: Path, write, applied
+    ) -> None:
+        """A transcript written with CRLF endings keeps its rows as they are.
 
-        On Windows a whole-transcript replace written from text gets CRLF endings,
-        so the next metadata edit reads one. The rows must come back unchanged
-        with a single line-ending style and no doubled carriage return.
+        On Windows ``append`` writes CRLF row ends, so the next metadata edit reads
+        them. The rows after line 0 must come back byte for byte, with no doubled
+        carriage return.
         """
         path = _two_rows(tmp_path)._path("k")
-        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        rows_before = path.read_bytes().split(b"\n", 1)[1]
         log = ConversationLog(base_dir=tmp_path)
 
         write(log)
 
         data = path.read_bytes()
         assert b"\r\r" not in data
-        endings = {
-            b"\r\n" if line.endswith(b"\r\n") else b"\n" for line in data.splitlines(keepends=True)
-        }
-        assert len(endings) == 1, f"mixed line endings: {data!r}"
+        assert data.split(b"\n", 1)[1] == rows_before
         fresh = ConversationLog(base_dir=tmp_path)
         assert applied(fresh.get_metadata("k"))
         assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b"]
@@ -384,8 +384,9 @@ class TestReducedLockHold:
     def test_update_metadata_still_writes_bytes(self, tmp_path: Path) -> None:
         log = _two_rows(tmp_path)
         log.update_metadata("k", {"title": "renamed"})
-        # No newline translation on Windows.
-        assert b"\r\n" not in log._path("k").read_bytes()
+        # No newline translation of line 0 on Windows; the rows keep the ends
+        # append wrote.
+        assert b"\r" not in log._path("k").read_bytes().split(b"\n", 1)[0]
 
     def test_update_metadata_still_upserts_a_missing_transcript(self, tmp_path: Path) -> None:
         log = ConversationLog(base_dir=tmp_path)
@@ -409,18 +410,33 @@ class TestOnLoopFdCleanupDeferred:
 
         seen: list[int] = []
         real_close = os.close
+        real_open = platform_compat.open_create_or_existing
+        ours: set[int] = set()
+
+        # os.close is process-wide, so another thread in this worker can close
+        # its own fd while the spy is in place. Record only the closes of fds
+        # this log opened under tmp_path (the sidecar lock fd among them).
+        def _spy_open(path: str, *args: object, **kwargs: object) -> int:
+            fd = real_open(path, *args, **kwargs)
+            if str(path).startswith(str(tmp_path)):
+                ours.add(fd)
+            return fd
 
         def _spy_close(fd: int) -> None:
-            seen.append(threading.get_ident())
+            if fd in ours:
+                ours.discard(fd)
+                seen.append(threading.get_ident())
             real_close(fd)
 
         log = ConversationLog(base_dir=tmp_path)
         with_patch = os.close
         try:
+            platform_compat.open_create_or_existing = _spy_open  # type: ignore[assignment]
             os.close = _spy_close  # type: ignore[assignment]
             log.append("k", "user", "seed")
         finally:
             os.close = with_patch  # type: ignore[assignment]
+            platform_compat.open_create_or_existing = real_open  # type: ignore[assignment]
         # Off the loop: the sidecar-fd close ran inline on this (caller) thread.
         assert seen, "expected the lock fd to be closed"
         assert all(t == threading.get_ident() for t in seen)
@@ -478,7 +494,7 @@ class TestOnLoopFdCleanupDeferred:
         )
 
 
-# ── GPT 5.6 HIGH: append_if_absent collapses the workflow/cron double-append ─
+# ── append_if_absent collapses the workflow/cron double-append ─────────────
 class TestAppendIfAbsent:
     """``inject_workflow_result`` / ``inject_cron_result_to_dashboard`` reflect
     a result in the DIRTY in-memory slot (``slot.append``) AND schedule a
@@ -596,3 +612,61 @@ class TestAppendIfAbsent:
         assert seen.get("thread") is not None
         assert seen["thread"] != loop_thread, "ran on the event loop thread"
         assert any(m.get("content") == "hi" for m in log.read_messages("k"))
+
+
+class TestMetadataLineRowsAreCopiedInChunks:
+    """A one-line metadata edit never reads the whole transcript into memory.
+
+    A long transcript held several times over for a one-line change left hundreds
+    of MiB in the allocator after each consolidation pass.
+    """
+
+    @pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+    @pytest.mark.parametrize(("write", "applied"), _HOT_METADATA_WRITES)
+    def test_the_rows_are_streamed_and_kept_byte_for_byte(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write, applied, ending
+    ) -> None:
+        from kiro_crew import history_rewrite
+
+        log = _two_rows(tmp_path)
+        path = log._path("k")
+        # append writes os.linesep, so on Windows the rows end in CRLF; both
+        # endings take the chunked copy, and a lone "\r" takes the whole-file
+        # path (pinned below).
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        if ending == b"\r\n":
+            data = data.replace(b"\n", b"\r\n")
+        path.write_bytes(data)
+        before = path.read_bytes()
+        whole_reads: list[Path] = []
+        real_snapshot = history_rewrite._snapshot
+
+        def recording_snapshot(target):
+            whole_reads.append(Path(target))
+            return real_snapshot(target)
+
+        monkeypatch.setattr(history_rewrite, "_snapshot", recording_snapshot)
+
+        write(log)
+
+        assert whole_reads == [], f"the whole transcript was read: {whole_reads}"
+        after = path.read_bytes()
+        assert after.split(b"\n", 1)[1] == before.split(b"\n", 1)[1]
+        fresh = ConversationLog(base_dir=tmp_path)
+        assert applied(fresh.get_metadata("k"))
+        assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b"]
+
+    def test_a_row_with_a_lone_carriage_return_takes_the_whole_file_path(
+        self, tmp_path: Path
+    ) -> None:
+        log = _two_rows(tmp_path)
+        path = log._path("k")
+        with open(path, "ab") as handle:
+            handle.write(b'{"role": "user", "content": "c"}\r')
+
+        log.update_metadata("k", {"title": "renamed"})
+
+        fresh = ConversationLog(base_dir=tmp_path)
+        assert fresh.get_metadata("k")["title"] == "renamed"
+        assert [m["content"] for m in fresh._read_messages("k")] == ["a", "b", "c"]
+        assert b"\r" not in path.read_bytes()

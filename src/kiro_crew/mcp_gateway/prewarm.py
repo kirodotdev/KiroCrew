@@ -38,11 +38,14 @@ import json
 import logging
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
@@ -63,7 +66,7 @@ _MAX_TRACKED_KEYS = 512
 #: prewarmed and stops occupying a slot — without waiting for 512 hotter keys
 #: to evict it. 14 days comfortably spans a work cycle (a vacation, a sprint
 #: boundary) so a still-active-but-quiet key is never expired prematurely.
-_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60  # 14 days
+_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60
 
 #: In-memory high-water mark. record() runs on the event loop and does no IO,
 #: but the flush slice above bounds only the *file* — _entries itself would
@@ -73,6 +76,18 @@ _MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60  # 14 days
 #: between flushes, not just on disk. 2x gives headroom so the prune amortizes
 #: (it runs at most once per _MAX_TRACKED_KEYS newly-seen keys).
 _PRUNE_HIGH_WATER = _MAX_TRACKED_KEYS * 2
+
+
+def _pooled(register: dict[str, Any]) -> bool:
+    """Whether the gateway pools ``register``, as ``daemon.connection`` decides
+    it: the stub asked for ``poolable`` and its exact launch has no retreat code."""
+    if register.get("poolable") is not True:
+        return False
+    key = PoolKey.from_register(register)
+    return not hazards.retreat_codes(
+        key.server_name,
+        hazards.launch_identity(key.command_args_hash, key.effective_env_hash, key.binary_version),
+    )
 
 
 class _Entry:
@@ -165,7 +180,14 @@ class HotKeyStore:
 
         Malformed payloads are ignored — recording is best-effort
         telemetry and must never raise into the connection handler.
+
+        A resource holder's Register is not recorded: it replays the one its
+        session's stub was accepted with, which after an upgrade names the older
+        build, and prewarm warms what new chats register. A stub's reconnect
+        rebuilds its Register, so it is recorded.
         """
+        if register.get(RESOURCE_HOLDER_FIELD) is True:
+            return
         try:
             digest = PoolKey.from_register(register).stable_hash()
         except Exception:
@@ -181,6 +203,9 @@ class HotKeyStore:
             else:
                 entry.hits += 1
                 entry.last_seen = now
+                # Latest payload: ``poolable`` is not a key dimension, so an entry
+                # an older build saved as private turns pooled here.
+                entry.register = dict(register)
             # Bound RAM between flushes: the flush slice caps only the file, so
             # without this the live map grows with every distinct key the daemon
             # ever sees. Prune in-memory (no IO) once we cross the high-water
@@ -213,18 +238,35 @@ class HotKeyStore:
     def top_register_payloads(self, count: int) -> list[dict[str, Any]]:
         """Return up to ``count`` register payloads, most-hit first.
 
-        Ties broken by most-recently-seen so a recently-active key wins a
-        prewarm slot over a stale one with equal hits.
+        The builds of one server (:meth:`PoolKey.without_build`) share one slot:
+        their hits add up and the payload is the build seen last, so after an
+        upgrade the warm pin moves to the new build and the superseded one is
+        unpinned and idles out. Ties broken by most-recently-seen so a
+        recently-active key wins a prewarm slot over a stale one with equal hits.
+        A key the gateway would serve privately is skipped, so its slot goes to
+        the next pooled key. A key past the TTL is left out, as ``flush`` and
+        ``load`` leave it out, so its hits lift no server.
         """
         if count <= 0:
             return []
+        now = time.time()
         with self._lock:
-            ordered = sorted(
-                self._entries.values(),
-                key=lambda e: (e.hits, e.last_seen),
-                reverse=True,
-            )
-            return [e.register for e in ordered[:count]]
+            entries = [
+                (e.register, e.hits, e.last_seen)
+                for e in self._entries.values()
+                if now - e.last_seen <= _MAX_KEY_AGE_SECS
+            ]
+        servers: dict[PoolKey, tuple[int, float, dict[str, Any]]] = {}
+        for register, hits, last_seen in entries:
+            server = PoolKey.from_register(register).without_build()
+            seen = servers.get(server)
+            if seen is not None:
+                hits += seen[0]
+                if seen[1] > last_seen:
+                    last_seen, register = seen[1], seen[2]
+            servers[server] = (hits, last_seen, register)
+        ordered = sorted(servers.values(), key=lambda s: (s[0], s[1]), reverse=True)
+        return list(islice((r for _, _, r in ordered if _pooled(r)), count))
 
     # --- IO (run via asyncio.to_thread — never on the event loop) --------
 
@@ -258,7 +300,8 @@ class HotKeyStore:
                 if not isinstance(rec, dict):
                     continue
                 register = rec.get("register")
-                if not isinstance(register, dict):
+                # A resource holder's Register is skipped here as in record().
+                if not isinstance(register, dict) or register.get(RESOURCE_HOLDER_FIELD) is True:
                     continue
                 try:
                     digest = PoolKey.from_register(register).stable_hash()

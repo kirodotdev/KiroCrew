@@ -99,9 +99,10 @@ def _report_queued_stop(
     row_settled: bool = False,
     error: str = "",
     report_owed: bool = False,
+    gate: "asyncio.Future[bool] | None" = None,
 ) -> "asyncio.Task[bool] | None":
     return self._cancellation._report_queued_stop_impl(
-        params, row_settled=row_settled, error=error, report_owed=report_owed
+        params, row_settled=row_settled, error=error, report_owed=report_owed, gate=gate
     )
 
 
@@ -223,7 +224,7 @@ def commit_identity_sweep_retire(
     recorded no child since it opened; it then becomes this key's COMMITTED
     teardown fence, so the cancel's store sweep inherits any concurrent
     admission. False means a child arrived (or a newer sweep owns the key) and
-    the caller must defer and release. Removes the F1 window between the final
+    the caller must defer and release. Closes the window between the final
     fenced-child check and the committed fence opening.
     """
     return self._cancellation.commit_identity_sweep_retire_inner(parent_session_key, expected)
@@ -248,6 +249,7 @@ async def cancel_for_teardown(
     *,
     parent_session_key: str,
     verb: str = "",
+    reason: str = "",
 ) -> int:
     """Stop the snapshotted runs without reporting them to a retired parent.
 
@@ -265,6 +267,7 @@ async def cancel_for_teardown(
             agent_ids,
             parent_session_key=parent_session_key,
             verb=verb,
+            reason=reason,
             accepted_since=fence,
         )
     finally:

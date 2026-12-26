@@ -1,12 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { MockedFunction } from 'vitest'
-import { screen, waitFor, fireEvent } from '@testing-library/react'
+import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { confirmAction } from './confirmAction'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import { chooseMore, commentsShown, findMoreItem, hasMoreItem } from './artifactMoreMenu'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The sandboxed frames mint their document URL through the api client. The
 // automock resolves every method to `undefined`, which the component cannot
@@ -45,9 +47,14 @@ function renderRoute() {
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
       <Route path="/artifacts" element={<div>library page</div>} />
     </Routes>,
-    { route: '/artifacts/cr-queue' },
+    { route: '/artifacts/cr-queue', store: createHttpOnlyTestStore() },
   )
 }
+
+// The editor and the code view load lazily. A first load takes seconds and would land in a later
+// test, so it is done up front; after that each is ready a few ticks after it mounts.
+const loadLazyParts = () => Promise.all([import('../pierre/PierreEditorImpl'), import('../pierre/PierreImpl')])
+beforeAll(async () => { await loadLazyParts() })
 
 /**
  * The version picker's trigger. `SimpleSelect` wraps a Radix Select, so this is
@@ -62,7 +69,9 @@ const versionTrigger = () => screen.getByRole('combobox', { name: /Version/i })
  */
 async function pickVersion(label: string) {
   fireEvent.click(versionTrigger())
-  fireEvent.click(await screen.findByRole('option', { name: label }))
+  const row = await screen.findByRole('option', { name: label })
+  // The page first awaits its unsaved-work checks, so the switch itself lands after the click.
+  await act(async () => { fireEvent.click(row) })
 }
 
 /** The version rows' labels. They exist in the DOM only while the popup is open. */
@@ -102,7 +111,9 @@ describe('ArtifactDetailPage', () => {
     vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The page is still mounted: a part its last step asked for lands here, inside act.
+    await act(async () => { await loadLazyParts(); await new Promise(r => setTimeout(r, 0)) })
     vi.restoreAllMocks()
   })
 
@@ -413,6 +424,17 @@ describe('ArtifactDetailPage', () => {
     expect(screen.getByRole('button', { description: /Cancel/ })).toBeInTheDocument()
   })
 
+  it('names the save chord the keyboard has in the Save hover', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown', content: '# Doc' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    renderRoute()
+    await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
+    // The test DOM (happy-dom) reports a non-Mac platform, where Ctrl+S is the chord that saves.
+    expect(await screen.findByRole('button', { description: /^Save to Live/ }))
+      .toHaveAccessibleDescription('Save to Live (Ctrl+S) — updates the live state without versioning')
+  })
+
   it('cron-source warning banner shows when editing a cron-generated artifact', async () => {
     vi.mocked(api).artifact = vi.fn().mockResolvedValue(
       mkArtifact({ kind: 'markdown', source: 'cron', content: '# auto-generated' }),
@@ -605,6 +627,49 @@ describe('ArtifactDetailPage', () => {
     expect(screen.queryByText(/→ v2/)).toBeNull()
   })
 
+  it('shows a cut-off comment snippet line in the tip on keyboard focus, never in a native title', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [{
+        ts: '2026-07-13T05:00:00.000Z', type: 'comment', by: 'agent', version: 2,
+        metadata: { action: 'deleted', comment_snippet: 'delete this paragraph', reason: 'applied in v2: paragraph removed' },
+      }],
+    })
+    renderRoute()
+    const line = await screen.findByText('“delete this paragraph” — applied in v2: paragraph removed')
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('shows a stored actor and an unknown event type exactly as stored (#22834)', async () => {
+    // `by` and an unknown `type` are stored text: <Trans> must never parse
+    // them as markup or fill their placeholders.
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [
+        { ts: '2026-05-25T22:00:00.000Z', type: 'created', by: '<i>x</i> {{action}}', version: 1 },
+        { ts: '2026-05-25T22:10:00.000Z', type: '<b>odd</b> {{name}}', by: 'agent', version: 1 },
+      ],
+    })
+    renderRoute()
+    await waitFor(() => {
+      const actorRow = screen.getByText('<i>x</i> {{action}}').parentElement
+      expect(actorRow).toHaveTextContent('Created by <i>x</i> {{action}}')
+      expect(actorRow!.querySelector('i')).toBeNull()
+      const oddRow = screen.getByText('<b>odd</b> {{name}}').parentElement
+      expect(oddRow).toHaveTextContent('<b>odd</b> {{name}} by agent')
+      expect(oddRow!.querySelector('b')).toBeNull()
+    })
+  })
+
   it('edit mode keeps Save and Cancel in the row and offers Snapshot from More', async () => {
     // Save = silent live update, Snapshot = bumps version. Both buttons
     // appear together in edit mode under the explicit-snapshot model. We can't
@@ -623,7 +688,7 @@ describe('ArtifactDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
     await waitFor(() =>
       expect(
-        screen.getByRole('button', { description: /Save to Live \(Cmd\+S\) — updates the live state/i }),
+        screen.getByRole('button', { description: /Save to Live \(Ctrl\+S\) — updates the live state/i }),
       ).toBeInTheDocument(),
     )
     // Snapshot moved into the "More" menu; Save and Cancel stay in the row.
@@ -728,9 +793,10 @@ describe('ArtifactDetailPage', () => {
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     // Enter edit mode (no Monaco interaction needed — dirty stays false).
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
-    // Back without dirty: no confirm.
-    fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    // Back without dirty: no confirm, it just leaves. The handler awaits the canvas flush first.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Back/ })) })
     expect(confirmSpy).not.toHaveBeenCalled()
+    expect(screen.getByText('library page')).toBeInTheDocument()
     confirmSpy.mockRestore()
   })
 
@@ -860,12 +926,15 @@ describe('ArtifactDetailPage', () => {
     )
     const updateSpy = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
     vi.mocked(api).updateArtifact = updateSpy
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirmSpy = vi.spyOn(window, 'confirm')
     renderRoute()
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     await pickVersion('v2')
     await waitFor(() => expect(screen.getByRole('button', { description: /Revert to v2/ })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { description: /Revert to v2/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Revert to v2\?/)).toBeInTheDocument()
+    await confirmAction('Revert')
     await waitFor(() =>
       expect(updateSpy).toHaveBeenCalledWith('cr-queue', expect.objectContaining({
         content: 'v2 content',
@@ -873,6 +942,7 @@ describe('ArtifactDetailPage', () => {
         from_version: 2,
       })),
     )
+    expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
   })
 
@@ -964,6 +1034,7 @@ describe('ArtifactDetailPage', () => {
     await pickVersion('v1')
     expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
+    await waitForMenuFocusRestore()
   })
 
   it('beforeunload listener registers when dirty', async () => {
@@ -1144,6 +1215,138 @@ describe('ArtifactDetailPage', () => {
         expect(screen.queryByLabelText('Remove star from artifact')).not.toBeInTheDocument(),
       )
       expect(screen.queryByLabelText('Star artifact')).not.toBeInTheDocument()
+    })
+  })
+
+  // A busy sync button must stay in the tab order: a native `disabled` leaves it
+  // and drops a keyboard user's focus to the page body while the action runs. It
+  // goes `aria-disabled` + a press guard instead, matching the remote Load more.
+  describe('sync buttons keep keyboard focus while busy', () => {
+    // Chain: artifact load mounts the banner, provider load enables upstream-status
+    // loading, and that status reveals the sync button. Three sequential answers can
+    // exceed the 1000 ms default on a loaded coverage runner, so the title waits allow 5000 ms.
+    const SYNC_CHAIN = { timeout: 5000 }
+    const provider = {
+      name: 'companion', display_name: 'Companion', capabilities: ['content_versions'],
+      kind_support: 'native', capable: true,
+      sharing_model: {
+        supports_private: true, supports_shared: true, supports_public: true,
+        principal_kind: 'user', supports_roles: false, supports_expiration: false,
+        programmable: true, out_of_band_url: '',
+      },
+      sync_model: { authority: 'mirror', concurrency: 'token', collab_mode: 'mirror' },
+      discovery_model: {
+        list_mine: true, list_shared_with_me: true, list_public: true,
+        full_text_search: false, pull_by_id: true,
+      },
+    }
+    const publication = {
+      artifact_id: 'pub-1',
+      view_url: 'https://remote.example.com/artifact/pub-1',
+      provider: 'companion',
+      visibility: 'SHARED' as const,
+      shared_with: [],
+      auto_sync: false,
+      last_synced_kirocrew_version: 1,
+      version_map: {},
+      published_at: '2026-07-01T00:00:00Z',
+      published_by: 'joe',
+      last_error: '',
+    }
+    const forkMetadata = {
+      upstream_artifact_id: 'up-1',
+      upstream_url: 'https://remote.example.com/artifact/up-1',
+      upstream_owner: 'alice',
+      upstream_version: 3,
+      forked_at: '2026-06-01T00:00:00Z',
+    }
+
+    beforeEach(() => {
+      vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue({
+        providers: [provider],
+        kind: 'markdown',
+      })
+      vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1] })
+    })
+
+    it('keeps focus on Pull latest while it runs and ignores a second press', async () => {
+      vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({
+        kind: 'markdown', content: '# local', fork_metadata: forkMetadata, publication,
+      }))
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ upstream_ahead: true })
+      let releasePull!: () => void
+      vi.mocked(api).pullLatest = vi.fn().mockImplementation(() =>
+        new Promise((resolve) => { releasePull = () => resolve({ pull_result: { pulled: true } }) }))
+      renderRoute()
+      await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
+
+      const pull = await screen.findByTitle(/Pull the latest remote content/i, undefined, SYNC_CHAIN)
+      pull.focus()
+      fireEvent.click(pull)
+      await waitFor(() => expect(vi.mocked(api).pullLatest).toHaveBeenCalledTimes(1))
+      // aria-disabled, not native disabled: the button stays focusable and keeps
+      // the keyboard focus it held instead of dropping it to the body.
+      await waitFor(() => expect(pull).toHaveAttribute('aria-disabled', 'true'))
+      expect(pull).not.toBeDisabled()
+      expect(pull).toHaveFocus()
+      // A second press while busy is ignored.
+      fireEvent.click(pull)
+      expect(vi.mocked(api).pullLatest).toHaveBeenCalledTimes(1)
+
+      await act(async () => { releasePull() })
+      await waitFor(() => expect(pull).not.toHaveAttribute('aria-disabled'))
+    })
+
+    it('keeps focus on Overwrite remote while it runs and ignores a second press', async () => {
+      vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({
+        kind: 'markdown', content: '# local', fork_metadata: forkMetadata, publication,
+      }))
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ upstream_ahead: true })
+      let releaseOverwrite!: () => void
+      vi.mocked(api).overwriteRemote = vi.fn().mockImplementation(() =>
+        new Promise((resolve) => { releaseOverwrite = () => resolve({ overwrite_result: { overwritten: true } }) }))
+      renderRoute()
+      await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
+
+      const overwrite = await screen.findByTitle(/push your local version up/i, undefined, SYNC_CHAIN)
+      overwrite.focus()
+      fireEvent.click(overwrite)
+      await waitFor(() => expect(vi.mocked(api).overwriteRemote).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(overwrite).toHaveAttribute('aria-disabled', 'true'))
+      expect(overwrite).not.toBeDisabled()
+      expect(overwrite).toHaveFocus()
+      fireEvent.click(overwrite)
+      expect(vi.mocked(api).overwriteRemote).toHaveBeenCalledTimes(1)
+
+      await act(async () => { releaseOverwrite() })
+      await waitFor(() => expect(overwrite).not.toHaveAttribute('aria-disabled'))
+    })
+
+    it('keeps focus on Snapshot to publish while it runs and ignores a second press', async () => {
+      // The Snapshot prompt shows for a published artifact with local edits that
+      // the remote is not ahead of.
+      vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({
+        kind: 'markdown', content: '# local', publication, live_dirty: true,
+      }))
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ upstream_ahead: false, live_dirty: true })
+      let releaseSnapshot!: () => void
+      vi.mocked(api).updateArtifact = vi.fn().mockImplementation(() =>
+        new Promise((resolve) => { releaseSnapshot = () => resolve(mkArtifact({ kind: 'markdown' })) }))
+      renderRoute()
+      await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
+
+      const snapshot = await screen.findByTitle(/Snapshot the current content as a new version/i, undefined, SYNC_CHAIN)
+      snapshot.focus()
+      fireEvent.click(snapshot)
+      await waitFor(() => expect(vi.mocked(api).updateArtifact).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(snapshot).toHaveAttribute('aria-disabled', 'true'))
+      expect(snapshot).not.toBeDisabled()
+      expect(snapshot).toHaveFocus()
+      fireEvent.click(snapshot)
+      expect(vi.mocked(api).updateArtifact).toHaveBeenCalledTimes(1)
+
+      await act(async () => { releaseSnapshot() })
+      await waitFor(() => expect(snapshot).not.toHaveAttribute('aria-disabled'))
     })
   })
 })

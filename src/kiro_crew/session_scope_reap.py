@@ -51,7 +51,6 @@ from __future__ import annotations
 import functools
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -60,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.constants import KIROCREW_SPAWNED_ENV
 from kiro_crew.runtime_ownership import (
     RUNTIME_TENANCY,
@@ -543,12 +542,11 @@ def _pidfd_signal_owned(
     member is held to fresh tree ownership. ``reason`` is non-empty when the
     host cannot safely perform this signal or the member cannot be attributed.
     """
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if pidfd_open is None or pidfd_send_signal is None:
+    if not platform_compat.IS_LINUX:
         return False, "pidfd signalling unavailable"
     try:
-        fd = pidfd_open(pid)
+        # Works on a Python built without the os and signal wrappers too.
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return False, ""
     except OSError as exc:
@@ -565,7 +563,7 @@ def _pidfd_signal_owned(
             if pid not in owned:
                 return False, "member not attributable to this install"
         try:
-            pidfd_send_signal(fd, sig)
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
         except ProcessLookupError:
             return False, ""
         except OSError as exc:
@@ -843,6 +841,29 @@ def _instance_scope_dir() -> tuple[Path | None, str]:
     return inst, ""
 
 
+def agent_scope_dirs(slice_dir: Path) -> list[Path]:
+    """Every ``*.scope`` directory of the instance slice *slice_dir*.
+
+    Its direct children first, then those in its per-principal slices: Shared
+    Crew containment starts a runtime in ``<instance>-p<hash>.slice``
+    (``shared_crew.containment.principal_slice_name``), which systemd nests one
+    level down. No other child slice is entered. Raises ``OSError`` when
+    *slice_dir* itself cannot be listed; a principal slice that cannot be (it
+    can be released mid-walk) is passed over.
+    """
+    children = sorted(slice_dir.iterdir())
+    scopes = [p for p in children if p.suffix == ".scope" and p.is_dir()]
+    for child in children:
+        if child.suffix != ".slice" or not child.name.startswith(f"{slice_dir.stem}-p"):
+            continue
+        try:
+            nested = sorted(child.iterdir())
+        except OSError:
+            continue
+        scopes.extend(p for p in nested if p.suffix == ".scope" and p.is_dir())
+    return scopes
+
+
 def _warn_scope_error(
     unit_name: str, phase: str, exc: BaseException, errored: set[tuple[str, str]]
 ) -> None:
@@ -951,7 +972,7 @@ def reap_scopes(
     sleep: Callable[[float], None] = time.sleep,
     active_enter_us: Callable[[str], int | None] = _scope_active_enter_us,
 ) -> ReapSummary:
-    """Testable core: evaluate and reclaim every ``*.scope`` under *slice_dir*.
+    """Testable core: evaluate and reclaim every scope :func:`agent_scope_dirs` lists.
 
     Every seam (``proc_root``, ``stop_unit``, ``signal_owned``, ``sleep``,
     ``active_enter_us``) is injectable so the whole decision + reclaim path runs
@@ -961,7 +982,7 @@ def reap_scopes(
     skipped_reasons: Counter[str] = Counter()
     has_old_skipped_scope = False
     try:
-        children = sorted(p for p in slice_dir.iterdir() if p.suffix == ".scope" and p.is_dir())
+        children = agent_scope_dirs(slice_dir)
     except OSError as exc:
         summary.reason = f"cannot list slice dir: {exc}"
         return summary
@@ -1033,6 +1054,51 @@ def reap_scopes(
     return summary
 
 
+def kept_scopes(
+    slice_dir: Path,
+    *,
+    tracked_pids: set[int],
+    now_monotonic: float,
+    proc_root: Path,
+) -> list[tuple[Path, str, float]]:
+    """``(scope dir, category, age)`` of each runtime scope past the floor the reaper never stops.
+
+    The accepted residual of rule (ii): no agent-runtime anchor is left, or a member
+    is not attributable to this install. What is left can be a server an agent was
+    asked to keep, so ``kirocrew doctor`` lists these for a person to stop; nothing
+    here signals. Only ``kirocrew-rt-*`` scopes are judged, because a caller outside
+    the gateway has no live-provider set and a live runtime there is a tracked pid,
+    and only a name a spawn could have minted, since the caller prints it in a command.
+    """
+    from kiro_crew.sandbox_slice import _SCOPE_UNIT_PREFIX, scope_unit_name
+
+    kept = []
+    for scope_dir in agent_scope_dirs(slice_dir):
+        if not scope_dir.name.startswith(_SCOPE_UNIT_PREFIX):
+            continue
+        if scope_unit_name(scope_dir.stem[len(_SCOPE_UNIT_PREFIX) :]) != scope_dir.name:
+            continue
+        _ok, reason, age = _scope_reclaimable(
+            scope_dir,
+            proc_root=proc_root,
+            active_pids=set(),
+            tracked_pids=tracked_pids,
+            gateway_boot_us=None,
+            min_age_secs=_REAP_MIN_AGE_SECS,
+            now_monotonic=now_monotonic,
+            active_enter_us=_scope_active_enter_us,
+            reads=_ProcReads(proc_root),
+        )
+        category = _skip_reason_category(reason)
+        if (
+            category in ("no-runtime-anchor", "unowned")
+            and age is not None
+            and age > _REAP_MIN_AGE_SECS
+        ):
+            kept.append((scope_dir, category, age))
+    return kept
+
+
 def instance_slice_pids() -> set[int]:
     """Every pid the kernel currently places inside THIS install's agent slice.
 
@@ -1052,10 +1118,11 @@ def instance_slice_pids() -> set[int]:
         return set()
     pids: set[int] = set()
     # The slice's own cgroup.procs carries anything attached directly to it;
-    # each transient scope beneath it carries one spawn's tree.
+    # each transient scope beneath it, a principal slice's included, carries one
+    # spawn's tree.
     pids.update(_read_cgroup_procs(slice_dir))
     try:
-        children = [p for p in slice_dir.iterdir() if p.suffix == ".scope" and p.is_dir()]
+        children = agent_scope_dirs(slice_dir)
     except OSError:
         return pids
     for scope_dir in children:

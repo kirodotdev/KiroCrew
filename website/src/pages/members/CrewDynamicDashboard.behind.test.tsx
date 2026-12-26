@@ -71,6 +71,11 @@ async function mounted(store = createConnectedTestStore()) {
   await waitFor(() => {
     if (!view.container.querySelector('iframe')) throw new Error('the frame never mounted')
   })
+  // The frame can be committed outside act, and a later sync act does not run the
+  // passive effects that commit left pending, among them the band's clock interval.
+  // An empty async act runs them, so a test that moves fake timers next moves a
+  // clock that exists.
+  await act(async () => {})
   return view
 }
 
@@ -111,6 +116,9 @@ describe('the behind band', () => {
     // Announced politely and in plain words.
     expect(getByTestId('crew-dashboard-behind').getAttribute('role')).toBe('status')
     expect(getByTestId('crew-dashboard-behind').textContent).toMatch(/may be behind/)
+    // One quiet line in the muted text colour: no warning box, no warning colour.
+    expect(band.className).toMatch(/\btext-muted\b/)
+    expect(band.outerHTML).not.toMatch(/warn/)
 
     // Socket back, re-read not landed yet: still behind. Nothing moved the page.
     let release: (v: unknown) => void = () => {}

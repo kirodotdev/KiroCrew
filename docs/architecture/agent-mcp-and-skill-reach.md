@@ -2,24 +2,24 @@
 
 Which MCP servers and skills each of the four Crew-written agents mounts, and
 whether an MCP server or skill the user installs later reaches it. The four are
-the Ultra Mode conductor and worker, and a crewmate's (mate's) conductor and
+the conductor and worker in conductor mode, and a crewmate's (mate's) conductor and
 worker. Mechanism detail lives in [crew-mode](../system-specs/modules/crew-mode.md)
 and [mcp.md](mcp.md); this page is the summary table and where each answer is
 decided.
 
 The rule behind this table is a recorded decision that future changes must
 follow: [conductors stay simple, new MCP servers and skills go to workers](../decisions/2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md).
-A change that adds capability to a conductor, or binds Ultra Mode or mates back
+A change that adds capability to a conductor, or binds conductor mode or mates back
 to custom agents, needs an explicit owner decision.
 
 | Agent | MCP servers | New server from the MCP page? | Skills | New skill? |
 |---|---|---|---|---|
-| Ultra Mode conductor (`kirocrew-conductor`) | Crew's own: `kirocrew-core`, `kirocrew-dashboard`, `kirocrew-work` | No | Its fixed mapped list | No |
-| Ultra Mode worker (`kirocrew-worker`) | Same as the default `kirocrew` agent | Yes | Whole catalog (or the default agent's mapped set) | Yes |
-| Mate conductor (`kirocrew-mate-conductor`) | In its spec: `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`, `kirocrew-mate`, `kirocrew-work`. Per session: `kirocrew-dashboard`, `kirocrew-panel` | No | Its mapped skills; this release also the user's (deprecated) | This release: yes, with a notice. Next: no |
+| The conductor in conductor mode (`kirocrew-conductor`) | Crew's own: `kirocrew-core`, `kirocrew-dashboard`, `kirocrew-work` | No | Its fixed mapped list | No |
+| Conductor mode worker (`kirocrew-worker`) | Same as the default `kirocrew` agent | Yes | Whole catalog (or the default agent's mapped set) | Yes |
+| Mate conductor (`kirocrew-mate-conductor`) | In its spec: `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`, `kirocrew-mate`, `kirocrew-work`. Per session: `kirocrew-dashboard`, `kirocrew-panel` | No | Its mapped skills; this release also the user's (deprecated) | This release: yes. Next: no |
 | Mate worker (`kirocrew-mate-worker`) | Platform servers + that mate's own additions | Only when added to that mate | Worker base + that mate's own additions | Only when added to that mate |
 
-## Ultra Mode conductor
+## The conductor in conductor mode
 
 - **MCP servers.** Every conductor spec's `mcpServers` is rebuilt to exactly
   the Crew servers on every install pass
@@ -27,7 +27,15 @@ to custom agents, needs an explicit owner decision.
   so a server installed on the MCP page does not reach it. The one way to add
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
-  `_merge_template_additions` in the same installer.
+  `_merge_template_additions` in the same installer. On claude, codex, pi and
+  opencode a chat on one of these conductors (`INSTALLER_MERGED_TEMPLATES`: the
+  pipeline and security conductors too) also starts none of the servers in that
+  harness's own user or project config, as a Bot's own chat does (below).
+- **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
+  block naming the worker's MCP servers with one short description each
+  (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
+  mount, grant or tool schema reaches the conductor. A Bot's own chat gets the
+  same block for its worker.
 - **Skills.** `_conductor_spec` maps the skills its prompt names
   (`goal-conductor`, `dashboard`, `widgets`, `living-ui`, `artifacts`) with
   `skill_resources.map_prompt_skills`. A mapped agent loads only its mapped
@@ -35,7 +43,7 @@ to custom agents, needs an explicit owner decision.
   `src/kiro_crew/agent_discovery_parts/skill_scope.py`), so a new skill does
   not reach it.
 
-## Ultra Mode worker
+## Conductor mode worker
 
 - **MCP servers.** The worker mirrors the default agent's `tools`,
   `allowedTools`, `excludedTools`, `mcpServers` and `model`
@@ -45,7 +53,9 @@ to custom agents, needs an explicit owner decision.
   (`_mirror_worker_skill_resources` in the same file). With none it is a
   whole-catalog template (`WHOLE_CATALOG_TEMPLATES` in
   `src/kiro_crew/agent_discovery_parts/skill_scope.py`) and sees every skill in
-  the catalog, a newly installed one included.
+  the catalog, a newly installed one included. Its triggers fire only over a
+  list its conductor passes (`session_create(skills=...)`), which narrows
+  matching and nothing else ([context-management](context-management.md)).
 
 ## Mate conductor
 
@@ -54,7 +64,15 @@ to custom agents, needs an explicit owner decision.
   servers `mate_worker.conductor_mcp_servers` names (the gateway's own
   `agent._MANAGED_MCP_SERVERS`, in `src/kiro_crew/mate_worker.py`), turns
   `includeMcpJson` off and never reads the mate's own file. A user server
-  reaches the mate's worker only.
+  reaches the mate's worker only. On claude, codex, pi and opencode a Bot's own
+  chat also starts none of the servers in that harness's own user or project
+  config, as its worker does: claude runs it with `strictMcpConfig`
+  (`acp/client_claude_session.py`), codex turns the `config.toml` servers off for
+  it from codex-acp 2.8.0 (`acp/harness/codex.py`), pi leaves its built-in MCP
+  support out (`acp/harness/pi.py`), and opencode's inline config switches off each
+  server its own config mounts, read back like the rest of its seed; a release that
+  does not load that switch-off keeps them and the log says so
+  (`acp/harness/opencode.py`; no Bot worker runs there).
 - **Which servers, by name.** `agent._MANAGED_MCP_SERVERS`
   (`src/kiro_crew/agent.py`) lists `kirocrew-core`, `kirocrew-cron`,
   `kirocrew-computer`, `kirocrew-dashboard`, `kirocrew-work`,
@@ -76,9 +94,9 @@ to custom agents, needs an explicit owner decision.
     `dashboard_apply` (`src/kiro_crew/mcp_panel.py`), which run the mate's
     Dashboard tab.
 - **The two conductors differ today.** The mate conductor's spec has
-  `kirocrew-cron`, `kirocrew-guide` and `kirocrew-mate`, which the Ultra Mode
-  conductor's lacks. The Ultra Mode conductor's spec has `kirocrew-dashboard`,
-  which the mate conductor gets only per session. Ultra Mode's list is built
+  `kirocrew-cron`, `kirocrew-guide` and `kirocrew-mate`, which the conductor mode
+  conductor's lacks. In conductor mode the conductor's spec has `kirocrew-dashboard`,
+  which the mate conductor gets only per session. Conductor mode's list is built
   by `_conductor_mcp_servers`
   (`src/kiro_crew/agent_materialization/conductor_agents.py`); the mate's by
   `_install_mate_conductor_agent`
@@ -86,18 +104,14 @@ to custom agents, needs an explicit owner decision.
 - **Skills.** Where its spec mounts the work ledger, the same installer maps
   `goal-conductor`, `dashboard` and the skills the widget pointer in its
   `prompt.md` contract leads to (`skill_resources.WIDGET_POINTER_SKILLS`). The
-  intended scope is that mapping alone, as on the Ultra Mode conductor. This
+  intended scope is that mapping alone, as on the conductor in conductor mode. This
   release is a one-release deprecation:
   `skill_scope.MATE_CONDUCTOR_INHERITS_USER_SKILLS` is on, so
   `skill_scope.mate_conductor_scope` still adds the user's `~/.kiro/skills` and a
   workspace `.kiro/skills`, on kiro-cli and on KAS (`agent_skill_globs`;
-  `_spec_globs` in `src/kiro_crew/acp/kas_skill_scope.py`). On each new session whose
-  conductor loads such a skill, the mate is told to say, in its next
-  reply, which skills these are and how to keep them: add them to the mate's
-  Abilities, or ask the mate in chat. The mate chat draws no notice rows, so a
-  notice row carries the same text only on the Sessions page
-  (`_notice_inherited_conductor_skills` in
-  `src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py`). The next release turns
+  `_spec_globs` in `src/kiro_crew/acp/kas_skill_scope.py`). No session-start
+  notice names these skills: a skill to keep is added in the mate's Abilities.
+  The next release turns
   the flag off and removes it; `test/test_mate_conductor_agent.py` and
   `test/test_mate_conductor_parity.py` already pin that scoped behavior with the
   flag off.
@@ -110,7 +124,28 @@ to custom agents, needs an explicit owner decision.
   own file, `~/.kiro/mates/agents/<id>.json`, is layered on top:
   `mate_worker.worker_additions` reads its `mcpServers`, `resources` and
   `skills`, and `mate_worker.merge_worker_spec` adds them to the base, then
-  applies the governance ceiling (`src/kiro_crew/mate_worker.py`).
+  applies the governance ceiling (`src/kiro_crew/mate_worker.py`). A server the
+  file declares is callable only when the file's `tools` select it (`@server`,
+  `@server/tool`, or `*`; `mate_worker.server_selectors`); one declared with no
+  selector is mounted with no tool, and the capability catalog counts it as one
+  the worker lacks. An enabled app's server in that file (one whose declared name
+  has no `/`) launches with the line the gateway registers for it now, not the
+  line copied when it was added; every other server keeps the line its file
+  recorded
+  (`docs/system-specs/modules/crew-mode.md`, "Conductor and worker").
+- **When the mate's owner lets its workers conduct** (`agents.<name>.worker_conducts`,
+  off by default). A worker the mate's own thread opened then also gets, at
+  session start: the dashboard session-control server as a session-level entry,
+  the way the thread gets it (`members.mounts_session_control`, never from the
+  spec); the conductor-mode dashboard grants, the conductor's work-ledger
+  grants and the `worker.conducts` prompt piece on its projected spec
+  (`mate_worker_conducts.conducting_worker_kit`, through the governance ceiling
+  and the mate's own revocations and held limits); and the `goal-conductor` skill mapped
+  only when the spec already maps a `skill://` entry, since an unmapped worker
+  reaches the whole catalog, that skill included. A worker a worker opened, and
+  every worker of a mate whose switch is off, gets none of it
+  (`docs/system-specs/modules/crew-mode.md`, "A Bot's worker conducts only when
+  its owner says so").
 - **How a new server or skill gets there.** Only by adding it to that mate:
   in chat, when the mate asks with `request_capabilities` and the user applies
   the card (`src/kiro_crew/mcp_mate.py`), or in the mate's **Abilities**
@@ -128,6 +163,21 @@ to custom agents, needs an explicit owner decision.
   - when neither tree exists, or on any other harness, the scope is empty and
     `kirocrew-mate-worker` is a whole-catalog template, so it sees the whole
     catalog.
+- **How a conductor learns what its worker reaches.** A conductor's own skill
+  scope does not hold its worker's, so a skill only the worker reaches is one
+  the conductor cannot see. It asks `worker_capabilities` with a `query`: the
+  answer names the matching skill keys in the worker's scope and the installed
+  ones outside it, with who adds one
+  (`src/kiro_crew/dashboard/handlers/worker_capabilities.py`,
+  `_worker_skill_keys`). Keys only; no skill is loaded into the conductor.
+  When its own `skill_search` finds nothing, that answer names
+  `worker_capabilities`, so a miss is not reported as "not installed".
+  For a skill the user names that the conductor cannot load itself, it asks
+  first. When the answer shows the worker can load the skill, it writes the
+  name in the brief with what the user said about using it, never the skill's
+  content or a substitute. When the skills could not be read it asks again
+  once; otherwise it tells the user what the answer says
+  (`conductor.operating_mode`, goal-conductor's `references/dispatch.md`).
 
 ## New chats and open chats
 

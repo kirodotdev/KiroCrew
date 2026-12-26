@@ -23,8 +23,10 @@ worker thread and reports stages through a callback marshalled back with
 finished job cannot move a newer one.
 
 The gateway also starts that job by itself, once, at startup
-(:func:`auto_setup_browser_harness`): the owner should not have to press Install. That
-is not an agent route around the owner gate: the argv, the lock and the prefix are the
+(:func:`auto_setup_browser_harness`): the owner should not have to press Install. It
+starts it once more, later, when a status read or an agent's browser op finds an install
+that an update broke after that check (:func:`repair_browser_harness`). Neither
+is an agent route around the owner gate: the argv, the lock and the prefix are the
 same constants Install uses, and nothing a request or an agent supplies reaches them.
 """
 
@@ -43,10 +45,11 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.browser_harness import desktop_session
 from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.browser_harness.governance import HOST_KEY, browse_denied_async
 from kiro_crew.browser_harness.supervisor import CONNECTED, HarnessSupervisor, get_supervisor
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import config_dir, data_home
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 
 logger = logging.getLogger(__name__)
@@ -222,6 +225,10 @@ async def api_browser_harness_status(request: web.Request) -> web.Response:
     denied = await browse_refusal(audit=False)
     if denied is not None:
         return denied
+    # An install that broke since startup is reinstalled here, so the page shows
+    # it installing instead of asking for a click.
+    sup = await asyncio.to_thread(_supervisor, request)
+    await repair_browser_harness(request.app["state"], supervisor=sup)
     return web.json_response(await asyncio.to_thread(_status_payload, request))
 
 
@@ -262,7 +269,9 @@ async def api_browser_harness_install(request: web.Request) -> web.Response:
         # No start may launch Kiro's Chromium from now on; the job stops a running
         # copy before it installs.
         replacing.replacing_chromium = True
-    _start_install_job(state, components, refresh=refresh, replacing=replacing)
+    _start_install_job(
+        state, components, refresh=refresh, replacing=replacing, supervisor=_supervisor(request)
+    )
     return web.json_response(await asyncio.to_thread(_status_payload, request), status=202)
 
 
@@ -275,7 +284,9 @@ async def api_browser_harness_test(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     report = await _supervisor(request).test(TEST_WAIT_SECS)
-    report["ok"] = report.get("connection") == CONNECTED
+    # A connected browser whose tab count failed cannot run anything: not ok, and
+    # the probe's error stays in ``detail`` for the panel to show.
+    report["ok"] = report.get("connection") == CONNECTED and report.get("tabs") is not None
     return web.json_response(report)
 
 
@@ -317,6 +328,7 @@ def _start_install_job(
     *,
     refresh: bool = False,
     replacing: HarnessSupervisor | None = None,
+    supervisor: HarnessSupervisor | None = None,
 ) -> None:
     """Reserve the install job at once and run it as a task.
 
@@ -325,12 +337,30 @@ def _start_install_job(
     (``chromium._swap_in``), and opens the supervisor's start gate again when it
     ends. The stop is inside the job, so the swap can never begin while the browser
     is still going down, and a second Redownload meanwhile still gets the usual 409.
+
+    A job that installs the harness holds *supervisor*'s (default: this home's)
+    browser starts while it rebuilds the venv in place: from the ``creating_venv``
+    stage until the first stage past the harness step. Before that install clears the
+    venv, the job holds starts and ends the browser session, whose daemon and worker
+    run from it (``HarnessSupervisor.stop_for_harness_rebuild``). A repair stops
+    nothing; an install that leaves the venv as it is, and the Chromium download
+    after it, hold and stop nothing.
     """
     loop = asyncio.get_running_loop()
     job = InstallJob.start(components)
     state._browser_harness_install_job = job
+    holding: HarnessSupervisor | None = None
+    if harness_install.COMPONENT_HARNESS in components:
+        holding = supervisor if supervisor is not None else get_supervisor(config_dir())
 
     def _on_stage(stage: str, _detail: str) -> None:
+        # Set here, on the install's thread and before the step runs, so the hold is
+        # in place before ``venv --clear`` empties the directory.
+        if holding is not None:
+            if stage == harness_install.STAGE_CREATING_VENV:
+                holding.installing_harness = True
+            elif stage != harness_install.STAGE_INSTALLING_HARNESS:
+                holding.installing_harness = False
         loop.call_soon_threadsafe(job.apply_stage, job.id, stage)
 
     async def _run() -> None:
@@ -338,7 +368,11 @@ def _start_install_job(
             if replacing is not None:
                 await replacing.stop_for_chromium_replace()
             await harness_install.install(
-                config_dir(), _on_stage, components=components, refresh=refresh
+                config_dir(),
+                _on_stage,
+                components=components,
+                refresh=refresh,
+                before_clear=holding.stop_for_harness_rebuild if holding is not None else None,
             )
         except asyncio.CancelledError:
             job.finish(job.id, STATUS_INTERRUPTED, "interrupted: the gateway stopped this install")
@@ -352,6 +386,8 @@ def _start_install_job(
         finally:
             if replacing is not None:
                 replacing.replacing_chromium = False
+            if holding is not None:
+                holding.installing_harness = False
         job.finish(job.id, STATUS_SUCCEEDED)
 
     state._browser_harness_install_task = asyncio.create_task(_run())
@@ -402,7 +438,10 @@ def _auto_components(sup: HarnessSupervisor) -> tuple[str, ...]:
     wanted: list[str] = []
     if not harness_install.harness_current(sup.home):
         wanted.append(harness_install.COMPONENT_HARNESS)
-    status = sup.status()
+    # A service's desktop comes and goes with the login, and its Chrome may refuse
+    # debugging: such a host gets the fallback whether or not someone is signed in.
+    with desktop_session.login_ignored():
+        status = sup.status()
     browser = status.get("browser") or {}
     chromium = status.get("chromium") or {}
     if browser.get("kind") == "kiro_chromium" and not chromium.get("present"):
@@ -461,6 +500,12 @@ async def auto_setup_browser_harness(
     try:
         components = await asyncio.to_thread(_auto_components, sup)
         if components:
+            # A repair or an owner install can claim the slot during discovery.
+            if _install_active(state):
+                return AUTO_INSTALL_RUNNING
+            job = _job(state)
+            if job is not None and job.status != STATUS_SUCCEEDED:
+                return AUTO_INSTALL_FAILED
             logger.info("browser harness: installing %s at startup", ", ".join(components))
             _start_install_job(state, components)
             await asyncio.wait({state._browser_harness_install_task})
@@ -473,13 +518,61 @@ async def auto_setup_browser_harness(
                 return AUTO_INSTALL_FAILED
         if not await asyncio.to_thread(_warm_wanted, sup):
             return AUTO_READY
-        await sup.test(TEST_WAIT_SECS)
+        with desktop_session.login_ignored():  # a login meanwhile opens nothing unasked
+            await sup.test(TEST_WAIT_SECS)
         return AUTO_WARMED
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - an optional subsystem never fails the gateway
         logger.warning("browser harness: startup auto-setup failed", exc_info=True)
         return AUTO_INSTALL_FAILED
+
+
+async def repair_browser_harness(
+    state: Any,
+    *,
+    supervisor: HarnessSupervisor | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Reinstall, unasked, a Harness that broke after this gateway's startup check.
+
+    Called where the break is seen: Settings' status read and an agent's browser op.
+    The startup auto-install covers a break that is already there when the gateway
+    starts; this covers one that lands later. At most once per gateway process, and
+    never over a job that is running or that failed (its Retry is the person's).
+    Returns whether it started the install job; never raises.
+    """
+    env = os.environ if environ is None else environ
+    if _auto_skipped(env) or getattr(state, "_browser_harness_repair_attempted", False):
+        return False
+    job = _job(state)
+    if _install_active(state) or (job is not None and job.status != STATUS_SUCCEEDED):
+        return False
+    sup = supervisor if supervisor is not None else get_supervisor(data_home())
+    try:
+        if not await asyncio.to_thread(harness_install.broke_after_install, sup.home):
+            return False
+        if await browse_denied_async(HOST_KEY):
+            return False
+        components = await asyncio.to_thread(_auto_components, sup)
+    except Exception:  # noqa: BLE001 - an optional subsystem never fails the caller
+        logger.warning("browser harness: repair check failed", exc_info=True)
+        return False
+    # Checked again after the awaits, with none before the job starts: a second
+    # caller that passed the first checks meanwhile must not replace a job the
+    # first one started, even one that already failed.
+    job = _job(state)
+    if (
+        not components
+        or getattr(state, "_browser_harness_repair_attempted", False)
+        or _install_active(state)
+        or (job is not None and job.status != STATUS_SUCCEEDED)
+    ):
+        return False
+    state._browser_harness_repair_attempted = True
+    logger.info("browser harness: its interpreter is gone; reinstalling %s", ", ".join(components))
+    _start_install_job(state, components)
+    return True
 
 
 async def stop_browser_harness_install(state: Any) -> None:
@@ -500,5 +593,6 @@ __all__ = [
     "api_browser_harness_install",
     "api_browser_harness_status",
     "api_browser_harness_test",
+    "repair_browser_harness",
     "stop_browser_harness_install",
 ]

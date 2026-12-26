@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,7 @@ from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.links import make_dir_link
 
 # ── the record ──
 
@@ -199,9 +201,9 @@ def test_a_symlinked_goal_directory_never_redirects_the_gateways_write(
             child.rename(home / f"moved-{child.name}")
         records.rmdir()
         (sealed / member_goals.GOALS_DIR_NAME).mkdir()
-        records.symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records, sealed)
     else:
-        (records / member_goals.GOALS_DIR_NAME).symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records / member_goals.GOALS_DIR_NAME, sealed)
     with pytest.raises(member_goals.GoalsUnreadable):
         member_goals.set_goal(slug, ORDINARY, "Ship it", by="user")
     with pytest.raises(member_goals.GoalsUnreadable):
@@ -413,6 +415,34 @@ def test_removing_a_goal_strips_it_from_key_results_and_undo_puts_both_back() ->
     assert exc.value.code == "undo_unavailable"
 
 
+@pytest.mark.parametrize(
+    "goal_removed_first", [False, True], ids=["key-result-first", "goal-first"]
+)
+def test_undoing_both_removals_keeps_the_held_key_results_goal_link(
+    goal_removed_first: bool,
+) -> None:
+    """A key result held for its own Undo still served the goal, so undoing both relinks it."""
+    _seed()
+    slug = _slug(ORDINARY)
+    a = member_goals.set_goal(slug, ORDINARY, "Ship", by="user")["goal_id"]
+    b = member_goals.set_goal(slug, ORDINARY, "Hire", by="user")["goal_id"]
+    member_goals.set_key_results(
+        slug, ORDINARY, [{"text": "Both", "target": "yes", "goal_ids": [a, b]}]
+    )
+    kid = member_goals.read_goals(slug, ORDINARY)["key_results"][0]["id"]
+    if goal_removed_first:
+        member_goals.remove_goal(slug, ORDINARY, a)
+        member_goals.remove_key_result(slug, ORDINARY, kid)
+    else:
+        member_goals.remove_key_result(slug, ORDINARY, kid)
+        member_goals.remove_goal(slug, ORDINARY, a)
+    member_goals.restore_goal(slug, ORDINARY, a)
+    member_goals.restore_key_result(slug, ORDINARY, kid)
+    rec = member_goals.read_goals(slug, ORDINARY)
+    assert [g["id"] for g in rec["goals"]] == [a, b]
+    assert sorted(rec["key_results"][0]["goal_ids"]) == sorted([a, b])
+
+
 def test_key_result_movement_reads_the_window_from_readings(_floor_monkeypatch) -> None:
     _seed()
     slug = _slug(ORDINARY)
@@ -499,10 +529,16 @@ def test_the_crewmate_records_a_reading_directly(_floor_monkeypatch) -> None:
     member_goals.set_goal(slug, ASSISTANT_MEMBER_NAME, "Ship", by="user")
     member_goals.set_key_results(slug, ASSISTANT_MEMBER_NAME, [{"text": "tests", "target": "yes"}])
     kid = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)["key_results"][0]["id"]
+    earlier = ["1 suite", "2 suites", "3 suites"]
+    for reading in earlier:
+        member_goals.record_key_result(slug, ASSISTANT_MEMBER_NAME, kid, reading)
     status, body = _call(state, KR, {"id": kid, "current": "no"}, slot.key)
     assert status == 200, body
     (kr,) = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)["key_results"]
-    assert kr["current"] == "no" and len(kr["readings"]) == 1
+    assert kr["current"] == "no"
+    assert [r["value"] for r in kr["readings"]] == [*earlier, "no"]
+    # The reply names what was saved; the history stays on disk for goal_read.
+    assert body["item"] == {k: v for k, v in kr.items() if k != "readings"}
 
 
 def test_a_report_is_filed_under_the_crewmates_reports_folder_and_linked(
@@ -556,6 +592,102 @@ def test_the_reminders_hidden_turn_may_record_a_reading_and_only_its_goal_cards(
     assert status == 200 and body["key_results"][0]["current"] == "half, two suites left"
     status, body = _call(state, PROPOSE, {"request": "model", "params": {"model": "x"}}, slot.key)
     assert (status, body["code"]) == (403, "not_user_turn")
+
+
+def _newer_emoji() -> str:
+    """An emoji this Python's Unicode table does not have yet: U+1FAE9 (Unicode 16.0) on
+    3.12 and 3.13, else the next code point of the emoji blocks the table leaves unassigned."""
+    codes = (*range(0x1FAE9, 0x1FB00), *range(0x1F000, 0x1FAE9))
+    return next(chr(cp) for cp in codes if unicodedata.category(chr(cp)) == "Cn")
+
+
+def test_a_newer_emoji_stays_in_goal_text_and_the_tool_names_a_removed_joiner(
+    monkeypatch,
+) -> None:
+    """A goal, a key result and a reading keep an emoji newer than this Python's table,
+    as a conversation starter does; the tool's answer names the joiner and the bidi
+    control taken out of the reading, which its argument pass drops before the gateway."""
+    emoji = _newer_emoji()
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slug = _slug(ASSISTANT_MEMBER_NAME)
+    member_goals.set_goal(slug, ASSISTANT_MEMBER_NAME, f"Ship the {emoji} badge", by="user")
+    member_goals.set_key_results(
+        slug, ASSISTANT_MEMBER_NAME, [{"text": f"{emoji} docs", "target": "yes"}]
+    )
+    rec = member_goals.read_goals(slug, ASSISTANT_MEMBER_NAME)
+    assert _goal(rec) == f"Ship the {emoji} badge"
+    (kr,) = rec["key_results"]
+    assert kr["text"] == f"{emoji} docs"
+    posted: list[dict] = []
+
+    def through_the_route(path: str, body: dict, session_key: str) -> dict:
+        assert (path, session_key) == (KR[1], f"dashboard:{slot.key}")
+        posted.append(dict(body))
+        return _call(state, KR, body, slot.key)[1]
+
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{slot.key}", ""))
+    monkeypatch.setattr(mcp_mate, "_post", through_the_route)
+    reading = {"id": kr["id"], "current": f"half\u200d {emoji}\u2067"}
+    out = json.loads(mcp_mate._call_tool("key_result_progress", reading))
+    assert posted == [{"id": kr["id"], "current": f"half {emoji}"}]
+    assert out["item"]["current"] == f"half {emoji}"
+    assert out["warnings"] == ["the reading was kept without U+200D, U+2067"]
+
+
+def test_a_token_a_kept_emoji_would_split_is_cleaned_as_before_and_masked() -> None:
+    """Every goal string leaves the record through the scrub, which would not see a token
+    split by a kept code point; such a text is cleaned as before, so the view masks it."""
+    emoji = _newer_emoji()
+    _seed()
+    slug = _slug(ORDINARY)
+    member_goals.set_goal(slug, ORDINARY, f"rotate {TOKEN[:12]}{emoji}{TOKEN[12:]}", by="user")
+    assert _goal(member_goals.read_goals(slug, ORDINARY)) == f"rotate {TOKEN}"
+    shown = _goal(member_goals.public_view(member_goals.read_goals(slug, ORDINARY)))
+    assert TOKEN[12:] not in shown and shown.startswith("rotate ")
+
+
+def test_goals_tab_saves_and_goal_cards_name_the_invisible_characters_taken_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A Goals tab save answers each control, joiner or bidi control its cleaning took out,
+    by code point, and a clean text answers none; ``set_goal`` and ``set_key_results``
+    name them to the Bot whose card shows the text without them."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _reminder_state(tmp_path)
+    path = f"/api/members/{slug}/goals"
+    goal = {"member": ORDINARY, "long_term": "Ship\u200d the badge\u202e"}
+    status, body = _owner(state, "PUT", f"{path}/long-term", goal)
+    assert (status, _goal(body), body.get("dropped_characters")) == (
+        200,
+        "Ship the badge",
+        ["U+200D", "U+202E"],
+    )
+    items = [{"text": "docs\u2066", "target": "40\x7f"}]
+    status, body = _owner(state, "PUT", f"{path}/key-results", {"member": ORDINARY, "items": items})
+    (kr,) = body["key_results"]
+    assert (status, kr["text"], kr["target"]) == (200, "docs", "40")
+    assert body.get("dropped_characters") == ["U+2066", "U+007F"]
+    status, body = _owner(state, "PUT", f"{path}/long-term", {"member": ORDINARY, "long_term": "x"})
+    assert status == 200 and "dropped_characters" not in body
+
+    seen = _capture_proposals(monkeypatch)
+    slot = _thread(state, ORDINARY)
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{slot.key}", ""))
+    monkeypatch.setattr(
+        mcp_mate, "_post", lambda _path, body, session_key: _call(state, PROPOSE, body, slot.key)[1]
+    )
+    out = json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Ship\u200d the badge\u2067"}))
+    assert out.get("warnings") == ["the goal was kept without U+200D, U+2067"]
+    assert catalog.validate_params(seen[-1]["kind"], seen[-1]["params"])["long_term"] == (
+        "Ship the badge"
+    )
+    items = [{"text": "docs\u2066", "target": "40"}, {"text": "pages", "target": "12"}]
+    out = json.loads(mcp_mate._call_tool("set_key_results", {"items": items}))
+    assert out.get("warnings") == ["key result 1 was kept without U+2066"]
+    assert "warnings" not in json.loads(mcp_mate._call_tool("set_goal", {"long_term": "Plain"}))
 
 
 def _capture_proposals(monkeypatch) -> list[dict]:
@@ -653,7 +785,12 @@ def test_each_check_in_is_dispatched_as_a_plain_hidden_turn(
     assert asyncio.run(goal_reminder.fire(state, Job())) == "started"
     ((args, kwargs),) = sent
     assert args[1] is slot
-    assert kwargs == {"human_seen": False}
+    assert kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": False,
+        "sound_automation": True,
+        "goal_checkin": True,
+    }
 
 
 @pytest.mark.parametrize("cadence", ["daily", "weekly", "monthly", "heartbeat"])
@@ -705,7 +842,7 @@ def test_hidden_turn_language_reads_the_configured_dashboard_language(
     ("change", "outcome"),
     [
         ("turn", "skipped: the Bot is busy"),
-        ("queue", "skipped: the Bot is busy"),
+        ("queue", "skipped: the Bot's queued messages wait to run"),
         ("reopen", "skipped: the Bot's thread is not open"),
     ],
     ids=["a-turn-started", "a-message-queued", "the-thread-was-reopened"],
@@ -1332,7 +1469,12 @@ def test_the_reminder_fires_one_hidden_turn_in_the_crewmates_own_thread(_floor_m
     member_goals.set_schedules(slug, ORDINARY, {"daily": True})
     assert asyncio.run(goal_reminder.fire(state, Job())) == "started"
     ((args, kwargs),) = sent
-    assert args[1] is slot and kwargs == {"human_seen": False}
+    assert args[1] is slot and kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": False,
+        "sound_automation": True,
+        "goal_checkin": True,
+    }
     prompt = args[2]
     assert "Keep docs current" in prompt
     assert "pages reviewed" in prompt and "key_result_progress" in prompt
@@ -1427,6 +1569,8 @@ def test_the_daily_reminder_asks_for_a_page_only_while_there_is_none(
 
     _floor_monkeypatch.setattr(dashboard_agentic, "bound_package", _bound)
     _floor_monkeypatch.setattr(dashboard_agentic, "tab_shows_suggestions", lambda _s: True)
+    # The out-of-date line reads the page too; test_dashboard_stale_fields.py owns it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
 
     class Job:
         managed_by = goal_reminder.managed_key(slug)
@@ -1610,3 +1754,20 @@ def test_a_hidden_turn_may_raise_a_card_only_for_servers_the_gateway_runs(
     ):
         status, body = _call(state, PROPOSE, ask(draft), slot.key)
         assert (status, body["code"]) == (403, "not_user_turn"), draft
+
+
+def test_a_report_recorded_after_a_backward_clock_step_lists_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The reports list sorts by ``at`` and pages after a slug, so a pointer stamped
+    # before one a client holds would never be listed.
+    slug = _slug(ORDINARY)
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(member_goals, "_now", lambda: now[0])
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="first", title="One")
+    now[0] -= 3600
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="second", title="Two")
+    reports = member_goals.read_goals(slug, ORDINARY)["reports"]
+    ordered = sorted(reports, key=lambda r: float(r["at"]))
+    assert [r["slug"] for r in ordered] == ["first", "second"]
+    assert float(ordered[1]["at"]) > float(ordered[0]["at"])

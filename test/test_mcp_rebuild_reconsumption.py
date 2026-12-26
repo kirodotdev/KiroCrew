@@ -22,7 +22,7 @@ from mcp_merge_helpers import bundled_defaults as _bundled_defaults
 from mcp_merge_helpers import run_install_mcp_merge as _run_install_mcp_merge
 
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
-from kiro_crew.mcp_provenance import DERIVED_KEY
+from kiro_crew.mcp_provenance import DERIVED_KEY, SOURCE_KEY
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +235,33 @@ class TestAnAgentOnlyCommandIsReDerived:
         )
         assert back["s"]["command"] == str(new)
 
+    def test_a_resolving_scope_command_does_not_take_over_an_agent_only_server(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A scope switching programs rewrites a scope-owned entry, never a recorded one.
+
+        A rewrite would leave the record naming a command the entry does not run, so
+        it could not rebind the server once the scope entry goes away.
+        """
+        monkeypatch.setenv("PATH", "/usr/bin")
+        cfg_dir = _bundled_defaults(tmp_path)
+        old, other = tmp_path / "old" / "srv", tmp_path / "other" / "tool"
+        for p in (old, other):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("#!/bin/sh\n")
+            p.chmod(0o755)
+        which = lambda c, **kw: str(old) if c == "srv" else None  # noqa: E731
+
+        _emitted(tmp_path, cfg_dir, {})
+        _make_agent_only(tmp_path, "s", "srv")
+        _emitted(tmp_path, cfg_dir, {}, which_side_effect=which)
+
+        with_scope = _emitted(
+            tmp_path, cfg_dir, {"s": {"command": str(other)}}, which_side_effect=which
+        )
+        assert with_scope["s"]["command"] == str(old)
+        assert with_scope["s"][DERIVED_KEY] == {"from": "srv", "emitted": str(old)}
+
     def test_a_recovered_source_rebinds_after_being_retained(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -316,6 +343,34 @@ class TestTheRecordIsNotPartOfSpecIdentity:
         recorded = dict(plain)
         recorded[DERIVED_KEY] = {"from": "srv", "emitted": "/abs/srv"}
         assert _norm_mcp_spec(recorded) == _norm_mcp_spec(plain)
+
+    def test_the_app_source_stamp_is_excluded_from_the_dedup_comparison(self) -> None:
+        from kiro_crew.agent import _norm_mcp_spec
+
+        plain = {"command": "/abs/srv", "args": ["--x"]}
+        stamped = {**plain, SOURCE_KEY: "chorus:srv"}
+        assert _norm_mcp_spec(stamped) == _norm_mcp_spec(plain)
+
+    @pytest.mark.parametrize("user_key", ["team/service", "longer-user-scope:team/service"])
+    def test_an_equivalent_user_entry_converging_onto_the_alias_keeps_the_stamp(
+        self, user_key: str
+    ) -> None:
+        # The user's declaration is placed before or after the app's (longest
+        # slash key first); either way the surviving alias entry stays stamped.
+        from kiro_crew.agent_materialization import mcp_aliases
+
+        spec = {"url": "http://127.0.0.1:1/mcp"}
+        config = {
+            "mcpServers": {
+                "chorus:team/service": {**spec, SOURCE_KEY: "chorus:team/service"},
+                user_key: dict(spec),
+            },
+            "tools": [],
+        }
+        mounted = mcp_aliases.normalize_server_keys(config, set())
+        assert set(config["mcpServers"]) == {"team-service"}
+        assert config["mcpServers"]["team-service"][SOURCE_KEY] == "chorus:team/service"
+        assert mounted["chorus:team/service"] == "team-service"
 
     def test_a_real_difference_still_differs(self) -> None:
         """The exclusion must not flatten specs that genuinely disagree."""

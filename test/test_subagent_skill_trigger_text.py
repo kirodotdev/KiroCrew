@@ -129,7 +129,9 @@ def test_the_prefix_carries_the_trigger_words():
 async def test_child_triggers_read_the_raw_task():
     task = "pick the better of two designs"
     args, kwargs = await _child_build_call(task)
-    assert args[0].startswith(_SYSTEM_PREFIX)
+    # The task opens with Kiro Crew's prefix; the child's AWS line rides the
+    # turn's context, not the task (``aws_access.turn_block``).
+    assert args[0] == _SYSTEM_PREFIX + task
     assert kwargs.get("skill_trigger_text") == task
 
 

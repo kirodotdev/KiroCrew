@@ -20,6 +20,7 @@ import pathlib
 import sys
 
 import pytest
+from conftest_floor_guards import floor_guard
 
 
 @pytest.fixture(scope="session")
@@ -34,13 +35,14 @@ def _xdg_config_root(tmp_path_factory):
     return tmp_path_factory.mktemp("xdg")
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     """Point ``$XDG_CONFIG_HOME`` at a tmp dir so no test writes a real unit file.
 
-    ``dev_fleet._dropin_path()`` resolves the make-live systemd drop-in as
-    ``$XDG_CONFIG_HOME/systemd/user/kirocrew-gateway.service.d/make-live.conf``,
-    falling back to ``~/.config`` when the variable is unset — which is the
+    ``gateway_cutover.service._dropin_path()`` resolves the make-live systemd drop-in as
+    ``$XDG_CONFIG_HOME/systemd/user/<live unit>.d/make-live.conf``, where the live
+    unit is ``kirocrew.service`` or ``kirocrew-gateway.service``, and falls back to
+    ``~/.config`` when the variable is unset — which is the
     default on most developer machines and in CI. So a test that reaches the
     cutover path without stubbing ``_dropin_path`` writes the operator's real
     drop-in. That is how a test once took the gateway down.
@@ -48,8 +50,8 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     Redirecting the variable fixes the whole class rather than one call site,
     because the production code already honours it (its docstring notes a literal
     ``~/.config`` would be the wrong directory on a host that sets XDG). It is
-    also not dev-fleet-specific: ``pptx_maker/backend/paths.py`` resolves against
-    the same variable, so its tests stop touching the real config dir too.
+    also not cutover-specific: any module that resolves against the same
+    variable stops touching the real config dir in its tests too.
 
     A test that wants its own value still wins — it sets XDG later, and reverts
     independently.
@@ -58,22 +60,22 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(_xdg_config_root))
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_kiro_cli_sign_in_store(_xdg_config_root, _floor_monkeypatch):
     """Point the shared sign-in resolver's kiro-cli store at a path that is not there.
 
-    ``enterprise_sign_in._kiro_cli_store`` resolves kiro-cli's real store under the
+    ``lts_sign_in._kiro_cli_store`` resolves kiro-cli's real store under the
     real home, so without this every test of the resolver -- and of anything that
     asks it, such as the KAS spawn owner -- would read the developer's own kiro-cli
     sign-in. A test that wants a kiro-cli sign-in points this at its own store.
     """
     _floor_monkeypatch.setattr(
-        "kiro_crew.enterprise_sign_in._kiro_cli_store",
+        "kiro_crew.lts_sign_in._kiro_cli_store",
         lambda: _xdg_config_root / "no-kiro-cli" / "data.sqlite3",
     )
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
     """Pin the launchd install paths, which ``$XDG_CONFIG_HOME`` cannot reach.
 
@@ -96,12 +98,12 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
     ``test_install_writes_plist_and_loads`` does. Raised in review of the drop-in fix.
 
     Every binding is patched rather than just the canonical one, because both
-    consumers import by value: ``dev_fleet.gateway_service`` holds its own
+    consumers import by value: ``service.gateway_backends`` holds its own
     ``PLIST_PATH`` and its own ``launchd_live_program`` reference, and
     ``LaunchdBackend.live_program()`` calls that function fresh on each use instead
     of reading the constant.
 
-    ``gateway_service`` is patched only when it is already imported. It is a heavy
+    ``service.gateway_backends`` is patched only when it is already imported. It is a heavy
     module and forcing it in for all ~31k tests would cost more than it protects; a
     test that imports it later binds from the already-patched ``service.macos``, so
     it inherits the tmp paths anyway.
@@ -129,7 +131,7 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
         "kiro_crew.service.common": {"launchd_live_program": lambda: launcher},
     }
     lazy: dict[str, dict[str, object]] = {
-        "kiro_crew.apps.builtins.dev_fleet.gateway_service": {
+        "kiro_crew.service.gateway_backends": {
             "PLIST_PATH": plist_path,
             "launchd_live_program": lambda: launcher,
         },
@@ -175,7 +177,7 @@ def _sandbox_mount_source_root(tmp_path_factory):
     return tmp_path_factory.mktemp("sb-mount-src")
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_sandbox_mount_source_roots(_sandbox_mount_source_root, _floor_monkeypatch):
     """Point the sandbox mount-source sweep away from the host's real tmpfs.
 
@@ -262,7 +264,7 @@ def _isolate_sandbox_mount_source_roots(_sandbox_mount_source_root, _floor_monke
     monkeypatch.setattr(sandbox_mod, "_bound_source_basenames", _unproven_bound_sources)
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _pin_kill_and_reap_group_probe(_floor_monkeypatch):
     """Stop ``kill_and_reap``'s group-kill skip from reading host process state.
 
@@ -302,7 +304,73 @@ def _pin_kill_and_reap_group_probe(_floor_monkeypatch):
     monkeypatch.setattr(platform_compat, "_shares_own_process_group", lambda _pid: False)
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
+def _pin_own_host_names(_floor_monkeypatch):
+    """Keep the ssh self-target floor's own-host set off this machine's network.
+
+    The first read of ``argv_floor._own_host_names`` in a process seeds the set with
+    ``_own_interface_addresses`` (a datagram ``connect`` to two documentation peers to
+    learn the outbound address) and starts the ``kirocrew-own-host-resolve`` worker,
+    which runs ``socket.getfqdn()`` and ``socket.getaddrinfo`` on this host's names.
+    Any shell command a test vets can reach it, and every gateway boot warms it, so
+    whichever test read it first on a worker paid for a resolver it never asked about,
+    and every later test read what that host's DNS answered.
+
+    The pin is the set a packet-less seed gives: the hostname forms
+    ``socket.gethostname()`` reports (a local call, no lookup) and the loopback
+    addresses. The worker's backoff is pushed out so it never starts, and the
+    address table counts as read, so an IP literal is judged against this set and
+    the kernel probe rather than refused while a worker that never runs is awaited.
+    A test of the seed, the worker or the unread-table window sets those names
+    itself; its patch is applied after this one and wins.
+    """
+    import socket
+
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    names = {"127.0.0.1", "::1"}
+    with contextlib.suppress(OSError):
+        short = socket.gethostname().strip().lower()
+        names |= {short, short.split(".", 1)[0]} - {""}
+    monkeypatch = _floor_monkeypatch
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset(names))
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
+    monkeypatch.setattr(argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
+
+
+@floor_guard
+def _pin_host_verdicts_not_self(_floor_monkeypatch):
+    """Answer the ssh floor's DNS-alias verdict for every host name as "not this host".
+
+    A host name in an ssh target position that the textual layers cannot place goes to
+    ``argv_floor._resolved_host_verdict``, which starts a ``kirocrew-host-verdict``
+    worker that runs ``socket.getaddrinfo`` on the name and caches the answer for the
+    process. Shell-vetting tests name made-up hosts (``host``, ``dev-dsk``, and ``s3``
+    when an ``aws s3`` argument is read as a host), so each such test asked the
+    runner's DNS about a name nobody serves, and a later test on the worker read
+    whatever it cached.
+
+    The pin answers what DNS answers for such a name, which resolves nowhere near this
+    machine: not self. A name that is this machine is still caught by the own-host set,
+    which runs first, and a dotless alias by the hosts-file layer. Tests of the verdict
+    layer bind the real function back, captured at import
+    (``_REAL_RESOLVED_HOST_VERDICT`` in ``test/denied_commands_security_helpers.py``),
+    and stub the resolver underneath it; their patch is applied after this one and wins.
+    """
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+
+    def _not_self(_host: str, *, fail_closed: bool = True) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(argv_floor, "_resolved_host_verdict", _not_self)
+
+
+@floor_guard
 def _no_credential_env_residue():
     """Restore the credential env vars a test may have had INJECTED into it.
 
@@ -335,7 +403,8 @@ def _no_credential_env_residue():
     def _is_credential(key: str) -> bool:
         return key in fixed or _JIRA_TOKEN_RE.match(key) is not None
 
-    before = {key: value for key, value in os.environ.items() if _is_credential(key)}
+    # Keys first: only a credential's value is read, not every variable's.
+    before = {key: os.environ[key] for key in os.environ if _is_credential(key)}
     try:
         yield
     finally:
@@ -347,7 +416,7 @@ def _no_credential_env_residue():
                 os.environ[key] = before[key]
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _no_model_download(_floor_monkeypatch, _isolation_dirs):
     """Never let a test download model weights over the network.
 
@@ -383,9 +452,15 @@ def _no_model_download(_floor_monkeypatch, _isolation_dirs):
     # lock file into the repo root, plus a background reader thread that outlives the
     # test. Tests that exercise telemetry delete this var themselves (test/metrics/).
     monkeypatch.setenv("KIROCREW_TELEMETRY", "0")
+    # A developer's ambient DO_NOT_TRACK would outrank every per-test opt-in
+    # (off wins), so tests that turn recording on would fail only on their machine.
+    # An ambient KIROCREW_TELEMETRY_DISABLED holds the unwritten default off the
+    # same way. Tests that exercise either variable set it themselves.
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("KIROCREW_TELEMETRY_DISABLED", raising=False)
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _no_default_builtin_skills_sync(request, _floor_monkeypatch):
     """Stop a bare ``SkillsLoader()`` / ``ContextBuilder()`` from syncing builtins.
 
@@ -434,7 +509,7 @@ def _no_default_builtin_skills_sync(request, _floor_monkeypatch):
     monkeypatch.setattr(SkillsLoader, "__init__", _init_without_builtins_by_default)
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _no_central_policy_fetch(_floor_monkeypatch):
     """Keep every test off the operator's fleet policy endpoint, and stop the poller.
 
@@ -519,7 +594,7 @@ def _reset_platform_context(_floor_monkeypatch):
     _reset_boot_state()
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_pre_exec_stops(_floor_monkeypatch):
     """Give every test its own registry of pre-exec stops.
 
@@ -533,7 +608,7 @@ def _isolate_pre_exec_stops(_floor_monkeypatch):
     _floor_monkeypatch.setattr(pre_exec_stops, "_stops", {})
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_agent_state_sidecar(_isolation_dirs, _floor_monkeypatch):
     """Pin the agent_state sidecar to a tmp dir for the whole suite.
 
@@ -565,7 +640,7 @@ def _pin_agent_state_sidecar(monkeypatch, sidecar_root) -> None:
 _MEMBER_EVENTLOG_DRAIN_SECONDS = 30.0
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _reset_member_eventlog_singleton(_isolate_kirocrew_home):
     """Drain the member event-log queue a test filled, and reset the service singleton.
 

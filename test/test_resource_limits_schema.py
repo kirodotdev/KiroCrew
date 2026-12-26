@@ -30,7 +30,9 @@ from kiro_crew.config.loader import (
 _ALL_KEYS = (
     "max_open_files",
     "max_processes",
+    "max_user_processes",
     "max_memory_mb",
+    "max_address_space_mb",
     "max_cpu_seconds",
     "cpu_weight",
     "max_cpu_percent",
@@ -123,6 +125,38 @@ class TestSchemaShape:
 
 
 class TestParseRule:
+    @pytest.mark.parametrize(
+        ("key", "widest", "wraps_to_a_small_ceiling", "wraps_to_none"),
+        [
+            ("max_processes", 2**32 - 1, 2**32 + 3, 2**32),
+            ("max_memory_mb", 2**44 - 1, 2**44 + 64, 2**44),
+        ],
+    )
+    def test_a_value_wider_than_the_windows_job_field_is_refused(
+        self, key, widest, wraps_to_a_small_ceiling, wraps_to_none
+    ):
+        """kirodotdev/KiroCrew#58794: ``ActiveProcessLimit`` is a 32-bit DWORD and
+        ``JobMemoryLimit`` a 64-bit byte count, and ctypes truncates a wider value
+        silently, so 2**32 + 3 processes ran as a ceiling of 3 and 2**32 as none.
+        The widest value that fits is kept; one past it is refused, so the module
+        default applies rather than a wrapped ceiling."""
+        assert getattr(ResourceLimitsConfig.from_raw({key: widest}), key) == widest
+        for oversized in (wraps_to_a_small_ceiling, wraps_to_none, float(wraps_to_none)):
+            assert getattr(ResourceLimitsConfig.from_raw({key: oversized}), key) is None
+
+    def test_the_bounds_fit_the_job_fields_they_fill(self):
+        """The bound is the field width: the widest ``max_memory_mb`` in bytes and
+        the widest ``max_processes`` both fit their ctypes fields unchanged."""
+        import ctypes
+
+        from kiro_crew.config.sections_limits import MAX_MEMORY_MB_MAX, MAX_PROCESSES_MAX
+
+        assert ctypes.c_uint32(MAX_PROCESSES_MAX).value == MAX_PROCESSES_MAX
+        assert ctypes.c_uint32(MAX_PROCESSES_MAX + 1).value != MAX_PROCESSES_MAX + 1
+        widest_bytes = MAX_MEMORY_MB_MAX * 1024 * 1024
+        assert ctypes.c_uint64(widest_bytes).value == widest_bytes
+        assert ctypes.c_uint64((MAX_MEMORY_MB_MAX + 1) * 1024 * 1024).value == 0
+
     def test_explicit_zero_is_kept(self):
         """The rlimit path documents ``0`` as "leave the limit unchanged", so the
         parse must pass it through rather than treat it as absent."""
@@ -407,10 +441,23 @@ class TestRlimitConsumer:
         from kiro_crew.security import resource_limit_spec
 
         spec = dict(
-            resource_limit_spec({"resource_limits": {"max_processes": 64, "max_memory_mb": 512}})
+            resource_limit_spec(
+                {"resource_limits": {"max_user_processes": 64, "max_address_space_mb": 512}}
+            )
         )
         assert spec["RLIMIT_NPROC"] == 64
         assert spec["RLIMIT_AS"] == 512 * 1024 * 1024
+
+    def test_max_processes_is_the_scope_task_cap_and_sets_no_rlimit(self):
+        """``max_processes`` sizes the cgroup scope's TasksMax. Applied as
+        RLIMIT_NPROC as well, it capped every process and thread of the
+        gateway's user, so a value sized for one scope stopped spawns from
+        forking. The per-user cap is its own opt-in key."""
+        from kiro_crew.security import resource_limit_spec
+
+        assert "RLIMIT_NPROC" not in dict(
+            resource_limit_spec({"resource_limits": {"max_processes": 64}})
+        )
 
     @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
     def test_a_non_finite_value_no_longer_raises(self, bad):
@@ -420,7 +467,7 @@ class TestRlimitConsumer:
         routed spawn, so one typo in config.json failed every agent launch."""
         from kiro_crew.security import _RLIMIT_DEFAULTS, resource_limit_spec
 
-        spec = dict(resource_limit_spec({"resource_limits": {"max_processes": bad}}))
+        spec = dict(resource_limit_spec({"resource_limits": {"max_user_processes": bad}}))
         assert "RLIMIT_NPROC" not in spec
         # The unrelated keys are untouched by one bad neighbour.
         assert spec["RLIMIT_NOFILE"] == _RLIMIT_DEFAULTS["max_open_files"]

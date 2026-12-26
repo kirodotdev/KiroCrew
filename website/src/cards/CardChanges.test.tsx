@@ -3,8 +3,9 @@
  * only (never also the whole list before → after), a scalar as old → new. A
  * list setting's card is titled and labelled for what the person will see.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
+import { installInitialResizeObserver } from '../test/initialResizeObserver'
 import { i18nT } from '../i18n/t'
 import { fmtList } from '../i18n/format'
 import { effortLabel } from '../lib/effort'
@@ -186,6 +187,8 @@ describe('CardChanges', () => {
     }
     Object.defineProperty(proto, 'scrollWidth', { configurable: true, get: () => 900 })
     Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => 300 })
+    // The code box's edges are first measured on the observer's first delivery.
+    installInitialResizeObserver()
     try {
       render(<CardChanges changes={[
         { field: 'workflow_source', label: 'Script', after: 'X = 1  # ' + 'a'.repeat(140) },
@@ -197,6 +200,7 @@ describe('CardChanges', () => {
       expect(notes).toHaveLength(2)
       for (const n of notes) expect(n).toHaveTextContent(L('code_scrolls'))
     } finally {
+      vi.unstubAllGlobals()
       for (const [k, d] of Object.entries(saved)) {
         if (d) Object.defineProperty(proto, k, d)
         else delete (proto as unknown as Record<string, unknown>)[k]
@@ -240,17 +244,6 @@ describe('CardChanges', () => {
     expect(screen.getByText(/notes/).textContent).toContain('release-tools')
     expect(screen.getByText(L('carried_skill_files', { name: 'drafts', count: 2 }))).toBeTruthy()
     expect(screen.getByText('run.py')).toBeTruthy()
-  })
-
-  it('shows the "request tools" flag as off → on in plain words, with what it means', () => {
-    render(<CardChanges changes={[{ field: 'dynamic_capabilities', label: 'dynamic_capabilities', before: false, after: true }]} />)
-    const value = screen.getByTestId('change-card-value').textContent ?? ''
-    expect(value).toContain(L('tool_access_not_allowed'))
-    expect(value).toContain(L('tool_access_allowed'))
-    expect(value).not.toMatch(/true|false/)
-    expect(screen.getByText(L('field_dynamic_capabilities'))).toBeTruthy()
-    expect(screen.getByTestId('change-card-hint')).toHaveTextContent(L('dynamic_capabilities_hint'))
-    expect(L('field_dynamic_capabilities')).not.toMatch(/preview|dynamic/i)
   })
 
   it("shows an import card's sender and what it leaves out in the reader's language", () => {

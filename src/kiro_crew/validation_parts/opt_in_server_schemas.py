@@ -17,8 +17,16 @@ from kiro_crew import member_goals as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.work_vocab import (
+    WORK_ASK_LABEL_CHARS,
+    WORK_ASK_MAX_OPTIONS,
+    WORK_ASK_OUTCOME_CHARS,
+    WORK_ASK_WHAT_CHARS,
+    WORK_ASK_WHY_CHARS,
     WORK_BLOCKED_REASONS,
+    WORK_CONDUCTOR_RETIRE_REASONS,
     WORK_ITEM_STATES,
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_REASON_STATUSES,
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
@@ -210,7 +218,11 @@ _WORK_VERDICTS = frozenset(WORK_VERDICTS)
 _WORK_ITEM_STATES = frozenset(WORK_ITEM_STATES)
 #: A superset of the store's six conductor actions: ``accept`` promotes a worker's
 #: claimed ``pr`` into ``acceptance`` and is served by its own store function.
-_WORK_RECORD_ACTIONS = frozenset({"create", "bind", "decide", "verdict", "close", "goal", "accept"})
+#: ``ask`` records what an item needs from the person, why, and the options.
+#: ``retire`` moves the caller's own crew-bound item off its crew.
+_WORK_RECORD_ACTIONS = frozenset(
+    {"create", "bind", "decide", "verdict", "close", "goal", "accept", "ask", "retire"}
+)
 
 WORK_BRIEF_SCHEMA = ToolSchema(tool_name="work_brief")
 
@@ -235,6 +247,21 @@ WORK_REPORT_SCHEMA = ToolSchema(
         # wait on a person (which holds it) from one on a build (which does not);
         # the pairing with ``status`` is ``_validate_work_report``'s check.
         FieldSpec("reason", str, allowed=frozenset(WORK_BLOCKED_REASONS)),
+        # When a ``progress`` report's worker will resume. Whether it parses, is in the
+        # future and pairs with ``progress`` is the store's check (``_require_wake_at``).
+        FieldSpec("wake_at", str, max_len=40),
+        # Where a hosted discussion stands. Its parts and their caps are the store's
+        # check (``_require_discussion``), which names the part that failed.
+        FieldSpec("discussion", dict),
+        # Files or links the person asked for, the moment they exist. Whether each is
+        # an absolute path or a URL is the store's check (``_require_deliverables``).
+        FieldSpec(
+            "deliverables",
+            list,
+            max_items=WORK_MAX_DELIVERABLES,
+            item_type=str,
+            item_max_len=WORK_MAX_DELIVERABLE_CHARS,
+        ),
     ],
     custom_validator=lambda cleaned: _validate_work_report(cleaned),
 )
@@ -284,12 +311,46 @@ WORK_LEDGER_RECORD_SCHEMA: ToolSchema = ToolSchema(
         FieldSpec("goal", str, max_len=2000),
         FieldSpec("round", int, min_val=0, max_val=1_000_000),
         FieldSpec("fails", int, min_val=0, max_val=1_000_000),
-        # The store re-checks the same ranges; refusing here names the field early.
-        FieldSpec("item_cap", int, min_val=1, max_val=256),
+        # The store re-checks the same range; refusing here names the field early.
         FieldSpec("concurrency_cap", int, min_val=1, max_val=32),
         FieldSpec("new_goal", bool),
+        # ``ask``: the store re-checks every cap and that ``pick`` is one of the labels.
+        FieldSpec("what", str, max_len=WORK_ASK_WHAT_CHARS),
+        FieldSpec("why", str, max_len=WORK_ASK_WHY_CHARS),
+        FieldSpec(
+            "options",
+            list,
+            item_type=dict,
+            max_items=WORK_ASK_MAX_OPTIONS,
+            # One option: a label and what choosing it leads to.
+            item_schema=ToolSchema(
+                tool_name="work_ledger_record.options",
+                fields=[
+                    FieldSpec("label", str, required=True, max_len=WORK_ASK_LABEL_CHARS),
+                    FieldSpec("outcome", str, max_len=WORK_ASK_OUTCOME_CHARS),
+                ],
+            ),
+        ),
+        FieldSpec("pick", str, max_len=WORK_ASK_LABEL_CHARS),
+        FieldSpec("pick_why", str, max_len=WORK_ASK_OUTCOME_CHARS),
+        # ``retire``: only a conductor's reasons; ``crew_unreachable`` is the hub's.
+        FieldSpec("reason", str, allowed=frozenset(WORK_CONDUCTOR_RETIRE_REASONS)),
+        # When the patrol rechecks a ``pending`` verdict. The pairing is checked below;
+        # whether it parses, is in the future and within a day is the store's check.
+        FieldSpec("pending_wake_at", str, max_len=40),
     ],
+    custom_validator=lambda cleaned: _validate_work_record(cleaned),
 )
+
+
+def _validate_work_record(cleaned: dict[str, Any]) -> None:
+    """``pending_wake_at`` asks for a recheck, so it rides only on a ``pending`` verdict."""
+    if cleaned.get("pending_wake_at") is not None and (
+        cleaned.get("action") != "verdict" or cleaned.get("verdict") != "pending"
+    ):
+        raise ValidationError(
+            "pending_wake_at", "is allowed only with action verdict and verdict pending"
+        )
 
 
 def _validate_work_report(cleaned: dict[str, Any]) -> None:
@@ -332,7 +393,30 @@ MCP_WORK_SCHEMAS: dict[str, ToolSchema] = {
     "work_report": WORK_REPORT_SCHEMA,
     "work_ledger_read": WORK_LEDGER_READ_SCHEMA,
     "work_ledger_record": WORK_LEDGER_RECORD_SCHEMA,
+    # The record route's ``ask`` write as its own tool, inline so the facade
+    # gains no name: the record schema's own specs; the tool adds ``action=ask``.
+    "work_ask_record": ToolSchema(
+        tool_name="work_ask_record",
+        fields=[
+            f
+            for f in WORK_LEDGER_RECORD_SCHEMA.fields
+            if f.name in ("item_id", "what", "why", "options", "pick", "pick_why")
+        ],
+    ),
     "work_ledger_rebuild": WORK_LEDGER_REBUILD_SCHEMA,
+    # The conductor check (``mcp_work.CHECK_TOOLS``), inline so the facade gains
+    # no name. ``accept_eval``: the ``accept_batch`` document; each item's fields
+    # are the evaluator's to judge (one bad item is a verdict, not a refusal), so
+    # only shape and count are checked; 256 is the store's stored-item bound.
+    # With no document the tool evaluates the caller's own ``done`` items, and
+    # ``item_id`` (the record schema's own rule) narrows that to one of them.
+    "accept_eval": ToolSchema(
+        tool_name="accept_eval",
+        fields=[
+            FieldSpec("items", list, max_items=256),
+            next(f for f in WORK_LEDGER_RECORD_SCHEMA.fields if f.name == "item_id"),
+        ],
+    ),
 }
 
 
@@ -357,10 +441,12 @@ PANEL_PUBLISH_SCHEMA = ToolSchema(
 # would pass it through unvalidated.
 PANEL_TEMPLATES_SCHEMA = ToolSchema(tool_name="panel_templates")
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason: the tool takes no
-#: arguments, and an empty registered schema REJECTS an unexpected one where no
-#: schema at all would pass it through unvalidated.
-DASHBOARD_FIELDS_SCHEMA = ToolSchema(tool_name="dashboard_fields")
+#: ``names`` narrows the read to the fields a crewmate is about to write; each name is
+#: capped like ``dashboard_write``'s ``field``.
+DASHBOARD_FIELDS_SCHEMA = ToolSchema(
+    tool_name="dashboard_fields",
+    fields=[FieldSpec("names", list, item_type=str, item_max_len=64)],
+)
 
 DASHBOARD_WRITE_SCHEMA = ToolSchema(
     tool_name="dashboard_write",
@@ -459,10 +545,25 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # was wrong; a second shape here would either contradict it or restate it,
         # and a restatement goes stale the day the catalog grows.
         FieldSpec("model", dict, required=True),
-        FieldSpec("view", dict, required=True),
+        # One of the two, never both: the page inline, or an absolute path to the
+        # page's HTML that the gateway reads through the outbound-file gate
+        # (``dashboard/handlers/dashboard_view_file.py``). Which one was sent is the
+        # route's check, since a ToolSchema has no "exactly one of". The path reaches
+        # the route byte-for-byte (item_no_sanitize), as ``deploy_artifact``'s
+        # ``local_dir`` does: normalising a decomposed (NFD) file name would name
+        # another file than the one on disk.
+        FieldSpec("view", dict),
+        FieldSpec("view_file", str, max_len=4096, item_no_sanitize=True),
         # Optional: a client can drop an empty object, and the package store reads a
         # missing theme as ``{"tokens": {}}``.
         FieldSpec("theme", dict),
+        # Optional, and absent means "keep the stored widgets": a save without it
+        # behaves as it did before widgets existed. Typed only as a list for the same
+        # reason as above; ``dashboard_widgets`` owns the shape and its refusals.
+        FieldSpec("widgets", list),
+        # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
+        # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
+        FieldSpec("refresh", list),
     ],
 )
 
@@ -613,6 +714,12 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
                 str,
                 max_len=16,
                 pattern=re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$"),
+                # find_ui's catalogue (mcp_guide_tool_list) states the same shape.
+                pattern_hint=(
+                    "expected a language code of 2-3 letters with at most one more part "
+                    "of 2-8 letters or digits after '-' or '_', such as 'en', 'zh-CN' "
+                    "or 'zh-Hant'"
+                ),
             ),
             FieldSpec("surface", str, max_len=64, pattern=re.compile(r"^[a-z][a-z0-9-]{0,63}$")),
             FieldSpec(
@@ -728,6 +835,34 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
     ),
     "save_notes": ToolSchema(
         tool_name="save_notes",
-        fields=[FieldSpec("text", str, required=True, max_len=_goals.NOTES_MAX_CHARS)],
+        # Not ``required=True``: a required string refuses one that sanitizes to
+        # nothing, and an empty text is how the notes are cleared. The server
+        # refuses a call without the key (``mcp_mate._call_tool_inner``).
+        fields=[FieldSpec("text", str, max_len=_goals.NOTES_MAX_CHARS)],
+    ),
+    "memory_list": ToolSchema(
+        tool_name="memory_list",
+        fields=[
+            # ``change_card_memory.MEMORY_KINDS``, spelled out: importing it here
+            # would load it before every server's tool list.
+            FieldSpec(
+                "kind",
+                str,
+                required=True,
+                max_len=9,
+                allowed=frozenset({"fact", "episode", "directive"}),
+            ),
+            FieldSpec("query", str, max_len=200),
+            FieldSpec("sort", str, max_len=16),
+            FieldSpec("offset", int),
+            FieldSpec("limit", int),
+        ],
+    ),
+    "propose_memory_changes": ToolSchema(
+        tool_name="propose_memory_changes",
+        fields=[
+            FieldSpec("changes", list, required=True),
+            FieldSpec("reason", str, max_len=500),
+        ],
     ),
 }

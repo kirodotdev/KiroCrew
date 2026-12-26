@@ -20,6 +20,7 @@ import {
   FALLBACK_PROVIDERS,
   FALLBACK_STREAMING_PROVIDERS,
   PROVIDER_APPLE,
+  PROVIDER_CODEX,
   PROVIDER_LABEL_KEY,
   PROVIDER_LOCAL,
   PROVIDER_TRANSCRIBE,
@@ -48,7 +49,7 @@ describe('provider labels', () => {
     // it exists to catch — including a retired provider left behind, which would
     // keep offering a label for something the backend refuses.
     expect(Object.keys(PROVIDER_LABEL_KEY).sort()).toEqual(
-      [PROVIDER_APPLE, PROVIDER_LOCAL, 'off', PROVIDER_TRANSCRIBE].sort(),
+      [PROVIDER_APPLE, PROVIDER_CODEX, PROVIDER_LOCAL, 'off', PROVIDER_TRANSCRIBE].sort(),
     )
   })
 
@@ -104,6 +105,13 @@ describe('availability reasons', () => {
     expect(Object.keys(UNAVAILABLE_CODE_KEY).sort()).toEqual([
       'stt_apple_needs_toolchain',
       'stt_apple_unsupported',
+      'stt_codex_cli_unresolved',
+      'stt_codex_extra_missing',
+      'stt_codex_failed',
+      'stt_codex_login_required',
+      'stt_codex_missing',
+      'stt_codex_sandbox_unavailable',
+      'stt_codex_voice_unavailable',
       'stt_disabled',
       'stt_extra_missing',
       'stt_import_failed',
@@ -208,8 +216,10 @@ describe('a streaming session that failed', () => {
     // `stt/engine.py`, plus `stt_model_missing`, which the socket also sends and which
     // needs different words below the composer than in the settings panel, and
     // `stt_consent_required`, the AWS consent gate's refusal of a Transcribe stream.
+    // `duplex_failed` comes from `lib/duplexVoice.ts`, for the desktop agent panel alone.
     // An omission renders the backend's English sentence.
     expect(Object.keys(STREAM_ERROR_CODE_KEY).sort()).toEqual([
+      'duplex_failed',
       'stt_aws_access_denied',
       'stt_consent_required',
       'stt_decode_failed',
@@ -223,7 +233,10 @@ describe('a streaming session that failed', () => {
 
   it('has a catalog string behind each code key', () => {
     for (const [code, key] of Object.entries(STREAM_ERROR_CODE_KEY)) {
-      expect(manualStreamErrors[streamLeaf(key)], code).toBeTruthy()
+      // The panel's own words are in its part of the catalog.
+      const text = key.startsWith('lib.sttProviders.') ? manualStreamErrors[streamLeaf(key)] : streamErrorMessage(code)
+      expect(text, code).toBeTruthy()
+      expect(text).not.toBe(key)
     }
   })
 
@@ -264,6 +277,15 @@ describe('a streaming session that failed', () => {
     expect(streamErrorMessage('stt_extra_missing', 'raw english')).toBe(
       manualStt.unavailable_extra_missing,
     )
+  })
+
+  it('a registered provider that cannot run says its own reason and what to sign in to', () => {
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not signed in to Acme.', 'Acme account')).toBe(
+      'Not signed in to Acme. Sign in with your Acme account to use it.',
+    )
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not installed.')).toBe('Not installed.')
+    // One that names no reason gets the sentence Settings shows, in the page's language.
+    expect(streamErrorMessage('stt_provider_unavailable', '')).toBe("This provider can't run right now.")
   })
 
   it('keeps the server sentence for a code this build does not know', () => {

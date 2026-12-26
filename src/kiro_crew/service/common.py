@@ -6,12 +6,14 @@ import enum
 import os
 import shlex
 import shutil
+import stat
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 
 from kiro_crew.config import loader
+from kiro_crew.config.paths import CONFIG_DIR_NAME
 
 SERVICE_NAME = "kirocrew"  # systemd unit name (without .service)
 LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
@@ -26,6 +28,23 @@ LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
 _AUTH_ENV_VAR = "KIRO_API_KEY"
 
 
+def _has_control_character(value: str) -> bool:
+    """True when *value* holds a C0 control character or DEL."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def inheritable_path_entry(entry: str) -> bool:
+    """True when an inherited ``PATH`` entry may be written into a service definition.
+
+    The entry must be absolute: a relative one names a directory relative to the
+    working directory of whichever process searches it, so a checkout's
+    ``node_modules/.bin`` could shadow a configured tool. It must hold no control
+    character either: no service definition can carry one, and the renderers
+    refuse the whole value.
+    """
+    return entry.startswith("/") and not _has_control_character(entry)
+
+
 def systemd_quote(value: str) -> str:
     """Double-quote a value for a systemd unit token.
 
@@ -37,7 +56,7 @@ def systemd_quote(value: str) -> str:
     Control characters are rejected rather than escaped: a newline would end
     the physical value and let the remainder be parsed as fresh unit directives.
     """
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if _has_control_character(value):
         raise ValueError(
             "refusing to render a systemd unit value containing a control "
             "character (possible unit-file injection): " + repr(value)
@@ -119,8 +138,10 @@ def kirocrew_bin() -> str:
        are reaped out from under a persisted path.
     3. ``shutil.which("kirocrew")`` — the installed console script, for an
        install whose console script does not sit beside its interpreter.
+       Skipped inside an AppImage runtime mount, like source 2.
     4. ``sys.argv[0]`` — for development installs where ``kirocrew`` isn't on
-       the global PATH.
+       the global PATH. Returned even inside an AppImage runtime mount, so a
+       caller can name it; ``service install`` refuses such a program.
     """
     override = os.environ.get("KIROCREW_SERVICE_BIN", "").strip()
     if override:
@@ -132,10 +153,123 @@ def kirocrew_bin() -> str:
     running = _running_install_bin()
     if running is not None:
         return through_stable_link(running)
-    found = shutil.which("kirocrew")
-    if found:
-        return through_stable_link(found)
+    # Every PATH match, not only the first: a bundled launcher early on PATH must
+    # not hide a lasting one later.
+    # An unset PATH is the platform default, as for `which`; an empty one is nothing.
+    search = os.environ.get("PATH", os.defpath)
+    for entry in search.split(os.pathsep) if search else []:
+        # An empty entry in a non-empty PATH is the working directory, as for `which`.
+        found = shutil.which("kirocrew", path=entry or os.curdir)
+        if not found:
+            continue
+        # Absolute: systemd refuses a relative ExecStart, and a PATH entry may be
+        # one. Joined, not normalized: a `..` after a link must keep its meaning.
+        if not os.path.isabs(found):
+            found = os.path.join(os.getcwd(), found)
+        if not _in_mount(found):
+            return through_stable_link(found)
     return through_stable_link(os.path.realpath(sys.argv[0]))
+
+
+def _in_mount(path: str) -> bool:
+    """Whether *path*, as written or resolved, is inside an AppImage runtime mount."""
+    from kiro_crew.config.paths import _in_ephemeral_tree
+
+    return _in_ephemeral_tree(Path(path)) or _in_ephemeral_tree(Path(os.path.realpath(path)))
+
+
+def service_exec_path(bin_path: str) -> str:
+    """The program a service definition runs for *bin_path* (a
+    :func:`kirocrew_bin` result): the unit's ``ExecStart``, the launchd
+    launcher's ``exec`` target.
+
+    *bin_path* itself, except that a path in a Toolbox tool-version dir is named
+    through the Toolbox launcher (:func:`toolbox_launcher_for`), which runs
+    whatever version is current: Toolbox removes old version dirs on later
+    updates, and the service would then fail to start. ``KIROCREW_SERVICE_BIN``
+    is used as given at install. The service does not keep that variable, so a
+    later heal at gateway start (``macos._repoint_versioned_launcher``) still
+    replaces a target inside a managed-update version folder: the next update
+    removes that folder.
+
+    Only the program the manager starts moves. The launcher itself is a
+    dispatcher every Toolbox tool shares, so the AppArmor profile is never
+    attached to it: :func:`service_attach_path` names the file to attach to.
+
+    The launcher is used only when the version's own ``bin/<name>`` script, the
+    file it execs and the profile attaches to, is there too; otherwise
+    *bin_path* is kept, so the program started and the attach point never part.
+    """
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return bin_path
+    launcher = toolbox_launcher_for(bin_path)
+    if launcher is None or _toolbox_version_script(bin_path) is None:
+        return bin_path
+    return launcher
+
+
+def service_attach_path(bin_path: str) -> str:
+    """The file the service's path-attached AppArmor profile is attached to.
+
+    *bin_path* (a :func:`kirocrew_bin` result) when the service runs it
+    directly. When :func:`service_exec_path` starts the Toolbox launcher
+    instead, the launcher never execs *bin_path*: it execs the version's own
+    ``<version>/bin/<name>`` script, which then runs the interpreter. So that
+    script is the attach point; the kernel applies the profile at its
+    ``execve()``, and every exec under it inherits the profile while no other
+    profile attaches. :func:`kiro_crew.service.apparmor.service_attachment`
+    widens it to every version of this tool.
+    """
+    if service_exec_path(bin_path) == bin_path:
+        return bin_path
+    return _toolbox_version_script(bin_path) or bin_path
+
+
+def _toolbox_version_script(path: str) -> str | None:
+    """The version's own ``bin/<name>`` script for a *path* inside a Toolbox
+    tool-version dir, when it is an executable file, else ``None``."""
+    found = _toolbox_version_parts(path)
+    if found is None:
+        return None
+    version_root, name = found
+    script = PurePath(version_root, "bin", name)
+    try:
+        if os.path.isfile(script) and os.access(script, os.X_OK):
+            return str(script)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _toolbox_version_parts(path: str) -> "tuple[PurePath, str] | None":
+    """``(<home>/.toolbox/tools/<tool>/<version>, <name>)`` for a *path* inside
+    a Toolbox tool-version dir, else ``None``. *path* is read as given."""
+    parts = PurePath(path).parts
+    for i in range(len(parts) - 4):
+        if parts[i : i + 2] == (".toolbox", "tools"):
+            return PurePath(*parts[: i + 4]), parts[-1]
+    return None
+
+
+def toolbox_launcher_for(path: str) -> str | None:
+    """The Toolbox launcher for *path* when it lies in a tool-version dir, else ``None``.
+
+    Toolbox installs each version under ``<home>/.toolbox/tools/<tool>/<version>/``
+    and puts one launcher per command in ``<home>/.toolbox/bin``. *path* is read
+    as given, not resolved, so the home spelling is kept. ``None`` also when that
+    launcher is not an executable file, so the caller keeps *path*.
+    """
+    found = _toolbox_version_parts(path)
+    if found is None:
+        return None
+    version_root, name = found
+    launcher = PurePath(*version_root.parts[:-3], "bin", name)
+    try:
+        if os.path.isfile(launcher) and os.access(launcher, os.X_OK):
+            return str(launcher)
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def _running_install_bin() -> str | None:
@@ -181,6 +315,12 @@ def service_environment(home: str) -> "dict[str, str]":
     * ``KIROCREW_KIRO_BIN`` — only when the installer sets it, made absolute.
       The readiness ``whoami`` probe's real-home fallback keys off it; dropping
       it would leave the gateway not signed in.
+    * ``KIROCREW_NODE_BIN_DIR``: only when the installer sets it to one
+      absolute dir. It puts that Node ahead of nvm's on the MCP search path
+      (:mod:`kiro_crew.env_node_pins`); a relative value or one carrying a
+      ``:`` would add PATH entries nobody named, so it is dropped.
+    * ``KIROCREW_PORT`` / ``KIROCREW_HOME`` — only when the installer sets
+      them, so the service binds the same port and runs the same crew.
     """
     utf8_locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
     env = {
@@ -196,6 +336,13 @@ def service_environment(home: str) -> "dict[str, str]":
     kiro_bin = os.environ.get("KIROCREW_KIRO_BIN", "").strip()
     if kiro_bin:
         env["KIROCREW_KIRO_BIN"] = os.path.abspath(kiro_bin)
+    # Deferred for the reason _mise_shims_dir gives; the one check the MCP search
+    # path applies to the same variable, so the two cannot drift apart.
+    from kiro_crew.env import _validated_bin_dir
+
+    node_bin = _validated_bin_dir(os.environ.get("KIROCREW_NODE_BIN_DIR", ""))
+    if node_bin:
+        env["KIROCREW_NODE_BIN_DIR"] = node_bin
     # KIROCREW_PORT is the only input DASHBOARD_PORT reads, so without it the
     # service can only bind the default 5476. Captured from the installer:
     # `KIROCREW_PORT=5477 kirocrew service install` bakes 5477 into the unit.
@@ -205,7 +352,50 @@ def service_environment(home: str) -> "dict[str, str]":
     port = os.environ.get("KIROCREW_PORT", "").strip()
     if port:
         env["KIROCREW_PORT"] = port
+    # Without KIROCREW_HOME the service resolves the default ~/.kiro/crew and
+    # silently starts a new, empty crew beside the one the installer uses.
+    # Made absolute because the service runs from a different cwd. A leading
+    # "~" stays as typed: config_dir() expands it against the baked HOME, and
+    # expanding it here would name root's home under `sudo -H`.
+    # Unstripped, because config_dir() resolves the raw value: a trimmed copy
+    # would name a different directory from the installer's own. Not
+    # normalized either: abspath() collapses ".." before symlinks resolve, so
+    # it could name another directory than config_dir()'s resolve().
+    # A pod's home is throwaway (`pod down` deletes it), so it is never baked.
+    crew_home = os.environ.get("KIROCREW_HOME", "")
+    if crew_home and not os.environ.get("KIROCREW_POD"):
+        env["KIROCREW_HOME"] = (
+            crew_home
+            if crew_home.startswith("~") or os.path.isabs(crew_home)
+            else os.path.join(os.getcwd(), crew_home)
+        )
     return env
+
+
+def service_dotenv(
+    environ: "Mapping[str, str] | None" = None, plat: "Platform | None" = None
+) -> "tuple[Path, str]":
+    """The ``.env`` the installed service reads, and the account to edit it as.
+
+    ``sudo kirocrew service install`` on systemd runs the unit as ``SUDO_USER``
+    with that account's passwd home (``linux_unit._current_user`` and
+    ``_home_for_user``), while this process's home is root's under ``sudo -H``,
+    so :func:`loader.env_path` would name a file the service never reads. In
+    every other case it is that file and the account is ``""``: no ``sudo``,
+    launchd (whose plist bakes this process's home), or ``KIROCREW_HOME`` set
+    (its own caveat applies).
+    """
+    source = os.environ if environ is None else environ
+    account = source.get("SUDO_USER", "").strip()
+    if (
+        account in ("", "root")
+        or _home_override_is_set(environ)
+        or (plat or current_platform()) is not Platform.SYSTEMD
+    ):
+        return loader.env_path(), ""
+    from kiro_crew.service import linux  # circular import: linux imports this module at load
+
+    return Path(linux._home_for_user(account), CONFIG_DIR_NAME, ".env"), account
 
 
 def api_key_will_be_dropped(environ: "Mapping[str, str] | None" = None) -> bool:
@@ -226,7 +416,7 @@ def api_key_will_be_dropped(environ: "Mapping[str, str] | None" = None) -> bool:
     if not source.get(_AUTH_ENV_VAR, "").strip():
         return False
     try:
-        names = _names_defined_in_env_file(loader.env_path())
+        names = _names_defined_in_env_file(service_dotenv(environ)[0])
     except loader.EnvFileWideEncodingError:
         # The gateway reads a wide file as unset, so the key is dropped.
         return True
@@ -252,13 +442,13 @@ def headless_auth_warning(environ: "Mapping[str, str] | None" = None) -> str:
     """
     if not api_key_will_be_dropped(environ):
         return ""
-    dotenv = loader.env_path()
+    dotenv, account = service_dotenv(environ)
     try:
         _names_defined_in_env_file(dotenv)
     except loader.EnvFileWideEncodingError as exc:
         # Appending UTF-8 after a UTF-16/UTF-32 mark leaves a file the gateway
         # still reads as unset, so the re-save is the only step to give.
-        return _with_home_note(
+        return _with_crew_home_caveat(
             [
                 f"Note: {_AUTH_ENV_VAR} is set in this shell but the service will not",
                 "   inherit it, and the .env it would read the key from cannot be read:",
@@ -269,6 +459,7 @@ def headless_auth_warning(environ: "Mapping[str, str] | None" = None) -> str:
                 f"     {restart_command_hint()}",
             ],
             environ,
+            account,
         )
     # The append must never CREATE the file: under a 022 umask a fresh .env is
     # 0644 until load_credentials() next tightens it. Pre-create and chmod first,
@@ -277,10 +468,13 @@ def headless_auth_warning(environ: "Mapping[str, str] | None" = None) -> str:
     # shlex.quote because the line is pasted verbatim: an unquoted path with a
     # space word-splits, and the redirect would land the key in a different
     # 0644 file that load_credentials() never tightens.
+    #
+    # One && chain, so nothing is appended when the chmod fails, and the echo ends
+    # a last line written without a newline, which the key would otherwise join.
     target = shlex.quote(str(dotenv))
     remedy = (
-        f"touch {target} && chmod 600 {target}\n"
-        f"     printf '%s\\n' \"{_AUTH_ENV_VAR}=${_AUTH_ENV_VAR}\" >> {target}"
+        f"touch {target} && chmod 600 {target} && echo >> {target} &&\n"
+        f"       printf '%s\\n' \"{_AUTH_ENV_VAR}=${_AUTH_ENV_VAR}\" >> {target}"
     )
     lines = [
         f"Note: {_AUTH_ENV_VAR} is set in this shell but the service will not",
@@ -291,22 +485,46 @@ def headless_auth_warning(environ: "Mapping[str, str] | None" = None) -> str:
         f"     {remedy}",
         f"     {restart_command_hint()}",
     ]
-    return _with_home_note(lines, environ)
+    return _with_crew_home_caveat(lines, environ, account)
 
 
-def _with_home_note(lines: "list[str]", environ: "Mapping[str, str] | None") -> str:
-    """Join a warning's lines, adding the crew-home caveat when it applies."""
+def _with_crew_home_caveat(
+    lines: "list[str]", environ: "Mapping[str, str] | None", account: str = ""
+) -> str:
+    """Join a warning's lines, adding the caveat on whose ``.env`` it is when one applies.
+
+    *account* is :func:`service_dotenv`'s: the file is in that account's home,
+    so its remedy runs as that account, or root would own a file the service
+    cannot read.
+
+    Not named ``*home_no*``: CodeQL's private-data name heuristic reads that as a
+    home phone number and flags every printed warning built here as sensitive.
+
+    The ``.env`` named above lives under this shell's ``KIROCREW_HOME``. The
+    service runs that home only when its definition was installed from a shell
+    with the same value and no override file (Linux ``/etc/kirocrew``) sets
+    another, which neither install nor doctor can see from here.
+    """
+    if account:
+        lines += [
+            "",
+            f"   Run the lines that write the file as {account}, not under sudo, so",
+            "   the file is owned by the account the service runs as.",
+        ]
     if _home_override_is_set(environ):
         lines.append("")
-        lines.append(
-            "   KIROCREW_HOME is set here but is also not inherited, so confirm"
-        )
-        lines.append("   that path is the home the service actually starts with.")
+        lines.append("   KIROCREW_HOME is set here, but a service installed from a shell")
+        lines.append("   with another value, or whose override file sets its own, runs a")
+        lines.append("   different home, so confirm that path is the home it starts with.")
     return "\n".join(lines)
 
 
 def _home_override_is_set(environ: "Mapping[str, str] | None" = None) -> bool:
-    """Whether the installer overrides the crew home (also not inherited)."""
+    """Whether the installer overrides the crew home.
+
+    The service bakes that home, but a unit from another shell or an override
+    file can still name a different one, so the ``.env`` path is unconfirmed.
+    """
     source = os.environ if environ is None else environ
     return bool(source.get("KIROCREW_HOME", "").strip())
 
@@ -314,9 +532,10 @@ def _home_override_is_set(environ: "Mapping[str, str] | None" = None) -> bool:
 def _names_defined_in_env_file(path: Path) -> "set[str]":
     """Return the variable names a ``.env`` file assigns a NON-BLANK value.
 
-    Mirrors ``load_credentials()``'s parse (strip, skip blanks and ``#``
-    comments, split on the first ``=``), including its skip of a blank value:
-    a bare ``NAME=`` never reaches ``os.environ``, so it counts as absent.
+    Reads the file through ``load_credentials()``'s own parser
+    (``loader.parse_env_lines``: last assignment wins), including its skip of a
+    blank value: a bare ``NAME=`` never reaches ``os.environ``, so it counts as
+    absent, also after an earlier non-blank assignment of the same name.
 
     Values are checked for emptiness and otherwise discarded. An unreadable or
     absent file yields an empty set, so the caller warns (the safe direction).
@@ -330,16 +549,9 @@ def _names_defined_in_env_file(path: Path) -> "set[str]":
         raise
     except (OSError, UnicodeDecodeError):
         return set()
-    names: set[str] = set()
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        name, _, value = line.partition("=")
-        if not value.strip():
-            continue
-        names.add(name.strip())
-    return names
+    # The final map, as load_credentials() reads it: a later ``NAME=`` overrides
+    # an earlier value, and that blank value never reaches ``os.environ``.
+    return {name for name, value in loader.parse_env_lines(raw).items() if value}
 
 
 def service_path(home: str) -> str:
@@ -349,24 +561,79 @@ def service_path(home: str) -> str:
     as they did in the installing shell, with ``~/.local/bin`` and the POSIX
     defaults prepended and duplicates removed in order.
 
-    On Linux the mise shims dir (:func:`_mise_shims_dir`) follows
-    ``~/.local/bin``, ahead of the system dirs: the unit keeps this PATH until
-    the next install, so a Node mise installs later is found only through the
-    shims; without them ``#!/usr/bin/env node`` runs the system Node. That is
-    also the order ``mise activate`` gives a shell. launchd's PATH is unchanged.
+    On Linux and macOS the mise shims dir (:func:`_mise_shims_dir`) follows
+    ``~/.local/bin``, ahead of the system dirs: the unit or plist keeps this
+    PATH until the next install, so a Node mise installs later is found only
+    through the shims; without them ``#!/usr/bin/env node`` runs the system
+    Node. That is also the order ``mise activate`` gives a shell.
+
+    nvm bin dirs on the installer's ``$PATH`` (:func:`_nvm_bin_dirs`) follow the
+    shims for the same reason: nvm has no shims, so the versioned bin dir the
+    installing shell resolved ``node`` from is the only way the service finds
+    that Node instead of an older one in ``/usr/local/bin`` or ``/usr/bin``. On
+    macOS ``/opt/homebrew/bin`` follows them: the MCP search path
+    (:func:`kiro_crew.env.augmented_path`) puts a fixed guess this PATH lacks
+    right after the nearest higher-ranked one it lists, here the shims, which is
+    ahead of the nvm dir, so without that entry a Homebrew ``node`` still wins.
+
+    Under ``sudo`` the installer's PATH is sudo's ``secure_path``: it names no
+    nvm dir, and it may name root's own dirs. On Linux, entries under root's home
+    are dropped when *home* is another account's (:func:`_without_root_home`),
+    and when no nvm dir is left :func:`_sudo_user_nvm_bin_dirs` reads the
+    ``SUDO_USER`` account's nvm install from *home*. A LaunchAgent belongs to the
+    account that installs it, so macOS has no such case.
+
+    No entry names a versioned install tree, the rule ``ExecStart`` follows
+    (:func:`_persistable_path_entry`): the next update replaces that tree.
+
+    An installer entry that is not absolute, or that holds a control character,
+    is dropped (:func:`inheritable_path_entry`), as the cutover's ``PATH`` drops it.
+    So is one inside an AppImage runtime mount: the mount goes away when the app
+    exits, and another account could then recreate the folder.
+
+    The installer's ``$PATH`` is split on the host's ``os.pathsep``: on Windows
+    a ``:`` split cuts ``C:\\x;C:\\y`` into ``\\x;C``, a UNC-looking piece.
     """
+    env_path = [
+        _persistable_path_entry(p, home)
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if inheritable_path_entry(p)
+    ]
     required = [f"{home}/.local/bin"]
-    if sys.platform.startswith("linux") and (shims := _mise_shims_dir(home)):
+    linux, darwin = sys.platform.startswith("linux"), sys.platform == "darwin"
+    if linux:
+        env_path = _without_root_home(env_path, home)
+    if (linux or darwin) and (shims := _mise_shims_dir(home)):
         required.append(shims)
+    if linux:
+        required += _nvm_bin_dirs(env_path) or _sudo_user_nvm_bin_dirs(home)
+    elif darwin and (nvm_dirs := _nvm_bin_dirs(env_path)):
+        required += [*nvm_dirs, "/opt/homebrew/bin"]
     required += [
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
     ]
-    env_path = [p for p in os.environ.get("PATH", "").split(":") if p]
     # dict.fromkeys dedupes on first occurrence and preserves insertion order,
     # so the required prefixes keep their precedence over the installer's $PATH.
-    return ":".join(dict.fromkeys(required + env_path))
+    # Every entry, the required ones too: mise's dir comes from the environment.
+    return ":".join(e for e in dict.fromkeys(required + env_path) if not _in_mount(e))
+
+
+def _persistable_path_entry(entry: str, home: str) -> str:
+    """*entry* as the service PATH may persist it.
+
+    A managed-venv dir (``crew-venv-<version>/bin``) is named through
+    ``crew-venv-current``. A Toolbox tool-version dir under
+    ``~/.toolbox/tools/`` is replaced by ``~/.toolbox/bin``, which reaches
+    every tool across updates; the next update removes that version.
+    """
+    from kiro_crew.platform.tree_liveness import through_stable_link
+
+    toolbox_tools = PurePosixPath(home, ".toolbox", "tools")
+    if PurePosixPath(entry).is_relative_to(toolbox_tools):
+        return str(PurePosixPath(home, ".toolbox", "bin"))
+    return through_stable_link(entry)
 
 
 def _mise_shims_dir(home: str) -> str | None:
@@ -385,6 +652,151 @@ def _mise_shims_dir(home: str) -> str | None:
     if ":" in shims or "\0" in shims or not os.path.isabs(shims):
         return None
     return shims
+
+
+def _nvm_bin_dirs(env_path: list[str]) -> list[str]:
+    """nvm's versioned Node bin dirs among *env_path*, in their PATH order.
+
+    Read from the installer's PATH rather than ``$NVM_BIN``: nvm exports that
+    variable only in shells that source ``nvm.sh``, and ``sudo`` typically drops
+    it, while the PATH entry is what actually resolved ``node`` for the
+    installer. An entry matches only as an absolute
+    ``<root>/versions/node/<version>/bin``, where ``<root>`` is one nvm itself
+    installs to: a dir named ``.nvm`` (the default) or ``nvm`` (the
+    ``$XDG_CONFIG_HOME/nvm`` default), or the installer's ``$NVM_DIR``. So an
+    unrelated dir is never promoted ahead of the system dirs.
+    """
+    nvm_dir = os.environ.get("NVM_DIR", "")
+    nvm_root = PurePosixPath(nvm_dir) if nvm_dir.startswith("/") else None
+    dirs = []
+    for p in env_path:
+        path = PurePosixPath(p)
+        parts = path.parts
+        if not (p.startswith("/") and len(parts) >= 6
+                and parts[-4:-2] == ("versions", "node") and parts[-1] == "bin"):
+            continue
+        root = path.parents[3]
+        if root.name in (".nvm", "nvm") or root == nvm_root:
+            dirs.append(p)
+    return dirs
+
+
+def _root_home() -> str:
+    """Root's home from its passwd entry, else ``/root``."""
+    try:
+        import pwd  # Unix-only; lazy so this module still imports on Windows.
+
+        return pwd.getpwuid(0).pw_dir or "/root"
+    except Exception:
+        return "/root"
+
+
+def _without_root_home(env_path: list[str], home: str) -> list[str]:
+    """*env_path* without entries under root's home, when *home* is not root's.
+
+    ``sudo kirocrew service install`` runs as root but the unit runs as
+    ``SUDO_USER``, which cannot use root's ``~/.local/bin`` and the like.
+    """
+    root_home = PurePosixPath(_root_home())
+    if root_home == PurePosixPath("/") or PurePosixPath(home) == root_home:
+        return env_path
+    return [p for p in env_path if not PurePosixPath(p).is_relative_to(root_home)]
+
+
+# How many alias files one lookup follows: ``default`` -> ``lts/*`` -> ``lts/jod``
+# is nvm's longest chain; the cap also ends an alias loop.
+_NVM_ALIAS_HOPS = 4
+
+
+def _sudo_user_nvm_bin_dirs(home: str) -> list[str]:
+    """The ``SUDO_USER`` account's nvm Node bin dir under *home*, as a list.
+
+    For a ``sudo`` install, whose PATH names no nvm dir. Reads files only and
+    runs nothing from *home* (no ``nvm.sh``, no login shell), because this runs
+    as root. Roots are ``~/.nvm`` then ``~/.config/nvm``; the installer's
+    ``NVM_DIR`` and ``XDG_CONFIG_HOME`` are root's, so they are not used. The
+    first root with an installed version gives the version ``alias/default``
+    names (:func:`_nvm_alias_version`), else its newest version. Empty when not
+    under ``sudo`` for another account, or when no version holds ``node``.
+    """
+    if os.environ.get("SUDO_USER", "").strip() in ("", "root"):
+        return []
+    # Deferred for the reason _mise_shims_dir gives.
+    from kiro_crew.env import _has_node, _node_version_key
+
+    for root in (Path(home, ".nvm"), Path(home, ".config", "nvm")):
+        versions = root / "versions" / "node"
+        try:
+            installed = sorted(
+                (
+                    p.name
+                    for p in versions.iterdir()
+                    if _node_version_key(p.name)[0] and _has_node(p / "bin")
+                ),
+                key=_node_version_key,
+                reverse=True,
+            )
+        except OSError:
+            continue
+        if installed:
+            alias = _nvm_alias_version(root, installed)
+            if alias == "system":
+                return []  # the account chose the system Node over nvm's
+            return [str(versions / (alias or installed[0]) / "bin")]
+    return []
+
+
+def _nvm_alias_version(root: Path, installed: list[str]) -> str | None:
+    """The installed version nvm's ``default`` alias under *root* names, or ``None``.
+
+    An alias names a version (``v22.22.2``), a version prefix (``22``), ``node``
+    / ``stable`` (the newest), ``system`` (returned as is: the account chose the
+    system Node), or another alias file (``lts/*`` -> ``lts/jod``).
+    *installed* is newest first, so a prefix picks its newest match.
+    """
+    value = "default"
+    # One read past the last alias file: it finds no file, so the value it holds is final.
+    for _ in range(_NVM_ALIAS_HOPS + 1):
+        if ".." in PurePosixPath(value).parts or value.startswith("/"):
+            return None
+        target = _read_nvm_alias(root / "alias" / value)
+        if target is None:
+            break
+        value = target
+    else:
+        return None
+    if value == "default":
+        return None
+    if value == "system":
+        return "system"
+    if value in ("node", "stable"):
+        return installed[0]
+    prefix = value[1:] if value[:1] == "v" else value
+    return next((v for v in installed if v[1:] == prefix or v[1:].startswith(prefix + ".")), None)
+
+
+def _read_nvm_alias(path: Path) -> str | None:
+    """First line of the alias file *path*, or ``None`` when it is not a plain file.
+
+    Opened without following a symlink and without blocking, then checked to be
+    a regular file: this runs as root on a file another account controls, so a
+    FIFO there must not hang the install.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, 256)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    lines = raw.decode("utf-8", "replace").strip().splitlines()
+    return lines[0].strip() if lines else None
 
 
 class Platform(enum.Enum):

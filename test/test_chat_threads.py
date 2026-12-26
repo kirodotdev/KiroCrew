@@ -13,7 +13,6 @@ import json
 import os
 import pathlib
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,8 +20,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
-from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat
+from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat, session_directive
 from kiro_crew.acp_backends import ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_threads, ws
@@ -44,6 +44,7 @@ from kiro_crew.dashboard.ws import broadcast_thread_reply
 from kiro_crew.history import ThreadStoreUnreadable
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.name_grant_refusals import Refusal
+from kiro_crew.testing.links import make_dir_link
 
 _MEMBER_SLOT = "member-radar"
 _ANSWER = "Five are covered by open PRs, three are queued."
@@ -396,7 +397,9 @@ async def test_a_chat_replaced_between_lookup_and_write_is_refused(tmp_path, mon
         rows = await real_transcript(state_, slot_)
         assert log.delete_session(key)
         log.append(key, "user", "a new chat under the same key")
-        log.update_metadata(key, {"created_at": "2026-09-22T08:00:00+00:00"})
+        await asyncio.to_thread(
+            log.update_metadata, key, {"created_at": "2026-09-22T08:00:00+00:00"}
+        )
         return rows
 
     monkeypatch.setattr(chat_threads, "_transcript", _replace_then_lookup)
@@ -472,7 +475,7 @@ def test_a_sidecar_that_cannot_be_looked_at_stops_the_reclaim_scan(tmp_path, mon
     # A link where `.threads` should be refuses the scan, so no reclaim can be
     # fed a path outside the session store.
     sidecar.parent.rmdir()
-    sidecar.parent.symlink_to(tmp_path, target_is_directory=True)
+    make_dir_link(sidecar.parent, tmp_path)
     monkeypatch.setattr(session_storage, "_crew_sessions_dir", lambda: sidecar.parent.parent)
     with pytest.raises(NotADirectoryError):
         session_storage._unit_paths("", (stem,), archives={}, cli_files={})
@@ -692,7 +695,7 @@ def test_delete_refuses_when_the_threads_directory_is_a_link(tmp_path):
     real = path.read_bytes()
     path.unlink()
     path.parent.rmdir()
-    path.parent.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(path.parent, elsewhere)
     assert log.delete_session(key) is False
     assert log._path(key).exists()
     assert (elsewhere / path.name).read_text(encoding="utf-8") == "victim"
@@ -1379,9 +1382,9 @@ def test_a_credential_straddling_the_line_cap_is_scrubbed_before_the_cut():
     """The envelope leaves the dashboard's storage, so a crewmate row is redacted on
     the way out -- and BEFORE the per-line cap, or a secret straddling the cap would
     be cut to a fragment the redactor cannot recognise and leave as plain text."""
-    secret = "AKIA" + "Q" * 16
-    prefix = "x" * 30
-    cap = len(prefix) + 12  # the cut lands inside the key
+    secret = github_classic(seed=81)
+    prefix = "x" * 29 + " "  # a blank: a token glued to a letter is no token by its format
+    cap = len(prefix) + 12  # the cut lands inside the token
     line = chat_threads._line(chat_threads.ROLE_ASSISTANT, prefix + secret, cap)
     assert secret not in line and secret[:12] not in line
     assert len(line) <= len("You: ") + cap
@@ -1469,6 +1472,68 @@ async def test_turn_without_tools_uses_reject_all_and_the_no_tools_boundary(tmp_
     assert acquired["agent"] == "kirocrew"
     assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.REJECT_ALL
     assert THREAD_BOUNDARY_PROMPT_NO_TOOLS in streamed["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_thread_reply_drops_a_quoted_directive_marker_line(tmp_path, monkeypatch):
+    """A REJECT_ALL thread runs the slot's own spec, which can pre-grant a directive
+    tool, so the reply may quote its marker line: protocol, kept out of the reply."""
+    quoted = session_directive.encode("autonudge_stop", {"reason": "done"}, "Stop REQUESTED.")
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer=f"Result:\n{quoted}\nDone.", backend="other-harness")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    assert _finals(events)[-1]["content"] == "Result:\nStop REQUESTED.\nDone."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closed", "closed-no-folder", "archived"])
+async def test_a_reply_starting_after_its_bot_workers_close_starts_no_session(
+    tmp_path, monkeypatch, how
+):
+    """Sent while the chat was open, started once it was closed.
+
+    The close's cleanup may have removed the worktree the project names, and
+    settling for the closed slot would make it again with nothing to clean it up:
+    the reply starts no session, ends on one final note, and frees the thread. A
+    worker with no folder of its own loses nothing on a close, and an idle archive
+    removes nothing, so there the reply is answered as usual.
+    """
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    slot.agent = MATE_WORKER_AGENT
+    calls = _arm_turn(state, monkeypatch, answer="answered")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    flight = f"{slot.key}:{mid}"
+    chat_threads._in_flight.add(flight)
+    identity = _identity(state, slot)
+    monkeypatch.setattr(scope, "_worker_has_own_folder", lambda *_args: how == "closed")
+    reply = asyncio.create_task(
+        _run_thread_turn(state, slot, mid, "run-1", "hi", _parent(), [], flight, identity)
+    )
+    state._slots.pop(slot.key)  # the close, before the reply's body runs, as close_slot pops it
+    if how == "archived":
+        scope.note_worker_exit(state, slot)
+    else:
+        place = scope.reserve_worker_cleanup(state, slot)
+        scope.release_closed_worker(state, slot, f"dashboard:{slot.key}", place)
+
+    await asyncio.wait_for(reply, 60)
+
+    answers = [f["content"] for f in _finals(events)]
+    if how == "closed":
+        assert calls == [] and answers == [chat_threads._CLOSED_WORKER_FALLBACK]
+    else:
+        assert calls and chat_threads._CLOSED_WORKER_FALLBACK not in answers
+    assert flight not in chat_threads._in_flight
 
 
 @pytest.mark.asyncio
@@ -1808,8 +1873,14 @@ async def test_a_cancel_landing_on_the_committed_answer_writes_no_interruption_r
 
     def _cancel_then_commit(*args, **kwargs):
         # From the worker thread: cancel the awaiting task, then commit anyway.
-        loop.call_soon_threadsafe(holder["task"].cancel)
-        time.sleep(0.05)
+        cancelled = threading.Event()
+
+        def _cancel() -> None:
+            holder["task"].cancel()
+            cancelled.set()
+
+        loop.call_soon_threadsafe(_cancel)
+        assert cancelled.wait(30), "the loop never ran the cancel"
         return real_append(*args, **kwargs)
 
     monkeypatch.setattr(log, "append_thread_reply", _cancel_then_commit)
@@ -1852,6 +1923,37 @@ async def test_a_crewmate_that_no_longer_resolves_gets_no_substitute_answer(tmp_
     assert final["content"] == chat_threads._CREWMATE_GONE_FALLBACK
     assert not any("message" in c for c in calls), "no turn ran under the substituted agent"
     assert _threads(state, slot) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_crewmate_written_after_the_snapshot_warmed_answers_after_one_rescan(
+    tmp_path, monkeypatch
+):
+    """A spec written by hand or by kiro-cli after the agent snapshot warmed is
+    missing from it while its file is on disk. The thread refreshes the snapshot
+    once and resolves again before refusing, so the crewmate answers."""
+    from kiro_crew.config import loader
+
+    state = _make_state(tmp_path)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer=_ANSWER)
+    found = iter([False, True])
+    monkeypatch.setattr(
+        chat_threads,
+        "resolve_agent_bindings",
+        lambda cfg, agent, project, **kw: MagicMock(
+            kiro_agent="radar", requested_resolved=next(found)
+        ),
+    )
+    refreshes = MagicMock(return_value=True)
+    monkeypatch.setattr(loader, "refresh_materialized_agents", refreshes)
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    refreshes.assert_called_once()
+    rows = [r for r in _threads(state, slot)[mid] if r["role"] == "assistant"]
+    assert [r["content"] for r in rows] == [_ANSWER]
 
 
 @pytest.mark.asyncio

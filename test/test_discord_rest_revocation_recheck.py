@@ -30,6 +30,7 @@ from kiro_crew.discord.client import (
     DISCORD_BLOCKED,
     DISCORD_OK,
     DISCORD_TRANSIENT,
+    DiscordApiResult,
     DiscordClient,
     DiscordInbound,
     SendPermission,
@@ -44,6 +45,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TOKEN = "bot-secret"
 _CHANNEL = "9111222333"
 _SEND_PATH = f"/channels/{_CHANNEL}/messages"
+#: An edit of a sent message: the 5xx and connection-error waits are retried for it,
+#: while a message create is never re-sent after either (it may have landed).
+_EDIT_PATH = f"/channels/{_CHANNEL}/messages/1"
 #: Longer than the client's literal-segment ceiling, like a real one.
 _INTERACTION_TOKEN = "t" * 40
 _CALLBACK_PATH = f"/interactions/1234567890/{_INTERACTION_TOKEN}/callback"
@@ -404,9 +408,10 @@ class TestRecheckAcrossEveryWait:
     async def test_a_5xx_backoff_that_loses_the_roster_abandons_the_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # An edit: a message create is not re-sent after a 5xx or a dropped connection.
         harness = _harness(monkeypatch, [_Resp(503, {}), _Resp(200, {"id": "2"})])
         harness.revoke_during_next_wait()
-        result = await harness.client.api_json("POST", _SEND_PATH, {})
+        result = await harness.client.api_json("PATCH", _EDIT_PATH, {})
         assert result.outcome == DISCORD_BLOCKED
         assert result.detail == _REVOKED_DETAIL
         assert len(harness.requests) == 1
@@ -415,12 +420,13 @@ class TestRecheckAcrossEveryWait:
     async def test_a_connector_backoff_that_loses_the_roster_abandons_the_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # An edit: a message create is not re-sent after a 5xx or a dropped connection.
         harness = _harness(
             monkeypatch,
             [aiohttp.ClientConnectionError("boom"), _Resp(200, {"id": "2"})],
         )
         harness.revoke_during_next_wait()
-        result = await harness.client.api_json("POST", _SEND_PATH, {})
+        result = await harness.client.api_json("PATCH", _EDIT_PATH, {})
         assert result.outcome == DISCORD_BLOCKED
         assert result.detail == _REVOKED_DETAIL
         assert len(harness.requests) == 1
@@ -652,7 +658,14 @@ class TestCallerSuppliedDestination:
             p.read_text(encoding="utf-8")
             for p in sorted(Path(td.__file__).parent.glob("transport_dispatch*.py"))
         )
-        verbs = {"respond_interaction", "ack_component_interaction"}
+        verbs = {
+            "respond_interaction",
+            "ack_component_interaction",
+            "defer_interaction",
+            "edit_interaction_original",
+            "send_interaction_followup",
+            "delete_interaction_original",
+        }
         exempt_markers = ("Commands run in a direct message", "disabled by policy")
         sites: list[tuple[int, str, bool]] = []
         for node in ast.walk(ast.parse(source)):
@@ -664,7 +677,7 @@ class TestCallerSuppliedDestination:
             rendered = " ".join(ast.unparse(a) for a in node.args) + " " + " ".join(passed.values())
             announces_a_refusal = any(m in rendered for m in exempt_markers)
             sites.append((node.lineno, passed.get("destination", ""), announces_a_refusal))
-        assert len(sites) == 7, f"call-site count changed: {sites}"
+        assert len(sites) == 11, f"call-site count changed: {sites}"
         exempt = [ln for ln, _dest, is_refusal in sites if is_refusal]
         assert len(exempt) == 2, f"expected exactly 2 refusal notices, found {exempt}"
         # Each exempt site must also be ephemeral: that is what makes ungating it safe.
@@ -714,15 +727,16 @@ class TestRefusalNamesItsOwnGround:
             "5xx": [_Resp(503, {}), _Resp(200, {"id": "2"})],
             "connector": [aiohttp.ClientConnectionError("boom"), _Resp(200, {"id": "2"})],
         }
+        # An edit: a message create is not re-sent after a 5xx or a dropped connection.
         harness = _harness(monkeypatch, sequences[wait])
         if wait == "preemptive-hold":
             # This wait is only reached on the SECOND call: the first one is what
             # exhausts the bucket it then holds against.
-            assert await harness.client.api_json("POST", _SEND_PATH, {})
+            assert await harness.client.api_json("PATCH", _EDIT_PATH, {})
         harness.refusal = SendPermission.unattributable()
         harness.roster.clear()
 
-        result = await harness.client.api_json("POST", _SEND_PATH, {})
+        result = await harness.client.api_json("PATCH", _EDIT_PATH, {})
 
         assert result.outcome == DISCORD_BLOCKED
         assert result.detail == _UNATTRIBUTABLE_DETAIL
@@ -859,9 +873,10 @@ class TestFailsClosed:
     ) -> None:
         """A withdrawal must not read as "try again later": re-driving it is
         exactly what the operator asked to stop."""
+        # An edit: a message create is not re-sent after a 5xx or a dropped connection.
         harness = _harness(monkeypatch, [_Resp(503, {}), _Resp(200, {"id": "2"})])
         harness.revoke_during_next_wait()
-        result = await harness.client.api_json("POST", _SEND_PATH, {})
+        result = await harness.client.api_json("PATCH", _EDIT_PATH, {})
         assert result.outcome != DISCORD_TRANSIENT
         assert result.data is None
         assert not result
@@ -969,22 +984,26 @@ class TestTransportPredicate:
         The predicate reads a pairing's presence as proof of a DM channel. Driven
         through ``receive`` because the gate is at the call site.
 
-        ``_api`` is stubbed: unstubbed it sends a live request with the bot token, and
-        turning promotion off would return before the pairing gate.
+        ``api_json`` is stubbed (``_api`` reads through it): unstubbed it sends a live
+        request with the bot token, and turning promotion off would return before
+        the pairing gate.
         """
         transport, client = _transport(allowed_user_ids=["u1"], allowed_channel_ids=["g-chan-1"])
         calls: list[tuple[str, str]] = []
 
-        async def _api(method: str, path: str, payload: Any = None, *_a: Any, **_k: Any) -> Any:
+        async def _api_json(
+            method: str, path: str, payload: Any = None, *_a: Any, **_k: Any
+        ) -> DiscordApiResult:
             calls.append((method, path))
+            body: dict[str, Any] = {}
             if method == "POST" and path.endswith("/threads"):
-                return {"id": "g-thread-1"}
-            if method == "GET" and path.startswith("/channels/"):
+                body = {"id": "g-thread-1"}
+            elif method == "GET" and path.startswith("/channels/"):
                 # A public thread, so the thread-type guard admits it.
-                return {"type": 11}
-            return {}
+                body = {"type": 11}
+            return DiscordApiResult(DISCORD_OK, body, status=200)
 
-        monkeypatch.setattr(client, "_api", _api)
+        monkeypatch.setattr(client, "api_json", _api_json)
         await transport.receive(
             DiscordInbound(
                 channel_id="g-chan-1",

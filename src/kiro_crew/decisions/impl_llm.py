@@ -158,7 +158,13 @@ def _settle(call: "asyncio.Task[str]") -> None:
         call.exception()
 
 
-async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
+async def _call_on_own_session(
+    sessions: Any,
+    prompt: str,
+    model: str,
+    *,
+    surface: str = f"bg:{_SEL_SOURCE}",
+) -> str:
     """One call on a session of its own, for a backend with no shared runtime.
 
     There the background session is ONE persistent conversation: its handle cannot
@@ -166,7 +172,15 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
     leave third-party evidence in the history the next title or summary reads. So
     the call opens a tool-less session, streams under ``REJECT_ALL``, then releases
     AND destroys it so no process survives the call.
+
+    The prompt is sent text-only: it quotes evidence nobody vetted, so a picture
+    path inside it is text to judge, never a file to attach, the same rule the
+    shared-runtime call follows.
+
+    *surface* labels the call's usage row: the judge's by default, as the
+    shared-runtime call bills it; the memory provider bench passes its own surface.
     """
+    from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
     # Counted per chunk as the response arrives, so a runaway generation is refused
@@ -184,9 +198,16 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
         key, agent=JUDGE_AGENT_NAME, model=model or None
     )
     try:
-        return await stream_and_collect(
-            provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL, on_chunk=_bound
-        )
+        async with turn_usage_row(
+            key, provider, surface=surface, trigger="system", agent=JUDGE_AGENT_NAME
+        ):
+            return await stream_and_collect(
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                on_chunk=_bound,
+                allow_image=False,
+            )
     finally:
         try:
             sessions.release(key)
@@ -281,8 +302,8 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
 def _render_state(state: dict | str) -> str:
     """*state* as the text the judge reads.
 
-    Rendered with ``json.dumps`` for a dict, the same way ``gate._scan_text``
-    renders it for the scrub, so what the scrubber cleared is what the model sees.
+    Rendered with ``json.dumps`` for a dict. The scrub cleared the same strings, each
+    as the model reads it (``scan_text.scan_texts``).
     """
     if isinstance(state, str):
         return state
@@ -333,6 +354,10 @@ def render_prompt(state: dict | str, questions: list[Question]) -> str:
         '"probabilities": {"<option>": <number 0..1>, ...}}',
         "The probabilities must include your chosen option. If you give a number "
         "for every option, they must add up to 1.",
+        # Observed live: a confident model answers with the bare option names
+        # (``{"outcome": "nothing_new", ...}``), which the parser rightly refuses.
+        'Never answer with a bare option name: a value such as "quiet" on its own '
+        "is an invalid answer.",
         "",
         "For a question that lists exactly two options you may instead answer with "
         "a bare number from 0 to 1: the probability of the FIRST option listed.",
@@ -607,7 +632,7 @@ class LlmProvider:
 
     A ``decisions.provider.DecisionProvider``, registered as ``session-llm``: one
     ``ask``, every answer or an exception, no retries. The gate supplies the
-    timeout and the fallback.
+    timeout, its one retry and the fallback.
     """
 
     def __init__(self, runner: Runner | None = None, *, model: str = "") -> None:

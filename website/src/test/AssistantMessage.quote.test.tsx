@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import AssistantMessage from '../pages/chat/AssistantMessage'
+import { QUOTED_BTN_CLS } from '../pages/chat/QuotedMark'
 
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div data-testid="md">{content}</div>,
@@ -29,7 +30,7 @@ const openMore = () => fireEvent.pointerDown(screen.getByTestId('assistant-more-
 describe('AssistantMessage row with Quote offered', () => {
   const rowLabels = () => Array.from(screen.getByTestId('assistant-more-actions').parentElement!.querySelectorAll(':scope > button')).map(b => b.getAttribute('aria-label'))
 
-  it('seats Quote, keeps Copy right after it, and folds Link, Pin and Raw into More', () => {
+  it('seats Quote, keeps Copy right after it, and folds Link, Pin and Raw into More without a second Quote', () => {
     const onQuote = vi.fn()
     const { rerender } = render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onTogglePin={() => {}} />)
     const before = screen.getAllByRole('button').length
@@ -38,10 +39,10 @@ describe('AssistantMessage row with Quote offered', () => {
     // The everyday row is exactly Quote + Copy + More.
     expect(rowLabels()).toEqual(['Quote message', 'Copy', 'More actions'])
     expect(screen.queryByTestId('toggle-raw-view')).not.toBeInTheDocument()
-    openMore()
-    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Quote message', 'Copy as rich textKeeps formatting in email and documents', 'Copy link to message', 'Pin message', 'Show raw markdown'])
-    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    fireEvent.click(screen.getByTestId('quote-message'))
     expect(onQuote).toHaveBeenCalledTimes(1)
+    openMore()
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Copy as rich textKeeps formatting in email and documents', 'Copy link to message', 'Pin message', 'Show raw markdown'])
   })
 
   it('on the main chat with Fork wired (the old menu context) Copy stays in the row after the Quote seat', () => {
@@ -84,6 +85,8 @@ describe('AssistantMessage row with Quote offered', () => {
     openMore()
     expect(screen.getAllByRole('menuitem')[0]).toHaveTextContent('Quote message')
     fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledTimes(1)
   })
 
@@ -116,9 +119,15 @@ describe('AssistantMessage quotes what the reader sees', () => {
     render(<AssistantMessage content="second answer, also long enough" isStreaming={false} slotRunning={false} variants={variants} variantIdx={1} onQuoteMessage={onQuote} />)
     // Browse locally (no onSwitchVariant) back to the first variant.
     fireEvent.click(screen.getByLabelText('Previous version'))
-    openMore()
-    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    fireEvent.click(screen.getByTestId('quote-message'))
     expect(onQuote).toHaveBeenCalledWith('first answer, long enough to keep')
+  })
+
+  it('quotes a reply without its trailing option-action close tag', () => {
+    const onQuote = vi.fn()
+    render(<AssistantMessage content={`${LONG}\n<!-- option-action:close=Done -->`} isStreaming={false} slotRunning={false} onQuoteMessage={onQuote} />)
+    fireEvent.click(screen.getByTestId('quote-message'))
+    expect(onQuote).toHaveBeenCalledWith(LONG)
   })
 
   it('offers no Quote at all on a reply whose text parsing consumed entirely (options-only)', () => {
@@ -132,16 +141,14 @@ describe('AssistantMessage quotes what the reader sees', () => {
   it('strips the keep-visible marker from the quoted text, as Copy does', () => {
     const onQuote = vi.fn()
     render(<AssistantMessage content={'Shown reply.\n\n<!-- keep-visible -->'} isStreaming={false} onQuoteMessage={onQuote} />)
-    openMore()
-    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    fireEvent.click(screen.getByTestId('quote-message'))
     expect(onQuote).toHaveBeenCalledWith('Shown reply.')
   })
 
   it('strips the steer ack marker from the quoted text', () => {
     const onQuote = vi.fn()
     render(<AssistantMessage content={'[STEERING steer-1: noted]\nThe real answer that is long enough.'} isStreaming={false} slotRunning={false} onQuoteMessage={onQuote} />)
-    openMore()
-    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    fireEvent.click(screen.getByTestId('quote-message'))
     expect(onQuote.mock.calls[0][0]).not.toContain('STEERING')
     expect(onQuote.mock.calls[0][0]).toContain('The real answer')
   })
@@ -262,5 +269,58 @@ describe('AssistantMessage copy on select', () => {
     expect(screen.getByRole('button', { name: 'Quote' })).toBeInTheDocument()
     expect(copyToClipboard).not.toHaveBeenCalled()
     expect(copyRichToClipboard).not.toHaveBeenCalled()
+  })
+})
+
+describe('AssistantMessage Quote done state', () => {
+  it('the row Quote button shows a check and "Quoted" for two seconds, then turns back', () => {
+    const onQuote = vi.fn()
+    render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onQuoteMessage={onQuote} />)
+    const button = screen.getByTestId('quote-message')
+    expect(button).not.toHaveTextContent('Quoted')
+    fireEvent.click(button)
+    expect(onQuote).toHaveBeenCalledWith(LONG)
+    expect(button).toHaveTextContent('Quoted')
+    expect(screen.getByRole('status')).toHaveTextContent('Quoted')
+    act(() => { vi.advanceTimersByTime(1999) })
+    expect(button).toHaveTextContent('Quoted')
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(button).not.toHaveTextContent('Quoted')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('a Quote chosen from More says "Quoted" in the row, since the menu closes', () => {
+    render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onRegenerate={() => {}} onQuoteMessage={() => {}} />)
+    openMore()
+    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
+    expect(screen.getByTestId('quote-done')).toHaveTextContent('Quoted')
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(screen.queryByTestId('quote-done')).toBeNull()
+  })
+
+  it('draws "Quoted" inside the Quote button, which leaves its square icon cell so the label cannot spill over Copy', () => {
+    render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onQuoteMessage={() => {}} />)
+    const button = screen.getByTestId('quote-message')
+    expect(button.className).not.toContain(QUOTED_BTN_CLS)
+    fireEvent.click(button)
+    expect(button).toContainElement(screen.getByRole('status'))
+    expect(button.className).toContain(QUOTED_BTN_CLS)
+    expect(button.querySelector('.absolute')).toBeNull()
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(button.className).not.toContain(QUOTED_BTN_CLS)
+  })
+
+  it('a Quote from More gets its own slot in the row: an in-flow span beside the buttons, not an overlay', () => {
+    render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onRegenerate={() => {}} onQuoteMessage={() => {}} />)
+    openMore()
+    fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
+    const done = screen.getByTestId('quote-done')
+    expect(done.tagName).toBe('SPAN')
+    expect(done.className).not.toMatch(/\b(absolute|fixed)\b/)
+    expect(done.parentElement).toBe(screen.getByTestId('assistant-more-actions').parentElement)
   })
 })

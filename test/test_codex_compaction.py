@@ -33,14 +33,17 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.compaction_summary import CompactionSummaries
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
     EVENT_TOOL_CALL,
     EVENT_TOOL_CALL_UPDATE,
     STOP_REASON_CANCELLED,
@@ -57,6 +60,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKENDS_ACP_RUNTIME,
@@ -70,6 +74,8 @@ from kiro_crew.messaging.commands import compact_unsupported_backend
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.session import SessionManager
 from kiro_crew.session_compaction import CompactionCoordinator, _compact_unsupported_backend
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 
 def parse_codex_compaction_update(update: dict[str, Any]) -> str | None:
@@ -88,9 +94,7 @@ def parse_codex_compaction_update(update: dict[str, Any]) -> str | None:
     return func(update)
 
 
-# --------------------------------------------------------------------------- #
 # The captured frames
-# --------------------------------------------------------------------------- #
 
 #: The first frame of a compaction, manual or automatic alike.
 CAPTURED_START: dict[str, Any] = {
@@ -123,8 +127,8 @@ CAPTURED_HISTORY_REPLAY: dict[str, Any] = {
 }
 
 
-#: codex-acp's ``/compact`` turn on the lane pin (2.3.0; 2.2.2 sent the same),
-#: captured in the Real Adapter Contract Tests lane: the same pair with NO
+#: codex-acp's ``/compact`` turn on the lane pin (2.15.0; 2.2.2, 2.3.0, 2.12.1 and 2.13.0 sent
+#: the same), captured in the Real Adapter Contract Tests lane: the same pair with NO
 #: ``_meta``, and a terminal with no title.
 FIXTURE_222 = (
     Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "codex" / "compact-live.jsonl"
@@ -149,9 +153,7 @@ def _update_msg(update: dict[str, Any]) -> JsonRpcMessage:
     )
 
 
-# --------------------------------------------------------------------------- #
 # 1. Membership
-# --------------------------------------------------------------------------- #
 
 
 class TestMembership:
@@ -188,6 +190,7 @@ class TestMembership:
                 ACP_BACKEND_KAS,
                 ACP_BACKEND_PI,
                 ACP_BACKEND_COPILOT,
+                ACP_BACKEND_MIMOCODE,
             }
         )
         assert ACP_BACKENDS_INLINE_COMPACTION == frozenset(
@@ -198,13 +201,12 @@ class TestMembership:
                 ACP_BACKEND_GOOSE,
                 ACP_BACKEND_PI,
                 ACP_BACKEND_COPILOT,
+                ACP_BACKEND_MIMOCODE,
             }
         )
 
 
-# --------------------------------------------------------------------------- #
 # 2. The frame translation
-# --------------------------------------------------------------------------- #
 
 
 class TestParseCodexCompactionUpdate:
@@ -263,21 +265,21 @@ class TestParseCodexCompactionUpdate:
         assert parse_codex_compaction_update(error_text) is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. The client-side event
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client(backend: str = ACP_BACKEND_CODEX) -> AcpClient:
     """An AcpClient carrying only the fields the compaction helper touches.
 
     Built without ``__init__`` because the real one spawns a backend process;
-    ``_is_codex`` is a read-only property over ``backend``, so the FIELD it reads
-    is set rather than the property shadowed.
+    the helper reads the backend from the ``_acp_backend`` field, so that field is set.
     """
     client = AcpClient.__new__(AcpClient)
     client._acp_backend = backend
     client._codex_compaction_pending = False
+    client._native_compaction_states = _dispatch.NativeCompactionStates()
+    client._compaction_summaries = CompactionSummaries()
+    client._session_id = None
     client._compaction_failed_at = None
     client.last_prompt_stats = AcpPromptStats()
     return client
@@ -381,9 +383,7 @@ class TestEveryPromptLoopAppliesIt:
         assert "_codex_compaction_event" in inspect.getsource(func)
 
 
-# --------------------------------------------------------------------------- #
 # 4. Both entry points stop refusing
-# --------------------------------------------------------------------------- #
 
 
 class TestTheManualCommandIsOffered:
@@ -423,9 +423,7 @@ class TestCrewsOwnThresholdCompactionRuns:
         assert _compact_unsupported_backend(provider) == ACP_BACKEND_DEEPSEEK
 
 
-# --------------------------------------------------------------------------- #
 # 4b. A compaction that never reports
-# --------------------------------------------------------------------------- #
 
 
 class TestADanglingStartedIsSettled:
@@ -556,9 +554,7 @@ class TestADanglingStartedIsSettled:
         assert "_codex_compaction_pending" in cleared
 
 
-# --------------------------------------------------------------------------- #
 # 5. The LIVE transport
-# --------------------------------------------------------------------------- #
 
 
 def _bare_handle(backend: str = ACP_BACKEND_CODEX) -> Any:
@@ -568,10 +564,11 @@ def _bare_handle(backend: str = ACP_BACKEND_CODEX) -> Any:
     one needs a runtime with a live process. The backend is read off the RUNTIME
     (``self._runtime.acp_backend``), which is the seam the method actually uses.
     """
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
+    handle = bare_session_handle()
     handle._runtime = SimpleNamespace(acp_backend=backend)
     handle._session_id = "s-1"
     handle._codex_compaction_pending = False
+    handle._native_compaction_states = _dispatch.NativeCompactionStates()
     handle._compaction_failed_at = None
     handle.last_prompt_stats = AcpPromptStats()
     return handle
@@ -683,9 +680,7 @@ class TestTheRuntimeTransportTranslatesToo:
         assert "_compact_result" in source
 
 
-# --------------------------------------------------------------------------- #
 # 6. The in-place autocompact arm
-# --------------------------------------------------------------------------- #
 
 _AUTOCOMPACT_KEY = "dashboard:codex-autocompact"
 
@@ -835,9 +830,7 @@ def _stub_provider(impl: Any, backend: str) -> Any:
     return stub
 
 
-# --------------------------------------------------------------------------- #
 # 2b. The codex-acp 2.2.2 shape: the same pair, unmarked
-# --------------------------------------------------------------------------- #
 
 
 class TestTheUnmarked222Pair:
@@ -902,3 +895,317 @@ class TestTheUnmarked222Pair:
             arg = _update_msg(update) if isinstance(owner, AcpClient) else update
             assert owner._codex_compaction_event(arg) is None
         assert not owner.last_prompt_stats.context_pct_unknown
+
+
+@pytest.mark.parametrize(
+    ("backend", "transport"),
+    [(ACP_BACKEND_CODEX, "client"), (ACP_BACKEND_CODEX, "runtime"), (ACP_BACKEND_CLAUDE, "client")],
+)
+def test_native_compaction_lifecycle(backend: str, transport: str) -> None:
+    target = _bare_client(backend) if transport == "client" else _bare_handle(backend)
+
+    def deliver(status: str, identity: str = "native-1"):
+        update = {"sessionUpdate": "compaction_update", "compactionId": identity, "status": status}
+        payload = _update_msg(update) if transport == "client" else update
+        return target._codex_compaction_event(payload)
+
+    assert deliver("future_status") is None
+    assert deliver("in_progress").text == "started"
+    assert deliver("in_progress") is None
+    assert deliver("completed").text == "completed"
+    assert target.last_prompt_stats.context_pct_unknown
+    assert deliver("completed") is None
+    assert deliver("in_progress") is None
+    assert deliver("completed", "terminal-only").text == "completed"
+
+
+@pytest.mark.parametrize("transport", ["client", "runtime"])
+def test_native_compaction_failure_preserves_counts(transport: str) -> None:
+    target = _bare_client() if transport == "client" else _bare_handle()
+    target.last_prompt_stats.context_pct_unknown = False
+    update = {"sessionUpdate": "compaction_update", "compactionId": "failure", "status": "failed"}
+    payload = _update_msg(update) if transport == "client" else update
+    assert target._codex_compaction_event(payload).text == "failed"
+    assert not target.last_prompt_stats.context_pct_unknown
+    assert target._codex_compaction_event(payload) is None
+
+
+@pytest.mark.parametrize("transport", ["client", "runtime"])
+@pytest.mark.parametrize(
+    ("reason", "expected_title"),
+    [
+        ("too_few_groups", "too_few_groups"),
+        (
+            f"too_few_groups: key {github_classic(seed=111)} rejected",
+            "too_few_groups: key [REDACTED: credential] rejected",
+        ),
+    ],
+)
+def test_native_compaction_failure_title(transport: str, reason: str, expected_title: str) -> None:
+    target = _bare_client() if transport == "client" else _bare_handle()
+    update = {
+        "sessionUpdate": "compaction_update",
+        "compactionId": "failure-detail",
+        "status": "failed",
+        "reason": reason,
+    }
+    payload = _update_msg(update) if transport == "client" else update
+
+    event = target._codex_compaction_event(payload)
+
+    assert event is not None
+    assert (event.kind, event.text, event.title) == (
+        EVENT_COMPACTION_STATUS,
+        "failed",
+        expected_title,
+    )
+
+
+@pytest.mark.parametrize("transport", ["client", "runtime"])
+def test_native_compaction_failure_arms_the_post_failure_budget(transport: str) -> None:
+    """Like every other failure producer: the backend may never answer the prompt
+    the compaction was for, so the bounded post-failure wait is armed."""
+    target = _bare_client() if transport == "client" else _bare_handle()
+    target._compaction_failed_at = None
+    update = {"sessionUpdate": "compaction_update", "compactionId": "budget", "status": "failed"}
+    payload = _update_msg(update) if transport == "client" else update
+    assert target._codex_compaction_event(payload).text == "failed"
+    assert target._compaction_failed_at is not None
+
+
+@pytest.mark.parametrize("transport", ["client", "runtime"])
+def test_native_compaction_cancel_gives_no_verdict(transport: str) -> None:
+    """A Stop mid-compaction is not a failure: no event, no streak, no settle."""
+    target = _bare_client() if transport == "client" else _bare_handle()
+    target.last_prompt_stats.context_pct_unknown = False
+
+    def deliver(status: str):
+        update = {"sessionUpdate": "compaction_update", "compactionId": "stop", "status": status}
+        payload = _update_msg(update) if transport == "client" else update
+        return target._codex_compaction_event(payload)
+
+    assert deliver("in_progress").text == "started"
+    assert deliver("cancelled") is None
+    assert not target._codex_compaction_pending
+    assert not target.last_prompt_stats.context_pct_unknown
+    assert target._settle_codex_compaction("cancelled") is None
+    assert deliver("completed") is None
+
+
+def test_native_compaction_state_is_bounded() -> None:
+    from kiro_crew.acp._dispatch import (
+        NATIVE_COMPACTION_STATES_MAX,
+        TOOL_CALL_CACHE_MAX_KEY_CHARS,
+        NativeCompactionStates,
+        parse_native_compaction_update,
+    )
+
+    states = NativeCompactionStates()
+
+    def deliver(identity: str, status: str):
+        update = {"sessionUpdate": "compaction_update", "compactionId": identity, "status": status}
+        return parse_native_compaction_update(update, states)
+
+    long_id = "x" * (TOOL_CALL_CACHE_MAX_KEY_CHARS * 100)
+    assert deliver(long_id, "in_progress") == "started"
+    assert all(len(key) <= TOOL_CALL_CACHE_MAX_KEY_CHARS for key in states._states)
+    for index in range(NATIVE_COMPACTION_STATES_MAX + 5):
+        assert deliver(f"done-{index}", "completed") == "completed"
+    assert len(states) == NATIVE_COMPACTION_STATES_MAX
+    assert states.evicted == 6
+    assert states.get(long_id) == "started"
+    # Settled ids are evicted first, so the in-flight one still dedupes.
+    assert deliver(long_id, "completed") == "completed"
+    assert deliver(long_id, "completed") is None
+    assert deliver(long_id + "different", "in_progress") == "started"
+    assert deliver(long_id + "different", "completed") == "completed"
+
+
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX])
+def test_compaction_negotiation_does_not_enable_air(backend: str) -> None:
+    from kiro_crew.acp.client_native_children import client_capabilities_for
+
+    capabilities = client_capabilities_for(backend)
+    assert capabilities["session"]["compaction"] == {}
+    assert "_meta" not in capabilities
+
+
+def test_native_compaction_is_advertised_only_where_translated() -> None:
+    """Only Claude and Codex opt into the native compaction frames they translate."""
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.client_native_children import client_capabilities_for
+    from kiro_crew.acp.harness.codex import CodexHarness
+    from kiro_crew.acp.harness.kiro import KiroHarness
+    from kiro_crew.acp.types import (
+        ACP_BACKENDS_INLINE_COMPACTION,
+        ACP_CLIENT_CAPABILITIES,
+        KAS_CLIENT_CAPABILITIES,
+    )
+
+    assert "session" not in ACP_CLIENT_CAPABILITIES
+    assert "session" not in KAS_CLIENT_CAPABILITIES
+    for backend in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX):
+        assert backend in ACP_BACKENDS_INLINE_COMPACTION
+        capabilities = client_capabilities_for(backend)
+        # Claude also presents the adapter's notices; codex declares compaction alone.
+        expected = {
+            ACP_BACKEND_CLAUDE: {"compaction": {}, "notices": {}},
+            ACP_BACKEND_CODEX: {"compaction": {}},
+        }[backend]
+        assert capabilities["session"] == expected
+        assert (
+            AcpClient(acp_backend=backend)._initialize_params()["clientCapabilities"]
+            is capabilities
+        )
+    for backend in ("kiro", "kas", "opencode", "pi", "goose", "deepseek"):
+        assert client_capabilities_for(backend) is ACP_CLIENT_CAPABILITIES
+    # The harness's dict also carries ``subagents`` (codex_subagent_wire), so it is
+    # not the AcpClient row; it opts into the same compaction frames.
+    assert CodexHarness.client_capabilities.fget(None)["session"] == {"compaction": {}}
+    assert "session" not in KiroHarness.client_capabilities.fget(None)
+
+
+def test_native_compaction_routes_without_tool_rows() -> None:
+    handle = _live_handle(ACP_BACKEND_CODEX)
+    update = {
+        "sessionUpdate": "compaction_update",
+        "compactionId": "routed",
+        "status": "in_progress",
+    }
+    events = handle._handle_update(_update_msg(update))
+    assert [event.kind for event in events] == [EVENT_COMPACTION_STATUS]
+    assert handle._handle_update(_update_msg(update)) == []
+    unknown = {
+        "sessionUpdate": "compaction_summary_chunk",
+        "compactionId": "routed",
+        "content": {"type": "text", "text": "summary"},
+    }
+    assert handle._handle_update(_update_msg(unknown)) == []
+
+
+async def _native_compaction_turn(transport, backend, statuses, reason, monkeypatch, tmp_path):
+    updates = [
+        JsonRpcMessage(
+            method="session/update",
+            params={
+                "sessionId": "sA",
+                "update": {
+                    "sessionUpdate": "compaction_update",
+                    "compactionId": "native-turn",
+                    "status": status,
+                },
+            },
+        )
+        for status in statuses
+    ]
+    if transport == "client":
+        target = AcpClient(work_dir=tmp_path, acp_backend=backend)
+
+        async def frames(req_id, timeout):
+            for update in updates:
+                yield "update", update
+            yield "complete", JsonRpcMessage(id=req_id, result={"stopReason": reason})
+
+        monkeypatch.setattr(target, "_prompt_loop", frames)
+        monkeypatch.setattr(target, "_read_new_tool_results", AsyncMock(return_value=[]))
+        stream = target._dispatch_events(7, 5.0)
+    else:
+        from test_acp_session_handle_stream_command import _make
+
+        target, _runtime = _make(
+            response_result={"stopReason": reason}, updates=updates, acp_backend=backend
+        )
+        stream = target.stream_command("/compact", timeout=FALLBACK_TIMEOUT_SECS)
+
+    async def collect():
+        async with contextlib.aclosing(stream):
+            return [event async for event in stream]
+
+    return target, await await_until(asyncio.ensure_future(collect()), what="the native turn")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport", "backend"),
+    [("client", ACP_BACKEND_CLAUDE), ("client", ACP_BACKEND_CODEX), ("runtime", ACP_BACKEND_CODEX)],
+)
+@pytest.mark.parametrize(
+    "reason", [STOP_REASON_END_TURN, STOP_REASON_CANCELLED, "refusal", "error"]
+)
+async def test_native_pending_settles_with_its_harness_contract(
+    transport, backend, reason, monkeypatch, tmp_path
+):
+    target, events = await _native_compaction_turn(
+        transport, backend, ["in_progress"], reason, monkeypatch, tmp_path
+    )
+    statuses = [event for event in events if event.kind == EVENT_COMPACTION_STATUS]
+    expected = (
+        ["started", "failed"]
+        if backend == ACP_BACKEND_CODEX
+        else ["started", "completed"] if reason == STOP_REASON_END_TURN else ["started"]
+    )
+    assert [event.text for event in statuses] == expected
+    assert events[-1].kind == EVENT_COMPLETE
+    if len(statuses) > 1:
+        assert statuses[-1].synthesized
+    assert target.last_prompt_stats.context_pct_unknown is (
+        backend == ACP_BACKEND_CLAUDE and reason == STOP_REASON_END_TURN
+    )
+    assert target._compaction_failed_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+async def test_native_claude_explicit_terminal_prevents_a_second_verdict(
+    status, monkeypatch, tmp_path
+):
+    target, events = await _native_compaction_turn(
+        "client",
+        ACP_BACKEND_CLAUDE,
+        ["in_progress", status, status, "in_progress"],
+        STOP_REASON_END_TURN,
+        monkeypatch,
+        tmp_path,
+    )
+    statuses = [event for event in events if event.kind == EVENT_COMPACTION_STATUS]
+    assert [event.text for event in statuses] == (
+        ["started"] if status == "cancelled" else ["started", status]
+    )
+    assert all(not event.synthesized for event in statuses)
+    assert target.last_prompt_stats.context_pct_unknown is (status == "completed")
+    assert (target._compaction_failed_at is not None) is (status == "failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [STOP_REASON_END_TURN, STOP_REASON_CANCELLED, "error"])
+async def test_native_claude_settle_suppresses_delayed_frames_after_another_id(
+    reason, monkeypatch, tmp_path
+):
+    target, _events = await _native_compaction_turn(
+        "client", ACP_BACKEND_CLAUDE, ["in_progress"], reason, monkeypatch, tmp_path
+    )
+
+    def deliver(identity, status):
+        update = {"sessionUpdate": "compaction_update", "compactionId": identity, "status": status}
+        return target._codex_compaction_event(_update_msg(update))
+
+    assert deliver("next", "in_progress").text == "started"
+    assert deliver("next", "completed").text == "completed"
+    target.last_prompt_stats.context_pct_unknown = False
+    assert deliver("native-turn", "completed") is None
+    assert deliver("native-turn", "in_progress") is None
+    assert not target.last_prompt_stats.context_pct_unknown
+
+
+def test_native_settled_id_still_dedupes_after_a_different_id():
+    states = _dispatch.NativeCompactionStates()
+
+    def deliver(identity):
+        return _dispatch.parse_native_compaction_update(
+            {"sessionUpdate": "compaction_update", "compactionId": identity, "status": "completed"},
+            states,
+        )
+
+    assert deliver("first") == "completed"
+    assert deliver("second") == "completed"
+    assert deliver("first") is None

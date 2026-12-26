@@ -12,6 +12,9 @@
  * each with what to do next. Nothing runs without the confirming click, and
  * the gateway refuses a second job while one runs.
  *
+ * While the job waits for the crew's running work, the work that crew named is
+ * listed under the waiting line in the restart dialog's words.
+ *
  * Every instance of this control for the same crew (its Remote Crew row, the
  * post-update offer) reads the same job query, so a job started in one place
  * shows its progress in the other.
@@ -25,6 +28,7 @@ import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { INSTANCE_VERSIONS_KEY, useInstanceVersions } from '../hooks/useInstanceVersions'
 import { errMessage } from '../utils/thunkError'
+import { asWorkHolders, runningNowLine } from '../utils/workInFlight'
 import { i18nT } from '../i18n/t'
 
 /** How often a running job is re-read. An update takes a minute or more, so a
@@ -68,6 +72,16 @@ function stoppedBeforeRestart(job: RemoteUpdateJob | null): boolean {
   return (
     job?.state === 'failed'
     && (job.code === 'still_busy' || job.code === 'peer_cannot_wait' || job.code === 'idle_check_failed')
+  )
+}
+
+/** The work a waiting job's crew named, in the restart dialog's words, or "". */
+function waitingOnLine(job: RemoteUpdateJob | null): string {
+  if (job?.state !== 'running' || job.phase !== 'waiting_for_idle') return ''
+  const more = job.waiting?.holders_more
+  return runningNowLine(
+    asWorkHolders(job.waiting?.holders),
+    typeof more === 'number' && Number.isFinite(more) && more > 0 ? Math.floor(more) : 0,
   )
 }
 
@@ -139,7 +153,12 @@ export default function RemoteUpdateControl({ instanceId, name }: { instanceId: 
     return now && now !== before ? false : UNVERIFIED_POLL_MS
   })
   const versionNow = versionsQ.data?.instances.find(r => r.id === instanceId)?.version ?? ''
-  const confirmedLater = unverified && !!versionNow && versionNow !== before
+  // With no version from before the update, any version differs from it, so
+  // a later answer proves no upgrade: show it, never as a confirmed success.
+  const confirmedLater = unverified && !!before && !!versionNow && versionNow !== before
+  // The job's own post-restart read first: the cached versions row can still
+  // hold the version from before the restart.
+  const versionWithoutBefore = unverified && !before ? job?.version_after || versionNow || '' : ''
   // A crew that is back up may report a new version, so the Behind badge
   // re-reads rather than waiting out its stale time.
   useEffect(() => {
@@ -162,12 +181,19 @@ export default function RemoteUpdateControl({ instanceId, name }: { instanceId: 
   ) : null
 
   if (start.isPending || job?.state === 'running') {
+    const waitingOn = waitingOnLine(job)
     return (
       <span className={ROOT} data-testid="remote-update-control">
         <Btn disabled aria-live="polite" className="max-w-full text-left">
           <RefreshCw className="lucide-inline animate-spin shrink-0" aria-hidden />{' '}
           <span className="min-w-0">{progressLabel(job, name)}</span>
         </Btn>
+        {/* Names the crew chose: rendered as text, never markup. */}
+        {waitingOn && (
+          <span data-testid="remote-update-waiting-on" className="text-[12px] text-muted max-w-[420px]">
+            {waitingOn}
+          </span>
+        )}
         {statusNotice}
       </span>
     )
@@ -192,7 +218,10 @@ export default function RemoteUpdateControl({ instanceId, name }: { instanceId: 
     return (
       <span className={ROOT} data-testid="remote-update-control">
         <span role="status" className="inline-flex items-start gap-1.5 text-[12px] text-muted max-w-[420px]">
-          <Info className="lucide-inline shrink-0 mt-0.5" aria-hidden /> {i18nT('components.remoteUpdate.unverified', { name })}
+          <Info className="lucide-inline shrink-0 mt-0.5" aria-hidden />{' '}
+          {versionWithoutBefore
+            ? i18nT('components.remoteUpdate.unverified_unknown_before', { name, version: versionWithoutBefore })
+            : i18nT('components.remoteUpdate.unverified', { name })}
         </span>
         {statusNotice}
       </span>

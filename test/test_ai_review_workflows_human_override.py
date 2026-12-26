@@ -30,6 +30,7 @@ RELEASE_RECORD_PATH = (
     Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release_record.py"
 )
 release_record = load_skill_script("release_record_under_test", RELEASE_RECORD_PATH)
+AGENT_SIGNOFF_PATH = RELEASE_RECORD_PATH.with_name("agent_signoff.py")
 
 
 class TestOverrideHandlerReRunsTheBoundForkLaneRun:
@@ -58,9 +59,12 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         self,
         tmp_path: Path,
         target: str,
-        check_runs: list,
+        check_runs: list | None,
         runs: dict,
         head_repo: str = "fork/repo",
+        listing: list | None = None,
+        is_fork: bool = True,
+        latest_check_runs: list | None = None,
     ):
         bash = _bash()
         if bash is None or os.name == "nt":
@@ -74,38 +78,50 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         (data / "runs.json").write_text(
             json.dumps(
                 {
-                    "workflow_runs": [
-                        {
-                            "id": 900,
-                            "run_attempt": 2,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "fork/repo"},
-                            "head_branch": "feature",
-                        },
-                        # Sibling pull requests' newer Fast Gates on the same head:
-                        # another fork, and the same fork's other branch.
-                        {
-                            "id": 950,
-                            "run_attempt": 1,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "other/repo"},
-                            "head_branch": "feature",
-                        },
-                        {
-                            "id": 960,
-                            "run_attempt": 1,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "fork/repo"},
-                            "head_branch": "other-branch",
-                        },
-                    ]
+                    "workflow_runs": (
+                        listing
+                        if listing is not None
+                        else [
+                            {
+                                "id": 900,
+                                "run_attempt": 2,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "fork/repo"},
+                                "head_branch": "feature",
+                            },
+                            # Sibling pull requests' newer Fast Gates on the same head:
+                            # another fork, and the same fork's other branch.
+                            {
+                                "id": 950,
+                                "run_attempt": 1,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "other/repo"},
+                                "head_branch": "feature",
+                            },
+                            {
+                                "id": 960,
+                                "run_attempt": 1,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "fork/repo"},
+                                "head_branch": "other-branch",
+                            },
+                        ]
+                    )
                 }
             ),
             encoding="utf-8",
         )
-        (data / "checkruns.json").write_text(
-            json.dumps({"check_runs": check_runs}), encoding="utf-8"
+        if latest_check_runs is not None:
+            (data / "checkruns-latest.json").write_text(
+                json.dumps({"check_runs": latest_check_runs}), encoding="utf-8"
+            )
+        (data / "workflow-runs.json").write_text(
+            json.dumps({"workflow_runs": []}), encoding="utf-8"
         )
+        if check_runs is not None:  # None: the check-runs read fails
+            (data / "checkruns.json").write_text(
+                json.dumps({"check_runs": check_runs}), encoding="utf-8"
+            )
         for run_id, payload in runs.items():
             (data / f"run-{run_id}.json").write_text(json.dumps(payload), encoding="utf-8")
         _write_stub(
@@ -120,7 +136,14 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
             '    id="${args##*actions/runs/}"; id="${id%%/*}"\n'
             f'    touch "{calls}/cancelled-$id"; exit 0 ;;\n'
             f'  *"actions/runs?event=pull_request"*) cat "{data}/runs.json"; exit 0 ;;\n'
-            f'  *"/check-runs?"*) cat "{data}/checkruns.json"; exit 0 ;;\n'
+            f'  *"/actions/workflows/"*"/runs "*) cat "{data}/workflow-runs.json"; exit 0 ;;\n'
+            '  *"/check-runs?"*)\n'
+            # checkruns-latest.json, when present, is the default
+            # filter=latest answer: a sibling's newer row hides this PR's.
+            f'    if [[ "$args" != *filter=all* ]] && [ -f "{data}/checkruns-latest.json" ]; then\n'
+            f'      cat "{data}/checkruns-latest.json"; exit 0\n'
+            "    fi\n"
+            f'    cat "{data}/checkruns.json"; exit ;;\n'
             '  *"actions/runs/"*)\n'
             '    id="${args##*actions/runs/}"; id="${id%% *}"\n'
             "    filter=.\n"
@@ -166,7 +189,7 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
                 HEAD_REPO=head_repo,
                 HEAD_REF="feature",
                 TARGET=target,
-                IS_FORK="true",
+                IS_FORK="true" if is_fork else "false",
                 DEFAULT_BRANCH="main",
             ),
         )
@@ -250,6 +273,160 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         assert "reading fork-design-review.yml run 777 failed" in result.stdout, _proc_log(result)
         assert "HTTP 404" in result.stdout
         assert "points at" not in result.stdout
+
+    def _job_row(self, run_id: int) -> dict:
+        """An Actions JOB's check-run on the head: Actions links it to its run."""
+        return {
+            "id": 5000 + run_id,
+            "name": "Fast Gate",
+            "status": "completed",
+            "conclusion": "success",
+            "details_url": f"https://github.com/example/repo/actions/runs/{run_id}/job/{6000 + run_id}",
+        }
+
+    def _fast_gate_run(self, run_id: int, head_sha: str | None = None) -> dict:
+        return {
+            "id": run_id,
+            "run_attempt": 2,
+            "event": "pull_request",
+            "head_sha": head_sha or self.HEAD,
+            "path": ".github/workflows/fast-gate.yml",
+            "status": "completed",
+            "head_repository": {"full_name": "fork/repo"},
+            "head_branch": "feature",
+        }
+
+    def test_an_empty_listing_reads_every_check_run_not_only_the_latest(
+        self, tmp_path: Path
+    ) -> None:
+        # A sibling pull request on the shared head has a newer same-named
+        # Fast Gate job, which is all the default filter=latest answers.
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+        ]
+        runs = {
+            "222": self._lane_run(222, "fork-design-review.yml"),
+            "900": self._fast_gate_run(900),
+        }
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            runs,
+            listing=[],
+            latest_check_runs=[self._job_row(950)],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert "actions/runs/222/rerun" in read("rerun.txt"), _proc_log(result)
+        assert "Fast Gate has not run" not in result.stdout
+
+    def test_a_named_fast_gate_run_that_cannot_be_read_is_a_read_failure(
+        self, tmp_path: Path
+    ) -> None:
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+        ]
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            {"222": self._lane_run(222, "fork-design-review.yml")},
+            listing=[],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+        assert "Fast Gate has not run" not in result.stdout
+        assert "Design Review" in read("notice.txt")
+
+    def test_a_named_run_for_another_head_or_event_does_not_bind(self, tmp_path: Path) -> None:
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+            self._job_row(901),
+        ]
+        runs = {
+            "222": self._lane_run(222, "fork-design-review.yml"),
+            "900": self._fast_gate_run(900, head_sha="f" * 40),
+            "901": {**self._fast_gate_run(901), "event": "push"},
+        }
+        result, read = self._run(tmp_path, "design", rows, runs, listing=[])
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "Fast Gate has not run" in result.stdout, _proc_log(result)
+
+    def test_an_empty_listing_with_no_job_check_runs_still_reads_not_run(
+        self, tmp_path: Path
+    ) -> None:
+        rows = [self._check_run(11, "design", 2, "failure", self._marker("222"))]
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            {"222": self._lane_run(222, "fork-design-review.yml")},
+            listing=[],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "Fast Gate has not run" in result.stdout, _proc_log(result)
+
+    def _same_repo_lane_run(self, run_id: int, head_sha: str | None = None) -> dict:
+        return {
+            "id": run_id,
+            "event": "pull_request",
+            "head_sha": head_sha or self.HEAD,
+            "path": ".github/workflows/design-review.yml",
+            "status": "completed",
+            "pull_requests": [{"number": 7}],
+        }
+
+    def test_a_same_repo_empty_listing_re_runs_the_newest_named_lane_run(
+        self, tmp_path: Path
+    ) -> None:
+        # Two lane runs on one head (a reopen after the synchronize run):
+        # readiness scores the newest, so the override must re-run that one.
+        result, read = self._run(
+            tmp_path,
+            "design",
+            [self._job_row(321), self._job_row(400)],
+            {"321": self._same_repo_lane_run(321), "400": self._same_repo_lane_run(400)},
+            is_fork=False,
+        )
+        assert result.returncode == 0, _proc_log(result)
+        reruns = read("rerun.txt")
+        assert "actions/runs/400/rerun" in reruns, _proc_log(result)
+        assert "actions/runs/321/" not in reruns, reruns
+
+    def test_a_same_repo_named_run_that_cannot_be_read_is_a_read_failure(
+        self, tmp_path: Path
+    ) -> None:
+        result, read = self._run(tmp_path, "design", [self._job_row(321)], {}, is_fork=False)
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+        assert "no Design Review workflow run found" not in result.stdout
+
+    def test_a_same_repo_check_runs_read_failure_is_a_read_failure(self, tmp_path: Path) -> None:
+        result, read = self._run(tmp_path, "design", None, {}, is_fork=False)
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+
+    def test_a_same_repo_empty_listing_with_no_named_run_is_still_not_found(
+        self, tmp_path: Path
+    ) -> None:
+        result, read = self._run(
+            tmp_path,
+            "design",
+            [self._job_row(321)],
+            {"321": self._same_repo_lane_run(321, head_sha="e" * 40)},
+            is_fork=False,
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "no Design Review workflow run found" in result.stdout, _proc_log(result)
 
     def test_a_run_of_another_workflow_is_refused(self, tmp_path: Path) -> None:
         rows = [self._check_run(50, "design", 2, "failure", self._marker("888"))]
@@ -364,7 +541,9 @@ class TestHumanOverrideHandler:
         script = _step_script(workflow, "Re-run line reviewers with the human decision")
 
         assert 'if [ "$IS_FORK" = "true" ]; then' in script
-        assert ".details_url" not in script
+        lane_resolver = script[script.index("rerun_fork_lane() {") :]
+        lane_resolver = lane_resolver[: lane_resolver.index("\n}\n")]
+        assert ".details_url" not in lane_resolver
         assert '--arg path ".github/workflows/fast-gate.yml"' in script
         assert '"\\(.id)-\\(.run_attempt // 1)"' in script
         assert 'want="$lane-pr-$PR-$fork_trigger"' in script
@@ -415,7 +594,7 @@ class TestHumanOverrideHandler:
 
         assert "::error::" not in script
         assert "::warning::" in script
-        assert 'if [ -n "$failed_lanes" ]; then' in script
+        assert 'if [ -n "$manual_lanes" ]; then' in script
         assert "post_notice" in script
         assert "could not be re-run automatically" in script
 
@@ -581,6 +760,7 @@ class TestHumanOverrideHandler:
                     "COMMENT_AUTHOR": "someone",
                     "COMMENT_ID": "42",
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "COMMENT_BODY": f"/ai-review override gpt {head} false-positive: a stated reason that is long enough",
                     "GITHUB_OUTPUT": str(out_file),
                 }
@@ -622,7 +802,7 @@ class TestLineReviewHumanOverrides:
         assert '.user.login == "github-actions[bot]"' in workflow
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides Opus 5.5" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Opus 5.5" in workflow
         assert "/ai-review override fable $HEAD false-positive:" in workflow
 
     @pytest.mark.parametrize(
@@ -665,10 +845,10 @@ class TestLineReviewHumanOverrides:
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert 'verdict="✅ no blocking findings"' in workflow
         assert (
-            "GPT 6.1 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
+            "GPT 6.2 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
         )
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides GPT 6.1" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.2" in workflow
         assert "/ai-review override gpt $HEAD false-positive:" in workflow
 
 
@@ -710,6 +890,7 @@ class TestOverrideReadFailureFailsClosed:
         gh_status: int = 0,
         fail_first: int = 0,
         gh_error: str = "gh: could not reach the API",
+        rate_limit_reset: int | None = None,
     ):
         bash = _bash()
         if bash is None:
@@ -725,14 +906,20 @@ class TestOverrideReadFailureFailsClosed:
         )
         attempts = tmp_path / "gh-attempts"
         gh = tmp_path / "gh"
-        stub = f'#!/bin/sh\nprintf x >> "{attempts}"\n'
+        stub = "#!/bin/sh\n"
+        if rate_limit_reset is not None:
+            # What `gh api rate_limit --jq ...` prints: the spent core bucket's
+            # reset epoch. It is not an attempt at the comments read, and `date`
+            # is pinned below so the wait it implies is exact.
+            stub += f'if [ "$2" = "rate_limit" ]; then echo {rate_limit_reset}; exit 0; fi\n'
+        stub += f'printf x >> "{attempts}"\n'
         if gh_status:
             # Stand in for an API failure on every attempt (5xx, rate limit).
             stub += f'echo "{gh_error}" >&2\nexit {gh_status}\n'
         elif fail_first:
             stub += (
                 f'if [ "$(wc -c < "{attempts}")" -le {fail_first} ]; then\n'
-                '  echo "gh: HTTP 502" >&2\n'
+                f'  echo "{gh_error}" >&2\n'
                 "  exit 1\n"
                 "fi\n"
                 f'cat "{reply}"\n'
@@ -742,15 +929,18 @@ class TestOverrideReadFailureFailsClosed:
         gh.write_text(stub, encoding="utf-8", newline="\n")
         gh.chmod(0o755)
         # The retry backoff is real in CI but pure latency in a test; stub it
-        # to a no-op so the failure cases do not sleep through the suite.
-        sleep_stub = tmp_path / "sleep"
-        sleep_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
-        sleep_stub.chmod(0o755)
+        # to record each wait instead, so the failure cases do not sleep
+        # through the suite. Shell functions, not PATH stubs: Git for Windows'
+        # bash puts its own /usr/bin ahead of PATH, where the real `sleep` and
+        # `date` would win.
+        stubs = 'sleep() { printf \'%s\\n\' "$1" >> "$SLEEPS"; }\n'
+        if rate_limit_reset is not None:
+            stubs += "date() { echo 1000; }\n"
         out_file = tmp_path / "record-out.txt"
         # Reproduce the runner's own prologue (`bash -e`, no pipefail -- these
         # steps declare no `set` line), then persist `$record` so the assertion
         # reads what the rest of the step would have been handed.
-        script = self._read_block(lane) + f'\nprintf \'%s\' "$record" > "{out_file}"\n'
+        script = stubs + self._read_block(lane) + f'\nprintf \'%s\' "$record" > "{out_file}"\n'
         result = subprocess.run(
             [bash, "-e", "-c", script],
             check=False,
@@ -771,6 +961,7 @@ class TestOverrideReadFailureFailsClosed:
                 "PR": "1",
                 "HEAD": self.HEAD,
                 "TMPDIR": str(tmp_path),
+                "SLEEPS": str(tmp_path / "sleeps"),
             },
             cwd=tmp_path,
         )
@@ -798,6 +989,35 @@ class TestOverrideReadFailureFailsClosed:
         assert "re-run this job" in result.stdout
         assert attempts.read_text(encoding="utf-8") == "xxx"
         assert not out_file.exists(), "a record was emitted from a failed read"
+
+    @pytest.mark.parametrize(
+        ("reset", "fail_first", "gh_status", "want_rc", "want_sleeps", "want_attempts"),
+        [
+            # The reset is 100s away: one wait to 5s past it, then the read lands.
+            (1100, 1, 0, 0, "105\n", "xx"),
+            # The reset is past the 1200s budget: no long wait, and the read
+            # still fails closed after its three quick attempts.
+            (5000, 0, 1, 1, "1\n2\n", "xxx"),
+        ],
+    )
+    def test_scope_lane_waits_out_a_spent_rate_limit(
+        self, tmp_path: Path, reset, fail_first, gh_status, want_rc, want_sleeps, want_attempts
+    ):
+        # On the same-repo scope lane a failed read here fails the run, and that
+        # failure is a prior the per-head floor then keeps for the head.
+        result, attempts, out_file, body = self._run_read(
+            tmp_path,
+            "security-scope-review.yml",
+            gh_status=gh_status,
+            fail_first=fail_first,
+            gh_error="gh: API rate limit exceeded for installation ID 1. (HTTP 403)",
+            rate_limit_reset=reset,
+        )
+        assert result.returncode == want_rc, result.stdout + result.stderr
+        assert (tmp_path / "sleeps").read_text(encoding="utf-8") == want_sleeps
+        assert attempts.read_text(encoding="utf-8") == want_attempts
+        record = out_file.read_text(encoding="utf-8") if out_file.exists() else None
+        assert record == (body if want_rc == 0 else None), "a record came from a failed read"
 
     @pytest.mark.parametrize("lane", PRIMARY_LIMIT_LANES)
     def test_primary_rate_limit_is_not_retried(self, lane: str, tmp_path: Path):
@@ -1122,6 +1342,7 @@ class TestOverrideHandlerRecordsAClass:
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                     "ISSUE_MODE": "json" if isinstance(issue, dict) else (issue or "none"),
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "RELEASE_RECORD_TODAY": today,
                     "GH_TOKEN": "stub",
                     "REPO": "o/r",
@@ -1376,7 +1597,8 @@ class TestOverrideHandlerRecordsAClass:
             _workflow("ai-review-human-override.yml"), "Load the release-record module"
         )
 
-        assert "contents/.github/scripts/release_record.py?ref=$WORKFLOW_SHA" in script
+        assert "for name in release_record.py agent_signoff.py; do" in script
+        assert "contents/.github/scripts/$name?ref=$WORKFLOW_SHA" in script
         assert "WORKFLOW_SHA: ${{ github.sha }}" in _workflow("ai-review-human-override.yml")
 
 
@@ -1534,3 +1756,23 @@ class TestTheHandlerScriptsReadTheSameOnEveryCheckout:
         path = _script_file(tmp_path, "echo a\r\necho b\r\n")
 
         assert b"\r" not in Path(path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "name, prefix",
+    [
+        ("ai-review-human-override.yml", "ai-review-human-override"),
+        ("pr-size-override.yml", "pr-size-override"),
+    ],
+)
+def test_each_comment_gets_its_own_concurrency_group(name: str, prefix: str) -> None:
+    # GitHub keeps one pending run per group and cancels the older pending one
+    # when a newer run joins. A per-PR group therefore dropped the middle of
+    # three override comments posted within seconds, and any plain comment
+    # could evict a pending one. Keying on the comment id gives every comment
+    # its own run.
+    concurrency = load_workflow(WORKFLOWS / name)["concurrency"]
+    assert concurrency["group"] == (
+        f"{prefix}-${{{{ github.event.issue.number }}}}-${{{{ github.event.comment.id }}}}"
+    )
+    assert concurrency["cancel-in-progress"] is False

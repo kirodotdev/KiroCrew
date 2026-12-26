@@ -27,7 +27,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { api } from '../api/client'
+import { usePullRequestClient } from './pullRequestClient'
 import type {
   PullRequestCheck,
   PullRequestComment,
@@ -55,9 +55,11 @@ import { Btn } from './ui'
 import { useRovingTabs } from './Tablist'
 
 
+import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { pullRequestErrorDetails } from '../utils/pullRequestErrors'
 import ErrorNotice from './ErrorNotice'
+import { useLatestMutationError } from '../utils/latestMutationError'
 const CHECK_POLL_BASE_MS = 10_000
 const CHECK_POLL_MAX_MS = 60_000
 /** How long an UNMOUNTED detail payload survives in the query cache. React
@@ -358,6 +360,14 @@ const settledMergeField = (value: string | undefined): string | undefined =>
  *    nobody asked. `SourceTabState` suppresses CI on the same predicate and for
  *    the same reason -- the lifecycle glyph is the terminal signal.
  */
+/** A source's partial sections split by cause. A failed read is an error the
+ *  panel shows through `ErrorNotice`; a section cut at a page limit failed
+ *  nothing, so it stays the status note. */
+export function partialSectionsByCause(source: { partialSections?: string[]; failedSections?: string[] }) {
+  const failed = source.failedSections ?? []
+  return { failed, truncated: (source.partialSections ?? []).filter(section => !failed.includes(section)) }
+}
+
 export function selectedSourceStatus(
   source: PullRequestSource,
   cached: PullRequestStatus | undefined,
@@ -370,10 +380,16 @@ export function selectedSourceStatus(
   const keptCi = source.partialSections?.includes('checks') ? cached?.ci : undefined
   const state = pullRequestLifecycleState(source)
   const terminal = state === 'merged' || state === 'closed'
+  // An aggregate (GitLab's pipeline status) wins over the job rollup, as in the chip's
+  // projection: the job list stays faithful (an allow_failure job stays red, a second
+  // page is missing). Only the three glyph values are read; others roll up the checks.
+  const aggregateCi = source.ciStatus === 'running' || source.ciStatus === 'passed' || source.ciStatus === 'failed'
+    ? source.ciStatus
+    : undefined
   return {
     ...cached,
     state,
-    ci: pullRequestCiSignal(source.checks) ?? keptCi,
+    ci: aggregateCi ?? pullRequestCiSignal(source.checks) ?? keptCi,
     mergeable: terminal
       ? undefined
       : (settledMergeField(source.mergeable) ?? settledMergeField(cached?.mergeable)),
@@ -535,6 +551,9 @@ function ChangeRow({ file }: { file: PullRequestFile }) {
       >
         {open ? <ChevronDown className="lucide-inline shrink-0 text-muted" /> : <ChevronRight className="lucide-inline shrink-0 text-muted" />}
         <span className="text-[13px] text-text truncate min-w-0 flex-1">{file.path}</span>
+        {file.symlink && (
+          <span className="text-[11px] text-muted shrink-0" data-testid="pr-file-symlink">{i18nT('components.pullRequestPanel.file_symlink')}</span>
+        )}
         <span className="text-[11px] text-muted shrink-0">{i18nT(FILE_STATUS_LABEL_KEY[file.status?.toLowerCase()] ?? 'components.pullRequestPanel.file_status_changed')}</span>
         <span className="text-[11px] shrink-0"><span className="text-ok">+{file.additions}</span> <span className="text-danger">-{file.deletions}</span></span>
       </Btn>
@@ -673,6 +692,7 @@ export function pullRequestIsLive(source: PullRequestSource): boolean {
  * double-click cannot land on a confirm that appeared under the cursor. */
 export function PullRequestActions({ source }: { source: PullRequestSource }) {
   const queryClient = useQueryClient()
+  const client = usePullRequestClient()
   const [confirmAutoMerge, setConfirmAutoMerge] = useState(false)
   const [immediateMergeWarning, setImmediateMergeWarning] = useState('')
   const meta = sourceProviderMeta(source.provider)
@@ -689,12 +709,12 @@ export function PullRequestActions({ source }: { source: PullRequestSource }) {
     void queryClient.invalidateQueries({ queryKey: ['pull-request-statuses'] })
   }
   const readyMutation = useMutation({
-    mutationFn: () => api.markPullRequestReady(source.url),
+    mutationFn: () => client.markReady(source.url),
     onSuccess: invalidate,
   })
   const autoMergeMutation = useMutation({
     mutationFn: (acknowledgeImmediateMerge: boolean) =>
-      api.enablePullRequestAutoMerge(source.url, acknowledgeImmediateMerge),
+      client.enableAutoMerge(source.url, acknowledgeImmediateMerge),
     onSuccess: () => {
       setConfirmAutoMerge(false)
       setImmediateMergeWarning('')
@@ -714,6 +734,9 @@ export function PullRequestActions({ source }: { source: PullRequestSource }) {
     autoMergeMutation.reset()
   }
 
+  // A hook, so it runs before the early returns below.
+  const actionError = useLatestMutationError(readyMutation, autoMergeMutation)
+
   if (!pullRequestIsLive(source)) return null
   // Ready-for-review and auto-merge are writes. A provider whose gateway plugin
   // does not implement them must not get buttons that can only return
@@ -722,7 +745,7 @@ export function PullRequestActions({ source }: { source: PullRequestSource }) {
   if (!(meta.capabilities.mergeActions ?? meta.capabilities.mergeState)) return null
   const showReady = source.draft
   const showAutoMerge = !source.draft && !source.autoMerge
-  const errorDetails = pullRequestErrorDetails(readyMutation.error || autoMergeMutation.error)
+  const errorDetails = pullRequestErrorDetails(actionError)
   // The immediate-merge refusal is rendered as its own confirmation prompt, so
   // repeating it as a failure would read as a dead end rather than a question.
   const error = immediateMergeWarning ? '' : errorDetails.message
@@ -905,8 +928,8 @@ export default function PullRequestPanel({
   // Closes a tab in the source strip. The chat window passes it and remembers
   // the close per session; a host without it renders tabs with no close control.
   onDismiss?: (url: string) => void
-  // Optional so the panel can render outside chat (e.g. the Code Review Sage
-  // page), where there is no composer to hand text to. When absent the
+  // Optional so the panel can render outside chat (e.g. an app's detail pane),
+  // where there is no composer to hand text to. When absent the
   // chat-handoff affordances are hidden rather than rendered inert.
   onAddToChat?: (text: string) => void
 }) {
@@ -928,6 +951,7 @@ export default function PullRequestPanel({
   const checkPollStateRef = useRef({ url: '', failures: 0 })
   const forceRefreshRef = useRef(false)
   const queryClient = useQueryClient()
+  const client = usePullRequestClient()
 
   useEffect(() => {
     if (selected && selected.url !== selectedUrl) (onReconcile || onSelect)(selected.url)
@@ -956,7 +980,7 @@ export default function PullRequestPanel({
     queryFn: () => {
       const force = forceRefreshRef.current
       forceRefreshRef.current = false
-      return api.pullRequestSource(selected!.url, force)
+      return client.source(selected!.url, force)
     },
     enabled: !!selected,
     staleTime: Infinity,
@@ -969,9 +993,8 @@ export default function PullRequestPanel({
     // review or comment, so without this a reopened panel could present an
     // hour-old discussion as current. Younger data is NOT refetched: the
     // gateway would answer from its cache with the same bytes, and a sibling
-    // view that shares this key (Code Review Sage mounts its pane and this
-    // panel together) would otherwise pay two provider reads per open. Past
-    // that window the refetch is cheap by construction: the gateway
+    // view that shares this key would otherwise pay two provider reads per
+    // open. Past that window the refetch is cheap by construction: the gateway
     // revalidates with conditional GETs, so an unchanged pull request costs no
     // provider fanout and no rate limit. Returns 'always' rather than true:
     // with `staleTime: Infinity` a plain true would still defer to staleness
@@ -991,6 +1014,9 @@ export default function PullRequestPanel({
   const source = query.data
   const queryError = pullRequestErrorDetails(query.error)
   const sourceUrl = safeExternalUrl(source?.url || '')
+  // A failed read still knows which review it was asked for, so the failure
+  // card can open it on the provider's own site.
+  const requestedUrl = safeExternalUrl(selected?.url || '')
   const instanceHost = source ? sourceInstanceHost(source) : null
   // One meta lookup for every provider-shaped decision in this component: the
   // Checks tab and its poll, the merge affordances, and the labels.
@@ -1009,7 +1035,7 @@ export default function PullRequestPanel({
     queryFn: async () => {
       const url = selected!.url
       try {
-        const result = await api.pullRequestChecks(url)
+        const result = await client.checks(url)
         const nextState = { url, failures: 0 }
         checkPollStateRef.current = nextState
         setCheckPollState(nextState)
@@ -1072,7 +1098,7 @@ export default function PullRequestPanel({
   const statusQuery = useQuery<PullRequestStatusBatch>({
     queryKey: ['pull-request-statuses', statusUrls] as const,
     queryFn: async () => {
-      const result = await api.pullRequestStatuses(statusUrls)
+      const result = await client.statuses(statusUrls)
       // Count consecutive polls that found a refresh in flight, so a provider
       // that never settles can't hold the panel on the fast interval forever.
       statusFollowupsRef.current = result.refreshing?.length
@@ -1137,6 +1163,7 @@ export default function PullRequestPanel({
     && checkCounts.complete === checkCounts.total
   const showAllChecksPassed = allChecksPassed && !query.isFetching
   const mergeBlocker = source ? pullRequestMergeBlocker(source) : null
+  const partial = partialSectionsByCause(source ?? {})
   const statusByUrl = useMemo(() => {
     const cached = statusQuery.data?.statuses || {}
     const merged: Record<string, PullRequestStatus> = { ...cached }
@@ -1206,8 +1233,8 @@ export default function PullRequestPanel({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* The source strip only earns its row when there is a choice to make, or
-          a tab to close. A single-source host with no close (the Code Review Sage
-          detail pane, where the left rail already picked the pull request) would
+          a tab to close. A single-source host with no close (an app's detail
+          pane, where the app's own list already picked the pull request) would
           otherwise get a tab bar holding exactly one tab that does nothing. */}
       {(cappedSources.length > 1 || onDismiss) && (
       <div role="tablist" aria-label={i18nT('components.pullRequestPanel.pull_requests')} className="shrink-0 border-b border-border px-2 py-2 flex items-center gap-1 overflow-x-auto">
@@ -1330,7 +1357,10 @@ export default function PullRequestPanel({
                 testId="pull-request-panel-load-error"
               />
             )}
-            <Btn type="button" onClick={handleRefresh} className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Btn type="button" onClick={handleRefresh} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+              {requestedUrl && <a href={requestedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-[12px] text-muted no-underline hover:text-text hover:bg-bg-hover"><ExternalLink className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.open_pull_request')}</a>}
+            </div>
           </div>
         </div>
       )}
@@ -1397,7 +1427,8 @@ export default function PullRequestPanel({
                 <Btn
                   type="button"
                   onClick={() => onAddToChat(mergeBlocker.handoff!)}
-                  className="text-[11px] shrink-0 px-2 py-1 rounded-md border border-border bg-transparent text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                  // Filled, with the strong edge: the plain edge vanishes on the tint.
+                  className="text-[11px] shrink-0 px-2 py-1 rounded-md border border-border-strong bg-bg-elevated text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
                 >
                   {i18nT('components.pullRequestPanel.add_to_chat')}
                 </Btn>
@@ -1405,13 +1436,28 @@ export default function PullRequestPanel({
             </div>
           )}
 
-          {source.partialSections && source.partialSections.length > 0 && (
+          {partial.failed.length > 0 && (
+            // askAgent on: the panel is read-only (no draft), and a secondary
+            // read the provider refused is the kind of failure the agent can
+            // diagnose.
+            <ErrorNotice
+              className="shrink-0 mx-4 my-2"
+              variant="inline"
+              message={sourceProviderMeta(source.provider).pullRequestWording
+                ? i18nT('components.pullRequestPanel.provider_results_failed_pull_request', { sections: fmtList(partial.failed, { style: 'narrow' }) })
+                : i18nT('components.pullRequestPanel.provider_results_failed_merge_request', { sections: fmtList(partial.failed, { style: 'narrow' }) })}
+              askAgent
+              testId="pull-request-panel-failed-sections"
+            />
+          )}
+
+          {partial.truncated.length > 0 && (
             <div role="status" className="shrink-0 flex items-start gap-2 px-4 py-2 border-b border-border bg-warn/10 text-[11px] text-muted">
               <AlertCircle className="lucide-inline shrink-0 mt-0.5 text-warn" />
               <span>
                 {sourceProviderMeta(source.provider).pullRequestWording
-                  ? i18nT('components.pullRequestPanel.provider_results_may_be_partial_pull_request', { sections: source.partialSections.join(', ') })
-                  : i18nT('components.pullRequestPanel.provider_results_may_be_partial_merge_request', { sections: source.partialSections.join(', ') })}
+                  ? i18nT('components.pullRequestPanel.provider_results_may_be_partial_pull_request', { sections: fmtList(partial.truncated, { style: 'narrow' }) })
+                  : i18nT('components.pullRequestPanel.provider_results_may_be_partial_merge_request', { sections: fmtList(partial.truncated, { style: 'narrow' }) })}
               </span>
             </div>
           )}

@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Literal
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_state, user_json
+from kiro_crew import agent_state, platform_compat, user_json
 from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_materialization import auto_approve
 from kiro_crew.agent_spec_format import is_markdown_spec
 
-#: The dashboard-author origin stem, digest-gated in :func:`_origin_is_owned`.
+#: The dashboard-author origin stem, digest-gated in :func:`fork_origin_is_owned`
+#: and :func:`_owned_spec_has_its_own_writer`.
 _DASHBOARD_AUTHOR_STEM = Path(DASHBOARD_AUTHOR_AGENT_FILENAME).stem
 
 #: The SEL operation :func:`_report_mcp_json_merge_pinned_off` records.
@@ -84,12 +85,12 @@ def refresh_after_rebuild(
     # "defer" is the boot path: per-fork work scales with fork count and must
     # not delay readiness. Owning the deferral HERE keeps the skip+schedule
     # pair in one place, so no caller can skip the refresh and forget the
-    # background half (or drop gated_off, as the first split version did).
+    # background half (or drop gated_off).
     if refresh_forks == "defer":
         # The whole refresh — plumbing AND the governance projection — stays
         # off the boot path (no-new-work-on-gateway-boot-path: the per-fork
         # pass scales with fork count). Sessions do not get to race it either:
-        # the settled event is cleared here and ensure_agent_materialized
+        # the settled event is cleared here and require_fork_governance
         # holds a fork-backed spawn until the pass re-sets it, so a fork
         # carrying grants the ceiling has since tightened away is re-filtered
         # before any session consumes it.
@@ -457,6 +458,11 @@ def _refresh_forked_templates_locked(*, gated_off: "frozenset[str] | None" = Non
                 if plumb:
                     try:
                         agent_mod._refresh_dynamic_fields(config, gated_off=gated_off, fork=True)
+                    except agent_mod.CrewConfigUnreadable:
+                        # The refresh already reset the spec's hooks to the bundled
+                        # ones, so writing it would drop the user's. The fence below
+                        # records the fork failed, which keeps its sessions blocked.
+                        raise
                     except Exception:
                         # Plumbing rot is recoverable; the governance passes
                         # below still run and write, so a plumbing bug never
@@ -524,18 +530,24 @@ class AgentSpecLaunchUnresolved(SharedTemplateOverCeiling):
     """
 
 
-def _project_spec_runs(agent: str, work_dir: str | Path | None) -> bool:
+def _project_spec_runs(
+    agent: str, work_dir: str | Path | None, *, markdown_specs: bool = False
+) -> bool:
     """Whether kiro-cli would run the checkout's own spec for *agent* instead.
 
     kiro-cli resolves the name against ``<work_dir>/.kiro/agents/`` first, so a
     dispatchable project spec (JSON and parsed, the form that surely dispatches)
-    shadows every user-level claimant. Asked only when the user-level files would
-    refuse the start, so an uncontested start never scans the checkout.
+    shadows every user-level claimant. A skill view is built from the roster's file,
+    where a project markdown spec shadows too (*markdown_specs*). Asked only when the
+    user-level files would refuse the start, so an uncontested start never scans the
+    checkout.
     """
     if work_dir is None:
         return False
     return (
-        agent_mod._project_shadow_of(agent, work_dir, markdown_specs=False, dispatchable_only=True)
+        agent_mod._project_shadow_of(
+            agent, work_dir, markdown_specs=markdown_specs, dispatchable_only=True
+        )
         is not None
     )
 
@@ -549,25 +561,55 @@ def require_launch_resolves_one_file(
     user-level specs declare it must be handed a Kiro Crew skill view built from the
     file the declared-name resolver chose (``agent.spec_pins`` applied, see
     ``acp.skill_projection``). Any other launch name is a single Crew-owned file and
-    passes. Raises :class:`AgentSpecLaunchUnresolved` when the launch name is the
-    authored one (or unknown) and the claimants differ with no pin, the pin is
-    broken, or a pin chose a file no view could be built from (projection off, the
-    alias lock busy). Identical claimants with no pin pass: whichever file kiro-cli
-    picks, the agent is the same.
-    """
-    if launch_name and launch_name != agent:
-        return
-    from kiro_crew.agent_discovery import AmbiguousAgentSpecError, declared_spec_claim
+    passes, a skill view on Windows aside (below). Raises
+    :class:`AgentSpecLaunchUnresolved` when the launch name is the authored one (or
+    unknown) and the claimants differ with no pin, the pin is broken, or a pin chose a
+    file no view could be built from (projection off, the alias lock busy). Identical
+    claimants with no pin pass: whichever file kiro-cli picks, the agent is the same.
 
+    On Windows a start is also refused while a spec file stays held open past the
+    read retry, a readable file declares *agent* and no pin names one
+    (``agent_discovery.held_spec_refusal``): the held file may be a second claimant,
+    so the start would run a file nobody chose. There a skill view's start also gets
+    the resolver's refusals (a contest, a broken pin): the projection chose the view's
+    file from a cached scan of the directory, which keeps a held file out until a spec
+    there changes, so a contest the resolver now sees refuses the view too. Only
+    Windows holds a file against a reader, so elsewhere a view's start reads nothing
+    here.
+    """
+    authored = not launch_name or launch_name == agent
+    if not (authored or (platform_compat.IS_WINDOWS and _is_skill_view_name(launch_name))):
+        return
+    from kiro_crew import agent_spec_pins
+    from kiro_crew.agent_discovery import (
+        AmbiguousAgentSpecError,
+        declared_spec_claim,
+        held_spec_refusal,
+    )
+
+    pins = agent_spec_pins.spec_pins()
+    held: list[Path] = []
     try:
         claim = declared_spec_claim(
-            agent_mod.kiro_agents_dir_path(), agent, operation="kiro_cli_launch_pin", source="acp"
+            agent_mod.kiro_agents_dir_path(),
+            agent,
+            operation="kiro_cli_launch_pin",
+            source="acp",
+            pins=pins,
+            held=held,
         )
     except AmbiguousAgentSpecError as exc:
-        if _project_spec_runs(agent, work_dir):
+        if _project_spec_runs(agent, work_dir, markdown_specs=not authored):
             return
         raise AgentSpecLaunchUnresolved(f"{exc}\nThe session was not started.") from exc
     except OSError:
+        return
+    refusal = held_spec_refusal(agent, claim, held, pins)
+    if refusal is not None:
+        if _project_spec_runs(agent, work_dir, markdown_specs=not authored):
+            return
+        raise AgentSpecLaunchUnresolved(str(refusal)) from refusal
+    if not authored:
         return
     if claim is None or len(claim.claimants) < 2 or not (claim.pinned or claim.divergent):
         return
@@ -592,9 +634,10 @@ def require_shared_template_within_ceiling(
     """Refuse a *backend* start on a crew-bound spec Kiro Crew does not own that the
     ceiling would narrow.
 
-    kiro-cli honours a spec file's ``allowedTools`` and server ``autoApprove`` before
-    Kiro Crew's gate, and Kiro Crew never writes a spec it does not own (owner
-    decision, docs/decisions). So a session on such a file is started only when the
+    kiro-cli honours a spec file's ``allowedTools`` before Kiro Crew's gate (a server's
+    ``autoApprove`` reaches it the same way, as the ``allowedTools`` entries the skill
+    view adds for the verbs governance keeps), and Kiro Crew never writes a spec it
+    does not own (owner decision, docs/decisions). So a session on such a file is started only when the
     two governance passes would remove nothing from any file that claims *agent*:
     otherwise it would auto-approve what the ceiling denies. Only a host in
     ``ACP_BACKENDS_SPEC_FILE_GRANTS`` reads the file's grants, so only its starts

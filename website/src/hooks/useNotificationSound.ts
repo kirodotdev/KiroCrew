@@ -4,13 +4,20 @@
  * Settings persist in localStorage under 'mc-notification-sound'.
  */
 import { useEffect } from 'react'
-import { MC_NOTIFICATION_EVENT, MC_SOUND_SETTINGS_CHANGED_EVENT, type McNotificationDetail } from './notificationEvent'
+import { DICTATION_STOPPED_KIND, MC_NOTIFICATION_EVENT, MC_SOUND_SETTINGS_CHANGED_EVENT, type McNotificationDetail } from './notificationEvent'
 import { safeSetItem } from '../utils/safeStorage'
 import { CUSTOM_FILE_LIMITS, SOUND_FILE_KEY_RE, getSoundFile } from './customSoundFiles'
 import { activeThemeSoundTriggers } from './themeSound'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { smartNotificationOn } from '../utils/smartNotification'
 
 export const SOUND_PRESETS = ['chime', 'ding', 'blip', 'pop', 'pulse'] as const
 export type SoundPreset = typeof SOUND_PRESETS[number] | 'none'
+
+/** Smart notification's own sound: two short knocks and a bright note, "someone is at
+ *  the door". Outside `SOUND_PRESETS`, which crew avatars offer and the gateway
+ *  checks: only a notification plays it. */
+export const SMART_SOUND = 'knock' as const
 
 /** Category mirrors Notification.kind values used by NotificationsPage, plus
  * the frontend-synthesized 'turn' kind (conversation ready for the user — see
@@ -38,7 +45,7 @@ export type FileSoundId = `file:${string}`
 
 /** Anything a category can be set to: a built-in, 'none', a custom tone sound
  *  or an uploaded sound file. */
-export type SoundChoice = SoundPreset | CustomSoundId | FileSoundId
+export type SoundChoice = SoundPreset | typeof SMART_SOUND | CustomSoundId | FileSoundId
 
 const CUSTOM_PREFIX = 'custom:'
 export const customSoundId = (name: string): CustomSoundId => `${CUSTOM_PREFIX}${name}`
@@ -177,6 +184,58 @@ export interface SoundSettings {
   /** Uploaded sound files by name: size and length only, the bytes are in
    *  IndexedDB. */
   customFiles?: CustomFiles
+  /** Epoch ms a timed mute ends at. Read against the clock at play time, so
+   *  sound comes back on its own with nothing left to clear. */
+  mutedUntil?: number
+  /** The weekly sound hours; absent until the user first turns them on. */
+  schedule?: SoundSchedule
+}
+
+/** One day's sound hours in minutes after local midnight: sound plays from
+ *  `from` up to, not including, `to`. */
+export interface SoundHours { from: number; to: number }
+
+/** Seven days, Monday first; `null` is a day with no sound. The days are kept
+ *  while `on` is false, so turning the schedule back on restores them. */
+export interface SoundSchedule { on: boolean; days: Array<SoundHours | null> }
+
+export const MINUTES_PER_DAY = 24 * 60
+
+/** True while a timed mute has not run out. */
+export const isTimedMuteRunning = (s: SoundSettings, now = Date.now()): boolean =>
+  s.mutedUntil !== undefined && s.mutedUntil > now
+
+/** True while the schedule is on and `now` falls outside that day's hours. */
+function isOutsideSoundHours(s: SoundSettings, now: number): boolean {
+  if (!s.schedule?.on) return false
+  const at = new Date(now)
+  const hours = s.schedule.days[(at.getDay() + 6) % 7]
+  const minute = at.getHours() * 60 + at.getMinutes()
+  return !hours || minute < hours.from || minute >= hours.to
+}
+
+/** True while no notification sound may play: a timed mute is running, or the
+ *  local time is outside the weekly sound hours. */
+export const isSoundMuted = (s: SoundSettings, now = Date.now()): boolean =>
+  isTimedMuteRunning(s, now) || isOutsideSoundHours(s, now)
+
+/** A stored schedule, or undefined for anything that is not one: seven days,
+ *  each `null` or whole minutes with `0 <= from < to <= MINUTES_PER_DAY`. A
+ *  schedule that fails is dropped whole, so sound plays as with none set. */
+function loadSchedule(raw: unknown): SoundSchedule | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { on, days } = raw as { on?: unknown; days?: unknown }
+  if (typeof on !== 'boolean' || !Array.isArray(days) || days.length !== 7) return undefined
+  const out: Array<SoundHours | null> = []
+  for (const day of days) {
+    if (day === null) { out.push(null); continue }
+    const { from, to } = (typeof day === 'object' ? day : {}) as { from?: unknown; to?: unknown }
+    if (!Number.isInteger(from) || !Number.isInteger(to)) return undefined
+    const hours = { from: from as number, to: to as number }
+    if (hours.from < 0 || hours.from >= hours.to || hours.to > MINUTES_PER_DAY) return undefined
+    out.push(hours)
+  }
+  return { on, days: out }
 }
 
 const STORAGE_KEY = 'mc-notification-sound'
@@ -216,6 +275,9 @@ export function loadSoundSettings(): SoundSettings {
     }
     if (Object.keys(customTones).length > 0) out.customTones = customTones
     if (Object.keys(customFiles).length > 0) out.customFiles = customFiles
+    if (typeof parsed.mutedUntil === 'number') out.mutedUntil = parsed.mutedUntil
+    const schedule = loadSchedule(parsed.schedule)
+    if (schedule) out.schedule = schedule
     return out
   } catch {
     return { ...DEFAULTS, perCategory: { ...DEFAULTS.perCategory } }
@@ -251,6 +313,7 @@ export function __resetForTests(): void {
   ctxSingleton = null
   closedRecoveryCount = 0
 }
+registerModuleStateReset(__resetForTests)
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null
@@ -261,7 +324,10 @@ function getCtx(): AudioContext | null {
   return ctxSingleton
 }
 
-const PRESETS: Record<Exclude<SoundPreset, 'none'>, ToneStep[]> = {
+/** Every sound this module synthesizes. */
+type BuiltinSound = Exclude<SoundPreset, 'none'> | typeof SMART_SOUND
+
+const PRESETS: Record<BuiltinSound, ToneStep[]> = {
   chime: [
     { freq: 1047, start: 0,    dur: 0.30, gain: 1.0 },
     { freq: 1319, start: 0.15, dur: 0.35, gain: 1.0 },
@@ -276,6 +342,15 @@ const PRESETS: Record<Exclude<SoundPreset, 'none'>, ToneStep[]> = {
     { freq: 660,  start: 0.30, dur: 0.12, gain: 0.9 },
     { freq: 880,  start: 0.45, dur: 0.12, gain: 0.9 },
   ],
+  // The high partial of each knock is what makes it read as wood.
+  knock: [
+    { freq: 440,  start: 0,     dur: 0.07, gain: 0.8 },
+    { freq: 1716, start: 0,     dur: 0.03, gain: 0.3 },
+    { freq: 440,  start: 0.095, dur: 0.07, gain: 0.8 },
+    { freq: 1716, start: 0.095, dur: 0.03, gain: 0.3 },
+    { freq: 1319, start: 0.2,   dur: 0.24, gain: 0.75 },
+    { freq: 2637, start: 0.2,   dur: 0.1,  gain: 0.22 },
+  ],
 }
 
 const ATTACK_DURATION = 0.005
@@ -287,12 +362,13 @@ const CURVE_POINTS = 32
 /** Chime partials overlap and can otherwise exceed full scale. Single-voice
  * presets retain almost all of their existing level while sharing a little
  * output headroom. */
-const PRESET_OUTPUT_GAIN: Record<Exclude<SoundPreset, 'none'>, number> = {
+const PRESET_OUTPUT_GAIN: Record<BuiltinSound, number> = {
   chime: 0.89,
   ding: 0.98,
   blip: 0.98,
   pop: 0.98,
   pulse: 0.98,
+  knock: 0.98,
 }
 
 function smoothstepCurve(from: number, to: number): Float32Array {
@@ -316,7 +392,7 @@ function scheduleEnvelope(gain: AudioParam, start: number, duration: number, pea
 function resolveTones(preset: Exclude<SoundChoice, 'none' | FileSoundId>, customTones?: CustomTones): { steps: ToneStep[]; outputGain: number } | null {
   const custom = customSoundName(preset)
   if (custom === null) {
-    const builtin = preset as Exclude<SoundPreset, 'none'>
+    const builtin = preset as BuiltinSound
     return { steps: PRESETS[builtin], outputGain: PRESET_OUTPUT_GAIN[builtin] }
   }
   const tones = customTones ?? loadSoundSettings().customTones ?? {}
@@ -523,6 +599,9 @@ export function presetForKind(kind: string | undefined, settings: SoundSettings)
   // this — only the UNSET category falls through to the global silence.
   const fallback = settings.perCategory.all ?? 'chime'
   if (fallback === 'none') return 'none'
+  // With Smart notification on, every notification that sounds waits on the person
+  // (`smartSound.ts`), so they share one sound. Dictation stopping is not one.
+  if (smartNotificationOn() && kind !== DICTATION_STOPPED_KIND) return SMART_SOUND
   // Built-in category default (not persisted — survives "Use default" reset).
   // Reached only when the global fallback is audible.
   if (cat && BUILTIN_CATEGORY_DEFAULTS[cat]) return BUILTIN_CATEGORY_DEFAULTS[cat]!
@@ -546,11 +625,13 @@ export const themeCategoryTrigger = (cat: Exclude<SoundCategory, 'all'>): string
 
 /**
  * Which active-theme trigger plays a notification of `kind` instead of the
- * built-in tone, or null when the built-in tone plays. A category the user
- * set explicitly in Settings keeps its own sound, so the theme stays silent
- * for it. Otherwise the theme's sound for that category wins, then its
- * generic `notification` sound. The `all` fallback is not treated as a
- * choice: a stored value cannot be told apart from the default.
+ * built-in tone, or null when the built-in resolution (`presetForKind`)
+ * decides, silence included. A category the user set explicitly in Settings
+ * keeps its own sound, so the theme stays silent for it. An `all` of `none`
+ * silences every other category, so the theme stays silent for those too.
+ * Otherwise the theme's sound for that category wins, then its generic
+ * `notification` sound. Any other `all` value is not treated as a choice,
+ * because a stored `chime` cannot be told apart from the default.
  */
 export function themeTriggerForNotification(
   kind: string | undefined,
@@ -560,6 +641,7 @@ export function themeTriggerForNotification(
   if (available.size === 0) return null
   const cat = kind && kind !== 'all' && VALID_CATEGORIES.has(kind) ? (kind as Exclude<SoundCategory, 'all'>) : undefined
   if (cat && settings.perCategory[cat] !== undefined) return null
+  if (settings.perCategory.all === 'none') return null
   if (cat && available.has(themeCategoryTrigger(cat))) return themeCategoryTrigger(cat)
   return available.has('notification') ? 'notification' : null
 }
@@ -587,6 +669,7 @@ export function useNotificationSound(): void {
       current = loadSoundSettings()
     }
     const onNotification = (e: Event) => {
+      if (isSoundMuted(current)) return
       const now = performance.now()
       if (now - lastPlayedAt < 300) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind

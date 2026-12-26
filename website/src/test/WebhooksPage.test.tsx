@@ -11,6 +11,10 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import type { WebhooksView } from '../api/client'
+import { i18next } from '../i18n/index'
+import '../i18n/all'
+import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 
 const webhooks = vi.fn()
 const agentsInstalled = vi.fn()
@@ -176,6 +180,16 @@ describe('Webhooks source rail', () => {
   })
 })
 
+describe('page landmarks', () => {
+  it('leaves the main landmark to the app shell', async () => {
+    // The shell's own <main> already wraps every routed page, so a second one inside it
+    // is a nested main landmark (axe landmark-main-is-top-level, landmark-no-duplicate-main).
+    const { container } = mount(POPULATED)
+    await screen.findByTestId('webhook-row-token-wht_review')
+    expect(container.querySelector('main')).toBeNull()
+  })
+})
+
 describe('selected source detail', () => {
   it('shows routing, shared connection, and collapsed advanced sections', async () => {
     mount(POPULATED)
@@ -274,10 +288,75 @@ describe('Activity detail', () => {
 
     fireEvent.click(screen.getByTestId('webhook-row-context-review:pr-123'))
     expect(screen.getByTestId('webhook-context-banner').textContent).toContain('injected verbatim')
+    expect(screen.getByText('register_hook', { selector: 'code' }).parentElement?.textContent).toContain(
+      'Written by the register_hook tool. The agent reads it before the inbound message',
+    )
     fireEvent.click(screen.getByTestId('webhook-delete-context'))
     expect(deleteWebhookContext).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('webhook-delete-context'))
     await waitFor(() => expect(deleteWebhookContext).toHaveBeenCalledWith('review:pr-123'))
+  })
+
+  it('states the stored context size in the active language, singular for one character', async () => {
+    mount({
+      ...POPULATED,
+      contexts: [
+        { ...POPULATED.contexts[0], context_chars: 12345 },
+        { ...POPULATED.contexts[1], context_chars: 1 },
+      ],
+    })
+    await openActivity()
+    fireEvent.click(screen.getByTestId('webhook-row-context-review:pr-123'))
+    // Both the detail row and the summary badge carry the count.
+    expect(screen.getAllByText('12,345 characters')).toHaveLength(2)
+    expect(screen.queryByText(/\bchars\b/)).toBeNull()
+    fireEvent.click(screen.getByTestId('webhook-row-context-deploy:prod-4471'))
+    expect(screen.getAllByText('1 character')).toHaveLength(2)
+  })
+
+  it('translates the stored context size and picks each language plural form', async () => {
+    const size = (count: number) => i18nT('pages.webhooksPage.stored_chars', { count, n: fmtNumber(count) })
+    try {
+      await i18next.changeLanguage('de')
+      expect(size(1)).toBe('1 Zeichen')
+      await i18next.changeLanguage('ru')
+      expect(size(1)).toBe('1 символ')
+      expect(size(3)).toBe('3 символа')
+      expect(size(5)).toBe('5 символов')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('names the Bot a connection delivered to as people see it', async () => {
+    mount({
+      ...POPULATED,
+      tokens: [...POPULATED.tokens, {
+        ...POPULATED.tokens[0], id: 'wht_bot', label: 'Nightly build',
+        target: { kind: 'bot', id: 'crew-1a2b', label: 'crew-1a2b', display_name: 'Ada' },
+      }],
+      runs: [{ ...POPULATED.runs[0], id: 'run_bot', outcome: 'delivered', token_id: 'wht_bot', detail: '' }],
+    })
+    await openActivity()
+    fireEvent.click(screen.getByTestId('webhook-row-run-run_bot'))
+    expect(screen.getByTestId('webhook-detail')).toHaveTextContent('Ada')
+    expect(screen.getByTestId('webhook-detail')).not.toHaveTextContent('crew-1a2b')
+  })
+
+  it('falls back to the chat key when a deleted chat left the connection no name', async () => {
+    mount({
+      ...POPULATED,
+      tokens: [...POPULATED.tokens, {
+        ...POPULATED.tokens[0], id: 'wht_new', label: 'Nightly build', target: { kind: 'new', id: '', label: '' },
+      }],
+      runs: [{
+        ...POPULATED.runs[0], id: 'run_new', outcome: 'delivered', token_id: 'wht_new', detail: '',
+        session_key: 'dashboard:abc',
+      }],
+    })
+    await openActivity()
+    fireEvent.click(screen.getByTestId('webhook-row-run-run_new'))
+    expect(screen.getByTestId('webhook-detail')).toHaveTextContent('dashboard:abc')
   })
 
   it('reports exact delivery destinations and links back to the source', async () => {
@@ -436,7 +515,7 @@ describe('two-step destructive controls and the keyboard', () => {
 
 describe('global kill switch', () => {
   it('takes two clicks to turn off and one click to turn back on', async () => {
-    setWebhooksEnabled.mockResolvedValue({ ok: true })
+    setWebhooksEnabled.mockResolvedValueOnce({ ok: true })
     mount(POPULATED)
     await screen.findByTestId('webhook-switch-row')
     fireEvent.click(screen.getByTestId('webhook-switch-off'))
@@ -512,6 +591,19 @@ describe('request examples and responsive shell', () => {
 })
 
 describe('failure handling', () => {
+  it('clears a failed action notice once a later action succeeds', async () => {
+    updateWebhookToken.mockRejectedValueOnce(new Error('zz-pause-refused'))
+    setWebhooksEnabled.mockResolvedValue({ ok: true })
+    mount(POPULATED)
+    await openSource()
+    fireEvent.click(screen.getByTestId('webhook-source-toggle-wht_review'))
+    expect(await screen.findByTestId('webhooks-mutation-error')).toHaveTextContent('zz-pause-refused')
+
+    fireEvent.click(screen.getByTestId('webhook-switch-off'))
+    fireEvent.click(screen.getByTestId('webhook-switch-off-confirm'))
+    await waitFor(() => expect(setWebhooksEnabled).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(screen.queryByTestId('webhooks-mutation-error')).toBeNull())
+  })
   it('keeps source creation usable when settings are unavailable', async () => {
     webhooks.mockRejectedValue(new Error('HTTP 404'))
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -532,6 +624,20 @@ describe('failure handling', () => {
     await waitFor(() => expect(testWebhook).toHaveBeenCalledWith(undefined, 'reviewer'))
     const banner = await screen.findByTestId('webhook-test-result')
     expect(banner.textContent).toContain('202')
-    expect(banner.textContent).toContain('hook:test:1')
+    expect(banner.textContent).toContain("Session hook:test:1 started. The agent's answer arrives in notifications.")
+  })
+
+  it("names a connection's call by the connection, not as an unknown caller", async () => {
+    const call = {
+      ...POPULATED.runs[0], id: 'run_sent', hook_id: null, name: 'Price checker',
+      outcome: 'delivered' as const, delivered: true, detail: '',
+    }
+    mount({ ...POPULATED, runs: [call, { ...call, id: 'run_stranger', name: 'Unknown caller', token_id: '', outcome: 'unauthorized' }] })
+    fireEvent.click(await screen.findByRole('tab', { name: /Activity/ }))
+    expect(screen.getByTestId('webhook-row-run-run_stranger')).toHaveTextContent('Unknown sender')
+    const row = screen.getByTestId('webhook-row-run-run_sent')
+    expect(row).toHaveTextContent('Price checker')
+    fireEvent.click(row)
+    expect(screen.queryByText(/never authenticated/)).toBeNull()
   })
 })

@@ -4,6 +4,8 @@
 source-install update paths call before they reinstall and restart. Each must
 tell a failed build (``static/dist`` still serves the previous bundle) from a
 skipped one, and leave the npm output where the failure can be read afterwards.
+The sync build, which ``kirocrew update`` runs in a terminal, also says while npm
+runs that it is still running.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -141,6 +144,48 @@ def test_a_failed_sync_install_reports_failed(website, monkeypatch):
 
     assert result.outcome == "failed"
     assert "npm ERR! code E401" in result.tail
+
+
+def test_a_slow_sync_install_and_build_each_say_they_are_still_running(website, monkeypatch):
+    """npm's output goes to the log, so these lines are all a terminal hears from a long step.
+
+    The double times out the install's first two 30 s waits and the build's first
+    one, as a child still running does; nothing is killed and the build lands.
+    """
+    busy = {"install": 2, "run": 1}
+
+    class _Slow(_popen(website, build_rc=0)):
+        def _still_busy(self, timeout) -> None:
+            step = self.argv[1]
+            if busy[step]:
+                busy[step] -= 1
+                raise subprocess.TimeoutExpired(self.argv, timeout)
+
+        def communicate(self, timeout=None):
+            self._still_busy(timeout)
+            return super().communicate(timeout)
+
+        def wait(self, timeout=None):
+            self._still_busy(timeout)
+            return super().wait(timeout)
+
+    killed: list[int] = []
+    monkeypatch.setattr(
+        frontend.platform_compat, "kill_process_tree", lambda pid, _sig: killed.append(pid)
+    )
+    monkeypatch.setattr(frontend.platform_compat, "process_descendants", lambda _pid: [])
+    monkeypatch.setattr(frontend.subprocess, "Popen", _Slow)
+    logged: list[str] = []
+
+    result = frontend.build_frontend_sync(website.parent, log=logged.append)
+
+    assert (result.outcome, killed) == ("built", [])
+    where = f" (output in {result.log_path})" if result.log_path is not None else ""
+    assert [m for m in logged if "Still running" in m] == [
+        f"  Still running npm install: 0m30s so far{where}",
+        f"  Still running npm install: 1m00s so far{where}",
+        f"  Still running npm run build: 0m30s so far{where}",
+    ]
 
 
 def test_no_website_dir_is_skipped_not_failed(tmp_path):
@@ -343,6 +388,13 @@ def test_without_a_pinned_walk_the_output_is_discarded(website, monkeypatch):
     assert result.outcome == "failed"
     assert result.log_path is None
     assert not _expected_log().exists()
+
+
+def test_a_failure_with_no_log_says_so_and_how_to_see_the_output():
+    message = frontend.FrontendBuildResult("failed").failure_message()
+
+    assert "No build log was written" in message
+    assert "`npm ci` and `npm run build` in website/" in message
 
 
 def test_the_async_build_touches_its_log_off_the_event_loop(website, monkeypatch):

@@ -20,8 +20,13 @@ import time
 import weakref
 from pathlib import Path
 
+from kiro_crew.embeddings_blas import blas_safe_ubatch, runtime_has_blas_backend
 from kiro_crew.embeddings_child import ChildLlama, is_vendored_llama_class
-from kiro_crew.embeddings_gguf import _GGUF_CAUSAL_SUFFIX, _model_context_policy
+from kiro_crew.embeddings_gguf import (
+    _DECODER_CONTEXT_POLICY,
+    _GGUF_CAUSAL_SUFFIX,
+    _model_context_policy,
+)
 from kiro_crew.embeddings_model import (
     _is_sensitive_model_path,
     _model_file_stamp,
@@ -31,15 +36,20 @@ from kiro_crew.embeddings_model import (
     model_pooling_type,
 )
 from kiro_crew.embeddings_native import _load_llama_class
+from kiro_crew.embeddings_preempt import PreemptFlag, install_preempt_flag
+from kiro_crew.embeddings_prefix import install_query_prefix_cache
+from kiro_crew.embeddings_rest import populate_weight_pages, rest_if_idle, wake_embedder
 from kiro_crew.embeddings_settings import (
     _COLD_LOAD_WAIT_SECS,
     _DEFAULT_DIM,
     _EMBED_WAIT_LOG_MS,
     _ENCODER_ARCHITECTURES,
     _EVICT_POLL_MAX_SECS,
+    _IDLE_REST_SECS,
     _INFER_STOP_TIMEOUT_SECS,
     _INTERACTIVE_QUEUE_RESERVE,
     _LLM_LOAD_RETRY_SECS,
+    _MAX_BULK_PREEMPTS,
     _MAX_EMBED_BATCH_TEXTS,
     _MAX_EMBED_CHARS,
     _MAX_PENDING_EMBEDS,
@@ -47,8 +57,13 @@ from kiro_crew.embeddings_settings import (
     _N_CTX,
     _POOLING_TYPE_LAST,
     _PRIORITY_SENTINEL,
+    _REJECTED_MODEL_SENTINEL,
+    EMBED_ROLE_DOCUMENT,
+    EMBED_ROLE_QUERY,
     PRIORITY_BULK,
+    PRIORITY_INTERACTIVE,
     PRIORITY_NORMAL,
+    SESSION_QUERY_INSTRUCTION,
     EmbeddingWork,
     _embed_threads,
     _work_for_priority,
@@ -197,6 +212,15 @@ def _free_llama(llm: object) -> None:
             logger.debug("Freeing abandoned model failed", exc_info=True)
 
 
+def _runtime_has_blas() -> bool:
+    """Whether the vendored binding loaded a runtime with ggml's BLAS device."""
+    try:
+        from llama_cpp import llama_cpp as native  # vendored copy, already imported
+    except Exception:  # noqa: BLE001 - no binding, no BLAS device to avoid
+        return False
+    return runtime_has_blas_backend(getattr(native, "_lib", None))
+
+
 def _construct_llama(llama_cls: object, kwargs: dict, stamp: "tuple[int, ...] | None") -> object:
     """Build the model: in this process by default, in a child process when switched on.
 
@@ -204,10 +228,23 @@ def _construct_llama(llama_cls: object, kwargs: dict, stamp: "tuple[int, ...] | 
     inference and its Python wrapper off this process's GIL and CPU priority; see
     :mod:`kiro_crew.embeddings_child`. Only the vendored runtime can be rebuilt in
     another interpreter, so any other class (a test fake, a future backend)
-    keeps running here, as does everything when the switch is ``false``.
+    keeps running here, as does everything when the switch is ``false``. A child
+    that cannot start or load is not a lost model: the load falls back to this
+    process and logs why. The child's refusal of a protected path or a changed
+    file is not a start failure, so the parent's own checks run again first and a
+    path or file that fails them is never opened here.
     """
     if embedding_child_process_enabled() and is_vendored_llama_class(llama_cls):
-        return ChildLlama(kwargs, stamp=stamp)
+        try:
+            return ChildLlama(kwargs, stamp=stamp)
+        except Exception:  # noqa: BLE001 - any child failure keeps embeddings in-process
+            path = Path(str(kwargs["model_path"]))
+            if _is_sensitive_model_path(path) or _model_file_stamp_unaliased(path) != stamp:
+                raise
+            logger.warning(
+                "Embedding child could not start; loading the model in this process instead",
+                exc_info=True,
+            )
     return llama_cls(**kwargs)  # type: ignore[operator]
 
 
@@ -322,6 +359,23 @@ class EmbeddingBackend(abc.ABC):
         must not change what a later ``embed`` returns, only when it can start.
         """
 
+    def keep_warm(self) -> None:
+        """A person is about to need vectors: load the model, or keep it loaded. Never blocks.
+
+        The default is :meth:`prefetch`; a backend that unloads when idle also
+        restarts its idle clock, so the model is not released under a person who
+        has just shown up. Called by ``embeddings_shared.warm_embedder_for_person``.
+        """
+        self.prefetch()
+
+    def wake(self) -> None:
+        """Vectors are about to be needed: undo an idle rest now. Never blocks.
+
+        The default does nothing; a backend that rests an idle model starts
+        bringing back what the rest gave up. Called by
+        ``embeddings_shared.warm_embedder_for_person``.
+        """
+
     @abc.abstractmethod
     def embed(self, text: str, *, priority: int = PRIORITY_NORMAL) -> "list[float] | None":
         """Embed one text, or None when unavailable.
@@ -359,6 +413,55 @@ class _InferJob:
         # Set by the worker once it actually begins inference, so the caller can
         # separate time spent QUEUED from time spent in the model.
         self.started: float = 0.0
+
+
+class _Preemptible:
+    """A background text running on the model, and whether a person asked it to stop."""
+
+    __slots__ = ("jobs", "flag", "work", "armed")
+
+    def __init__(
+        self,
+        jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]]",
+        flag: PreemptFlag,
+        work: EmbeddingWork,
+    ) -> None:
+        self.jobs = jobs
+        self.flag = flag
+        self.work = work
+        # Set with the flag and never cleared by a disarm: a decode that saw the
+        # byte before a disarm still ended aborted, and must be run again.
+        self.armed = False
+
+    def arm(self) -> None:
+        self.armed = True
+        self.flag.arm()
+
+
+#: What :meth:`LlamaCppEmbedder._infer_bulk_text` returns for a text a person's embed
+#: stopped. A sentinel rather than None, which a backend may return as a result.
+_STOPPED = object()
+
+
+def _person_waiting(jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]]") -> bool:
+    """Whether an interactive job is queued. Caller holds the dispatch lock."""
+    with jobs.mutex:
+        return any(
+            job is not None and prio <= PRIORITY_INTERACTIVE for prio, _seq, job in jobs.queue
+        )
+
+
+def _retry_class(prio: int, stops: int) -> int:
+    """The thread class a bulk text runs at: its own, or the interactive one once stopped.
+
+    A text a person stopped starts over while people are active, so its new start
+    runs on the interactive pool (``memory.embedding_threads``): it is done in a
+    fraction of the time, which shortens the window another person's embed can
+    land in and the work a further stop throws away. The thread count does not
+    change the vector: each output of a CPU matmul is summed by one thread in the
+    same order whatever the count.
+    """
+    return PRIORITY_NORMAL if stops and prio >= PRIORITY_BULK else prio
 
 
 class LlamaCppEmbedder(EmbeddingBackend):
@@ -459,6 +562,18 @@ class LlamaCppEmbedder(EmbeddingBackend):
         self._last_used = time.monotonic()
         self._evict_thread: threading.Thread | None = None
         self._evict_wake = threading.Event()
+        # Idle rest (see _IDLE_REST_SECS and kiro_crew.embeddings_rest): the loaded
+        # model's weight pages were given back, and the next wake maps them in.
+        self._rested = False
+        self._rest_unsupported = False
+        # The background text inside the model right now, while a person's embed
+        # may stop it (kiro_crew.embeddings_preempt). Read and written under
+        # _dispatch_lock only.
+        self._preemptible: _Preemptible | None = None
+        # Calls inside embed_batch right now. The evictor never unloads under one,
+        # so a build or a recall waiting on its vector cannot lose the model.
+        self._inflight = 0
+        self._inflight_lock = threading.Lock()
 
     def _next_seq(self) -> int:
         with self._seq_lock:
@@ -511,6 +626,24 @@ class LlamaCppEmbedder(EmbeddingBackend):
             return
         self._kick_background_load()
 
+    def keep_warm(self) -> None:
+        """:meth:`prefetch`, and a loaded model's idle clock starts again.
+
+        Same gates as :meth:`prefetch`. A person who opens a chat, sends a message
+        or writes to a channel keeps the model loaded for another idle period, and
+        one arriving after an unload has it loading before their context build asks
+        for a vector.
+        """
+        if self._closed or not self._serving:
+            return
+        if self._llm is not None:
+            self._last_used = time.monotonic()
+            self.wake()
+            if self._llm is not None:
+                return
+            # The evictor retired it between the two reads: load it again.
+        self._kick_background_load()
+
     def _kick_background_load(self) -> None:
         """Start loading the model on a daemon thread. Idempotent, returns fast.
 
@@ -534,6 +667,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at
                 and time.monotonic() - self._load_failed_at < _LLM_LOAD_RETRY_SECS
             ):
+                return
+            if self._model_path.name == _REJECTED_MODEL_SENTINEL:
+                # A rejected or policy-refused source never loads, even if a file
+                # was placed at the sentinel path.
                 return
             if not model_file_present(self._model_path):
                 # Not a failure — the background download may still be in flight.
@@ -628,11 +765,24 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 # its own and keeps only the last one's result, which would store
                 # the mean, or the first token, of a longer input's tail. The
                 # token last-token pooling reads is always in the last micro-batch,
-                # so only a last-token decoder keeps the 128.
+                # so only a last-token decoder keeps the 128, lowered below ggml's
+                # BLAS threshold on a runtime that registers that backend (see
+                # kiro_crew.embeddings_blas).
                 n_ctx=policy.n_ctx,
                 n_batch=policy.n_batch,
                 n_ubatch=(
-                    policy.n_ubatch if self._pooling_type == _POOLING_TYPE_LAST else policy.n_batch
+                    blas_safe_ubatch(
+                        policy.n_ubatch,
+                        policy.n_batch,
+                        # An unreadable header is sized as a decoder whatever the file
+                        # is, so its micro-batch is never lowered: a non-causal model
+                        # behind it would abort on any input past the smaller bound.
+                        policy is not _DECODER_CONTEXT_POLICY
+                        and is_vendored_llama_class(llama_cls)
+                        and _runtime_has_blas(),
+                    )
+                    if self._pooling_type == _POOLING_TYPE_LAST
+                    else policy.n_batch
                 ),
                 # Both pools are pinned. Embedding is prompt processing, so the
                 # BATCH pool is the one that actually runs, but leaving the
@@ -640,6 +790,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 # a second oversubscribed pool on this thread.
                 n_threads=threads,
                 n_threads_batch=threads,
+                # The most texts one call carries (_embed_batch chunks to it).
+                # llama.cpp reserves its output buffer for this many sequences when
+                # the context is created (the vendored `n_seq_max` divergence).
+                n_seq_max=_MAX_EMBED_BATCH_TEXTS,
                 verbose=False,
             )
             if not embedding_weight_repack():
@@ -650,6 +804,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
             llm = _construct_llama(llama_cls, llama_kwargs, stamp)
             _install_metadata_kv_clear(llm)
             _install_bounded_decode(llm)
+            install_query_prefix_cache(llm)
+            install_preempt_flag(llm)
             try:
                 unchanged = _model_file_stamp(self._model_path) == stamp
             except OSError:
@@ -715,6 +871,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at = time.monotonic()
                 self._llm = None
                 return
+            populate_weight_pages(self._model_path)
             logger.info(
                 "Loaded embedding model %s in %.1fs",
                 self._model_path.name,
@@ -736,6 +893,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             # worker; both are single plain-attribute accesses (GIL-atomic), and
             # the only cost of racing is one redundant set_n_threads call.
             self._applied_threads = None
+            self._rested = False
             self._last_used = time.monotonic()
             if self._published_stamp is None:
                 self._published_stamp = stamp
@@ -817,24 +975,50 @@ class LlamaCppEmbedder(EmbeddingBackend):
             if prio >= PRIORITY_BULK and len(job.texts) > 1:
                 self._run_bulk_yielding(jobs, prio, job)
             else:
-                self._run_job(prio, job)
+                self._run_job(prio, job, jobs if prio >= PRIORITY_BULK else None)
 
-    def _run_job(self, prio: int, job: "_InferJob") -> None:
-        """Run one queued job to the end on this worker and complete it."""
+    def _run_job(
+        self,
+        prio: int,
+        job: "_InferJob",
+        jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]] | None" = None,
+    ) -> None:
+        """Run one queued job to the end on this worker and complete it.
+
+        ``jobs`` is passed for a one-text bulk job only: a person's embed may then
+        stop it inside the model (:meth:`_infer_bulk_text`), run first, and the
+        text starts over.
+        """
+        busy = 0.0
         try:
-            with self._lock:
-                if job.work.expired():
-                    job.error = TimeoutError("embedding work expired before inference")
+            stops = 0
+            while True:
+                with self._lock:
+                    if job.work.expired():
+                        job.error = TimeoutError("embedding work expired before inference")
+                        return
+                    self._apply_thread_class(job.llm, _retry_class(prio, stops))
+                    started = time.monotonic()
+                    job.started = job.started or started
+                    if jobs is None:
+                        job.result = self._infer(job.llm, job.texts, job.work)
+                        return
+                    if stops and job.llm is not self._llm:
+                        raise RuntimeError("embedding backend retired during a bulk job")
+                    out = self._infer_bulk_text(jobs, job, job.texts[0], stops)
+                    busy += time.monotonic() - started
+                if out is not _STOPPED:
+                    job.result = out
                     return
-                self._apply_thread_class(job.llm, prio)
-                job.started = time.monotonic()
-                job.result = self._infer(job.llm, job.texts, job.work)
+                stops += 1
+                self._serve_waiting(jobs)
         except BaseException as exc:  # noqa: BLE001 - relayed to the caller verbatim
             job.error = exc
         finally:
             if prio >= PRIORITY_BULK and job.started:
+                # A stopped job paces on its own model time, not the time it lent.
                 self._bulk_ready_at = time.monotonic() + bulk_pace_delay(
-                    time.monotonic() - job.started
+                    busy or time.monotonic() - job.started
                 )
             job.done.set()
             # job.error's traceback holds this finished frame; without this the
@@ -859,14 +1043,16 @@ class LlamaCppEmbedder(EmbeddingBackend):
     ) -> None:
         """Run a bulk batch one text at a time, serving waiting callers in between.
 
-        A started native call cannot be stopped, so a chat-turn embed that lands
-        just after a bulk batch starts would otherwise wait for every text in it.
-        Between texts, any queued interactive or normal job runs first; the wait
-        is then at most one text. Each text is embedded exactly once and the
-        result keeps input order. ``_lock`` is released between texts, so the
-        model is re-checked each time: a close() or idle unload in that gap fails
-        the batch (the caller gets None and its rows stay pending) rather than
-        touching a retired model.
+        A chat-turn embed that lands while a bulk batch runs waits for no more
+        than the text inside the model, and not even that: a person's embed
+        arriving while a text is in the native call stops it at the next graph
+        node (:meth:`_infer_bulk_text`), runs first, and the text starts over.
+        Between texts, any queued interactive or normal job runs first. Each text
+        is embedded to completion once and the result keeps input order. ``_lock``
+        is released between texts and between a stopped text and its new start,
+        so the model is re-checked each time: a close() or idle unload in that
+        gap fails the batch (the caller gets None and its rows stay pending)
+        rather than touching a retired model.
         """
         data: list[object] = []
         busy = 0.0
@@ -876,16 +1062,23 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 # now waits on it, so it stops yielding to other callers.
                 if index and job.work.priority >= PRIORITY_BULK:
                     self._serve_waiting(jobs)
-                with self._lock:
-                    if job.work.expired():
-                        raise TimeoutError("embedding work expired before inference")
-                    if job.llm is not self._llm:
-                        raise RuntimeError("embedding backend retired during a bulk batch")
-                    self._apply_thread_class(job.llm, prio)
-                    started = time.monotonic()
-                    job.started = job.started or started
-                    out = self._infer(job.llm, [text], job.work)
-                    busy += time.monotonic() - started
+                stops = 0
+                while True:
+                    with self._lock:
+                        if job.work.expired():
+                            raise TimeoutError("embedding work expired before inference")
+                        if job.llm is not self._llm:
+                            raise RuntimeError("embedding backend retired during a bulk batch")
+                        self._apply_thread_class(job.llm, _retry_class(prio, stops))
+                        started = time.monotonic()
+                        job.started = job.started or started
+                        out = self._infer_bulk_text(jobs, job, text, stops)
+                        # The stopped attempt counts too: it is model time all the same.
+                        busy += time.monotonic() - started
+                    if out is not _STOPPED:
+                        break
+                    stops += 1
+                    self._serve_waiting(jobs)
                 item = dict(out["data"][0])  # type: ignore[index]
                 item["index"] = index
                 data.append(item)
@@ -898,6 +1091,53 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._bulk_ready_at = time.monotonic() + bulk_pace_delay(busy)
             job.done.set()
             del job  # same traceback cycle as _run_job
+
+    def _infer_bulk_text(
+        self,
+        jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]]",
+        job: "_InferJob",
+        text: str,
+        stops: int,
+    ) -> object:
+        """Run one bulk text so a person's embed can stop it; :data:`_STOPPED` when it was.
+
+        Called under ``_lock``. The text is stoppable while it is still background
+        work: not once ``promote_pending`` lifted it (a person waits on this very
+        text), not after :data:`_MAX_BULK_PREEMPTS` stops (so a steady stream of
+        people's embeds cannot keep it from finishing), and not on a model with no
+        :class:`PreemptFlag`. A person's job queued before the text starts asks it
+        to stop at once, since :meth:`_submit_infer` only reaches a text it can see.
+        A stopped decode has left no state behind (see
+        :mod:`kiro_crew.embeddings_preempt`), so the next attempt returns the
+        vector one uninterrupted call returns.
+        """
+        flag = getattr(job.llm, "kiro_crew_preempt", None)
+        if not isinstance(flag, PreemptFlag) or stops >= _MAX_BULK_PREEMPTS:
+            return self._infer(job.llm, [text], job.work)
+        with self._dispatch_lock:
+            if job.work.priority < PRIORITY_BULK:
+                running = None
+            else:
+                flag.clear()
+                running = _Preemptible(jobs, flag, job.work)
+                self._preemptible = running
+                if _person_waiting(jobs):
+                    running.arm()
+        if running is None:
+            return self._infer(job.llm, [text], job.work)
+        try:
+            return self._infer(job.llm, [text], job.work)
+        except RuntimeError:
+            # llama_decode returns 2 when the callback stopped it, which the
+            # binding raises as RuntimeError. Any other failure is re-raised.
+            if running.armed:
+                return _STOPPED
+            raise
+        finally:
+            with self._dispatch_lock:
+                if self._preemptible is running:
+                    self._preemptible = None
+                flag.clear()
 
     def _serve_waiting(
         self, jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]]"
@@ -1028,6 +1268,15 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 return job
             self._jobs.put((priority, self._next_seq(), job))
             self._jobs_changed.set()
+            running = self._preemptible
+            if (
+                priority <= PRIORITY_INTERACTIVE
+                and running is not None
+                and running.jobs is self._jobs
+            ):
+                # A person waits on this job: stop the background text inside
+                # the model at its next graph node (see _infer_bulk_text).
+                running.arm()
         while not job.done.wait(0.05):
             if job.work.expired():
                 with self._dispatch_lock, self._jobs.mutex:
@@ -1047,10 +1296,27 @@ class LlamaCppEmbedder(EmbeddingBackend):
         """Upgrade an identical queued bulk request when a human starts waiting."""
         with self._dispatch_lock, self._jobs.mutex:
             work.priority = min(work.priority, priority)
+            promoted = False
             for index, (old, seq, job) in enumerate(self._jobs.queue):
                 if job is not None and job.work is work and old > priority:
                     self._jobs.queue[index] = (priority, seq, job)
+                    promoted = True
             heapq.heapify(self._jobs.queue)
+            running = self._preemptible
+            if running is not None and running.work is work and work.priority < PRIORITY_BULK:
+                # The person now waits on the text inside the model: let it finish.
+                # A decode that already saw the flag still stops, and is run again.
+                self._preemptible = None
+                running.flag.clear()
+            elif (
+                running is not None
+                and promoted
+                and priority <= PRIORITY_INTERACTIVE
+                and running.jobs is self._jobs
+            ):
+                # A person now waits on a QUEUED text, behind another background
+                # text inside the model: stop that one, as a new person's job would.
+                running.arm()
             self._jobs_changed.set()
 
     def _create_embedding(
@@ -1062,13 +1328,19 @@ class LlamaCppEmbedder(EmbeddingBackend):
             raise job.error
         return job.result
 
-    def embed(self, text: str, *, priority: int = PRIORITY_NORMAL) -> list[float] | None:
+    def embed(
+        self, text: str, *, priority: int = PRIORITY_NORMAL, role: str = EMBED_ROLE_DOCUMENT
+    ) -> list[float] | None:
         """Embed a single text. Returns None on any failure."""
-        result = self.embed_batch([text], priority=priority)
+        result = self.embed_batch([text], priority=priority, role=role)
         return result[0] if result else None
 
     def embed_batch(
-        self, texts: list[str], *, priority: int = PRIORITY_NORMAL
+        self,
+        texts: list[str],
+        *,
+        priority: int = PRIORITY_NORMAL,
+        role: str = EMBED_ROLE_DOCUMENT,
     ) -> list[list[float]] | None:
         """Embed multiple texts. Returns None on any failure (incl. model not loaded yet).
 
@@ -1078,8 +1350,30 @@ class LlamaCppEmbedder(EmbeddingBackend):
         :meth:`_wait_for_cold_load`), so the first query after an idle unload
         still gets vectors. Inference is serialized onto one owned thread;
         *priority* decides the order that single model serves competing callers
-        (see ``PRIORITY_*``).
+        (see ``PRIORITY_*``). The idle evictor never unloads while a call is in here.
+
+        *role* ``EMBED_ROLE_QUERY`` prefixes each text with
+        ``SESSION_QUERY_INSTRUCTION``, the asymmetric query form the model was
+        trained with; the default sends every text as given. Stored text is
+        always embedded bare, so a query and the text it should find share one
+        vector space under one signature.
         """
+        if role == EMBED_ROLE_QUERY:
+            texts = [SESSION_QUERY_INSTRUCTION + text for text in texts]
+        elif role != EMBED_ROLE_DOCUMENT:
+            raise ValueError(f"unknown embed role {role!r}")
+        with self._inflight_lock:
+            self._inflight += 1
+        try:
+            return self._embed_batch(texts, priority=priority)
+        finally:
+            with self._inflight_lock:
+                self._inflight -= 1
+
+    def _embed_batch(
+        self, texts: list[str], *, priority: int = PRIORITY_NORMAL
+    ) -> list[list[float]] | None:
+        """:meth:`embed_batch` without the in-flight count."""
         if not texts or not any(t.strip() for t in texts):
             return None
         if len(texts) > _MAX_EMBED_BATCH_TEXTS:
@@ -1097,6 +1391,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             # whose vectors would be in a space the store has not reconciled to.
             return None
         self._last_used = time.monotonic()
+        self.wake()
         llm = self._llm
         if llm is None:
             self._kick_background_load()
@@ -1225,15 +1520,21 @@ class LlamaCppEmbedder(EmbeddingBackend):
         """
         while True:
             secs = embedding_idle_evict_secs()
-            self._evict_wake.wait(
+            wait = (
                 min(_EVICT_POLL_MAX_SECS, max(1.0, secs / 4)) if secs > 0 else _EVICT_POLL_MAX_SECS
             )
+            if not self._rested and not self._rest_unsupported:
+                rest_due = self._last_used + _IDLE_REST_SECS
+                wait = min(wait, max(1.0, rest_due - time.monotonic()))
+            self._evict_wake.wait(wait)
             if self._closed or self._llm is None or self._evict_wake.is_set():
                 return
-            if secs <= 0 or time.monotonic() - self._last_used < secs:
-                continue
-            if self.evict_if_idle(secs):
+            if secs > 0 and time.monotonic() - self._last_used >= secs and self.evict_if_idle(secs):
                 return
+            rest_if_idle(self, _IDLE_REST_SECS)
+
+    def wake(self) -> None:
+        wake_embedder(self)
 
     def evict_if_idle(self, idle_secs: float) -> bool:
         """Unload the model when nothing used it for ``idle_secs``. Returns True if unloaded.
@@ -1246,6 +1547,11 @@ class LlamaCppEmbedder(EmbeddingBackend):
         if llm is None or self._closed:
             return False
         if time.monotonic() - self._last_used < idle_secs or self._jobs.qsize():
+            return False
+        if self._inflight or time.monotonic() < self._bulk_ready_at:
+            # An embed is between its entry and its vector (a build or a recall
+            # waiting on the model, a load it is waiting for), or a background
+            # sweep is pausing between two texts and will be back.
             return False
         if not self._lock.acquire(blocking=False):
             return False  # inference running right now

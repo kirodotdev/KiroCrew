@@ -33,11 +33,13 @@ from kiro_crew.execution_context import (
     tighten_live_session_execution,
 )
 from kiro_crew.history import is_incognito_transcript, transcript_lock_stems, transcript_stems
+from kiro_crew.history_files import transcript_stem
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.sel import sel
 from kiro_crew.session_surface import (
+    cron_tab_name,
     dashboard_tab_name,
     has_dashboard_surface,
     set_dashboard_surfaced,
@@ -115,6 +117,32 @@ def apply_pending_slot_memory_mode(state: DashboardState, slot: _ChatSlot) -> bo
     return tighten_live_slot_memory_mode(state, slot.key, pending, expected_slot=slot)
 
 
+# The exact slot-name shape a cron-born tab carries: ``cron-<job_id>`` where the
+# job id is ``uuid4().hex[:8]`` (``cron_service/fields.py``), i.e. eight
+# lowercase hex characters. Matched on shape, not provenance, because the restore
+# lookup below is handed only a slot NAME: ``open_slots.json`` persists the bare
+# key, and a cron tab's ``linked_session_key`` lives in the transcript metadata,
+# which cannot be read until the file is found. The same eight-lowercase-hex
+# job-id shape already identifies cron transcripts elsewhere
+# (``run_residue.py``). A user slot literally named ``cron-<eight hex>`` would
+# match, which the restore read path tolerates the same way it keys a channel
+# slot off the ``slack_`` name shape (see :func:`slot_transcript_key`). A plain
+# prefix-and-shape check rather than a regex: the repo bans regex matching in
+# product code and the shape is fixed.
+_CRON_SLOT_PREFIX = "cron-"
+_JOB_ID_HEX = frozenset("0123456789abcdef")
+
+
+def _cron_job_id(slot_key: str) -> str | None:
+    """The eight-lowercase-hex job id in a ``cron-<job_id>`` slot name, else None."""
+    if not slot_key.startswith(_CRON_SLOT_PREFIX):
+        return None
+    job_id = slot_key[len(_CRON_SLOT_PREFIX) :]
+    if len(job_id) == 8 and all(c in _JOB_ID_HEX for c in job_id):
+        return job_id
+    return None
+
+
 def _history_key_for(slot_key: str) -> str:
     """Canonical history key for a dashboard chat slot.
 
@@ -128,12 +156,6 @@ def _history_key_for(slot_key: str) -> str:
     while slot_key.startswith("dashboard_"):
         slot_key = slot_key[len("dashboard_") :]
     return f"dashboard:{slot_key}"
-
-
-def cron_tab_name(session_key: str) -> str:
-    """The tab that shows a cron session: ``cron:<id>`` is ``cron-<id>``, the
-    job's one tab, and a per-run ``cron:<id>:<run>`` is ``cron-<id>-<run>``."""
-    return "cron-" + session_key.removeprefix("cron:").replace(":", "-")
 
 
 def dashboard_slot_key(session_key: str) -> str:
@@ -158,13 +180,14 @@ def dashboard_slot_key(session_key: str) -> str:
         # results reached the bell icon but never the conversation.
         #
         # Per-run execution keys carry extra segments — ``cron:<job_id>:<run_id>``
-        # for stateless jobs, ``cron:<job_id>:<agent>`` for agent sequences —
+        # for stateless jobs (each step of a sequence too), ``cron:<job_id>:<agent>``
+        # for the steps of a persistent agent sequence —
         # while the surface registry only ever holds the slot's linked key
         # (``cron:<job_id>``), so the surface gate is checked against both
         # spellings. Whichever matched, the displaying tab is the job's own --
         # unless a ``new_chat_per_run`` run has a tab of its own, linked to its
         # exact key: minted as :func:`cron_tab_name`, or named by its transcript
-        # stem once reopened from history, so the published live name wins.
+        # stem, so the published live name wins.
         job_id = session_key.removeprefix("cron:").split(":", 1)[0]
         if session_key != f"cron:{job_id}" and has_dashboard_surface(session_key):
             return _normalize_slot_key(
@@ -191,12 +214,62 @@ def subagent_event_slot(parent_session_key: str) -> str:
     showed "No subagents running" for the entire life of every agent spawned
     from such a session.
 
-    :func:`dashboard_slot_key` owns the real mapping; fall back to the old
-    prefix-strip when it answers ``""`` (no open tab — nothing routes anywhere
-    either way, but keeping the raw key preserves the historical payload for
-    external WS consumers and log lines).
+    The name the slot sync published for the key comes first. A Task Runner
+    result chat (``task-review-<token>`` on ``taskrunner:<task>:chat:<token>``)
+    and a workflow result tab on a closed chat (``workflow-<run>`` on
+    ``dashboard:<chat>``) are named apart from their key's fold, so only the
+    published name finds them; for every other tab it is the fold. Where two
+    tabs run on one key the sync publishes the one a completion is delivered to
+    (:func:`_published_tab_names`), so a sub-agent's frames and its result meet
+    in one tab.
+
+    :func:`dashboard_slot_key` owns the mapping of a key with no published name
+    (a cron run shown in its job's tab); fall back to the old prefix-strip when
+    it answers ``""`` (no open tab — nothing routes anywhere either way, but
+    keeping the raw key preserves the historical payload for external WS
+    consumers and log lines).
+
+    shortcut: a tab linked to its key after it opened (the older workflow
+    fallback) has no published name until the next slot sync, and its frames
+    carry the fold until then; publish at that link when the window matters.
     """
-    return dashboard_slot_key(parent_session_key) or parent_session_key.removeprefix("dashboard:")
+    return (
+        dashboard_tab_name(parent_session_key)
+        or dashboard_slot_key(parent_session_key)
+        or parent_session_key.removeprefix("dashboard:")
+    )
+
+
+def crew_log_slots_for(session_key: str) -> tuple[str, ...]:
+    """Every slot name a crew-log writer may have filed *session_key*'s work under.
+
+    The writers do not agree on one name, and none of them needs a tab to be open
+    when it writes. A dashboard turn records ``slot.key`` (``turn_admission``): the
+    tab's own name, which for a cron tab is :func:`cron_tab_name` (``cron-<job>``,
+    or ``cron-<job>-<run>`` for a per-run tab) or the transcript stem of a
+    per-run key, and for a channel-born tab the transcript stem. The channel
+    dispatcher records ``transcript_stem(session_key)`` (``dispatch_crew_log``),
+    so ``slack:<ts>`` is filed under ``slack_<ts>``. A job's own tab is
+    ``cron-<job_id>`` whatever the run key says.
+
+    :func:`subagent_event_slot` answers only for the tab that is open now, so a
+    reader that must find a conversation's log after its tab has closed tries
+    these names in order: the live answer first, then each name above. Names
+    repeat across rules and are listed once; an empty name is dropped.
+    """
+    names = [subagent_event_slot(session_key)]
+    if is_channel_session_key(session_key):
+        names.append(transcript_stem(session_key))
+    elif session_key.startswith("cron:"):
+        job_id = session_key.removeprefix("cron:").split(":", 1)[0]
+        names += [
+            _normalize_slot_key(cron_tab_name(session_key)),
+            _normalize_slot_key(transcript_stem(session_key)),
+            _normalize_slot_key(f"cron-{job_id}"),
+        ]
+    else:
+        names.append(_normalize_slot_key(session_key))
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 def slot_transcript_key(slot_key: str) -> str:
@@ -209,13 +282,94 @@ def slot_transcript_key(slot_key: str) -> str:
     ``.jsonl`` — so the stem already addresses the channel transcript and needs
     no translation.
 
+    A cron-born slot is the same shape of problem the other way round. Its name
+    is ``cron-<job_id>`` (:func:`dashboard_slot_key`), but its conversation runs
+    and is written under the session key ``cron:<job_id>``, whose transcript
+    ``history._safe_key`` folds to ``cron_<job_id>.jsonl``. The default
+    ``_history_key_for`` would instead prefix ``dashboard:`` and name
+    ``dashboard_cron-<job_id>.jsonl``, a file the write path never creates, so
+    restore reads an absent transcript and leaves the tab in history. Mapping a
+    cron slot name back to ``cron:<job_id>`` (the exact inverse of the name
+    ``dashboard_slot_key`` mints) points restore at the file the writer uses.
+
+    A cron slot is recognised by the shape of a minted job id,
+    ``cron-<eight lowercase hex>`` (:func:`_cron_job_id`), rather than the
+    ``cron-`` prefix alone, because ``POST /api/chat/slots`` admits a
+    client-chosen name and reserves only ``member-``: a plain dashboard tab
+    named ``cron-foo`` must keep resolving to its own ``dashboard_cron-foo.jsonl``,
+    not be diverted to a cron transcript. Provenance would be the surer signal,
+    but it is not available here -- ``open_slots.json`` persists the bare name
+    and a cron tab's ``linked_session_key`` sits in the transcript metadata,
+    unreadable until the file this call resolves is found.
+
+    A "new chat per run" job's run tab is ``cron-<job_id>-<run>``
+    (:func:`~kiro_crew.session_surface.cron_tab_name`), shown for the session
+    ``cron:<job_id>:<run>``, so it maps back to that key the same way, matched on
+    the same minted job id.
+
     This resolves the FILE only. The session key cannot be recovered this way
     (``_safe_key`` folds every ``:`` to ``_``, so ``discord_a_b_c`` is ambiguous)
     and is read back from the persisted ``linked_session_key`` instead.
     """
     if is_channel_session_key(slot_key):
         return slot_key
+    job_id = _cron_job_id(slot_key)
+    if job_id is not None:
+        return f"cron:{job_id}"
+    prefix, _, rest = slot_key.partition("-")
+    job, _, run = rest.partition("-")
+    job_id = _cron_job_id(f"{prefix}-{job}")
+    if job_id is not None and run:
+        return f"cron:{job_id}:{run}"
     return _history_key_for(slot_key)
+
+
+def usage_transcript_keys(key: str) -> tuple[str, ...]:
+    """The transcripts a usage-row session key's conversation may be stored under.
+
+    In the order to try them: the first that EXISTS is the answer, even when its
+    metadata leaves the question open. Usage rows are keyed by whatever the
+    writer had in hand, which is not
+    always a slot name (see ``persist_token_record_async``'s call sites), so a
+    new usage-key writer updates the rules here:
+
+    * a cron execution key, ``cron:<job>``: the job's one transcript, the key
+      its tab is linked to (``cron_inject``);
+    * a per-run key, ``cron:<job>:<run|agent>``: its own transcript, then
+      ``cron:<job>``. A ``new_chat_per_run`` run opens a tab of its own, linked
+      to its own key, so its transcript is the tab's. Every other run is shown
+      in the job's tab and may leave a transcript under its key too (a stateless
+      run's, tagged ``cron_run: ephemeral``, or an agent's), so a consumer
+      counts a per-run transcript only when it is tagged ``cron_run: tab``;
+    * a slot named ``cron-<rest>``: its own transcript first, then
+      ``cron:<rest>`` (the job's tab, ``cron-<job>``), then
+      ``cron:<job>:<run>`` (a run's own tab, ``cron-<job>-<run>``, see
+      :func:`cron_tab_name`). A real cron tab has no transcript of its own (it
+      writes the linked key), but a slot name is client-supplied (``POST
+      /api/chat/slots``, an OpenAI-compat id), so a dashboard tab can carry the
+      name without being a cron tab, and must not read an unrelated job's;
+    * any other key with a ``:`` is already a session key (``dashboard:``,
+      ``slack:``, ``taskrunner:``, ``hook:``, ``wf:`` ...) and names its own
+      transcript;
+    * anything else is a slot name, resolved by :func:`slot_transcript_key`.
+
+    A slot name does not always name its transcript: a closed task-review tab
+    (``task-review-<token>``) writes the task-runner key it was linked to, and a
+    dashboard tab may carry a channel-shaped name. Usage rows from a dashboard
+    turn record the transcript they wrote as ``transcript``; a consumer that has
+    that key tries it before these rules.
+    """
+    if key.startswith("cron:"):
+        job_key = "cron:" + key.removeprefix("cron:").split(":", 1)[0]
+        return (job_key,) if key == job_key else (key, job_key)
+    if key.startswith("cron-"):
+        rest = key.removeprefix("cron-")
+        job, sep, run = rest.rpartition("-")
+        run_key = (f"cron:{job}:{run}",) if sep and job and run else ()
+        return (slot_transcript_key(key), "cron:" + rest, *run_key)
+    if ":" in key:
+        return (key,)
+    return (slot_transcript_key(key),)
 
 
 def slot_history_key(slot: _ChatSlot) -> str:
@@ -320,15 +474,22 @@ def revoke_slot_trust(state: Any, slot: Any) -> None:
         )
 
 
+def transcripts_share_file(first_key: str, second_key: str) -> bool:
+    """Whether two transcript keys, in any spelling, name one ``.jsonl`` file.
+
+    ``slack:<ts>``, its filename stem ``slack_<ts>`` and the bare legacy
+    ``<ts>`` all address one channel transcript, so comparing the raw strings
+    mistakes one file for two.
+    """
+    return bool(set(transcript_stems(first_key)) & set(transcript_stems(second_key)))
+
+
 def replacement_shares_transcript(state: DashboardState, name: str, slot: _ChatSlot) -> bool:
     """Whether a different slot at *name* writes *slot*'s transcript file."""
     current = state._slots.get(name)
     if current is None or current is slot:
         return False
-    return bool(
-        set(transcript_stems(slot_history_key(current)))
-        & set(transcript_stems(slot_history_key(slot)))
-    )
+    return transcripts_share_file(slot_history_key(current), slot_history_key(slot))
 
 
 @dataclass(frozen=True)
@@ -710,6 +871,33 @@ def _pay_listing_refresh(state: "DashboardState") -> None:
         push_listing_refresh()
 
 
+def _published_tab_names(state: "DashboardState") -> dict[str, str]:
+    """Each open slot's session key with the name of the tab published as showing it.
+
+    Two tabs can run on one key: a reopened chat beside its workflow result tab,
+    or two result tabs of one closed chat. The tab the key's fold names is
+    published, else the first in slot order. That is the tab a sub-agent's
+    completion is delivered to (``_slot_for_parent``) and the tab a notice goes
+    to between turns (``_displaying_slot``), so a lookup with no state in hand
+    (:func:`subagent_event_slot`) names the tab they pick. Call under
+    ``_PUBLISHED_SLOT_KEYS_LOCK``.
+
+    Only a string key is folded. A session map that answers with something else
+    can bind it as a slot's link; such a key is published as it always was, by
+    identity, and names no tab to prefer.
+    """
+    tabs: dict[str, str] = {}
+    for name, slot in state._slots.items():
+        key = effective_session_key(slot)
+        if key not in tabs:
+            tabs[key] = name
+        elif isinstance(key, str):
+            fold = cron_tab_name(key) if key.startswith("cron:") else key
+            if name == _normalize_slot_key(fold):
+                tabs[key] = name
+    return tabs
+
+
 def _sync_dashboard_slots(state: "DashboardState") -> None:
     """Publish the open slots' session keys to SessionManager and the surface registry.
 
@@ -719,7 +907,7 @@ def _sync_dashboard_slots(state: "DashboardState") -> None:
     channel key, which is what both consumers must match against.
     """
     with _PUBLISHED_SLOT_KEYS_LOCK:
-        tabs = {effective_session_key(s): name for name, s in state._slots.items()}
+        tabs = _published_tab_names(state)
         keys = set(tabs)
         previous = _published_keys_of(state)
         gained = not keys <= previous

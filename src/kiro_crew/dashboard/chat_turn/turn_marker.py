@@ -11,7 +11,14 @@ from kiro_crew.dashboard.chat_persistence import (
     register_guarded_history_write,
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.slot_buffers import (
+    TURN_PROMPT_LINE_MAX_BYTES,
+    turn_prompt_for_line,
+    turn_prompt_line_bytes,
+)
 from kiro_crew.dashboard.state import _is_turn_inject
+from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
@@ -36,11 +43,32 @@ def _local_turn_generation_for(slot: _ChatSlot) -> int:
     return max(1, slot._turn_generation)
 
 
-# Keys of the opening row copied into the marker: the row's identity, its
-# attachment lists and, for an inject, the kind that makes the classifier
-# count it as a turn opener. Everything else about the row is recomputed by
-# ``_ChatSlot.append`` or belongs to the process that wrote it.
-_LOCAL_TURN_PROMPT_META_KEYS = ("mid", "files", "dirs", "injectKind")
+# Keys of the opening row copied into the marker: the row's identity (``mid`` and
+# the client's ``sendId``), its attachment lists, for an inject the kind that
+# makes the classifier count it as a turn opener, and the marks that say whose
+# text the row is. Mirrors ``_LOCAL_TURN_PROMPT_META_KEYS`` in
+# ``slot_persistence/turn_marker.py``, which re-checks each one at restore.
+# Everything else about the row is recomputed by ``_ChatSlot.append``, belongs to
+# the process that wrote it, or grants the row something (the person-typed mark).
+_LOCAL_TURN_PROMPT_META_KEYS = (
+    "mid",
+    "files",
+    "dirs",
+    "injectKind",
+    "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
+    "turnActor",
+    "appLabel",
+    "webhookLabel",
+    "outOfMemory",
+    "author",
+)
 
 
 #: Roles whose row opens a turn by itself. ``inject`` opens one only with a
@@ -49,11 +77,51 @@ _LOCAL_TURN_PROMPT_META_KEYS = ("mid", "files", "dirs", "injectKind")
 #: drained sub-agent completion opens its own turn too; without its copy a crash
 #: before the flush loses the row, and the interrupted-turn restore would walk
 #: past it to the previous, already-answered request.
+#: Roles the dispatcher starts a turn from, beside a dispatching ``inject``.
 _LOCAL_TURN_OPENER_ROLES = frozenset({"user", "nudge", "subagent"})
 
+#: Observers of local turns: ``(admitted, retired)`` pairs. ``admitted(slot, row)``
+#: is awaited at admission with the row the dispatcher started the turn from
+#: (this process's own copy, or ``None``); ``retired(slot)`` runs when that
+#: turn's marker is retired. Each decides for itself whether *slot* concerns it
+#: and does nothing otherwise; a failure in one is logged and never refuses or
+#: delays the turn beyond its own await.
+_TURN_OBSERVERS: list[tuple[Any, Any]] = []
 
-def _local_turn_opening_row(slot: _ChatSlot) -> "dict[str, Any] | None":
+
+def register_turn_observer(admitted: Any, retired: Any) -> None:
+    """Add one ``(admitted, retired)`` pair once (see :data:`_TURN_OBSERVERS`)."""
+    if (admitted, retired) not in _TURN_OBSERVERS:
+        _TURN_OBSERVERS.append((admitted, retired))
+
+
+async def _turn_admitted(slot: _ChatSlot, row: "dict[str, Any] | None") -> None:
+    for admitted, _ in tuple(_TURN_OBSERVERS):
+        try:
+            await admitted(slot, row)
+        except Exception:
+            logger.warning("turn observer failed at admission for %s", slot.key, exc_info=True)
+
+
+def _turn_retired(slot: _ChatSlot) -> None:
+    for _, retired in tuple(_TURN_OBSERVERS):
+        try:
+            retired(slot)
+        except Exception:
+            logger.warning("turn observer failed at retirement for %s", slot.key, exc_info=True)
+
+
+def _local_turn_opening_row(
+    slot: _ChatSlot, opener: "dict[str, Any] | None" = None
+) -> "dict[str, Any] | None":
     """A durable copy of the row that opened the turn being admitted.
+
+    *opener* is the row the dispatcher started this turn from (the queue drain's
+    or a dashboard send's own row, handed to the turn as ``_current_message``).
+    When it is still in the window it is the opener, whatever came after it: a
+    message queued behind the turn writes its row on arrival, and a steer lands
+    mid-turn, so neither may stand in for the row the turn was started from.
+    Without one, the walk below finds it.
 
     Walks back from the window tail to the newest row that opens a turn: a
     ``user`` row, a ``nudge`` row (a monitor loop's cycle, which always
@@ -64,14 +132,19 @@ def _local_turn_opening_row(slot: _ChatSlot) -> "dict[str, Any] | None":
     save-and-trim, or a test stub with an empty window).
 
     The copy carries what ``_ChatSlot.append`` needs to re-create the row as
-    the loader would: role, content, the ordering ``ts`` and the identity
-    ``mid`` plus the attachment lists. It does NOT carry the
-    generation, the turn actor or any directive flag -- the restored row is a
-    transcript row again, not an admission. A copy outside
+    the loader would: role, content, the ordering ``ts``, the identity ``mid``
+    and ``sendId``, the attachment lists and the marks that say whose text it
+    is. ``delayed_delivery`` and ``exclude_from_recap`` are display marks, not
+    directives. They preserve the recap's verdict without saving a sender or
+    restoring authority. The copy carries no generation, person-typed mark or directive
+    flag; the restored row is a transcript row, not an admission. A copy outside
     ``local_turn_prompt_within_bounds`` (serialized size, attachment count,
     per-field length) is not carried at all.
     """
-    for row in reversed(slot.messages):
+    rows: "list[dict[str, Any]]" = slot.messages
+    if opener is not None and any(row is opener for row in rows):
+        rows = [opener]
+    for row in reversed(rows):
         role = row.get("role")
         if role == "assistant" and row.get("content"):
             return None
@@ -80,8 +153,19 @@ def _local_turn_opening_row(slot: _ChatSlot) -> "dict[str, Any] | None":
             kept_meta = {
                 key: meta[key]
                 for key in _LOCAL_TURN_PROMPT_META_KEYS
-                if isinstance(meta, dict) and key in meta
+                if isinstance(meta, dict)
+                and key in meta
+                and key not in (DELAYED_DELIVERY_META_KEY, "exclude_from_recap")
             }
+            if role == "user" and isinstance(meta, dict):
+                # Lazy import: this writer is composed by the runner at module load.
+                from kiro_crew.dashboard.handlers.crew_worker_recap import task_envelope
+
+                _, exclude, delayed = task_envelope(str(row.get("content") or ""), meta)
+                if exclude:
+                    kept_meta["exclude_from_recap"] = True
+                if delayed:
+                    kept_meta[DELAYED_DELIVERY_META_KEY] = True
             # No ``cls``: the transcript never persists one for a ``user`` or
             # ``inject`` row, and a cron inject's in-memory ``cls`` is JSON that
             # the emit path would parse into ``meta`` over the row's real
@@ -99,7 +183,31 @@ def _local_turn_opening_row(slot: _ChatSlot) -> "dict[str, Any] | None":
     return None
 
 
-async def _begin_local_turn_marker(state: DashboardState, slot: _ChatSlot, generation: int) -> None:
+def unanswered_turn_opener(slot: _ChatSlot) -> "dict[str, Any] | None":
+    """The newest row of *slot* when it opens a turn that nothing came back for.
+
+    A queued follow-up's placeholder and assistant system notices are looked
+    through; any other row (a reply, a streamed chunk, a tool row, an error, a
+    ``notice`` such as the empty-response one, a Stop card, a cycle's ``done``)
+    means the turn ran.
+    """
+    for row in reversed(slot.messages):
+        role = row.get("role")
+        meta = row.get("meta")
+        if role == "queued" or is_system_notice(role, meta):
+            continue
+        if role in _LOCAL_TURN_OPENER_ROLES or (role == "inject" and _is_turn_inject(meta)):
+            return row
+        return None
+    return None
+
+
+async def _begin_local_turn_marker(
+    state: DashboardState,
+    slot: _ChatSlot,
+    generation: int,
+    opener: "dict[str, Any] | None" = None,
+) -> None:
     """Persist this turn's generation on the slot's metadata line before dispatch.
 
     The transcript cannot record a process death: a turn cut by a force exit
@@ -142,7 +250,8 @@ async def _begin_local_turn_marker(state: DashboardState, slot: _ChatSlot, gener
     # the current prompt as history), so a death inside that window loses it
     # and the restore would judge the previous turn's tail instead. With the
     # copy on the metadata line the restore puts the row back first.
-    slot._turn_in_flight_prompt = _local_turn_opening_row(slot)
+    slot._turn_in_flight_prompt = _local_turn_opening_row(slot, opener)
+    await _turn_admitted(slot, slot._turn_in_flight_prompt)
     log = state.conversation_log
     if log is None:
         return
@@ -152,10 +261,20 @@ async def _begin_local_turn_marker(state: DashboardState, slot: _ChatSlot, gener
     # previous turn's clear failed to remove would otherwise stay paired with
     # this generation and come back as this turn's opener; ``None`` is the
     # cleared value the restore reads as "no copy" (same rule as the merge
-    # save in ``_save_slot_to_history``).
+    # save in ``_save_slot_to_history``). A copy too long for the line's bounded
+    # readers stays in memory only; the generation alone flags the turn on disk.
+    line_prompt = turn_prompt_for_line(slot._turn_in_flight_prompt)
+    if line_prompt is None and slot._turn_in_flight_prompt is not None:
+        logger.warning(
+            "Turn opener copy for slot %s is %s bytes on the metadata line (limit %d); "
+            "it is not written there, so a restart cannot put that row back",
+            slot.key,
+            turn_prompt_line_bytes(slot._turn_in_flight_prompt),
+            TURN_PROMPT_LINE_MAX_BYTES,
+        )
     marker_fields: dict[str, Any] = {
         "turn_in_flight_generation": generation,
-        "turn_in_flight_prompt": slot._turn_in_flight_prompt,
+        "turn_in_flight_prompt": line_prompt,
     }
 
     def _still_this_incarnation(_meta: dict) -> bool:
@@ -188,7 +307,12 @@ async def _begin_local_turn_marker(state: DashboardState, slot: _ChatSlot, gener
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.warning("Could not persist the turn marker for slot %s", slot.key, exc_info=True)
+        logger.warning(
+            "Could not persist the turn marker for slot %s; "
+            "it and any prompt copy wait for the next save",
+            slot.key,
+            exc_info=True,
+        )
         slot._dirty = True
         return
     if not merged and state._slots.get(slot_name) is slot:
@@ -215,6 +339,7 @@ def _retire_local_turn_marker(slot: _ChatSlot, generation: int) -> bool:
         return False
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None
+    _turn_retired(slot)
     return True
 
 

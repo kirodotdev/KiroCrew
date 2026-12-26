@@ -15,6 +15,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_approve
 from kiro_crew.dashboard.chat_runner import (
@@ -449,7 +450,7 @@ def test_display_redaction_touches_labels_and_taints_values() -> None:
     """Titles, descriptions and option labels are redacted for display; a
     credential in an option value or a default cannot be rewritten (the answer
     would then fail the schema), so the request is reported tainted."""
-    secret = "AKIAIOSFODNN7EXAMPLE1234"
+    secret = github_classic(seed=171)
     fields = [
         {
             "name": "a",
@@ -791,6 +792,39 @@ async def test_a_failed_audit_or_fallback_write_still_settles_the_card(state, mo
     assert [f["action"] for f in frames] == ["decline"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settle", ["decline", "stop", "window"])
+async def test_an_open_ask_sets_needs_full_chat_until_it_ends(state, audited, settle):
+    """Only the full chat answers an MCP question, so the slot list says so while it
+    is open, read from the future the runner holds, and every way it ends clears it."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.dashboard import full_chat_waits
+    from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
+
+    if settle == "window":
+        state.approval_timeout_for = lambda slot: 0.001
+    slot = state.get_or_create_slot("selected", origin=SlotOrigin.USER)
+    pushed: list[tuple[bool, bool]] = []
+    state.push_slots_update.side_effect = lambda: pushed.append(
+        (slot.to_dict()["needs_full_chat"], full_chat_waits.waits_on_question_only(state, slot))
+    )
+    task = asyncio.ensure_future(
+        _on_elicitation_request(_runner_turn(state, slot, AsyncMock()), _form_event("rid-24"))
+    )
+    if settle != "window":
+        await async_wait_until(lambda: "rid-24" in slot._approval_futures)
+        assert full_chat_waits.needs_full_chat(state, "selected") is True
+        if settle == "stop":
+            slot._approval_stopped.add("rid-24")
+        slot._approval_futures["rid-24"].set_result("rejected" if settle == "stop" else "decline")
+    await await_until(task)
+    assert pushed[0] == (True, True)
+    assert pushed[-1] == (False, False)
+    assert full_chat_waits.needs_full_chat(state, "selected") is False
+    assert slot not in full_chat_waits._OPEN_QUESTIONS
+
+
 # ── KAS user input: the model's question rides this card, and no exit says yes ──
 
 
@@ -874,6 +908,6 @@ async def test_a_tainted_user_input_option_is_answered_with_text(state, audited)
     """An option value display redaction would change is refused unshown; the
     model hears that nobody could answer, not that the person declined."""
     body = await _ask_user_input_through_the_card(
-        state, lambda *a: None, option="AKIAIOSFODNN7EXAMPLE1234"
+        state, lambda *a: None, option=github_classic(seed=31)
     )
     assert body["action"] == "answered" and "No person" in body["answer"]

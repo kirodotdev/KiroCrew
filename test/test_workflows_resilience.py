@@ -41,9 +41,7 @@ def _runner(**kw) -> WorkflowRunner:
     return WorkflowRunner(**kw)
 
 
-# --------------------------------------------------------------------------- #
 # partials survive every terminal path
-# --------------------------------------------------------------------------- #
 
 # Two agents finish, then the script blocks forever — the shape of wf_000032,
 # where specialists completed and the critic was still running at the ceiling.
@@ -126,9 +124,7 @@ async def test_budget_ceiling_returns_completed_agent_results() -> None:
     assert res.agent_results == {0: "echo:first"}
 
 
-# --------------------------------------------------------------------------- #
 # per-call checkpointing (durability before the terminal state)
-# --------------------------------------------------------------------------- #
 
 
 async def test_agent_results_checkpoint_as_each_call_lands() -> None:
@@ -193,7 +189,14 @@ async def test_registry_keeps_checkpointed_results_when_run_hits_ceiling() -> No
     await handle.task
 
     assert handle.status == STATUS_FAILED
-    assert handle.error == "timeout"
+    # The registry terminal error carries the enriched ceiling text (the stalled
+    # agent + silence), not a bare "timeout": a background run forwards
+    # RunResult.terminal_error so the Runs detail shows the same diagnostics as
+    # the event stream.
+    assert handle.error is not None
+    assert handle.error.startswith("run exceeded 0.2s; ")
+    assert "still running" in handle.error
+    assert "no event for" in handle.error
     assert handle.result is None
     assert handle.agent_results == {0: "echo:first", 1: "echo:second"}
     # The detail snapshot (what workflow_result returns) surfaces them, and the
@@ -252,9 +255,7 @@ async def test_terminal_merge_never_erases_checkpoints() -> None:
     assert handle.agent_results[5] == "late"
 
 
-# --------------------------------------------------------------------------- #
 # failure diagnostics
-# --------------------------------------------------------------------------- #
 
 
 async def test_schema_miss_is_distinguished_from_an_exception() -> None:
@@ -301,9 +302,7 @@ async def test_agent_error_is_bounded() -> None:
     assert res.agent_errors[0].startswith("ValueError: xxx")
 
 
-# --------------------------------------------------------------------------- #
 # the ceiling is configurable but never removable
-# --------------------------------------------------------------------------- #
 
 
 async def test_per_run_timeout_applies() -> None:
@@ -356,9 +355,7 @@ async def test_service_default_timeout_is_itself_clamped() -> None:
     ).timeout_secs == MAX_RUN_TIMEOUT_SECS
 
 
-# --------------------------------------------------------------------------- #
 # concurrency is bounded run-globally
-# --------------------------------------------------------------------------- #
 
 
 async def test_concurrency_is_bounded_across_separate_combinators() -> None:

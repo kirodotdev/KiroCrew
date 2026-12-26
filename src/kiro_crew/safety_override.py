@@ -27,9 +27,10 @@ from __future__ import annotations
 import importlib as _importlib
 import logging
 import sys as _sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew import approval_mode_policy as _approval_mode_policy
 from kiro_crew.platform.context import (
     register_ceiling_install_hook,
     register_ceiling_invalidate_hook,
@@ -67,6 +68,25 @@ def describe_dropped_grant(dropped: DroppedGrant) -> str:
     )
 
 
+def dropped_grant_note_copy(dropped: DroppedGrant) -> dict[str, Any] | None:
+    """The note's dashboard copy, naming the same words as :func:`describe_dropped_grant`.
+
+    None for a record that names no source: its note keeps the stored English.
+    """
+    if not dropped.source:
+        return None
+    secs = dropped.remaining_secs
+    if secs % 3600 == 0:
+        return {
+            "id": "auto_approve_dropped_hours",
+            "params": {"source": dropped.source, "hours": secs // 3600},
+        }
+    return {
+        "id": "auto_approve_dropped_minutes",
+        "params": {"source": dropped.source, "minutes": secs // 60},
+    }
+
+
 def _on_ceiling_installed(ctx: object) -> None:
     """Re-resolve the YOLO verdict for a newly installed ceiling. The push.
 
@@ -89,14 +109,15 @@ def _on_ceiling_installed(ctx: object) -> None:
 # that path. ``yolo_policy_permits`` covers the late-registration ordering instead.
 register_ceiling_invalidate_hook(_on_ceiling_invalidating)
 register_ceiling_install_hook(_on_ceiling_installed)
+# The trust / trust_reads verdict's pair goes after this one (see its docstring).
+_approval_mode_policy.register_hooks()
 
 
 # ── The status field, derived from the SAME verdict the enforcement path reads ──
 #
-# ``approval_modes`` governs exactly one mode today: ``yolo``. ``normal`` is the
-# interactive floor, and ``trust`` / ``trust_reads`` are non-deniable because their
-# live consumption predicates are not gated -- a policy naming any of the three is
-# refused at parse time (see the ``SCOPE_CATALOG`` entry).
+# ``approval_modes`` governs ``yolo`` (process-wide, verdict pushed in
+# ``safety_override_grant``) and ``trust`` / ``trust_reads`` (per session, verdict
+# pushed in ``approval_mode_policy``). ``normal`` is the floor.
 #
 # This helper exists so the dashboard's status field and the per-tool-call
 # enforcement predicate cannot disagree. A second TTL cache of the same question
@@ -111,7 +132,10 @@ def cached_disabled_approval_modes() -> list[str]:
     ``/api/status``. Presentation only -- enforcement is ``api_chat_mode``, the
     slot-approve gate, and arming in ``safety_override_grant``.
     """
-    return [] if yolo_policy_permits() else [_YOLO_MODE]
+    from kiro_crew.approval_mode_policy import disabled_session_modes
+
+    disabled = disabled_session_modes()
+    return disabled if yolo_policy_permits() else [*disabled, _YOLO_MODE]
 
 
 def resolve_configured_duration() -> tuple[int, bool]:
@@ -193,7 +217,15 @@ def grant_declared_yolo(source: str = SafetyOverride._DECLARED_SOURCE) -> Activa
 
 # ── User-facing grant-lifetime text (channel-neutral) ──
 
-NO_EXPIRY_TEXT = "stays on until Kiro Crew restarts"
+NO_EXPIRY_TEXT = "stays on until you stop Kiro Crew"
+
+#: The reply to a whole-gateway arm refused while the policy permits ``yolo``. The
+#: refusal can be the fail-closed audit, a kept record the disk did not save, or a
+#: newer change while it was saved, and the caller cannot tell which, so it names none.
+ARM_REFUSED_TEXT = "❌ YOLO mode was not turned on. Nothing changed; try again."
+
+#: The reply to a whole-gateway arm refused while the policy does not permit ``yolo``.
+ARM_POLICY_DENIED_TEXT = "🔒 YOLO mode is disabled by your organization's policy."
 
 
 def fmt_grant_duration(secs: int) -> str:
@@ -271,14 +303,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clear_breadcrumb,
         _consume_breadcrumb,
         _enqueue_breadcrumb,
+        _enqueue_job,
+        _transition_listeners,
         _write_breadcrumb,
+        add_transition_listener,
         flush_breadcrumb_writes,
         take_dropped_grant,
     )
     from kiro_crew.safety_override_grant import (  # noqa: F401
         _bootstrap_yolo_policy,
         _capped,
+        _notify_policy_deny_listeners,
         _past_life_cap,
+        _policy_deny_listeners,
         _revoke_grants_for_policy_deny,
         _singleton,
         _singleton_lock,
@@ -286,6 +323,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _yolo_policy_permitted,
         _yolo_policy_permitted_now,
         _yolo_policy_resolved,
+        add_policy_deny_listener,
         reset_singleton,
     )
     from kiro_crew.safety_override_permits import (  # noqa: F401
@@ -305,6 +343,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
+    from kiro_crew import (  # noqa: F401
+        platform_compat,
+    )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
     )

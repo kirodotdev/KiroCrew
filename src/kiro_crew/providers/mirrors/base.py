@@ -82,7 +82,8 @@ RESOURCES_NO_READER = (
     "no-reader: the harness is handed no spec file, so it loads neither scheme. "
     "skill:// still arrives as the skill directory Crew injects on every backend; "
     "file:// steering is not loaded from this field, since Crew's steering load "
-    "serves only the provider=claude_code seam (folder steering and crew member "
+    "serves only the default agent, on claude, codex, opencode and pi "
+    "(ACP_BACKENDS_CREW_LOADS_SPEC_STEERING; folder steering and crew member "
     "context are separate routes); a custom agent's new session gets a notice "
     "naming those entries"
 )
@@ -92,8 +93,8 @@ RESOURCES_NO_READER = (
 #: the one backend Crew applies ``toolsSettings`` on, through ``permissions`` rules
 #: and the gate tiers that read the spec's shell and write allowlists
 #: (``acp/kas_agents.py``); the same tiers run on every backend's permission
-#: requests, and of the mirrored sessions only claude's are handed its allowlists
-#: (``ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS``). The field's
+#: requests, and of the mirrored sessions only claude's and opencode's are handed its
+#: allowlists (``ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS``). The field's
 #: ``subagent.availableAgents`` is the exception, read by Crew's spawn gate on every
 #: backend (``subagent_parts/agent_policy.py``).
 TOOLS_SETTINGS_GATE_CHANNEL = (
@@ -211,6 +212,23 @@ class SessionProjection:
     question the array has no opinion on: whether the agent's own native tools
     (the harness's built-in Bash/Read/Write, not an MCP server) should be
     callable at all. See ``AcpClient._spec_zero_tools`` for the refusal.
+    """
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the spec this array leaves out.
+
+    The array's own withholds (``SessionMcpProjection.withheld``) plus the mirror's,
+    recorded on the session's MCP report after each ``begin_session``
+    (``McpSessionReport.record_withheld``), so a Bot is told why its worker lacks a
+    server. Empty when the mirror withholds nothing it can name.
+    """
+    builtin_tools: tuple[str, ...] | None = None
+    """The harness built-ins this session keeps, ``None`` for all of them.
+
+    A client obligation the array cannot carry: claude takes it as the session's
+    ``tools`` option. Set for a crewmate worker whose worker spec (base plus
+    crewmate file) excludes a native tool (``claude_worker_tools.claude_worker_builtin_tools``),
+    and for a named agent whose spec Crew does not write and whose ``tools`` list
+    leaves out a built-in (``claude_worker_tools.claude_agent_builtin_tools``).
     """
 
 

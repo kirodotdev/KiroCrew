@@ -8,6 +8,8 @@
 import { useSyncExternalStore } from 'react'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
 import { createSlotDraftStore } from '../../../utils/slotDraftStore'
+import { i18nT } from '../../../i18n/t'
+import type { RemoteCrewCapabilities } from '../../../types'
 
 export interface CrewWindowTarget {
   instanceId: string
@@ -40,13 +42,24 @@ function write(next: CrewWindowTarget | null) {
   listeners.forEach(l => l())
 }
 
+// Counts every open and close call, a no-op one too: a sidebar pick closes
+// whether or not a window is open, and a pending address link yields to it.
+let calls = 0
+
 export function openCrewWindow(target: CrewWindowTarget) {
+  calls++
   if (current?.instanceId === target.instanceId && current.key === target.key) return
   write({ instanceId: target.instanceId, key: target.key })
 }
 
 export function closeCrewWindow() {
+  calls++
   if (current) write(null)
+}
+
+/** How many open and close calls this document has made. */
+export function crewWindowCalls(): number {
+  return calls
 }
 
 function subscribe(listener: () => void) {
@@ -116,16 +129,18 @@ export function writeCrewDraft(target: CrewWindowTarget, text: string) {
  *  window was closed, or switched between draft and rewind, mid-transcription.
  *  The text lands in that session's own crew draft, where the window reads it
  *  on reopen (or at once, through `subscribeCrewDraft`, while open). Returns
- *  false for any other key, so the caller's own routing still applies. */
-export function deliverCrewWindowTranscript(slot: string, append: (base: string) => string): boolean {
-  if (!slot.startsWith('crew-window:')) return false
+ *  the voice key of the draft box that received the text (the key without
+ *  `:rewind`), or null for any other key, so the caller's own routing still
+ *  applies. */
+export function deliverCrewWindowTranscript(slot: string, append: (base: string) => string): string | null {
+  if (!slot.startsWith('crew-window:')) return null
   const body = slot.slice('crew-window:'.length).replace(/:rewind$/, '')
   let parsed: unknown
-  try { parsed = JSON.parse(body) } catch { return false }
-  if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') return false
+  try { parsed = JSON.parse(body) } catch { return null }
+  if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') return null
   const target = { instanceId: parsed[0], key: parsed[1] }
   writeCrewDraft(target, append(readCrewDraft(target)))
-  return true
+  return 'crew-window:' + body
 }
 
 /** Follow one session's draft, so a recovery landing after a reopen shows. */
@@ -151,4 +166,16 @@ const TRANSIENT_CAPS = new Set(['capability_unreachable', 'capability_peer_reval
 export function capsRetryInterval(caps: { version_match?: boolean; unavailable?: Record<string, string> } | undefined, retryMs: number): number | false {
   if (caps?.version_match !== true) return retryMs
   return Object.values(caps.unavailable ?? {}).some(c => TRANSIENT_CAPS.has(c)) ? retryMs : false
+}
+
+/** The notice for a crew whose version does not match this machine's: why the
+ *  version is unknown when it could not be read, and which side is newer when
+ *  the gateway could order the two. */
+export function crewVersionMismatchText(caps: Pick<RemoteCrewCapabilities, 'version' | 'local_version' | 'behind' | 'ahead' | 'unavailable'>): string {
+  const local = caps.local_version
+  if (!caps.version) return i18nT('pages.chat.crewWindow.version_unknown', { local, code: caps.unavailable?.version ?? '' })
+  const vars = { peer: caps.version, local }
+  if (caps.behind) return i18nT('pages.chat.crewWindow.version_mismatch_older', vars)
+  if (caps.ahead) return i18nT('pages.chat.crewWindow.version_mismatch_newer', vars)
+  return i18nT('pages.chat.crewWindow.version_mismatch', vars)
 }

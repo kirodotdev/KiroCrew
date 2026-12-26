@@ -23,16 +23,21 @@ from aiohttp import web
 
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import load_config_with_content_stamp
-from kiro_crew.dashboard import members_roster_goals
+from kiro_crew.dashboard import members_roster_agent, members_roster_goals
+from kiro_crew.dashboard.conditional_get import conditional_json_response
+from kiro_crew.dashboard.crew_api_owner_remote import admitted
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
 from kiro_crew.dashboard.handlers.members_access import (
     _audit_owner_read,
-    _deny_app_caller,
     _member_name_is_addressable,
 )
+from kiro_crew.dashboard.handlers.members_app import app_bot_list
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.external_text import redact_external_text
 from kiro_crew.members import MemberSlugError
+from kiro_crew.shared_crew.participants import dropped as participants_dropped
+from kiro_crew.shared_crew.participants import ordered as ordered_participants
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.members")
 
@@ -338,9 +343,11 @@ async def api_members(request: web.Request) -> web.Response:
     already-subscribed WS ``slots`` frames on the frontend, so this endpoint
     only fills the cold-start gap.
     """
-    denied = await _deny_app_caller(request, "members.list")
-    if denied is not None:
-        return denied
+    if request.get("app", "") and admitted(request) is None:
+        # An app token never gets these rows: with `permissions.bots: read` it gets the
+        # trimmed list of the Bots the owner ticked for it, and otherwise the 404
+        # every member route sends an app (members_app / members_access).
+        return await app_bot_list(request)
     # Owner gate, the briefing and rules endpoints' boundary: every row carries the
     # owner's view of a crewmate (its last DM line, its slot, its projections), and
     # a non-owner dashboard session holds the same empty app claim the app-caller
@@ -350,6 +357,27 @@ async def api_members(request: web.Request) -> web.Response:
         return owner_denied
     _audit_owner_read(request, "members.list.read")
     state: DashboardState | None = request.app.get("state")
+    # Single flight (see crew_board_flight): reads that arrive together share one build
+    # that started after each of them arrived; nothing is kept afterwards, so a read
+    # still sees every change made before it, `running` included. Every caller that
+    # reaches here is an owner and gets the same rows. The owner gate and the audit
+    # line above run once per request, shared build or not.
+    answer = await shared_board("members.roster", repr(id(state)), lambda: _build_roster(state))
+    if answer.status != 200:
+        return web.Response(body=answer.body, status=answer.status, content_type="application/json")
+    return await conditional_json_response(request, answer.body)
+
+
+async def _build_roster(state: DashboardState | None) -> BoardAnswer:
+    """One build of the roster answer.
+
+    Takes the gateway state, never the request: the build is shared and outlives the
+    caller that started it.
+    """
+    from kiro_crew import crew_pause as _crew_pause
+
+    # The pause file is read before the rows: a row's ``paused`` reads it in memory.
+    await _crew_pause.ensure_loaded()
     # Loaded WITH the digest of the bytes it was parsed from. Every config-derived row
     # field below comes from this one load, and the per-row reconcile that writes them
     # into the member log runs several awaited reads later, so a save landing in
@@ -368,7 +396,8 @@ async def api_members(request: web.Request) -> web.Response:
     # the correcting write is withheld.
     reconcile_stamp = None if cfg.degraded_sections else config_stamp
     if reconcile_stamp is None:
-        logger.warning(
+        # DEBUG: the config loader already warns about what it could not use.
+        logger.debug(
             "the agents config is %s, so this roster read reconciles no member/config; "
             "a read of a whole, parseable config does",
             "degraded to defaults" if cfg.degraded_sections else "unnamed by any content",
@@ -430,9 +459,15 @@ async def api_members(request: web.Request) -> web.Response:
                 # crewmate's own model; the effort is load-time coerced.
                 "worker_model": _roster_mask(agent_cfg.worker_model),
                 "worker_reasoning_effort": agent_cfg.worker_reasoning_effort,
-                # The per-crewmate Dynamic capabilities preview, the profile
-                # card's switch (``kiro_crew.crewmate_dynamic_capabilities``).
-                "dynamic_capabilities": bool(getattr(agent_cfg, "dynamic_capabilities", False)),
+                # How many workers this Bot may have open at once; the owner's
+                # limit, enforced by `session_create`.
+                "max_workers": agent_cfg.max_workers,
+                # The profile card's "Auto-compact at": 0 inherits the global
+                # session.autocompact_pct; load-time held to its range.
+                "autocompact_pct": float(getattr(agent_cfg, "autocompact_pct", 0.0) or 0.0),
+                # The owner's switch for conducting workers, read at each worker's
+                # session start (``members.conducting_worker_session``).
+                "worker_conducts": bool(getattr(agent_cfg, "worker_conducts", False)),
                 # Presentation-only, but `_safe_avatar` pins only the SHAPE:
                 # its `traits` and `expressions` values are free text, so the
                 # avatar is masked leaf-by-leaf (`_roster_avatar`) rather than
@@ -448,6 +483,18 @@ async def api_members(request: web.Request) -> web.Response:
                 "starred": bool(agent_cfg.starred),
                 # The row's place in the left dock (1 = top, 0 = not placed).
                 "star_order": int(agent_cfg.star_order),
+                # Whether a Dashboard-tab button may send its reply in one click
+                # (card_send); the Profile tab's switch reads and writes it.
+                "dashboard_card_send": bool(agent_cfg.dashboard_card_send),
+                # Whether the sessions its thread opens stay in the person's own
+                # session list (crew_mode.list_view); its Sessions list's switch.
+                "show_sessions_in_list": bool(agent_cfg.show_sessions_in_list),
+                # The prompts the Bot's empty chat offers as buttons. Masked like the
+                # other free text, but a masked value is left out rather than shown as
+                # the sentinel, because a press sends the text.
+                "starters": [
+                    s for s in getattr(agent_cfg, "starters", None) or [] if _roster_mask(s) == s
+                ],
                 # Whether the PERSON created this crewmate: the crew manager's
                 # own origin (`source == "kirocrew"`) AND a member id, which is
                 # assigned when its member memory is allocated. Both create
@@ -462,6 +509,9 @@ async def api_members(request: web.Request) -> web.Response:
                 # The rule is owned by `members.is_person_created_crewmate`, which the
                 # `kirocrew.inventory.members` gauge counts with too.
                 "dashboard_created": members_mod.is_person_created_crewmate(name, agent_cfg),
+                # Whether the config saves a member id for this row. A Hooks-page hook
+                # scoped to a bot matches that id, so the picker offers only these.
+                "has_member_id": bool(getattr(agent_cfg, "member_id", "")),
                 # A crew's IDENTITY: who it is, and the phrasings that should
                 # reach it. Both are operator-authored prose already stored on the
                 # crew, and both are needed off-config — a roster that shows a
@@ -498,6 +548,13 @@ async def api_members(request: web.Request) -> web.Response:
         row["slot_key"] = slot_key
         slot = state._slots.get(slot_key) if (state and slot_key) else None
         row["running"] = bool(slot.running) if slot is not None else False
+        # Who has written in the DM thread (``shared_crew.participants``), read
+        # from the live slot only so the roster never opens a transcript for it.
+        row["participants"] = ordered_participants(slot) if slot is not None else []
+        row["participants_dropped"] = participants_dropped(slot) if slot is not None else 0
+        # A Bot paused from its profile: its thread is a paused root. Omitted otherwise.
+        if slot_key and _crew_pause.root_paused(slot_key):
+            row["paused"] = True
         # Read BEFORE the roster observation and the transcript read below: a
         # slot with unflushed rows has speech on the member log the disk does
         # not hold yet, so its speech-only read must not become a correction.
@@ -621,8 +678,15 @@ async def api_members(request: web.Request) -> web.Response:
     # the row's goal marker and its on-watch cue (with the slot's automation).
     # One thread hop for the roster, like the bindings and the transcript tails.
     goal_facts = await asyncio.to_thread(members_roster_goals.goal_facts_for_rows, rows)
+    # Whose bound agent file is gone (an uninstalled package, a deleted file):
+    # the row's "Agent missing" mark. The row itself is never dropped, because it
+    # holds the crewmate's memory, chats and schedules. Omitted when false, so
+    # the common row stays byte-for-byte what it is without it.
+    agent_missing = await asyncio.to_thread(members_roster_agent.members_missing_agent, cfg)
     for row in rows:
         row.update(goal_facts.get(row["name"], {}))
+        if row["name"] in agent_missing:
+            row["agent_missing"] = True
     # Slot keys whose speech-only read is trustworthy enough to correct the
     # member log with: a non-empty quote, or an empty one from a walk that
     # reached the start of the log -- and, either way, only for a slot whose
@@ -770,6 +834,10 @@ async def api_members(request: web.Request) -> web.Response:
                     )
                     out[slug] = {"asOfSeq": _SEQ_UNATTRIBUTABLE, "values": {}}
                     continue
+                # This row is the only one on the slug, so it names the owner a
+                # placeholder header cannot: scope the activity view to it.
+                if logged_name == slug:
+                    svc.adopt_roster_name(slug, row["name"])
                 snap = svc.snapshot(slug)
                 agent_cfg = agent_cfgs.get(row["name"])
                 appended = False
@@ -860,7 +928,9 @@ async def api_members(request: web.Request) -> web.Response:
     # scheduled run), as a messages app orders its conversations. Being listed
     # is `has_dm_message`: the thread holds a message.
 
-    return web.json_response({"members": rows})
+    return BoardAnswer(
+        200, bytes(web.json_response({"members": rows}).body or b"")  # type: ignore[arg-type]
+    )
 
 
 def _stamp_welcome_claimed(rows: list[dict]) -> None:

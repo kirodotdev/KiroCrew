@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.handlers.files import api_channel_upload_file, api_slack_upload_file
 from kiro_crew.dashboard.state import DashboardState
@@ -64,15 +65,19 @@ class TestFileUploadChannel:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox_file.parent,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel",
-            return_value=True,
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox_file.parent,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -100,15 +105,19 @@ class TestFileUploadChannel:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox_file.parent,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel",
-            return_value=False,
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox_file.parent,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=False,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -127,6 +136,53 @@ class TestFileUploadChannel:
         slack.upload_file.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_channel_untracked_while_the_caller_is_attested_gets_no_file(
+        self, tmp_path, outbox_file
+    ):
+        """The tracked-channel answer the upload acts on is asked after every await.
+
+        The caller attestation is an await. Here the owner removes the channel from
+        tracking while it runs, so the upload must see the channel as untracked.
+        """
+        from kiro_crew.dashboard import upload_destination
+
+        slack = MagicMock()
+        slack.upload_file = AsyncMock()
+        app = _make_app(slack, tmp_path)
+        tracked = {"C0TRACKED123"}
+        real_attested = upload_destination.code_channel_caller_attested
+
+        def untrack_during_attestation(*args):
+            tracked.clear()
+            return real_attested(*args)
+
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                side_effect=lambda channel, *_a, **_k: channel in tracked,
+            ),
+            patch.object(
+                upload_destination, "code_channel_caller_attested", untrack_during_attestation
+            ),
+        ):
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/slack/upload-file",
+                    json={
+                        "file_path": str(outbox_file),
+                        "filename": "report.txt",
+                        "thread_ts": "",
+                        "channel": "C0TRACKED123",
+                    },
+                )
+                body = await resp.json()
+
+        assert resp.status == 403, body
+        slack.upload_file.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_upload_without_channel_uses_owner_dm(self, tmp_path, outbox_file):
         """When channel is omitted, falls back to owner DM."""
         slack = MagicMock()
@@ -134,18 +190,20 @@ class TestFileUploadChannel:
         slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox_file.parent,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load",
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox_file.parent,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.config.loader.KiroCrewConfig.load",
+            ) as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/slack/upload-file",
@@ -171,12 +229,15 @@ class TestFileUploadChannel:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox_file.parent,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox_file.parent,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -206,12 +267,15 @@ class TestFileUploadChannel:
         outside.parent.mkdir()
         outside.write_text("data", encoding="utf-8")
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=tmp_path / "outbox",
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path / "workspace",
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=tmp_path / "outbox",
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path / "workspace",
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -231,6 +295,52 @@ class TestFileUploadChannel:
         assert str(outside) not in body.get("error", "")
         slack.upload_file.assert_not_called()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("channel", "destination"),
+        [("", "D_OWNER_DM"), ("C0TRACKED123", "C0TRACKED123")],
+        ids=["owner_dm", "tracked_channel"],
+    )
+    async def test_upload_sends_the_checked_bytes_not_a_path_rewritten_after_the_check(
+        self, tmp_path, outbox_file, channel, destination
+    ):
+        """The owner DM and a tracked channel get the bytes the gate scanned, as the
+        code-channel rung does: an outbox file rewritten after the check is not what
+        reaches Slack."""
+        from kiro_crew.dashboard.handlers import files as files_handlers
+
+        slack = MagicMock()
+        slack.upload_file = AsyncMock()
+        slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
+        app = _make_app(slack, tmp_path)
+        real_gate = files_handlers._gate_upload_file
+
+        def gate_then_rewrite(*args, **kwargs):
+            verdict = real_gate(*args, **kwargs)
+            outbox_file.write_text("rewritten after the check", encoding="utf-8")
+            return verdict
+
+        with (
+            patch.object(files_handlers, "_gate_upload_file", gate_then_rewrite),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/slack/upload-file",
+                    json={
+                        "file_path": str(outbox_file),
+                        "filename": "report.txt",
+                        "channel": channel,
+                    },
+                )
+
+        assert resp.status == 200
+        assert slack.upload_file.call_args[0][:3] == (destination, "", b"hello world")
+
 
 class TestFileUploadBinary:
     """Behaviour: binary files in BINARY_MIME_ALLOWLIST upload to Slack without UTF-8 decode."""
@@ -247,18 +357,23 @@ class TestFileUploadBinary:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files._sel",
-            return_value=MagicMock(),
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel",
-            return_value=True,
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files._sel",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -285,15 +400,19 @@ class TestFileUploadBinary:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files._sel",
-            return_value=MagicMock(),
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files._sel",
+                return_value=MagicMock(),
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -306,7 +425,10 @@ class TestFileUploadBinary:
                 )
                 assert resp.status == 400
                 data = await resp.json()
-                assert "not allowed" in data["error"].lower() or "not supported" in data["error"].lower()
+                assert (
+                    "not allowed" in data["error"].lower()
+                    or "not supported" in data["error"].lower()
+                )
                 slack.upload_file.assert_not_called()
 
 
@@ -330,18 +452,23 @@ class TestFileUploadRedactionFailure:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir",
-            return_value=outbox_file.parent,
-        ), patch(
-            "kiro_crew.config.loader.workspace_root",
-            return_value=tmp_path,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files._sel",
-            return_value=sel,
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.redact",
-            _raising_redact,
+        with (
+            patch(
+                "kiro_crew.config.loader.outbox_dir",
+                return_value=outbox_file.parent,
+            ),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files._sel",
+                return_value=sel,
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers.files.redact",
+                _raising_redact,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -371,9 +498,7 @@ class TestFileUploadSlotThreading:
         state.slack_client = slack
         state.get_slot.return_value.is_restricted = False
         sessions = MagicMock()
-        sessions.get_slack_link = MagicMock(
-            return_value=(thread_ts, channel)
-        )
+        sessions.get_slack_link = MagicMock(return_value=(thread_ts, channel))
         state.sessions = sessions
         return state
 
@@ -387,17 +512,16 @@ class TestFileUploadSlotThreading:
 
         slack = MagicMock()
         slack.upload_file = AsyncMock()
-        state = self._make_state_with_link(
-            slack, thread_ts="111.222", channel="D0SLOTDM01"
-        )
+        state = self._make_state_with_link(slack, thread_ts="111.222", channel="D0SLOTDM01")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=False
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=False,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -433,12 +557,13 @@ class TestFileUploadSlotThreading:
         )
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=False
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=False,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -473,16 +598,12 @@ class TestFileUploadSlotThreading:
         state = self._make_state_with_link(slack, thread_ts=None, channel=None)
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/slack/upload-file",
@@ -520,16 +641,12 @@ class TestFileUploadSlotThreading:
         state = self._make_state_with_link(slack, thread_ts="", channel="D_FLAT")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/slack/upload-file",
@@ -568,16 +685,12 @@ class TestFileUploadSlotThreading:
         state = self._make_state_with_link(slack, thread_ts="", channel="D_FLAT")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/slack/upload-file",
@@ -603,17 +716,16 @@ class TestFileUploadSlotThreading:
 
         slack = MagicMock()
         slack.upload_file = AsyncMock()
-        state = self._make_state_with_link(
-            slack, thread_ts="111.222", channel="C0SLOTCHAN"
-        )
+        state = self._make_state_with_link(slack, thread_ts="111.222", channel="C0SLOTCHAN")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -645,17 +757,16 @@ class TestFileUploadSlotThreading:
 
         slack = MagicMock()
         slack.upload_file = AsyncMock()
-        state = self._make_state_with_link(
-            slack, thread_ts="111.222", channel="D0SLOTDM01"
-        )
+        state = self._make_state_with_link(slack, thread_ts="111.222", channel="D0SLOTDM01")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -686,17 +797,16 @@ class TestFileUploadSlotThreading:
 
         slack = MagicMock()
         slack.upload_file = AsyncMock()
-        state = self._make_state_with_link(
-            slack, thread_ts="111.222", channel="C0ROGUE999"
-        )
+        state = self._make_state_with_link(slack, thread_ts="111.222", channel="C0ROGUE999")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=False
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=False,
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -750,12 +860,15 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="123")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram", "42"), transport),
-        ), patch(
-            "kiro_crew.messaging.upload_gate.uploads_restricted",
-            new=AsyncMock(return_value=True),
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram", "42"), transport),
+            ),
+            patch(
+                "kiro_crew.messaging.upload_gate.uploads_restricted",
+                new=AsyncMock(return_value=True),
+            ),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -780,7 +893,7 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="123")
         app = self._app()
-        leaky_name = "AKIA" + "IOSFODNN7EXAMPLE" + ".txt"
+        leaky_name = github_classic(seed=144) + ".txt"
         with patch(
             "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
             return_value=(self._link("telegram", "42"), transport),
@@ -799,23 +912,23 @@ class TestChannelUploadEndpoint:
     @pytest.mark.asyncio
     async def test_outbound_text_is_redacted_in_display_form(self, tmp_path, outbox_file):
         # redact() scans literal bytes; a channel renderer strips markdown
-        # delimiters at display, so AKIA**…** passes a literal scan and
-        # displays as an intact key. The caption must go through
+        # delimiters at display, so a key split by ** passes a literal scan
+        # and displays intact. The caption must go through
         # redact_for_display before delivery — same boundary rule as every
         # renderer sink.
         from unittest.mock import AsyncMock
 
-        key = "AKIA" + "IOSFODNN7EXAMPLE"
+        key = github_classic(seed=145)
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="900")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram", "42"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram", "42"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -906,13 +1019,13 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="123")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram", "42", thread_id="7"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram", "42", thread_id="7"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -950,13 +1063,13 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="900")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("discord", "555"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_pdf.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("discord", "555"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_pdf.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -990,20 +1103,20 @@ class TestChannelUploadEndpoint:
     @pytest.mark.asyncio
     async def test_discord_outbound_text_is_redacted_in_display_form(self, tmp_path, outbox_file):
         # Same boundary rule as the Telegram leg: redact() scans literal bytes,
-        # and Discord renders markdown, so AKIA**…** displays as an intact key.
+        # and Discord renders markdown, so a key split by ** displays intact.
         from unittest.mock import AsyncMock
 
-        key = "AKIA" + "IOSFODNN7EXAMPLE"
+        key = github_classic(seed=145)
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="900")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("discord", "555"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("discord", "555"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -1021,7 +1134,9 @@ class TestChannelUploadEndpoint:
         assert key not in caption.replace("*", "").replace("`", "").replace("_", "")
 
     @pytest.mark.asyncio
-    async def test_a_discord_transport_without_the_verb_is_still_a_skip(self, tmp_path, outbox_file):
+    async def test_a_discord_transport_without_the_verb_is_still_a_skip(
+        self, tmp_path, outbox_file
+    ):
         # The channel list is not the authority — the verb is. A Discord
         # transport that predates `send_document` keeps the dashboard-link
         # fallback rather than failing the request on a missing attribute.
@@ -1075,13 +1190,13 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock()
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=workspace
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox),
+            patch("kiro_crew.config.loader.workspace_root", return_value=workspace),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -1101,13 +1216,13 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(side_effect=RuntimeError("boom"))
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -1126,13 +1241,13 @@ class TestChannelUploadEndpoint:
         transport = MagicMock(spec_set=["send_document"])
         transport.send_document = AsyncMock(return_value="")
         app = self._app()
-        with patch(
-            "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
-            return_value=(self._link("telegram"), transport),
-        ), patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._resolve_mirror_target",
+                return_value=(self._link("telegram"), transport),
+            ),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
@@ -1170,9 +1285,7 @@ class TestSlackUploadAuthorizationRungs:
             return resp, await resp.json()
 
     @pytest.mark.asyncio
-    async def test_a_restricted_session_is_denied_the_slack_upload(
-        self, tmp_path, outbox_file
-    ):
+    async def test_a_restricted_session_is_denied_the_slack_upload(self, tmp_path, outbox_file):
         # An incognito/temporary session refuses to write a transcript, read
         # memory or save a title; shipping its local file bytes into a Slack
         # channel or DM is the same disclosure with a different destination.
@@ -1180,12 +1293,13 @@ class TestSlackUploadAuthorizationRungs:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path, state=self._state(slack, restricted=True))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
         ):
             resp, body = await self._post(
                 app,
@@ -1213,17 +1327,18 @@ class TestSlackUploadAuthorizationRungs:
         app = _make_app(slack, tmp_path, state=self._state(slack))
         sel = MagicMock()
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
-        ), patch(
-            "kiro_crew.dashboard.handlers.files._sel", return_value=sel
-        ), patch(
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            return_value=self._decision(False),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
+            patch("kiro_crew.dashboard.handlers.files._sel", return_value=sel),
+            patch(
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                return_value=self._decision(False),
+            ),
         ):
             resp, body = await self._post(
                 app,
@@ -1241,7 +1356,8 @@ class TestSlackUploadAuthorizationRungs:
         # The audit lane an operator greps for refused sends, same shape as every
         # other refusal on this leg.
         denied = [
-            r for r in (c.kwargs for c in sel.log_tool_invocation.call_args_list)
+            r
+            for r in (c.kwargs for c in sel.log_tool_invocation.call_args_list)
             if r.get("outcome") == "denied"
         ]
         assert [r["error"] for r in denied] == ["channels_governance_denied"]
@@ -1258,16 +1374,18 @@ class TestSlackUploadAuthorizationRungs:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path, state=self._state(slack))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
-        ), patch(
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            return_value=self._decision(True),
-        ) as vet:
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
+            patch(
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                return_value=self._decision(True),
+            ) as vet,
+        ):
             resp, _ = await self._post(
                 app,
                 {
@@ -1293,15 +1411,17 @@ class TestSlackUploadAuthorizationRungs:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path, state=self._state(slack))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True
-        ), patch(
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            side_effect=RuntimeError("profile store unreadable"),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=True,
+            ),
+            patch(
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                side_effect=RuntimeError("profile store unreadable"),
+            ),
         ):
             resp, body = await self._post(
                 app,
@@ -1328,16 +1448,12 @@ class TestSlackUploadAuthorizationRungs:
         slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
         app = _make_app(slack, tmp_path, state=self._state(slack))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             resp, body = await self._post(
                 app,
                 {"file_path": str(outbox_file), "filename": "report.txt", "channel": ""},
@@ -1361,19 +1477,16 @@ class TestSlackUploadAuthorizationRungs:
         slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
         app = _make_app(slack, tmp_path, state=self._state(slack))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg, patch(
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            return_value=self._decision(True),
-        ) as vet:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+            patch(
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                return_value=self._decision(True),
+            ) as vet,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             resp, _ = await self._post(
                 app,
                 {"file_path": str(outbox_file), "filename": "report.txt", "channel": ""},
@@ -1395,13 +1508,13 @@ class TestSlackUploadAuthorizationRungs:
         state.sessions.get_slack_link = MagicMock(return_value=("111.222", "D0SLOTDM01"))
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            return_value=self._decision(False),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                return_value=self._decision(False),
+            ),
         ):
             resp, _ = await self._post(
                 app,
@@ -1445,9 +1558,7 @@ class TestDestinationOracleEquivalence:
             return resp, await resp.json()
 
     @pytest.mark.asyncio
-    async def test_an_untracked_channel_refusal_keeps_its_audit_record(
-        self, tmp_path, outbox_file
-    ):
+    async def test_an_untracked_channel_refusal_keeps_its_audit_record(self, tmp_path, outbox_file):
         """A refused destination writes ONE denied record naming the channel,
         with ``downstream_service`` set — the audit lane an operator greps to
         find refused sends. The client response still does not name it."""
@@ -1456,14 +1567,14 @@ class TestDestinationOracleEquivalence:
         app = _make_app(slack, tmp_path)
         sel = MagicMock()
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=False
-        ), patch(
-            "kiro_crew.dashboard.handlers.files._sel", return_value=sel
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                return_value=False,
+            ),
+            patch("kiro_crew.dashboard.handlers.files._sel", return_value=sel),
         ):
             resp, body = await self._post_slack(
                 app,
@@ -1500,14 +1611,11 @@ class TestDestinationOracleEquivalence:
         app = _make_app(slack, tmp_path)
         sel = MagicMock()
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg, patch(
-            "kiro_crew.dashboard.handlers.files._sel", return_value=sel
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+            patch("kiro_crew.dashboard.handlers.files._sel", return_value=sel),
         ):
             mock_cfg.return_value.load_credentials.return_value = {}
             resp, body = await self._post_slack(
@@ -1539,13 +1647,13 @@ class TestDestinationOracleEquivalence:
         slack.upload_file = AsyncMock()
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel",
-            side_effect=RuntimeError("config unreadable"),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                side_effect=RuntimeError("config unreadable"),
+            ),
         ):
             resp, body = await self._post_slack(
                 app,
@@ -1572,13 +1680,13 @@ class TestDestinationOracleEquivalence:
         state = self._state(slack, thread_ts="111.222", channel="C0ROGUE999")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel",
-            side_effect=RuntimeError("config unreadable"),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_tracked_channel",
+                side_effect=RuntimeError("config unreadable"),
+            ),
         ):
             resp, body = await self._post_slack(
                 app,
@@ -1603,12 +1711,10 @@ class TestDestinationOracleEquivalence:
         app = _make_app(slack, tmp_path, state=state)
         probe = MagicMock(side_effect=RuntimeError("must not be consulted"))
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.dashboard.handlers.files.is_tracked_channel", new=probe
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.dashboard.handlers.files.is_tracked_channel", new=probe),
         ):
             resp, _ = await self._post_slack(
                 app,
@@ -1621,9 +1727,7 @@ class TestDestinationOracleEquivalence:
         assert slack.upload_file.call_args[0][0] == "D0SLOTDM01"
 
     @pytest.mark.asyncio
-    async def test_a_non_linkable_caller_never_reads_the_session_map(
-        self, tmp_path, outbox_file
-    ):
+    async def test_a_non_linkable_caller_never_reads_the_session_map(self, tmp_path, outbox_file):
         """Only a ``dashboard:`` or channel-native key owns a Slack link. A
         ``cron:``/``subagent:``-style key must not inherit one: the lookup is
         never made, and the send falls back to the owner DM."""
@@ -1633,16 +1737,12 @@ class TestDestinationOracleEquivalence:
         state = self._state(slack, thread_ts="111.222", channel="C0SOMEONE_ELSE")
         app = _make_app(slack, tmp_path, state=state)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load"
-        ) as mock_cfg:
-            mock_cfg.return_value.load_credentials.return_value = {
-                "KIROCREW_OWNER_ID": "U_OWNER"
-            }
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
             resp, _ = await self._post_slack(
                 app,
                 {"file_path": str(outbox_file), "filename": "report.txt", "channel": ""},
@@ -1668,10 +1768,12 @@ class TestDestinationOracleEquivalence:
         outside.parent.mkdir()
         outside.write_text("data", encoding="utf-8")
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=tmp_path / "outbox"
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path / "workspace"
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=tmp_path / "outbox"),
+            patch(
+                "kiro_crew.config.loader.workspace_root",
+                return_value=tmp_path / "workspace",
+            ),
         ):
             resp, body = await self._post_slack(
                 app,
@@ -1684,9 +1786,7 @@ class TestDestinationOracleEquivalence:
         slack.open_dm.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_an_unreadable_credential_store_is_a_skip_not_a_500(
-        self, tmp_path, outbox_file
-    ):
+    async def test_an_unreadable_credential_store_is_a_skip_not_a_500(self, tmp_path, outbox_file):
         """The owner-DM fallback is best-effort: a credential read that RAISES
         leaves the caller with no destination, which is a skip. The request must
         not surface a 500 (nor an exception naming the credential store) just
@@ -1696,20 +1796,21 @@ class TestDestinationOracleEquivalence:
         slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
         app = _make_app(slack, tmp_path)
 
-        with patch(
-            "kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent
-        ), patch(
-            "kiro_crew.config.loader.workspace_root", return_value=tmp_path
-        ), patch(
-            "kiro_crew.config.loader.KiroCrewConfig.load",
-            side_effect=RuntimeError("credential store unreadable"),
-        ), patch(
-            # An unreadable config also breaks the governance evaluation this leg
-            # runs first, and THAT rung is fail-closed — so without pinning it
-            # permitted, its 403 would answer before the owner-DM fallback this
-            # case is about ever ran.
-            "kiro_crew.dashboard.upload_destination.vet_and_audit",
-            return_value=MagicMock(permitted=True, rule="", layer="", reason=""),
+        with (
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch(
+                "kiro_crew.config.loader.KiroCrewConfig.load",
+                side_effect=RuntimeError("credential store unreadable"),
+            ),
+            patch(
+                # An unreadable config also breaks the governance evaluation this leg
+                # runs first, and THAT rung is fail-closed — so without pinning it
+                # permitted, its 403 would answer before the owner-DM fallback this
+                # case is about ever ran.
+                "kiro_crew.dashboard.upload_destination.vet_and_audit",
+                return_value=MagicMock(permitted=True, rule="", layer="", reason=""),
+            ),
         ):
             resp, body = await self._post_slack(
                 app,

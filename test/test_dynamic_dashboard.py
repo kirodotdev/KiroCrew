@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from redaction_structured_cases import ALNUM, github_classic, synth
 from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
 
 from kiro_crew import dashboard_agentic, dashboard_feed
@@ -79,9 +80,7 @@ def deep_array(levels: int) -> list[Any]:
     return outer
 
 
-# -------------------------------------------------------------------------- #
 # the type rule, which lives in two places on purpose
-# -------------------------------------------------------------------------- #
 
 
 #: One table, both implementations. Each row is ``(declared, value, holds)``.
@@ -128,9 +127,7 @@ class TestTheTypeRule:
             assert dashboard_agentic.type_holds(declared, sample) is True
 
 
-# -------------------------------------------------------------------------- #
 # part 6: what a write may say, and what a refusal teaches
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticWrite:
@@ -250,13 +247,15 @@ class TestTheAgenticWrite:
 class TestWhatAnAgenticValueCarriesToThePage:
     """An agentic value is drawn as the agent wrote it, so the scrub is on the way in."""
 
-    #: An AWS access key id by shape, matching the redactor's own pattern. It is a
-    #: documentation example and names no account.
-    KEY = "AKIAIOSFODNN7EXAMPLE"
+    #: A synthetic GitHub token with a valid checksum; it names no account.
+    KEY = github_classic(seed=58)
 
-    #: A long base64-looking query on a host nobody allowed, which is the shape the
-    #: exfiltration redactor removes.
-    URL = "https://evil.example.com/?d=" + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY"
+    #: A short Slack-shaped token: its placeholder is longer than the value it replaces.
+    SHORT_KEY = "xoxb-" + synth(12, ALNUM, 59)
+
+    #: A credential parameter in a link: the URL pass masks its value and keeps the link.
+    URL_VALUE = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY"
+    URL = "https://evil.example.com/?access_token=" + URL_VALUE
 
     def array_field(self) -> dashboard_agentic.Instance:
         return instance(series={"type": "array", "source": {"agentic": True}})
@@ -272,7 +271,8 @@ class TestWhatAnAgenticValueCarriesToThePage:
         """Both helpers run, so a value carrying an address rather than a key is
         covered by the same pass."""
         written = dashboard_agentic.check_write(instance(), "risk_note", f"see {self.URL}")
-        assert "evil.example.com/?d=" not in written["value"]["v"]
+        assert self.URL_VALUE not in written["value"]["v"]
+        assert "https://evil.example.com/?access_token=[REDACTED" in written["value"]["v"]
 
     def test_the_scrub_reaches_strings_nested_in_arrays_and_objects(self) -> None:
         """A string is nested inside a row as often as it stands alone, so a scrub of
@@ -296,7 +296,7 @@ class TestWhatAnAgenticValueCarriesToThePage:
     def test_a_value_the_scrub_grows_past_the_cap_is_refused_on_what_would_be_stored(self) -> None:
         """A placeholder is longer than the secret it replaces, so the cap has to hold
         for the bytes that actually land rather than for the ones the agent sent."""
-        rows = [self.KEY] * 340
+        rows = [self.SHORT_KEY] * 340
         assert len(json.dumps(rows).encode("utf-8")) <= entry_types.DASHBOARD_VALUE_BYTES
         with pytest.raises(dashboard_agentic.WriteRefused) as caught:
             dashboard_agentic.check_write(self.array_field(), "series", rows)
@@ -461,9 +461,7 @@ class TestTheCorrectionEntry:
         assert produced <= classified, sorted(produced - classified)
 
 
-# -------------------------------------------------------------------------- #
 # part 2: the two folds
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticFold:
@@ -662,7 +660,7 @@ class TestTheMistakeBookFold:
         it verbatim on the dashboard. Nothing between the refusal and that render
         inspects it, which is what makes this an output boundary.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"  # noqa: S105 - a public AWS doc example value
+        secret = github_classic(seed=60)
         entry = dashboard_agentic.refusal_entry(
             dashboard_agentic.WriteRefused("unknown_field", secret, f"no such field {secret}")
         )
@@ -717,9 +715,7 @@ class TestTheMistakeBookFold:
         assert REFUSED in eager._WAKE_TYPES
 
 
-# -------------------------------------------------------------------------- #
 # part 3: the data channel
-# -------------------------------------------------------------------------- #
 
 
 class TestTheFoldScope:
@@ -967,9 +963,19 @@ class TestTheFeed:
         assert made.read(manifest()).missing == ["open_items", "risk_note", "entries"]
 
 
-# -------------------------------------------------------------------------- #
 # the seam to the registry
-# -------------------------------------------------------------------------- #
+
+
+def _registry_stand_in(monkeypatch: pytest.MonkeyPatch, store: Any) -> None:
+    """Put *store* in place of the dashboard registry for one test.
+
+    Through the shared installer, which patches both spellings and imports the dashboard
+    handler before the stand-in goes in: a handler first imported under a stand-in keeps
+    it after the test.
+    """
+    from agent_panel_routes_helpers import install_registry_stand_in
+
+    install_registry_stand_in(monkeypatch, store)
 
 
 class TestTheInstanceSeam:
@@ -1001,12 +1007,7 @@ class TestTheInstanceSeam:
     ) -> None:
         handlers = self.handler()
         store = SimpleNamespace(read=lambda slug: self.record(), STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         resolved = handlers.read_instance("atlas", "atlas")
         assert resolved is not None
         assert resolved.instance_version == 4
@@ -1022,12 +1023,7 @@ class TestTheInstanceSeam:
         ``error`` is the state in which the stored copy does not parse."""
         handlers = self.handler()
         store = SimpleNamespace(read=lambda slug: self.record(state=state), STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_a_stale_record_still_resolves_because_its_own_manifest_parses(
@@ -1046,10 +1042,7 @@ class TestTheInstanceSeam:
         store = SimpleNamespace(
             read=lambda slug: self.record(state="stale"), STATE_LIVE="live", STATE_STALE="stale"
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         resolved = handlers.read_instance("atlas", "atlas")
         assert resolved is not None, "a stale copy was refused, so its fields are unwritable"
         assert set(resolved.manifest.fields) == set(MANIFEST_RAW["fields"])
@@ -1064,12 +1057,7 @@ class TestTheInstanceSeam:
             read=lambda slug: self.record(manifest={"id": "", "fields": {}}),
             STATE_LIVE="live",
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_a_store_that_raises_resolves_to_none_rather_than_a_500(
@@ -1081,12 +1069,7 @@ class TestTheInstanceSeam:
             raise RuntimeError("record unreadable")
 
         store = SimpleNamespace(read=_boom, STATE_LIVE="live")
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-        # The package attribute too: once the real registry module is imported,
-        # ``from kiro_crew.dashboard_templates import instance`` reads it, not sys.modules.
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", store, raising=False)
+        _registry_stand_in(monkeypatch, store)
         assert handlers.read_instance("atlas", "atlas") is None
 
     def test_the_narrowed_view_carries_no_html_and_no_state(self) -> None:
@@ -1130,10 +1113,7 @@ class TestThePackageSeam:
             STATE_EMPTY="empty",
             STATE_ERROR="error",
         )
-        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", fake)
-        import kiro_crew.dashboard_templates as _templates_pkg
-
-        monkeypatch.setattr(_templates_pkg, "instance", fake, raising=False)
+        _registry_stand_in(monkeypatch, fake)
         # FORCE the template path. These cases are about the instance store's own
         # resolution, so the package path is stubbed to the one state that falls
         # through to it rather than left to whatever the fixture's artifacts hold.
@@ -1233,7 +1213,7 @@ class TestThePackageSeam:
             },
         )
         model = self.read().model
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=61)
         written = dashboard_agentic.check_write(model, "rows", [{"key": secret}])
         landed = json.dumps(written["value"])
         assert secret not in landed, "a credential reached the stored value unscrubbed"
@@ -1407,11 +1387,8 @@ class TestTheRealPackagePath:
             # population whose composite answer is ``empty``: the instance store stands
             # behind the package path for that one state, so a case about the package
             # path's own ``empty`` has to take the template out of the way to see it.
-            from kiro_crew import dashboard_templates
-
-            monkeypatch.setattr(
-                dashboard_templates,
-                "instance",
+            _registry_stand_in(
+                monkeypatch,
                 SimpleNamespace(
                     STATE_EMPTY="empty",
                     STATE_LIVE="live",
@@ -1419,7 +1396,6 @@ class TestTheRealPackagePath:
                     read=lambda _slug: SimpleNamespace(state="empty", state_reason=""),
                     default_instance=lambda _slug: None,
                 ),
-                raising=False,
             )
 
         # The shape a parsed package really has, because the reader now takes the field

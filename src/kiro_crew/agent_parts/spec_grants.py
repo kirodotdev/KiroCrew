@@ -50,11 +50,12 @@ _MATE_SERVER = "kirocrew-mate"
 #: the gateway admits only a turn the user sent in the crewmate's own chat, and
 #: the change lands in that chat as one row the user can undo. The three ``set_*``
 #: / ``request_*`` tools only OFFER a change card, inert until the user presses
-#: it (with the crewmate's Dynamic capabilities off, ``request_capabilities``
-#: offers the Preview opt-in card first). ``find_capabilities`` only reads the
+#: it. ``find_capabilities`` only reads the
 #: worker's tools and the catalog.
 #: ``save_notes`` writes only the calling crewmate's own briefing, the file it
-#: has always kept for itself, admitted only in its own thread. A tool
+#: has always kept for itself, admitted only in its own thread. ``memory_list``
+#: only reads the crewmate's own memory store, and ``propose_memory_changes``
+#: only offers a card whose rows the user ticks. A tool
 #: added to the server is not in this tuple, so it asks first until it is
 #: reviewed here.
 _MATE_AUTO_GRANTS = (
@@ -71,6 +72,8 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/key_result_progress",
     f"@{_MATE_SERVER}/save_goal_report",
     f"@{_MATE_SERVER}/save_notes",
+    f"@{_MATE_SERVER}/memory_list",
+    f"@{_MATE_SERVER}/propose_memory_changes",
 )
 
 
@@ -110,8 +113,10 @@ _MATE_AUTO_GRANTS = (
 #:   distribution: one caller could hold all 500, and every later create — the
 #:   person opening a chat tab included — got the 429. A bounded resource that one
 #:   caller can exhaust is not bounded from anybody else's point of view. Now
-#:   ``MAX_SLOTS_PER_CREATOR`` bounds what a single caller holds, leaving 450 slots
-#:   reachable no matter what the conductor does.
+#:   the per-creator cap (``session.max_per_creator``, default
+#:   ``MAX_SLOTS_PER_CREATOR``) bounds what a single caller holds, leaving 450 slots
+#:   reachable no matter what the conductor does, and never fewer than 50 at the
+#:   highest value the owner can set.
 #:
 #: Every verb this server exposes, against that rule:
 #:
@@ -122,7 +127,7 @@ _MATE_AUTO_GRANTS = (
 #:   keep them.
 #: * ``session_create`` — creates a NEW session in the caller's workspace, bounded
 #:   both globally (``MAX_LIVE_SLOTS``, 409 on breach) and per caller
-#:   (``MAX_SLOTS_PER_CREATOR``), and visible in the sidebar. GRANTED.
+#:   (``session.max_per_creator``), and visible in the sidebar. GRANTED.
 #:   One known side effect, recorded because it is the closest thing to an
 #:   exception here: ``create_session`` mints its slot with
 #:   ``origin=SlotOrigin.USER`` (it is a first-class user-owned session, which is
@@ -142,6 +147,13 @@ _MATE_AUTO_GRANTS = (
 #:   ``session_read_message`` is and returns a digest of the same transcript: a
 #:   verb is granted for a step, and no conductor step calls it yet. A skill that
 #:   adopts it for the patrol cycle adds it here with that step as the reason.
+#: * ``session_queue`` — WITHHELD. Its ``move`` action reorders instructions
+#:   waiting in another session's queue, which is a write to
+#:   what that session runs next, and no conductor step calls it yet. The same
+#:   step-adopts-it rule as ``session_summary`` applies.
+#: * ``session_run_queued`` — WITHHELD. On a running target it stops the turn the
+#:   way ``session_stop`` does, discarding its work, and then chooses what the
+#:   target runs next. No conductor step calls it yet; the same rule applies.
 #: * ``chat_folder_move_session`` — WITHHELD. It writes another session's
 #:   ``folder_id``: the PATCH goes to ``/api/chat/slots/<target>/folder`` where the
 #:   target is the session named in the ARGUMENTS, and the strictly-resolved
@@ -190,7 +202,14 @@ _MATE_AUTO_GRANTS = (
 #:   needs it.
 #: * ``session_send`` — WITHHELD. Runs text as another session's user-role turn
 #:   under that target's own grants. The server-side gates bound WHICH target is
-#:   reachable; nothing bounds WHAT is sent.
+#:   reachable; nothing bounds WHAT is sent. Not granted by name here, because
+#:   the conductor has no server-side creator fence while ``agent.session_control``
+#:   is on. Instead the approval decider auto-approves it, and ``session_close``,
+#:   for ``kirocrew-conductor`` and ``kirocrew-team-lead`` ONLY when the target is
+#:   a session the caller created by vouched lineage
+#:   (``_conductor_own_child_call`` in ``dashboard/chat_turn/tool_approval.py``,
+#:   ``agent.conductor_own_child_verbs``; rfc-conductor-own-child-verbs.md). A send
+#:   anywhere else still prompts.
 #: * ``work_dispatch`` — WITHHELD, on ``session_send``'s reason: its last step sends
 #:   the seed, and the approval prompt is where a person reads that seed. Granting
 #:   it is rfc-work-dispatch.md's open question Q1, not a default.
@@ -231,6 +250,8 @@ _MATE_AUTO_GRANTS = (
 #: * ``session_set_color`` — WITHHELD. Writes a session other than the
 #:   caller's (its sidebar tint). The route confines it to sessions the
 #:   caller created and refuses the caller's own, but no conductor step needs it.
+#: * ``session_set_note`` — WITHHELD. Writes text another session's next turn
+#:   reads. Same reach as ``session_set_color``, and no conductor step needs it.
 #: * ``session_reload`` — WITHHELD. Tears down another session's agent process
 #:   and relaunches it. The conversation survives, but a reload is still a
 #:   process-level action on a session a person may be watching, and no
@@ -245,6 +266,12 @@ _MATE_AUTO_GRANTS = (
 #:   target to carry on, so every call asks for an approval until an owner
 #:   decides it belongs in the member set.
 #:
+#: * ``worker_capabilities`` — GRANTED (below). A pure READ of the caller's OWN
+#:   next worker: the server names of the spec its ``session_create`` would open,
+#:   capped by the server, no transcript, no other session. It is the check the
+#:   conductor makes before a dispatch or before telling the user something is
+#:   unavailable, so a prompt on it would stall the very step it exists for.
+#:
 #: Every withheld verb stays MOUNTED (``@kirocrew-dashboard`` is still in
 #: ``tools``) — it just passes through ``hooks.on_tool_call`` like any ungranted
 #: tool. The cost is an approval when a round files a session, seeds a child, or
@@ -254,6 +281,7 @@ _CONDUCTOR_DASHBOARD_GRANTS: tuple[str, ...] = (
     "@kirocrew-dashboard/session_create",
     "@kirocrew-dashboard/session_read_message",
     "@kirocrew-dashboard/session_status",
+    "@kirocrew-dashboard/worker_capabilities",
 )
 
 
@@ -431,31 +459,47 @@ _MEMBER_PANEL_GRANTS: tuple[str, ...] = (
 #: is not an error but a silent approval prompt on every patrol cycle, which is
 #: why they are spelled out rather than left to the whole-server ref.
 #:
-#: The first two are the BASE every conductor spec ships
+#: The first three are the BASE every conductor spec ships
 #: (``_CONDUCTOR_BASE_WORK_GRANTS``): every conductor records its items in the
 #: ledger, because the dashboard's ``workstreams`` fold mints a board only from
-#: ``work/recorded`` entries. This tuple is the goal conductor's superset, shipped
+#: ``work/recorded`` entries, and every conductor relays a worker's question to
+#: the person with ``work_ask_record``, because "needs you" on every surface
+#: counts an item only once it carries that record. This tuple is the goal conductor's superset, shipped
 #: by ``_conductor_spec``, which both ``kirocrew-conductor`` and its deprecated
 #: ``kirocrew-ledger-conductor`` alias call; the name stays because that alias is
 #: still an installed spec.
 #:
 #: ``work_ledger_rebuild`` is the goal conductor's recovery step and no other
-#: conductor's procedure names it. ``work_brief`` is the one worker-half verb
+#: conductor's procedure names it. ``work_ask_record`` (in the base) writes only the
+#: ask record on the conductor's own item. ``work_brief`` is a worker-half verb
 #: granted: it only READS the caller's own bound item (or answers ``not_bound``),
-#: which is the same rule the two conductor verbs rest on. It is also a
+#: which is the same rule the base conductor verbs rest on. It is also a
 #: second-level conductor's mandated FIRST call, in a child session nobody opened —
 #: gated, that call is an approval stall before any planning happens.
-#: ``work_report`` stays gated: it WRITES into the parent's record, across a
-#: dispatch relationship.
 _CONDUCTOR_BASE_WORK_GRANTS: tuple[str, ...] = (
     "@kirocrew-work/work_ledger_read",
     "@kirocrew-work/work_ledger_record",
+    "@kirocrew-work/work_ask_record",
 )
 
 
+#:
+#: ``accept_eval`` is the goal-conductor skill's bundled check served in-process
+#: (``mcp_work.CHECK_TOOLS``). Granted because, unlike ``execute_bash``, its
+#: arguments are typed data: no field names a command, an argv or a path to run,
+#: and the evaluator builds every argv itself and refuses a ``cmd`` kind. It READS
+#: world state and writes nothing, so a verify cycle waits on no shell approval.
+#:
+#: ``work_report`` is the same grant every worker holds (``_WORKER_WORK_GRANTS``).
+#: A conductor or team lead that another conductor dispatched reports at round
+#: boundaries; gated, each report is an approval stall in a child session nobody
+#: watches. It writes only the caller's own bound item, and a root conductor gets
+#: ``not_bound``. The pipeline and security conductors keep it gated.
 _LEDGER_CONDUCTOR_WORK_GRANTS: tuple[str, ...] = _CONDUCTOR_BASE_WORK_GRANTS + (
     "@kirocrew-work/work_ledger_rebuild",
     "@kirocrew-work/work_brief",
+    "@kirocrew-work/work_report",
+    "@kirocrew-work/accept_eval",
 )
 
 

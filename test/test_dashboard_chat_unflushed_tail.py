@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
+from redaction_structured_cases import github_classic
 
 
 class TestSlotDetailPaginationUnflushedTail:
@@ -91,7 +93,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.drain()
         # Persist through the real save path, so the disk rows carry the window's
         # own message ids rather than a shape only a test helper produces.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # A writer that does not mirror into the window appends to the transcript.
         state.conversation_log.append("dashboard:overcount", "assistant", "foreign row")
         # A new turn arrives in memory and has not reached disk.
@@ -138,7 +140,7 @@ class TestSlotDetailPaginationUnflushedTail:
             slot.drain()
             # The id must be on disk as well as in the window: the boundary match
             # hashes both sides.
-            _save_slot_to_history(state, slot, force=True)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
             assert slot.messages[-1]["meta"]["mid"] == [
                 "not-a-string"
             ], "fixture no longer reproduces a non-string id"
@@ -195,7 +197,7 @@ class TestSlotDetailPaginationUnflushedTail:
         from kiro_crew.dashboard.chat_handlers import _append_unflushed_tail
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-        raw = "AKIAIOSFODNN7EXAMPLE"
+        raw = github_classic(seed=16)  # a checksummed GitHub token, redacted
         loaded, _ = redact_exfiltration_urls(raw)
         loaded, _ = redact_credentials(loaded)
         assert loaded != raw, "fixture no longer exercises a real redaction"
@@ -279,7 +281,7 @@ class TestSlotDetailPaginationUnflushedTail:
             slot = state.get_or_create_slot("dupmid")
             slot.drain()
             # Only the first row reaches disk, so the id is on disk exactly once.
-            _save_slot_to_history(state, slot, force=True)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
             resp = await client.post(
                 "/api/chat",
@@ -353,7 +355,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.append("assistant", "a1")
         slot.drain()
         # Real save: these disk rows carry the window's own ids.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # The injector shape: window copy (id minted) plus durable copy (no meta).
         slot.append("assistant", "injected result")
@@ -406,7 +408,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.append("assistant", "a1")
         slot.drain()
         # Real save: these disk rows carry the window's own ids.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # The injector shape: one id minted in the window, the SAME id persisted
         # on the durable copy.
@@ -558,7 +560,7 @@ class TestUnflushedTailOrderingAndSnapshot:
 
         slot.append("user", "q1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         disk = state.conversation_log.read_messages_chained(key)
         disk_mids = {
             m["meta"]["mid"]

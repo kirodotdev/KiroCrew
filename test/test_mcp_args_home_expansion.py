@@ -11,6 +11,7 @@ argv.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -59,6 +60,31 @@ def test_anything_else_is_left_exactly_as_written(arg: str) -> None:
 
 
 @pytest.mark.usefixtures("home_env")
+def test_a_set_name_left_literal_is_not_logged_as_credential_filtered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Only the home and login names are read, so a set, non-secret name stays
+    # literal without any credential filter involved; the log must say so.
+    monkeypatch.setenv("KC44249_PLAIN", "plainval")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake-secret")
+    monkeypatch.delenv("KC44249_NOT_SET", raising=False)
+    refs = ["${KC44249_PLAIN}", "${AWS_SECRET_ACCESS_KEY}", "${KC44249_NOT_SET}"]
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.rewriter"):
+        assert expand_spec_args(refs, server="srv") == refs
+        env = {str(i): ref for i, ref in enumerate(refs)}
+        assert mcp_sources._expand_env_values(env, server="srv") == env
+    logged = [r.getMessage() for r in caplog.records]
+    plain = [m for m in logged if "KC44249_PLAIN" in m]
+    assert len(plain) == 2
+    assert all("is set but not filled" in m and "credential-filtered" not in m for m in plain)
+    secret = [m for m in logged if "AWS_SECRET_ACCESS_KEY" in m]
+    assert len(secret) == 2 and all("credential-filtered" in m for m in secret)
+    unset = [m for m in logged if "KC44249_NOT_SET" in m]
+    assert len(unset) == 2 and all("is unset" in m for m in unset)
+    assert "plainval" not in caplog.text and "fake-secret" not in caplog.text
+
+
+@pytest.mark.usefixtures("home_env")
 def test_substitution_is_plain_text_around_shell_syntax() -> None:
     assert expand_spec_args(["$(echo ${HOME})"]) == [f"$(echo {HOME})"]
 
@@ -69,6 +95,51 @@ def test_non_list_args_and_the_source_list_are_untouched() -> None:
     assert source == ["${HOME}/x"]
     assert expand_spec_args("--flag") == "--flag"
     assert expand_spec_args(None) is None
+
+
+@pytest.fixture
+def windows_no_home_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows shape: HOME/USER/LOGNAME unset, home and login in the twins."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    for name in ("HOME", "USER", "LOGNAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\alice")
+    monkeypatch.setenv("USERNAME", "alice")
+    monkeypatch.setenv("SOME_SECRET", "s3cr3t")
+
+
+@pytest.mark.usefixtures("windows_no_home_env")
+def test_windows_fills_home_and_user_from_the_profile_twins() -> None:
+    # On Windows HOME/USER are unset, so a POSIX-written ${HOME}/${USER} must
+    # resolve from USERPROFILE/USERNAME instead of reaching the child raw.
+    assert expand_spec_args(
+        [r"${HOME}\x", "${env:HOME}\\y", "${USER}", r"${USERPROFILE}\z", "${USERNAME}"]
+    ) == [r"C:\Users\alice\x", r"C:\Users\alice\y", "alice", r"C:\Users\alice\z", "alice"]
+    # A non-home/login name is still never dereferenced.
+    assert expand_spec_args(["${SOME_SECRET}"]) == ["${SOME_SECRET}"]
+
+
+@pytest.mark.usefixtures("windows_no_home_env")
+def test_windows_set_home_still_wins_over_the_profile_twin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A set HOME is not overridden by USERPROFILE.
+    monkeypatch.setenv("HOME", r"C:\home\explicit")
+    monkeypatch.setenv("USER", "explicit")
+    assert expand_spec_args([r"${HOME}\x", "${USER}"]) == [r"C:\home\explicit\x", "explicit"]
+
+
+def test_posix_home_unset_stays_literal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Off Windows the twin fallback does not apply: an unset HOME stays literal,
+    # so POSIX behaviour is unchanged.
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setenv("USERPROFILE", "/profile")
+    assert expand_spec_args(["${HOME}/x"]) == ["${HOME}/x"]
 
 
 @pytest.mark.usefixtures("home_env")

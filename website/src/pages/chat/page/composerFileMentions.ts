@@ -9,6 +9,7 @@ import {
 } from '../../../utils/fileTokens'
 import { findTokenRanges } from '../../../utils/pasteTokens'
 import { NO_SLOT_TOKEN_KEY } from '../../../utils/chatFileTokenDrafts'
+import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { revealComposer } from '../composerFocus'
 import type { ComposerStaging } from './composerStaging'
@@ -78,7 +79,7 @@ interface FileMentionActionsOptions {
   currentProjectRef: MutableRefObject<string | undefined>
   /** Live composer caret (ChatInput keeps it current) and the caret to restore after a splice. */
   voiceCaretRef: MutableRefObject<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRefObject<number | null>
+  voicePendingCaretRef: MutableRefObject<number | { start: number; end: number } | null>
   /** Set here to the reconciliation; the draft-commit sink calls it. */
   reconcileFileChipsRef: MutableRefObject<((text: string) => void) | null>
   /**
@@ -514,7 +515,8 @@ export function useFileMentionActions({
     // a DIFFERENT file's own longer mention (fork GPT review, round 18).
     // Scoped to `staged`, not the full historical `known` map (fork GPT
     // review, round 20): entries are deliberately never deleted on
-    // unstage (kept alive for revival), so `known` can carry an OLD
+    // the page's own unstage (kept alive for revival; a Split View keep
+    // drops those of a file the pane unstaged), so `known` can carry an OLD
     // project's long-abandoned alias for a file that isn't attached to
     // anything anymore. Treating that stale history as "another real
     // file to protect" forced the strict boundary onto a CURRENTLY
@@ -593,12 +595,12 @@ export function useFileMentionActions({
       const parts: string[] = []
       if (revived.length) {
         parts.push(i18nT('components.chatInput.attachment_restored', {
-          file: revived.map(basename).join(', '),
+          file: fmtList(revived.map(basename), { style: 'narrow' }),
         }))
       }
       if (stale.length) {
         parts.push(i18nT('components.chatInput.attachment_removed', {
-          file: stale.map(basename).join(', '),
+          file: fmtList(stale.map(basename), { style: 'narrow' }),
         }))
       }
       if (parts.length) announceAttachmentChange(parts.join('. '))
@@ -1009,5 +1011,13 @@ export function useFileMentionActions({
     if (token) recordSlotToken(canon, token)
     setPendingFiles(prev => addPendingFile(prev, canon))
   }
-  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
+  /** The prompt stash's replace (`onPendingFilesChange`). Other paths' alias
+   *  records go, as on send, so a restored `@mention` never re-stages a file
+   *  the stash took away; a kept picked file comes back as a plain chip. */
+  const replacePendingFiles = useCallback((files: string[]) => {
+    const slotTokens = currentSlotTokens()
+    for (const p of Object.keys(slotTokens)) if (!files.includes(p)) delete slotTokens[p]
+    setPendingFiles(files)
+  }, [currentSlotTokens, setPendingFiles])
+  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, replacePendingFiles, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
 }

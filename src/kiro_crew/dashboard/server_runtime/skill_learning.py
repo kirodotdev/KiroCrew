@@ -13,7 +13,6 @@ from urllib.parse import quote
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.server import (
-        _SKILL_APPROVAL_SETTING_URL,
         ContextBuilder,
         ConversationLog,
         DashboardState,
@@ -26,6 +25,7 @@ if TYPE_CHECKING:
         set_lessons_changed_hook,
         set_pending_consumed_hook,
         set_pending_staged_hook,
+        set_skill_drafting_hook,
     )
 
 
@@ -79,20 +79,6 @@ def _pending_skill_notification(info: dict) -> tuple[str, str, str, list[dict[st
             "id": "review-skill",
             "label": "Review update" if is_update else "Review skill",
             "url": review_url,
-        },
-        # The opt-out shortcut: lands on the approval_required toggle in
-        # Settings. Offered on every staged candidate — including
-        # script-bearing ones, where it still governs FUTURE prose-only
-        # skills (scripts always stage; the setting's own description
-        # explains that boundary). The label shares the destination
-        # toggle's polarity ("Require approval …" is ON; this stops it),
-        # and the trailing ellipsis signals that the button NAVIGATES to a
-        # settings page rather than flipping the setting itself —
-        # notification actions are navigation-only.
-        {
-            "id": "auto-approve-skills",
-            "label": "Stop requiring skill approval…",
-            "url": _SKILL_APPROVAL_SETTING_URL,
         },
     ]
     return title, body, review_url, actions
@@ -153,12 +139,13 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
     """Raise and retire the bell-feed notification for a staged skill candidate.
 
     A staged candidate (new OR update) stays invisible until a human approves
-    it, so raise a bell-feed notification with a deep link to the review queue
-    and broadcast ``skills.pending_changed`` so an open Skills tab refreshes
-    live. The hook is registered at MODULE level in ``skills`` because
-    candidates are staged by whichever loader instance the producer holds
+    it, so raise a bell-feed notification with a deep link to the review queue,
+    marked ``no_sound``, and broadcast ``skills.pending_changed`` so an open
+    Skills tab refreshes live. The hook is registered at MODULE level in
+    ``skills`` because candidates are staged by whichever loader instance the producer holds
     (consolidation uses the ContextBuilder's; dashboard requests build their
     own), so a per-instance callback would miss the consolidation path.
+    Also broadcasts ``skills.drafting_changed`` as skill detection starts and ends.
     """
     try:
         # Capture the gateway loop: the hook fires from whatever thread staged
@@ -181,14 +168,27 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
 
                 def _emit() -> None:
                     try:
-                        state.notify(
-                            "skills",
-                            title,
-                            body,
-                            meta=payload,
-                            url=review_url,
-                            actions=actions,
+                        from kiro_crew.notifications.bus import (
+                            NotificationValidationError,
+                            payload_from_legacy,
                         )
+
+                        # No sound: the note keeps its priority, so it counts on the
+                        # badge and shows its banner, but plays no sound. A
+                        # candidate waits for the user without interrupting them.
+                        try:
+                            note = payload_from_legacy(
+                                "skills", title, body, payload, url=review_url, actions=actions
+                            )
+                            note.no_sound = True
+                            note.waits_on_person = True
+                            state.notification_bus.push(note)
+                        except NotificationValidationError:
+                            # Dropped, as notify() drops an invalid note; the queue
+                            # still refreshes below.
+                            logger.warning(
+                                "Dropped invalid notification (kind=skills)", exc_info=True
+                            )
                         state.broadcast_ws("skills.pending_changed", payload)
                     except Exception:
                         logger.debug("pending-skill notification failed", exc_info=True)
@@ -246,6 +246,16 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
                 logger.debug("pending-skill notification resolve failed", exc_info=True)
 
         set_pending_consumed_hook(_on_pending_skill_consumed)
+
+        def _on_skill_drafting(active: bool) -> None:
+            # Same thread contract as the hooks above; a client re-reads the queue on it.
+            loop = state.serving_loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda: state.broadcast_ws("skills.drafting_changed", {"active": active})
+                )
+
+        set_skill_drafting_hook(_on_skill_drafting)
     except Exception:
         logger.debug("Could not register pending-skill staged hook", exc_info=True)
 

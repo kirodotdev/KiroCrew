@@ -107,9 +107,13 @@ def resolve_dm_binding_outcome(slot_key: str) -> dict | DmBindingOutcome:
 def _resolve_canonical_binding(
     slug: str, data: dict, *, require_healthy_config: bool = False
 ) -> dict | DmBindingOutcome:
-    """Share identity checks with the legacy reader without changing its answers."""
-    # And the member must actually BELONG to this slug: a tampered dm.json in
-    # slug A's directory naming crew B (a real, registered crew whose slug
+    """The crewmate check :func:`read_dm_binding` and :func:`resolve_dm_binding_outcome` share.
+
+    The resolved binding, or a :class:`DmBindingOutcome` when it does not resolve to one
+    crewmate.
+    """
+    # And the member must actually BELONG to this slug: a tampered binding file
+    # for slug A naming crew B (a real, registered crew whose slug
     # differs) would otherwise pin A's thread — and A's restored transcript —
     # to B's identity. Colliding names are fine: every name that slugifies to
     # this slug passes; anything else reads as absent.
@@ -176,11 +180,10 @@ def _read_canonical_binding(slug: str) -> dict | None:
     try:
         path = dm_binding_path(slug)
     except (MemberSlugError, OSError, RuntimeError):
-        # dm_binding_path resolves real filesystem paths (and the one-time records
-        # move it can trigger creates directories), so an unreadable directory or
-        # a symlink loop surfaces here — read_dm_binding's
-        # totality contract says every such state reads as "not bound", and the
-        # restore paths rely on that to survive any on-disk state at boot.
+        # dm_binding_path touches the real filesystem (its one-time records move
+        # creates directories), so an unreadable directory or a symlink loop
+        # raises here. read_dm_binding never raises: every such state reads as
+        # "not bound", which boot-time restore relies on.
         return None
     try:
         raw = read_bytes_with_retry(path).decode("utf-8")
@@ -194,8 +197,10 @@ def _read_canonical_binding(slug: str) -> dict | None:
         return None
     # A binding is only usable if it names the thread's slot and the exact
     # member it belongs to. Slugification is lossy (two crew names can share
-    # one slug and therefore one dm.json), so the member name inside the
-    # payload — not the directory — is what attributes the thread.
+    # one slug and therefore one binding file), so the slug alone does not
+    # attribute the thread: :func:`_resolve_canonical_binding` resolves the
+    # crewmate from the payload, by a ``member_id`` equal to the slug (looked
+    # up in the Crew config) or by a ``member`` name that slugifies to it.
     if (
         not isinstance(data, dict)
         or not isinstance(data.get("slot_key"), str)
@@ -205,7 +210,7 @@ def _read_canonical_binding(slug: str) -> dict | None:
     ):
         return None
     # The slot key is a pure derivation of the slug; any other value is a
-    # malformed or tampered binding. Accepting it would let dm.json point the
+    # malformed or tampered binding. Accepting it would let the binding point the
     # roster (and the page, which trusts `bound` rows enough to skip the
     # create POST) at an arbitrary unrelated session. Treat non-canonical as
     # absent — the thread endpoint then repairs it to the derived key.
@@ -263,10 +268,9 @@ def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str
             platform_compat.restrict_dir_to_owner(_dir)
         except OSError:
             logger.debug("could not tighten mode on %s", _dir, exc_info=True)
-    # fsync: the binding is the thread's durability anchor — the orphan-history
-    # guard REFUSES to rebind a slug whose binding is gone while its transcript
-    # survives, so a binding lost to power failure after a transcript flush
-    # would strand that transcript behind member_binding_missing. The binding
+    # fsync: the orphan-history guard REFUSES to rebind a slug whose binding is
+    # gone but whose transcript survives, so a binding lost to a power failure
+    # would strand the transcript behind member_binding_missing. The binding
     # must be at least as durable as the transcript it attributes.
     atomic_write(path, json.dumps(binding, ensure_ascii=False), fsync=True)
     return binding
@@ -275,7 +279,7 @@ def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str
 def slug_from_dm_slot_key(slot_key: str) -> str | None:
     """The member slug a DM slot key names, or ``None`` if it names no member.
 
-    A V2 member opts into a memory store, and ``dm_slot_key`` then appends
+    A V2 member opts into a memory store, and ``member_slot_key`` then appends
     ``.memory-<store>`` to the key. That suffix is part of the SLOT's identity,
     never of the slug, so every reader of a slot key has to drop it -- and a
     reader that forgets sees a slug carrying a ``.``, which ``validate_slug``
@@ -300,7 +304,7 @@ def member_identity_for_session(session_key: str | None) -> dict[str, str] | Non
     """``{"slug", "name"}`` of the crewmate whose pinned DM session this is, else ``None``.
 
     Accepts every spelling :func:`is_member_session_key` does. The name comes
-    from the slot's live ``dm.json`` binding, never from the key: slugification
+    from the slot's live DM binding, never from the key: slugification
     is lossy, and a key whose binding is gone or belongs to another generation
     names no crewmate. Total, and blocking file IO like :func:`read_dm_binding`.
     """

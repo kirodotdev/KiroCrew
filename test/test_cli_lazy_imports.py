@@ -1,8 +1,8 @@
 """Regression guards for cli.py's module-scope import weight.
 
-``cli_commands``, ``cli_server`` and ``dashboard.state`` (numpy) are imported inside the
-``main()`` branch that uses each; at module scope every CLI call and MCP stdio server
-would pay ~1.3 s and ~112 MB. Pinned: a fresh import loads none of them, every local
+The ``cli_commands_*`` owners, ``cli_server`` and ``dashboard.state`` (numpy) are imported
+inside the ``main()`` branch that uses each; at module scope every CLI call and MCP stdio
+server would pay ~1.3 s and ~112 MB. Pinned: a fresh import loads none of them, every local
 import in ``main()`` and the ``cli_parser_*`` registrars resolves, the stdio servers
 still answer, and ``boot_platform`` runs before mcp-core dispatch.
 
@@ -13,6 +13,7 @@ modules already, so an in-process ``sys.modules`` assertion would be vacuous.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import json
 import os
@@ -39,7 +40,11 @@ _CLI_PARSER_PYS = tuple(
 #: deferred dispatch-table modules (~1.1 s combined), slack.gateway is
 #: cli_server's heaviest edge, dashboard.state → vector_memory → numpy is the
 #: ~56 MB RSS chain. The cli_commands_* modules are cli_commands' owners, which load
-#: with it; one of them loading here is the same cost.
+#: with it; one of them loading here is the same cost. cli_setup, cli_doctor and
+#: cli_chat hold the setup, doctor and chat commands, and acp.client is the edge all
+#: three import (~0.4 s of import time together); cli.py reads their functions on use.
+#: The tunnel keeper, the SSH tunnel manager under it and aiohttp load when ``kirocrew
+#: desktop tunnel`` runs, so no other command line pays for them.
 _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands",
     "kiro_crew.cli_commands_workspace",
@@ -52,11 +57,22 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands_eval",
     "kiro_crew.cli_commands_learn",
     "kiro_crew.cli_commands_secrets",
+    "kiro_crew.cli_commands_usage",
+    "kiro_crew.cli_commands_tailnet",
+    "kiro_crew.cli_commands_telemetry",
+    "kiro_crew.cli_commands_pod",
     "kiro_crew.cli_server",
     "kiro_crew.slack.gateway",
     "kiro_crew.dashboard.state",
     "kiro_crew.vector_memory",
     "numpy",
+    "kiro_crew.cli_setup",
+    "kiro_crew.cli_doctor",
+    "kiro_crew.cli_chat",
+    "kiro_crew.acp.client",
+    "kiro_crew.instances.tunnel_keeper",
+    "kiro_crew.instances.ssh_tunnel_manager",
+    "aiohttp",
 )
 
 
@@ -75,21 +91,23 @@ def test_cli_import_does_not_load_heavy_modules(tmp_path: Path) -> None:
         "print(repr(present))"
     )
     # cwd=tmp_path: a child inherits pytest's CWD (the checkout) unless told
-    # otherwise; the interpreter resolves kiro_crew from the installed package,
-    # not from the directory it runs in, so nothing here needs the checkout.
+    # otherwise. PYTHONPATH names the folder holding the kiro_crew this process
+    # imported, so the child measures the tree under test, not whichever copy the
+    # interpreter has installed.
     res = subprocess.run(
         [sys.executable, "-X", "utf8", "-c", code],
         capture_output=True,
         text=True, encoding="utf-8",
         timeout=120,
         cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])},
     )
     assert res.returncode == 0, f"import kiro_crew.cli failed:\n{res.stderr}"
     present = ast.literal_eval(res.stdout.strip())
     assert present == [], (
         f"module-scope import of kiro_crew.cli loaded deferred modules: {present}. "
         "A new (or moved-back) module-scope import reaches them — defer it into "
-        "the main() dispatch branch that uses it (see issue #3504)."
+        "the main() dispatch branch that uses it."
     )
 
 
@@ -123,7 +141,9 @@ def test_main_contains_the_deferred_dispatch_imports() -> None:
     """The dispatch imports really are function-local (not silently hoisted back)."""
     local = _local_imports_in_main()
     modules = {mod for mod, _ in local}
-    assert "kiro_crew.cli_commands" in modules
+    # Each command imports its handler from its cli_commands_* owner, never the facade.
+    assert "kiro_crew.cli_commands" not in modules
+    assert "kiro_crew.cli_commands_cron" in modules
     assert "kiro_crew.cli_server" in modules
     assert "kiro_crew.dashboard.state" in modules
     # Coherence check: the dispatch chain defers a substantial name set, not a remnant.
@@ -142,6 +162,10 @@ def test_every_deferred_dispatch_import_resolves(module: str, name: str) -> None
     import would otherwise surface only when a user runs that subcommand.
     """
     mod = importlib.import_module(module)
+    if not hasattr(mod, name) and hasattr(mod, "__path__"):
+        # ``from <package> import <name>`` imports a submodule nothing has loaded yet.
+        with contextlib.suppress(ModuleNotFoundError):
+            importlib.import_module(f"{module}.{name}")
     assert hasattr(mod, name), f"main() imports {name} from {module}, which lacks it"
 
 

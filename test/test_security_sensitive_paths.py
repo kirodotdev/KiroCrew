@@ -18,6 +18,45 @@ from kiro_crew.security import is_sensitive_path
 class TestIsSensitivePath:
     """Tests for is_sensitive_path()."""
 
+    @pytest.mark.parametrize("prefix", ["~/.kiro/crew", "~/.kirocrew"])
+    @pytest.mark.parametrize(
+        "leaf", [".trees.json", ".TREES.JSON", ".trees.json.tmp", ".owners.json"]
+    )
+    def test_scratch_index_is_sensitive(self, prefix: str, leaf: str) -> None:
+        assert is_sensitive_path(f"{prefix}/scratch/{leaf}")
+
+    def test_scratch_index_in_relocated_home(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        assert is_sensitive_path(str(tmp_path / "scratch" / ".trees.json"))
+        assert not is_sensitive_path(str(tmp_path / "scratch" / "work" / "notes.txt"))
+
+    @pytest.mark.parametrize(
+        "leaf", [".trees.json", ".owners.json", "tmpabcdefgh.tmp", ".0123456789abcdef.tmp"]
+    )
+    def test_scratch_index_in_windows_relocated_root(self, tmp_path, monkeypatch, leaf) -> None:
+        from kiro_crew import agent_scratch, agent_scratch_trees
+        from kiro_crew.config import paths
+
+        home = tmp_path / "home"
+        root = tmp_path / "relocated-scratch"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("KIROCREW_HOME", str(home / "crew"))
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("KIROCREW_SCRATCH_ROOT", root.name)
+        monkeypatch.setattr(paths.sys, "platform", "win32")
+        monkeypatch.setattr(paths, "_scratch_root_override_pin", paths._UNSET)
+        assert agent_scratch.scratch_root() == root.resolve()
+        moved_cwd = tmp_path / "other-cwd"
+        moved_cwd.mkdir()
+        monkeypatch.chdir(moved_cwd)
+        assert is_sensitive_path(str(root / leaf))
+        assert not is_sensitive_path(str(root / "work" / leaf))
+        assert not is_sensitive_path(str(root / "notes.txt"))
+        assert not is_sensitive_path(
+            str(root / (agent_scratch_trees.TREE_INDEX_FILENAME + ".other"))
+        )
+
     def test_aws_credentials(self) -> None:
         assert is_sensitive_path("~/.aws/credentials") is True
 
@@ -1023,9 +1062,13 @@ class TestAdaptiveHomeTargetsExpiry:
                 expected.add(os.path.join(roots.home, *gate._leaf_segments(entry)))
             if roots.kiro_home and gate._KIRO_AGENTS_DIR in tier:
                 expected.add(os.path.join(roots.kiro_home, "agents"))
+            if roots.kiro_home and gate._KAS_KEYS_DIR in tier:
+                expected.add(os.path.join(roots.kiro_home, "keys"))
+            if roots.kiro_home and gate._KIRO_HOOKS_DIR in tier:
+                expected.add(os.path.join(roots.kiro_home, "hooks"))
             if roots.kiro_home and gate._KIRO_MATE_AGENTS_DIR in tier:
                 expected.add(os.path.join(roots.kiro_home, "mates", "agents"))
-            for mate_leaf in gate._KIRO_MATE_STATE_LEAVES:
+            for mate_leaf in (*gate._KIRO_MATE_STATE_LEAVES, *gate._KIRO_PERMISSION_RULE_LEAVES):
                 if roots.kiro_home and mate_leaf in tier:
                     expected.add(os.path.join(roots.kiro_home, *gate._leaf_segments(mate_leaf)[1:]))
             # The registry leaf shares that class: one root, one guard shape. Derived
@@ -1270,8 +1313,8 @@ class TestAdaptiveHomeTargetsExpiry:
             return None
 
         # Where the list sits in each signature: first for the builder, second for
-        # the matcher that forwards to it.
-        positions = {"_home_dir_targets": 0, "_path_in_home_dirs": 1}
+        # the matchers that forward to it.
+        positions = {"_home_dir_targets": 0, "_path_in_home_dirs": 1, "_matches_gate_rows": 1}
         named: list[str] = []
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -1296,6 +1339,7 @@ class TestAdaptiveHomeTargetsExpiry:
             "read",
             "write",
             "keystone-artifact",
+            "mcp-registry",
         }, f"the scan must reach every gate, found {sorted(set(named))}"
 
     def test_repointed_home_symlink_is_not_served_from_cache_at_the_longest_expiry(

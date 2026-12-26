@@ -7,6 +7,10 @@ and every AWS, SSM and prompt seam is a stand-in: nothing runs ``aws`` or reads 
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
+import subprocess
 from unittest import mock
 
 import pytest
@@ -16,6 +20,7 @@ from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login import LoginPrompt
 from kiro_crew.cloud.login_target import KiroLoginTarget
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ARGS = ("i-0abc", "dev", "us-east-1")
 
@@ -33,8 +38,16 @@ def slept(monkeypatch):
     return calls
 
 
-def _event(event_id: str, resource: str, status: str, reason: str = "") -> dict[str, str]:
-    return {"id": event_id, "resource": resource, "status": status, "reason": reason}
+def _event(
+    event_id: str, resource: str, status: str, reason: str = "", physical_id: str = ""
+) -> dict[str, str]:
+    return {
+        "id": event_id,
+        "resource": resource,
+        "status": status,
+        "reason": reason,
+        "physical_id": physical_id,
+    }
 
 
 def _worker(*alive: bool) -> mock.Mock:
@@ -47,13 +60,13 @@ class TestStreamProgress:
         self, monkeypatch, capsys, slept
     ):
         start = _event("e1", "crew-a", "CREATE_IN_PROGRESS")  # the stack's own start is noise
-        instance = _event("e2", "Instance", "CREATE_IN_PROGRESS")
+        instance = _event("e2", "Instance", "CREATE_IN_PROGRESS", physical_id="i-0abc")
         denied = _event("e3", "Role", "CREATE_FAILED", "AccessDenied: " + "x" * 300)
-        done = _event("e4", "Instance", "CREATE_COMPLETE")
+        done = _event("e4", "Instance", "CREATE_COMPLETE", physical_id="i-0abc")
         polls = [[start, instance, denied], [start, instance, denied, done]]
         monkeypatch.setattr(ec2, "list_stack_events", mock.Mock(side_effect=polls))
-        describe = mock.Mock(return_value={"instance_id": "i-0abc"})
-        monkeypatch.setattr(ec2, "describe", describe)
+        # The stack's InstanceId output only exists once the WaitCondition completes.
+        monkeypatch.setattr(ec2, "describe", mock.Mock(return_value={"instance_id": ""}))
         tail = mock.Mock(side_effect=[["booting", "y" * 400], ["booting", "ready"]])
         monkeypatch.setattr(wizard, "_fetch_bootstrap_log", tail)
         seen_events: set[str] = set()
@@ -74,7 +87,6 @@ class TestStreamProgress:
         assert "[box] ready" in out
         assert "y" * 180 in out  # a box log line is cut at 180 characters
         assert "y" * 181 not in out
-        describe.assert_called_once_with("crew-a", "dev", "us-east-1")  # looked up once
         tail.assert_called_with("i-0abc", "dev", "us-east-1")
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
 
@@ -89,6 +101,76 @@ class TestStreamProgress:
         )
         tail.assert_not_called()
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
+
+    def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [])
+        monkeypatch.setattr(wizard, "_now", mock.Mock(side_effect=[100, 110, 131, 140]))
+        wizard._stream_progress(
+            _worker(True, True, True, False), "crew-a", "dev", "us-east-1", set(), set(), ""
+        )
+        out = capsys.readouterr().out
+        assert out.count("elapsed") == 1  # once 30 s pass with nothing new, not every poll
+        assert "still working… 0:31 elapsed" in out
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("bash") is None, reason="runs the remote command in bash"
+    )
+    def test_only_the_bootstrap_phase_lines_stream_from_a_noisy_setup_log(
+        self, monkeypatch, capsys, slept, tmp_path
+    ):
+        setup_log = tmp_path / "kirocrew-setup.log"
+        markers = [
+            # The bytes the bootstrap template echoes, product name as it spells it.
+            "=== KiroCrew bootstrap starting Fri Nov 13 12:00:00 UTC 2026 ===",  # brand-ok
+            "--- installing Node.js ---",
+            "--- fetching + installing KiroCrew ---",  # brand-ok
+            # install.sh's step header, so the long install phase shows its sub-step.
+            "  [3/5] Build",
+            "BOOTSTRAP FAILED: install.sh failed",
+        ]
+        noise = [
+            "  [1/5]Dependencies",
+            "  → Building frontend (website/)…",
+            ".dist.next-29160-922f8f64/assets/heic-to-B9edJ3jv.js  3,150.90 kB │ gzip: 791.62 kB",
+            "  git switch -",
+            "Updating files:   6% (1616/26049)",
+            "npm warn deprecated inflight@1.0.6: This module is not supported",
+        ]
+        # The second poll's markers sit under more than six raw lines, as on a real build.
+        polls = [[markers[0], noise[2], markers[1]], noise * 3 + markers[2:4] + noise * 3]
+        # install.sh's spinner rewrites one line with bare \r frames; a phase line can follow it.
+        spinner = "\r  ⠋ Installing npm packages & building React app…\r"
+        polls[1].insert(len(noise), spinner + markers[4])
+
+        def run_on_this_host(instance_id, command, profile, region, **kwargs):
+            with setup_log.open("a", encoding="utf-8") as fh:
+                fh.write("".join(f"{ln}\r\n" for ln in polls.pop(0)))
+            local = command.replace("/var/log/kirocrew-setup.log", shlex.quote(str(setup_log)))
+            proc = subprocess.run(
+                ["bash", "-c", local],
+                capture_output=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+            return ssm.CommandResult("Success", proc.stdout, proc.stderr, proc.returncode)
+
+        instance = _event("e1", "Instance", "CREATE_IN_PROGRESS", physical_id="i-0abc")
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [instance])
+        monkeypatch.setattr(ssm, "run_command", run_on_this_host)
+
+        wizard._stream_progress(
+            _worker(True, True, False), "crew-a", "dev", "us-east-1", set(), set(), ""
+        )
+
+        out = capsys.readouterr().out
+        box_lines = [ln.strip() for ln in out.splitlines() if "[box]" in ln]
+        assert sorted(box_lines) == sorted(f"[box] {m.strip()}" for m in markers)
+        for raw in noise + [spinner]:
+            assert raw.strip() not in out
+        assert out.count("full log: /var/log/kirocrew-setup.log on the instance") == 1
+        assert polls == []
 
 
 class TestEnsureRunning:
@@ -134,12 +216,20 @@ class TestVerifyOperational:
     def _signed_out(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(login, "is_logged_in", lambda *_a, **_k: False)
         _floor_monkeypatch.setattr(login, "remote_identity_state", lambda *_a, **_k: "absent")
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
     def test_declining_the_sign_in_prompt_leaves_the_box_unsigned(self, monkeypatch):
         start = mock.Mock()
         monkeypatch.setattr(ui, "confirm", lambda *_a, **_k: False)
         monkeypatch.setattr(login, "start_device_login", start)
         assert wizard._verify_operational(*ARGS) == "unsigned"
+        start.assert_not_called()
+
+    def test_relogin_off_reports_unsigned_without_a_new_code(self, monkeypatch):
+        start = mock.Mock()
+        monkeypatch.setattr(login, "start_device_login", start)
+        assert wizard._verify_operational(*ARGS, assume_yes=True, relogin=False) == "unsigned"
         start.assert_not_called()
 
     def test_a_device_login_that_cannot_start_leaves_the_box_unsigned(self, monkeypatch, capsys):
@@ -179,7 +269,8 @@ class TestVerifyOperational:
         assert "Verification code: ABCD-1234" in out
         assert ("Signed in — new chats will work now." in out) is signed
         resume.assert_called_once_with(*ARGS, target=KiroLoginTarget())
-        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget())
+        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget(), on_wait=mock.ANY)
+        wait.call_args.kwargs["on_wait"](90.0)  # the countdown callback runs
         prompt.close.assert_called_once_with()
 
 
@@ -197,7 +288,7 @@ def test_the_bootstrap_log_tail_is_best_effort(monkeypatch, outcome, expected):
     assert wizard._fetch_bootstrap_log(*ARGS) == expected
     args, kwargs = run.call_args
     assert (args[0], args[2:]) == ("i-0abc", ("dev", "us-east-1"))
-    assert "tail -n 6 /var/log/kirocrew-setup.log" in args[1]
+    assert "< /var/log/kirocrew-setup.log | grep -aE '^(=== |--- |BOOTSTRAP FAILED|" in args[1]
     assert kwargs == {"run_as": "root", "total_wait": 30}
 
 
@@ -205,6 +296,8 @@ def test_a_failed_plugin_install_is_reported_and_refused(monkeypatch, capsys):
     result = ssm.PluginInstallResult(ok=False, message="sudo: a password is required")
     monkeypatch.setattr(ssm, "session_manager_plugin_installed", lambda: False)
     monkeypatch.setattr(ssm, "reinstall_cannot_clear_refusal", lambda: False)
+    monkeypatch.setattr(ssm, "session_manager_plugin_refusal", lambda: None)
+    monkeypatch.setattr(ssm, "session_manager_plugin_can_install", lambda: True)
     monkeypatch.setattr(ssm, "install_session_manager_plugin", lambda: result)
     assert wizard._ensure_session_manager_plugin(assume_yes=True) is False
     out = capsys.readouterr().out
@@ -225,12 +318,13 @@ class TestLaunchDiscovery:
             {"tag": "crew-a", "stack_name": "stack-again"},
         ]
         monkeypatch.setattr(ec2, "list_stacks", lambda *_a: rows)
+        monkeypatch.setattr(ec2, "live_instance_tags", lambda *_a: {"crew-a"})
         found = wizard._discover_existing_launches(LaunchState(), "dev", "us-east-1")
         assert found == [wizard._ExistingLaunch("crew-a", "stack-a", "CREATE_COMPLETE")]
 
     def test_choosing_a_new_installation_among_several_stacks_keeps_none(self, monkeypatch, capsys):
         monkeypatch.setattr(ui, "choose", lambda title, options, default_index=0: len(options) - 1)
-        assert wizard._choose_existing_launch(self.LAUNCHES, LaunchState()) is None
+        assert wizard._choose_existing_launch(self.LAUNCHES) is None
         assert "Creating a new installation; existing stacks are unchanged." in (
             capsys.readouterr().out
         )

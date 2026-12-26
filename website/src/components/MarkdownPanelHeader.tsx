@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { RefreshCw, Ellipsis, ChevronRight, Columns2, Hash, WrapText, FoldVertical, Maximize2, Minimize2, BookOpen, BookmarkPlus, Camera, Check, Component, FileDiff, Folders } from 'lucide-react'
+import { RefreshCw, Ellipsis, ChevronRight, Columns2, Hash, WrapText, FoldVertical, Maximize2, Minimize2, ExternalLink, BookOpen, BookmarkPlus, Camera, Check, Component, FileDiff, Folders } from 'lucide-react'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useFileMenuItems, visibleFileMenuItems, invokeFileMenuItem, FileMenuItemIcon, FileMenuItemLabel } from '../apps/fileMenuContributions'
 import { pathOpenerLink, pathOpenerTarget, type PathOpenerTarget } from '../apps/pathOpener'
@@ -9,6 +9,12 @@ import { downloadFileToDisk, isAbsolutePath } from '../utils/fileReadUrl'
 import { copyToClipboard } from '../utils/clipboard'
 import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
 import { i18nT } from '../i18n/t'
+import { isEmbeddedPane } from '../lib/embedded'
+import { isElectron } from '../lib/electron'
+import { useOpenInEditor } from './largeDiff/useOpenInEditor'
+import Clickable from './Clickable'
+import { ChatRunsHereCtx } from './markdown/contexts'
+import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import FilePathMenu, { revealOrOpen, useRevealLabel, useCanOpenFile, useCanReveal } from './FilePathMenu'
 import { useFileArtifactState, useFileKnowledgeState, type ReportError } from './useMarkdownPanelFileState'
 
@@ -80,9 +86,11 @@ export function breadcrumbSegments(filePath: string): BreadcrumbSegment[] {
  *
  * `tabIndex={0}` is what puts the element in the tab order in the first place.
  * The label and the readout both ARE the path (runtime data), so no localized
- * string is added. Right-click still opens the FilePathMenu, which offers "Show
- * folder in side panel" when the host passes `onFolderOpen`. The file is
- * already on screen here, so the menu gets no "Open in side panel" handler.
+ * string is added. When the host passes `onFolderOpen`, each folder segment is
+ * a button that opens that segment's absolute path, and right-click opens the
+ * FilePathMenu with "Show folder in side panel". The file is already on screen
+ * here, so its segment stays text and the menu gets no "Open in side panel"
+ * handler.
  *
  * Exported so the accessibility contract is unit-testable without mounting the
  * whole panel (which drags in the Pierre editor tree).
@@ -97,6 +105,9 @@ export function FileHeaderBreadcrumb({ filePath, onFolderOpen }: { filePath: str
     // header BAR (its relative ancestor), not to this row, so its width is the
     // panel's, not the compressed breadcrumb's -- see the readout comment.
     <>
+      {/* The panel shows the gateway's own copy of the file, so its path is no
+          chat transcript's: the menu may offer the local editor row. */}
+      <ChatRunsHereCtx.Provider value>
       <FilePathMenu filePath={filePath} onFolderOpen={onFolderOpen}>
         {/* Focusable so a keyboard user can read the full path: a screen reader
             from the accessible name, a sighted keyboard user from the readout
@@ -115,11 +126,20 @@ export function FileHeaderBreadcrumb({ filePath, onFolderOpen }: { filePath: str
           {crumbs.map((c, i) => (
             <span key={i} className="flex items-center min-w-0 text-[12px]">
               {i > 0 && <ChevronRight size={14} className="text-muted opacity-60 shrink-0 mx-0.5" />}
-              <span className={`truncate ${c.isFile ? 'text-text-strong font-medium' : 'text-muted'}`}>{c.seg}</span>
+              {!c.isFile && onFolderOpen ? (
+                <Clickable
+                  onClick={() => onFolderOpen(c.path)}
+                  title={c.path}
+                  className="truncate text-muted hover:text-text hover:underline cursor-pointer rounded-sm focus-ring-accent"
+                >{c.seg}</Clickable>
+              ) : (
+                <span className={`truncate ${c.isFile ? 'text-text-strong font-medium' : 'text-muted'}`}>{c.seg}</span>
+              )}
             </span>
           ))}
         </div>
       </FilePathMenu>
+      </ChatRunsHereCtx.Provider>
       {focused && (
         // The visible half of the keyboard route: the full path on screen for a
         // sighted keyboard user. aria-hidden because the group's aria-label
@@ -269,8 +289,8 @@ const menuRowCls = 'flex items-center gap-2 w-full min-w-0 overflow-hidden px-3 
 
 /**
  * The in-dashboard app page the file under the ⋯ menu can be opened in, or
- * `null` when there is none to offer. Which page, and why only a natively routed
- * enabled one qualifies, is `pathOpenerTarget`'s rule.
+ * `null` when there is none to offer. Which page qualifies, a builtin's natively
+ * routed one or an installed app's declared one, is `pathOpenerTarget`'s rule.
  *
  * Costs no request: `useInstalledApps` observes the shell's own `['apps']`
  * query, which the sidebar fetches on every dashboard load.
@@ -280,7 +300,7 @@ function usePathOpenerTarget(): PathOpenerTarget | null {
   return useMemo(() => pathOpenerTarget(apps), [apps])
 }
 
-export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDisabled, refreshTitle, onFullscreen, fullscreen, onSnapshot, snapshotting, wordWrap, onToggleWordWrap, lineNums, onToggleLineNums, collapseUnchanged, onToggleCollapseUnchanged, diffSplit, onToggleDiffSplit, diffView, onToggleDiffView, railOpen, onToggleRail, onDownload }: {
+export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDisabled, refreshTitle, onFullscreen, fullscreen, onPopout, popoutDisabled, onSnapshot, snapshotting, wordWrap, onToggleWordWrap, lineNums, onToggleLineNums, collapseUnchanged, onToggleCollapseUnchanged, diffSplit, onToggleDiffSplit, diffView, onToggleDiffView, railOpen, onToggleRail, onDownload, onPrint, portal = true }: {
   filePath: string; content: string
   /** Where a failed row action (add to knowledge, promote, snapshot, save,
    *  download, open/reveal, an app-contributed row's dispatch) is reported: the
@@ -291,10 +311,16 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
    *  its buffer download while the file is gone from disk, where the fetch
    *  would only answer 404 for the one file the banner just said to keep. */
   onDownload?: () => void
+  /** Print the rendered preview (or save it as a PDF): passed only while the
+   *  panel shows a markdown file rendered, the one view there is to print. */
+  onPrint?: () => void
   /** View actions folded in from the old header row (side-panel revamp): the
    *  ⋯ menu is the single home for everything that isn't a mode toggle. */
   onRefresh?: () => void; refreshDisabled?: boolean; refreshTitle?: string
   onFullscreen?: () => void; fullscreen?: boolean
+  /** Open the file in its own window. Disabled, like Refresh, while the buffer
+   *  holds unsaved edits: the new window reads the file from disk. */
+  onPopout?: () => void; popoutDisabled?: boolean
   /** Editor view toggles (checkbox rows) — provided by the embedded panel. */
   wordWrap?: boolean; onToggleWordWrap?: () => void
   lineNums?: boolean; onToggleLineNums?: () => void
@@ -310,12 +336,40 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   diffView?: boolean; onToggleDiffView?: () => void
   /** The file-browser toggle, as a menu row where the header has no room for it. */
   railOpen?: boolean; onToggleRail?: () => void
+  /** Render the menu in the overlay root (default). The full-screen header
+   *  passes false so the menu stays inside its modal dialog. */
+  portal?: boolean
   /** Snapshot the file's artifact (saves first when dirty — parent owns that
    *  logic). Entry renders only when the file is already an artifact. */
   onSnapshot?: () => void; snapshotting?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  // Holds no input, so a Crew switch closes it like a click outside (components/overlayRoot).
+  useCloseWhenCrewHidden(open, useCallback(() => setOpen(false), []))
+  // The side panel's copy is portalled so the panel's bounds cannot clip it
+  // (#46780); the full-screen header passes portal={false} and keeps the menu
+  // inside its modal dialog. Viewport position: right-aligned under the trigger.
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
+  const measureAnchor = useCallback(() => {
+    const el = ref.current
+    // A trigger hidden with its panel (display:none) or unmounted closes the menu.
+    if (!el || el.checkVisibility?.() === false) { setOpen(false); return }
+    const r = el.getBoundingClientRect()
+    const next = { top: r.bottom + 4, right: document.documentElement.clientWidth - r.right }
+    setAnchor(prev => (prev?.top === next.top && prev.right === next.right ? prev : next))
+  }, [])
+  // Re-measured every frame while open: a panel slide or a tab switch moves or
+  // hides the trigger without a scroll or resize event.
+  useEffect(() => {
+    if (!open || !portal) return
+    let frame = window.requestAnimationFrame(function tick() {
+      measureAnchor()
+      frame = window.requestAnimationFrame(tick)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, portal, measureAnchor])
+  const wrapMenu = (menu: ReactNode) => (portal ? <OverlayPortal>{menu}</OverlayPortal> : menu)
   // Keyboard operability (WAI-ARIA menu pattern): roving focus across the
   // items on open, ArrowUp/Down + Home/End, Escape/Tab closes and returns
   // focus to the trigger. Shared hook with StyledSelect/AgentSelector.
@@ -352,6 +406,14 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   // Platform-aware reveal label from the shared owner (FilePathMenu) so this
   // overflow and FileViewer's overflow name the identical action identically.
   const revealLabel = useRevealLabel()
+  // "Open in <editor>": this gateway file in the viewer's editor, Kiro IDE
+  // unless Settings names VS Code: the local `<editor>://file` link on a desktop
+  // app whose gateway runs on this machine, or the viewer's own SSH once Settings
+  // names a host. Only this menu offers the SSH link: the panel shows the
+  // gateway's copy of the file, while a path in a transcript may name a file on
+  // another machine (a session environment).
+  const openInEditor = useOpenInEditor(filePath)
+  const openInEditorHref = openInEditor?.hrefAt(1) ?? null
   // "Open in <app>": the in-dashboard destination, gated on an app page that
   // opens a path being enabled and natively routed (see usePathOpenerTarget) and
   // on the path being absolute — the app's backend has no project directory to
@@ -378,9 +440,13 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
       artifactResetAdd()
     }
   }, [open, knowledgeReset, artifactResetAdd])
+  // The menu is portalled out of `ref`, so it needs its own containment check.
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false) }
+    const handler = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (ref.current && !ref.current.contains(t) && !listRef.current?.contains(t)) setOpen(false)
+    }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
@@ -388,11 +454,13 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   const canAddToKnowledge = knowledge.formats && knowledge.formats.includes(ext)
   return (
     <div ref={ref} className="relative">
-      <button ref={triggerRef} data-testid="markdown-panel-more-options" aria-label={i18nT('components.markdownPanel.more_options')} aria-haspopup="menu" aria-expanded={open} className={barIconBtn(open)} onClick={() => setOpen(!open)}>
+      <button ref={triggerRef} data-testid="markdown-panel-more-options" aria-label={i18nT('components.markdownPanel.more_options')} aria-haspopup="menu" aria-expanded={open} className={barIconBtn(open)} onClick={() => { if (!open && portal) measureAnchor(); setOpen(!open) }}>
         <Ellipsis size={15} />
       </button>
-      {open && (
-        <div ref={listRef} role="menu" tabIndex={-1} onKeyDown={onListKeyDown} className="absolute right-0 top-full mt-1 z-50 rounded-lg bg-bg-elevated border border-border shadow-lg py-1 min-w-[180px] w-max max-w-[min(420px,calc(100vw-2rem))]">
+      {open && (anchor || !portal) && wrapMenu(
+        <div ref={listRef} role="menu" tabIndex={-1} onKeyDown={onListKeyDown}
+          style={portal ? anchor ?? undefined : undefined}
+          className={`${portal ? 'fixed' : 'absolute right-0 top-full mt-1'} z-50 rounded-lg bg-bg-elevated border border-border shadow-lg py-1 min-w-[180px] w-max max-w-[min(420px,calc(100vw-2rem))]`}>
           {onRefresh && (
             <button role="menuitem" data-option tabIndex={-1} className={`${menuRowCls} disabled:opacity-40`} disabled={refreshDisabled} title={refreshTitle} onClick={() => { onRefresh(); setOpen(false) }}>
               <RefreshCw size={14} className="lucide-inline" /> {i18nT('components.markdownPanel.refresh')}
@@ -401,6 +469,11 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
           {onFullscreen && (
             <button role="menuitem" data-option tabIndex={-1} className={menuRowCls} onClick={() => { onFullscreen(); setOpen(false) }}>
               {fullscreen ? <Minimize2 size={14} className="lucide-inline" /> : <Maximize2 size={14} className="lucide-inline" />} {fullscreen ? i18nT('components.markdownPanel.exit_full_screen') : i18nT('components.markdownPanel.full_screen')}
+            </button>
+          )}
+          {onPopout && (
+            <button role="menuitem" data-option tabIndex={-1} className={`${menuRowCls} disabled:opacity-40`} disabled={popoutDisabled} title={popoutDisabled ? i18nT('components.markdownPanel.save_or_discard_changes_first') : undefined} onClick={() => { onPopout(); setOpen(false) }}>
+              <ExternalLink size={14} className="lucide-inline" /> {i18nT('components.markdownPanel.pop_out_to_window')}
             </button>
           )}
           {/* View options are their own section: they change how the file is
@@ -510,6 +583,14 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
               {revealLabel}
             </button>
           )}
+          {/* The desktop app refuses an in-window navigation to an editor scheme, in a
+              window and in an embedded pane alike, so there the link opens as a new
+              window, which the desktop app confirms before handing it to the OS. */}
+          {openInEditor && openInEditorHref && (
+            <a role="menuitem" data-option tabIndex={-1} className={menuRowCls} href={openInEditorHref} target={isElectron || isEmbeddedPane() ? '_blank' : undefined} onClick={() => setOpen(false)}>
+              {i18nT('components.markdownPanel.open_in_remote_editor', { editor: openInEditor.editorName })}
+            </a>
+          )}
           <button role="menuitem" data-option tabIndex={-1} className={menuRowCls} onClick={() => { copyToClipboard(filePath); setOpen(false) }}>
             {i18nT('components.markdownPanel.copy_path')}
           </button>
@@ -519,6 +600,11 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
           <button role="menuitem" data-option tabIndex={-1} className={menuRowCls} onClick={() => { if (onDownload) onDownload(); else void downloadFile(filePath, onError); setOpen(false) }}>
             {i18nT('components.markdownPanel.download')}
           </button>
+          {onPrint && (
+            <button role="menuitem" data-option tabIndex={-1} className={menuRowCls} onClick={() => { onPrint(); setOpen(false) }}>
+              {i18nT('components.markdownPanel.print_or_save_as_pdf')}
+            </button>
+          )}
           {/* App-contributed rows (`contributes.fileMenuItems`, surface
               'file-overflow'), LAST and in their own group: the core rows above are
               a fixed vocabulary a reader learns, and splicing third-party rows into

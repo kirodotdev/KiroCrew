@@ -10,7 +10,7 @@
 // - user-facing copy comes from the failure `code`, not from the raw library
 //   `message`
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, cleanup, act, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 
@@ -19,6 +19,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { AboutPanel } from '../pages/settings/AboutPanel'
 import { fmtSpeed } from '../api/helpers'
 import { i18next } from '../i18n/all'
+import { i18nT } from '../i18n/t'
 import { fmtPercent } from '../i18n/format'
 
 type UpdateState = Record<string, unknown>
@@ -34,11 +35,16 @@ type UpdateState = Record<string, unknown>
  */
 function mountWithStates(info: Record<string, unknown> = {}) {
   const download = vi.fn().mockResolvedValue({ ok: true })
+  const install = vi.fn().mockResolvedValue({ ok: true })
+  const relaunch = vi.fn().mockResolvedValue({ ok: true })
+  const check = vi.fn().mockResolvedValue({ ok: true })
   ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
     onState: () => () => {},
-    check: vi.fn().mockResolvedValue({ ok: true }),
+    check,
     download,
-    install: vi.fn().mockResolvedValue({ ok: true }),
+    armsOnQuit: true,
+    install,
+    relaunch,
     getInfo: vi.fn().mockResolvedValue({
       version: '0.1.2',
       channel: 'nightly',
@@ -60,7 +66,11 @@ function mountWithStates(info: Record<string, unknown> = {}) {
   )
   return {
     ...utils,
+    check,
     download,
+    armsOnQuit: true,
+    install,
+    relaunch,
     setState: (s: UpdateState) => act(() => { qc.setQueryData(['update-state'], s) }),
   }
 }
@@ -102,6 +112,91 @@ describe('AboutPanel download states', () => {
     // A later check finds stable at an OLDER release: these bytes are ahead of it.
     setState({ state: 'not-available', laneVersion: '0.4.1-insider.1', runningAheadOfLane: true })
     await waitFor(() => expect(chip.textContent).toContain('0.5.0-insider.2'))
+  })
+
+  it('names a version the overnight restart did not bring in, only while it is newer than the app', async () => {
+    const first = mountWithStates({ overnightFailed: '0.2.0' })
+    const note = await screen.findByTestId('overnight-update-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.overnight_update_did_not_come_in', { version: '0.2.0' }))
+    first.unmount()
+    mountWithStates({ overnightFailed: '0.1.0' })
+    // The app's own version is drawn from the same getInfo answer.
+    await screen.findAllByText(/0\.1\.2/)
+    expect(screen.queryByTestId('overnight-update-failed')).toBeNull()
+  })
+
+  it('keeps the card through the quit-time install and names each stage', async () => {
+    // The card used to vanish on `installing`, leaving a dead dashboard for the
+    // ~40s Squirrel stages the update with nothing saying an install was running.
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'checking', reopens: true })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('update-card')).toBeTruthy()
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+    // One line per step: what happens next is in the info button, not the body.
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_reopens'))
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeTruthy()
+    // No action while it installs: the quit is already under way.
+    // The info button is the only control: nothing to click that installs or restarts.
+    const buttons = within(screen.getByTestId('update-card')).queryAllByRole('button')
+    expect(buttons.every(b => !b.textContent?.trim())).toBe(true)
+    for (const stage of ['stopping', 'preparing', 'closing'] as const) {
+      setState({ state: 'installing', version: '0.1.3', stage, reopens: true })
+      await waitFor(() => expect(screen.getByTestId('update-install-stage').textContent)
+        .toContain(i18nT(`pages.settings.aboutPanel.install_stage_${stage}`)))
+    }
+  })
+
+  it('disables every control that would reset the update state while an install runs', async () => {
+    // A check clears the shared update state, which dropped the install card
+    // until the next stage event; a channel move re-checks the feed.
+    const { setState } = mountWithStates({ channelSwitchable: true, channel: 'stable', stampedChannel: 'stable' })
+    ;(window as unknown as { updateAPI: Record<string, unknown> }).updateAPI.setChannel = vi.fn().mockResolvedValue({ ok: true })
+    const checkBtn = await screen.findByTestId('about-check-for-updates')
+    expect(checkBtn).not.toBeDisabled()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: true })
+    await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('about-check-for-updates')).toBeDisabled()
+    // The label stays: the stage line beside it says why.
+    expect(screen.getByTestId('about-check-for-updates').textContent).toContain(i18nT('pages.settings.aboutPanel.check_for_updates'))
+    setState({ state: 'downloaded', version: '0.1.3' })
+    await waitFor(() => expect(screen.getByTestId('about-check-for-updates')).not.toBeDisabled())
+  })
+
+  it('claims no stage for an install that sends none (the managed lane, an older shell)', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3' })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.installing_version', { version: '0.1.3' }))
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+  })
+
+  it('leaves out the reopen line when the app does not come back by itself', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: false })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeNull()
+  })
+
+  it('says the update did not install and offers Install again, which runs the check', async () => {
+    const { check } = mountWithStates({ installRetryFailed: '0.1.3' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    // The notice's one control: no sentence sends the person to another button.
+    const again = within(note).getByTestId('update-install-again')
+    expect(again.textContent).toBe(i18nT('pages.settings.aboutPanel.install_again'))
+    fireEvent.click(again)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+    // The failure keeps its agent hand-off (errors-use-error-notice).
+    expect(within(note).getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+  })
+
+  it('keeps the notice but offers no Install again where the updater cannot check', async () => {
+    mountWithStates({ installRetryFailed: '0.1.3', disabled: 'volume' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    expect(within(note).queryByTestId('update-install-again')).toBeNull()
+    expect(screen.queryByTestId('about-check-for-updates')).toBeNull()
   })
 
   it('renders a determinate progress bar when percent is present', async () => {
@@ -201,27 +296,49 @@ describe('AboutPanel download states', () => {
     expect(row.textContent).toMatch(/something went wrong/i)
   })
 
-  it('keeps the install button terminal after dispatch (no re-arm before the quit)', async () => {
-    // `update:install` resolves as soon as the install is DISPATCHED; on macOS the
-    // platform installer then works for several more seconds before the app quits.
-    // The button must NOT become clickable again in that window -- an
-    // install-and-restart action followed by an unexplained quit reads as a crash.
+  it('holds the install button disabled while the arm is in flight, with copy that promises no restart', async () => {
+    // `update:install` only ARMS: the app does not restart or quit, so the card
+    // must never say it will reopen automatically or sit on "Restarting...".
     const { setState } = mountWithStates()
     setState({ state: 'downloaded', version: '0.1.3' })
 
-    const btn = await screen.findByRole('button', { name: /install update & restart app/i })
+    const btn = await screen.findByRole('button', { name: /install when i quit/i })
     expect(btn.hasAttribute('disabled')).toBe(false)
-    fireEvent.click(btn)
-
-    const restarting = await screen.findByRole('button', { name: /restarting/i })
-    // The card's last words before the gateway goes down must explain the
-    // potentially long handoff and the automatic return.
+    expect(screen.queryByRole('button', { name: /restart/i })).toBeNull()
     const cardText = (await screen.findByTestId('update-card')).textContent
-    expect(cardText).toMatch(/several minutes/i)
-    expect(cardText).toMatch(/reopen automatically/i)
-    expect(cardText).not.toMatch(/installation progress/i)
-    expect(restarting.hasAttribute('disabled')).toBe(true)
-    expect(screen.queryByRole('button', { name: /install update & restart app/i })).toBeNull()
+    expect(cardText).toMatch(/installs the next time you quit/i)
+    expect(cardText).not.toMatch(/reopen automatically|several minutes/i)
+    fireEvent.click(btn)
+    await waitFor(() => expect(btn.hasAttribute('disabled')).toBe(true))
+  })
+
+  it('shows an armed update as finished: installs when you quit, with a Restart and install now that relaunches', async () => {
+    const { setState, relaunch, install } = mountWithStates()
+    setState({ state: 'downloaded', version: '0.1.3' })
+    fireEvent.click(await screen.findByRole('button', { name: /install when i quit/i }))
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1))
+    // The lane re-emits the same version, now armed.
+    setState({ state: 'downloaded', version: '0.1.3', armed: true })
+
+    const restartNow = await screen.findByTestId('update-restart-now')
+    expect(restartNow.hasAttribute('disabled')).toBe(false)
+    expect(restartNow.textContent).toMatch(/restart and install now/i)
+    expect(screen.queryByRole('button', { name: /install when i quit/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^restarting/i })).toBeNull()
+    expect((await screen.findByTestId('update-ready-note')).textContent).toMatch(/installs when you quit/i)
+
+    fireEvent.click(restartNow)
+    await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1))
+    expect(install).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers the agent hand-off when Restart now is refused', async () => {
+    const { setState, relaunch } = mountWithStates()
+    relaunch.mockResolvedValue({ ok: false, error: 'relaunch is only available from the local dashboard' })
+    setState({ state: 'downloaded', version: '0.1.3', armed: true })
+    fireEvent.click(await screen.findByTestId('update-restart-now'))
+    const notice = await screen.findByTestId('update-restart-error')
+    expect(within(notice).getByText(i18nT('components.askAgent.ask_the_agent'))).toBeInTheDocument()
   })
 
   it('warns before dispatch when Windows will take over in a separate installer window', async () => {

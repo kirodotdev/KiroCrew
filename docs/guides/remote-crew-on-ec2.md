@@ -46,8 +46,9 @@ registered in **Settings → Remote Crew**.
 ## Way 2 — AWS SSM Session Manager (no inbound SSH)
 
 Requires only the SSM agent + an instance role that allows Session Manager on the
-box, and `ssm:StartSession` + `session-manager-plugin` on your laptop. No inbound
-port, no SSH key.
+box, and on your laptop `session-manager-plugin` plus the IAM permissions in
+[the AWS profile for a box you already have](#the-aws-profile-for-a-box-you-already-have).
+No inbound port, no SSH key.
 
 - **Automated (recommended):** the one-command launcher provisions a box, installs
   the gateway, and registers it over SSM for you — see
@@ -57,6 +58,65 @@ port, no SSH key.
   instance id `i-…`, or an SSM managed-instance id `mi-…`), optional **AWS profile**
   / **AWS region** / **Remote user**, and the **Remote port** (the gateway's real
   port). Save, then **Connect**.
+
+### The AWS profile for a box you already have
+
+Do not use the profile that holds the launcher policy (`kirocrew cloud iam-policy`)
+here. That policy denies `ssm:StartSession` on purpose for every session except an
+`AWS-StartPortForwardingSession` port-forward to an EC2 instance or to a crew's
+Fargate task, so the launcher can never open a shell. A profile holding it cannot:
+
+- open a Session Manager shell on the box (the `SSM-SessionManagerRunShell`
+  document), which is how you install the gateway on a box with no SSH;
+- reach an `mi-…` managed-instance target at all, not even with a port-forward;
+- start a shared-crew session with the
+  [`Kiro-Crew-Shared-Crew-<port>` document](remote-and-mobile.md#the-session-document).
+
+The refusal says `with an explicit deny in an identity-based policy`. An explicit
+Deny wins over any Allow, so adding permissions to that profile cannot fix it. Use a
+separate profile, and set it as this crew's **AWS profile**. For the shell and
+**Connect** it needs only this policy (for an `mi-…` node, write
+`arn:aws:ssm:<region>:<account>:managed-instance/<mi-id>` in place of the instance
+ARN; a shared-crew teammate uses the policy in the linked section instead):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": [
+        "arn:aws:ec2:<region>:<account>:instance/<instance-id>",
+        "arn:aws:ssm:<region>:<account>:document/SSM-SessionManagerRunShell",
+        "arn:aws:ssm:<region>::document/AWS-StartPortForwardingSession"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ec2:<region>:<account>:instance/<instance-id>",
+        "arn:aws:ssm:<region>::document/AWS-RunShellScript"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ssm:GetCommandInvocation", "ssm:DescribeInstanceInformation"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+`ssm:StartSession` opens the shell and the tunnel. **Connect** mints its dashboard
+token over `ssm:SendCommand` and `ssm:GetCommandInvocation`, and a failed connection
+reads `ssm:DescribeInstanceInformation` to check that the box's SSM agent is online.
+The token comes back over a short port forward, so it never shows in the account's
+command history. That hand-over needs a Python on the box: with none, **Connect**
+says "This host has no Python to hand the token over safely.", closes the tunnel
+it opened, and opens no dashboard.
+Keep the launcher profile for `kirocrew cloud` commands.
 
 ## EC2 gotchas / troubleshooting
 
@@ -95,7 +155,9 @@ loginctl enable-linger <user>
 ```
 
 (A gateway installed as a **system** unit under `/etc/systemd/system` already
-survives logout; linger still matters for pods and for user-level installs.)
+survives logout, and `kirocrew service install` turns linger on for its account
+so the agent runtimes survive too; linger still matters for pods and for
+user-level installs.)
 
 ### "kiro login: not logged in"
 
@@ -127,7 +189,7 @@ property of the launch, not of whichever `kiro-cli login` happens to run:
   through the same organization portal — you are asked for the **Identity Center
   region** (the AWS Region your Identity Center instance lives in, *not* the EC2
   region the crew runs in) because `whoami` does not report it. Builder ID users
-  get the Builder ID flow, exactly as before.
+  get the Builder ID flow.
 - **Overridable.** `kirocrew cloud launch --identity-provider https://example.awsapps.com/start --license pro --idp-region us-east-1`
   names the identity explicitly; `--no-inherit-identity` forces Builder ID. The
   dashboard form offers the same choice. If `kiro-cli whoami` fails to run on the
@@ -139,13 +201,21 @@ property of the launch, not of whichever `kiro-cli login` happens to run:
   *and* resume of the device flow, so a gateway restart or an expired device code
   never falls back to Builder ID. An Identity Center sign-in that cannot produce a
   device code fails visibly rather than degrading to a different identity.
-- **Verified.** "Already signed in" now means signed in *as the intended identity*.
+- **Verified.** "Already signed in" means signed in *as the intended identity*.
   A valid session for the wrong account (a Builder ID session on a crew that should
   be on your organization's Identity Center) is reported as a mismatch with the
   `cloud logout` / `cloud login` commands to switch — not as success.
 
 The same three flags exist on `kirocrew cloud login` for an already-launched crew;
 with a wrong-but-valid session present, run `kirocrew cloud logout` first.
+
+**The sign-in is optional.** A crew that runs another agent harness works without
+a Kiro sign-in. Turn off **Sign in to Kiro on the new crew** in the launch form,
+press **Skip for now** on the progress card while the sign-in runs, or pass
+`kirocrew cloud launch --no-login`. The sign-in step then reads skipped, not
+failed, and a code already shown is stopped on the instance. The crew connects
+as usual, and it can sign in later in its own Settings → Kiro Account (or with
+`kirocrew cloud login`).
 
 ### Port/tunnel mismatch (the common one)
 
@@ -171,7 +241,7 @@ port into the CSRF allowlist — see
 
 ### Set-up pre-flight: credential helper not found, or plugin refused
 
-The **Set up a new one** pre-flight runs the AWS CLI from the gateway, and a
+The **Add Crew → Set up a new Crew** pre-flight runs the AWS CLI from the gateway, and a
 gateway started from the Dock or Finder has a minimal `PATH`.
 
 - **"The AWS CLI could not find `<name>` on the gateway's PATH."** Your profile's
@@ -191,14 +261,57 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   that binary. If you did not install the plugin from AWS yourself, or are not
   sure, reinstall it from
   [AWS's install page](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
-  first, then run the command. `kirocrew cloud doctor` reports the same.
+  first, then run the command. The row offers it only when every file and folder
+  the check refuses is inside that install folder and refused because another
+  account owns it. When a folder outside it is refused too, such as a
+  `/usr/local/bin` that belongs to the same account, the row offers no command and
+  gives the step of "belongs to another user account" below; once nothing outside
+  that folder is refused, re-check, and the row offers the command.
+  `kirocrew cloud doctor` reports the same.
+- **"Ask the administrator of the computer that runs Kiro Crew to stop other
+  accounts from changing `<folder>` …"** The plugin is installed and passes the
+  check, but its folder fails the folder check, or holds another refused program,
+  so the gateway leaves that folder off the `PATH` it gives the `aws` and `ssh`
+  programs it starts. Session Manager connects fail until the folder's owner or
+  permissions are fixed; that is the administrator's change, so no command is
+  offered. With the strict check on (`KIROCREW_PROVIDER_BIN_STRICT=1`) the row
+  instead asks for the folder, every folder above it and the `aws` and
+  `session-manager-plugin` in it to be changeable only by root, with no symbolic
+  links. The doctor, launch and connect subcommands of the cloud CLI print the
+  same warning and go on. Run from a terminal whose `PATH` holds that folder,
+  `kirocrew cloud doctor` also warns when a gateway started without it on its
+  `PATH` would leave the folder off, although a gateway started from that
+  terminal finds the plugin.
 - **"Your AWS credentials were not checked. Found at `<path>`, but … will not
   run it: `<reason>`."** The same check refused the `aws` binary at the path the row names,
   so the credentials row says why instead of "not found", and reinstalling the CLI
   the same way does not help. No command is offered. For a root gateway, start it
-  from a regular account. For any other reason except "belongs to another user
-  account", fix the ownership or permissions the reason names, then re-check.
+  from a regular account. For "belongs to another user account" and "any account
+  can change the file or a folder above it", see the entries below. For any other
+  reason, fix the ownership or permissions the reason names, then re-check.
   `kirocrew cloud doctor` reports it on its `aws CLI` line.
+- **"… any account can change the file or a folder above it."** (either row). Any
+  account on that computer could have rewritten the file, or swapped it through
+  the folder, so it may not be the copy that was installed. Do not make it pass by
+  changing its permissions: that makes a file you cannot vouch for a trusted
+  receiver of your AWS credentials. In this order: uninstall it (AWS's
+  [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
+  pages for macOS, Debian/Ubuntu and RPM Linux each end with the uninstall
+  command; the AWS CLI has its own
+  [uninstall page](https://docs.aws.amazon.com/cli/latest/userguide/uninstall.html));
+  have an administrator remove the other accounts' write access from the folders
+  above it; then install it again with AWS's own installer and re-check. Uninstall
+  first: a folder secured while the old file is still in it lets that file pass
+  at once, and reinstalling over it may leave it as it is (`dnf install` of a
+  version that is already installed does nothing). For the plugin in AWS's own
+  install folder, `kirocrew cloud connect` and `kirocrew cloud launch` do not
+  offer to install over it, for the same reason. If the folder is one such as
+  `/usr/local/bin`, the administrator looks at what it holds before securing it,
+  for the reason the next entry gives: once it passes, `ssh` and `aws` can run
+  every program in it by name. Kiro Crew runs a copy only if it and every folder
+  above it belong to root or to Kiro Crew's own account, and neither it nor a
+  folder above it is writable by every account (a folder with the sticky bit,
+  such as `/tmp`, is the exception).
 - **"… belongs to another user account …"** (either row). The file, or a folder
   above it, belongs to an account on that computer that is neither root nor the
   account Kiro Crew runs as, for example a Homebrew managed by a second account
@@ -209,13 +322,24 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   then re-check: Kiro Crew looks in `/opt/homebrew/bin` and then `/usr/local/bin`,
   and runs the first copy that, with every folder above it, belongs to root or to
   Kiro Crew's own account. If the plugin row then offers the `chown` command above,
-  run it. If the new copy's reason starts `executable parent`, a folder above it
-  belongs to the other account (on an Intel Mac whose Homebrew a second account
-  runs, that is `/usr/local/bin`). An administrator must make root its owner and
-  only writer:
-  `sudo chown root:wheel /usr/local/bin && sudo chmod 755 /usr/local/bin`. That
-  account's Homebrew can then no longer add programs there, so agree it with
-  whoever manages it.
+  run it. While the first copy is refused too, the row reports the link
+  `/usr/local/bin/session-manager-plugin` into AWS's install folder, and
+  `kirocrew cloud doctor` and the connect error also name the other paths the
+  check refuses. If the new copy's reason starts `executable parent`, a folder
+  above it belongs to the other account (on an Intel Mac whose Homebrew a second
+  account runs, that is `/usr/local/bin`). While that link is refused, also when
+  it is the only refused copy, `kirocrew cloud connect` and `kirocrew cloud launch`
+  do not offer to install AWS's package: the install puts the link back in that
+  same folder. Clearing that means making root the folder's
+  owner and only writer, and that is a decision for the computer's administrator,
+  because of what it changes. Kiro Crew adds a folder that passes this check to
+  the `PATH` of the programs it starts that can reach your AWS credentials (`ssh`
+  and `aws`), so every program already in `/usr/local/bin` becomes one they can
+  run by name. That account's Homebrew can also no longer add programs there. An
+  administrator who has looked at what the folder holds, and agreed it with
+  whoever manages that Homebrew, makes the change with
+  `sudo chown root:wheel /usr/local/bin && sudo chmod 755 /usr/local/bin`
+  (on Linux the group is `root`, so `root:root`).
 
 ### Non-fatal warnings you can ignore
 

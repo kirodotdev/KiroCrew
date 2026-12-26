@@ -1,8 +1,8 @@
-"""Put an agent-socket pickup on ``kirocrew-core``'s element for an enforced harness.
+"""Put an agent-socket pickup on a Kiro Crew server's element for an enforced harness.
 
 An enforced harness (``tool_gate.is_enforced``: codex, opencode, goose, pi) runs
 under an OS credential mask that hides the gateway's internal secret from its whole
-process tree, so the ``kirocrew-core`` it launches has no credential and every
+process tree, so the Kiro Crew servers it launches have no credential and every
 gateway-backed tool is refused. The gateway's agent socket
 (:mod:`kiro_crew.dashboard.agent_ipc`) admits that server by a capability instead,
 redeemed from a one-time pickup that rides the server's own element ``env``.
@@ -22,14 +22,57 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from kiro_crew.agent_ipc_wire import GATEWAY_PID_ENV, PICKUP_ENV
+from kiro_crew.agent_ipc_wire import BRIDGE_PICKUP_PREFIX, GATEWAY_PID_ENV, PICKUP_ENV
 from kiro_crew.agent_sdk.tool_gate import is_enforced
+from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
+from kiro_crew.mcp_gateway import STUB_MODULE
+from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.providers.mirrors.identity import with_env
 
 logger = logging.getLogger(__name__)
 
-#: The Kiro Crew server that redeems a pickup at startup (``agent_ipc_client``).
-PICKUP_SERVERS: frozenset[str] = frozenset({"kirocrew-core"})
+#: The Kiro Crew servers that redeem a pickup at startup (``agent_ipc_client``): every
+#: one an enforced harness's array starts directly. That is the control plane each
+#: session mounts, plus the session-control and crew-panel servers a member session
+#: appends, and the work ledger the codex mirror rebuilds from its managed launch.
+#: Each calls the gateway's internal routes, so a server missing here gets
+#: ``internal_secret_missing`` on every call.
+PICKUP_SERVERS: frozenset[str] = frozenset(
+    {*CONTROL_PLANE_SERVERS, "kirocrew-dashboard", "kirocrew-panel", "kirocrew-work"}
+)
+
+
+def _launches_server_directly(element: dict[str, Any]) -> bool:
+    """Whether *element* starts the named server itself rather than the broker stub.
+
+    A broker stub (``-m`` :data:`~kiro_crew.mcp_gateway.STUB_MODULE`) never takes the
+    pickup out of its environment, so a same-uid process in the session could read
+    it from the stub's ``/proc/<pid>/environ`` and redeem it. An argv that cannot be
+    read answers ``False``: no pickup is the behaviour without an agent socket.
+    """
+    args = element.get("args") or []
+    if not isinstance(args, list):
+        return False
+    try:
+        argv = expand_stub_flags(args)
+    except ValueError:
+        return False
+    return not any(
+        token == "-m" and i + 1 < len(argv) and argv[i + 1] == STUB_MODULE
+        for i, token in enumerate(argv)
+    )
+
+
+def _is_connection_bridge(element: Any) -> bool:
+    """Whether *element* starts a registered Crew-owned Connection bridge.
+
+    The bridge (``kas_connection_bridge``) reaches the gateway's Connection proxy,
+    an internal route, so under the mask it needs the same pickup ``kirocrew-core``
+    gets. It takes the pickup out of its environment at startup.
+    """
+    from kiro_crew.acp.kas_env_launch import is_crew_bridge_launch
+
+    return is_crew_bridge_launch(element)
 
 
 def with_ipc_pickups(
@@ -55,10 +98,12 @@ def with_ipc_pickups(
     out: list[dict[str, Any]] = []
     for element in servers:
         name = element.get("name") if isinstance(element, dict) else None
-        if name in PICKUP_SERVERS:
+        bridge = _is_connection_bridge(element)
+        if bridge or (name in PICKUP_SERVERS and _launches_server_directly(element)):
             try:
                 pickup = issue_pickup(
-                    server=str(name),
+                    # A bridge's capability serves the Connection proxy route only.
+                    server=f"{BRIDGE_PICKUP_PREFIX}{name}" if bridge else str(name),
                     session_token=session_token,
                     runtime_pid=runtime_pid,
                     owner=owner,

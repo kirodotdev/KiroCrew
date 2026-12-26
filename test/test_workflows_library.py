@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import threading
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import security
+from kiro_crew.workflows import library as workflow_library
 from kiro_crew.workflows import store as workflow_store
 from kiro_crew.workflows.library import WorkflowDefinitionLibrary
 from kiro_crew.workflows.store import WORKFLOW_LIBRARY_DIR_NAME
+
+
+@pytest.fixture(autouse=True)
+def _no_builtin_workflows(tmp_path, _floor_monkeypatch):
+    """These tests assert what the library folder holds, so the shipped
+    built-in tier is left out; ``test_workflows_builtin.py`` covers it."""
+    _floor_monkeypatch.setattr(
+        workflow_library, "BUILTIN_WORKFLOWS_DIR", tmp_path / "no-builtin-workflows"
+    )
+
 
 SOURCE_V1 = (
     'META = {"name": "debug-project", "description": "Investigate a project failure"}\n'
@@ -101,6 +114,44 @@ def test_version_one_definition_without_format_loads_as_python(tmp_path) -> None
     assert restored["format"] == "python"
 
 
+def test_a_record_saved_with_a_utf8_mark_reads_and_a_utf16_one_is_named(tmp_path, caplog) -> None:
+    """A Windows editor saves a hand-placed record as UTF-8 with a mark, or as
+    UTF-16 (PowerShell 5.1's ``>``): the first is a record like any other, the
+    second is skipped with a warning that names its encoding."""
+    library = WorkflowDefinitionLibrary(tmp_path)
+    library.create(source=SOURCE_V1, name="Debug Project")
+    text = json.dumps(
+        {
+            "schema_version": 2,
+            "id": "wfd_marked",
+            "slug": "marked-flow",
+            "name": "Marked Flow",
+            "revision": 1,
+            "source": SOURCE_V1,
+            "revisions": [{"revision": 1, "source": SOURCE_V1}],
+        }
+    )
+    (library.library_dir / "marked.json").write_bytes(codecs.BOM_UTF8 + text.encode("utf-8"))
+    wide = library.library_dir / "wide.json"
+    wide.write_bytes(codecs.BOM_UTF16_LE + text.replace("marked", "wide").encode("utf-16-le"))
+
+    with caplog.at_level("WARNING", logger="kiro_crew.workflows.library"):
+        slugs = sorted(item["slug"] for item in library.list())
+        marked = library.get("marked-flow")
+        taken = library.slug_taken("marked-flow")
+
+    assert slugs == ["debug-project", "marked-flow"]
+    assert marked is not None and marked["id"] == "wfd_marked"
+    assert taken is True
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == workflow_library.logger.name and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1 and str(wide) in warnings[0]
+    assert "it is saved as UTF-16; re-save it as UTF-8" in warnings[0]
+
+
 def test_task_plan_format_survives_create_and_revision_update(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
     source_v1 = "agents:\n  inspect:\n    prompt: inspect the repository\n"
@@ -180,10 +231,10 @@ def test_two_library_instances_cannot_accept_the_same_revision(tmp_path) -> None
     errors = []
     original_write = first._write
 
-    def held_write(definition):
+    def held_write(definition, path=None):
         first_in_write.set()
         assert release_first.wait(5)
-        original_write(definition)
+        original_write(definition, path)
 
     first._write = held_write
 
@@ -258,7 +309,9 @@ def test_get_accepts_the_unique_slug(tmp_path) -> None:
 
 def test_create_rejects_source_that_persistence_would_redact(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
-    sensitive_source = SOURCE_V1.replace("debug the project", "debug using AKIAIOSFODNN7EXAMPLE")
+    sensitive_source = SOURCE_V1.replace(
+        "debug the project", f"debug using {github_classic(seed=51)}"
+    )
 
     with pytest.raises(ValueError, match="sensitive data"):
         library.create(source=sensitive_source, name="Sensitive")
@@ -268,7 +321,7 @@ def test_create_rejects_source_that_persistence_would_redact(tmp_path) -> None:
 
 def test_create_redacts_metadata_before_deriving_the_slug(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
-    credential = "AKIAIOSFODNN7EXAMPLE"
+    credential = github_classic(seed=52)
 
     created = library.create(
         source=SOURCE_V1,

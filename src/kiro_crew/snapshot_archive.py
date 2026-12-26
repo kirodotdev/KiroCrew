@@ -19,12 +19,15 @@ import re
 import shutil
 import stat as _stat
 import tarfile
+import zlib
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
+from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
     COMPONENTS,
@@ -33,10 +36,13 @@ from kiro_crew.snapshot_components import (
     _is_host_local,
     _never_ships,
     _tree_roots_replace_clears,
+    is_named_workspace_tree,
     is_product_tree_database,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+#: The last range is what Python reads a name that is not valid UTF-8 as: no terminal takes it.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _escape_one(ch: str) -> str:
@@ -70,8 +76,57 @@ def _safe_name(value: object, default: str = "unknown", limit: int = 300) -> str
     return cleaned
 
 
+#: Characters Win32 refuses in a file name. On NTFS ``a:b`` is also a stream of the file
+#: ``a``, so its bytes would land where no directory listing shows them.
+_WINDOWS_UNWRITABLE_CHARS = frozenset('<>:"|?*') | frozenset(map(chr, range(32)))
+
+
+def _ntfs_case_key(name: str) -> str:
+    """*name* as NTFS matches names: each UTF-16 unit replaced by the capital NTFS gives it.
+
+    That is the letter's one-letter upper (or title) case where both lower to the same
+    letter. NTFS leaves alone ``ß`` (whose capital is ``SS``) and the dotless ``ı``, long
+    ``ſ`` and final ``ς`` (whose capitals are ``I``, ``S`` and ``Σ``), so it keeps
+    ``Maße.md`` and ``Masse.md``, or ``dış.md`` and ``diş.md``, apart. A character beyond
+    the BMP is two units NTFS leaves as they are, and so is the Kelvin sign (U+212A), already
+    a capital. Case pairs newer than the NTFS table (Georgian, Cherokee) join here too, which
+    only refuses more.
+    """
+    key = []
+    for ch in name:
+        capital = next((up for up in (ch.upper(), ch.title()) if len(up) == 1), ch)
+        if ch > "\uffff" or capital.lower() != ch.lower():
+            capital = ch
+        key.append(capital)
+    return "".join(key)
+
+
+def _windows_cannot_write(
+    parts: tuple[str, ...], is_file: bool, files_seen: dict[str, str]
+) -> bool:
+    """True when Windows would not write the member *parts* under its own name.
+
+    A part holding a character Win32 refuses, ending in a dot or a space (Windows drops
+    it) or naming a device; or a file whose path differs from an earlier one only in
+    case, which NTFS writes over that same file. *files_seen* maps each file path's
+    `_ntfs_case_key` to its first spelling.
+    """
+    for part in parts:
+        if (
+            any(ch in _WINDOWS_UNWRITABLE_CHARS for ch in part)
+            or part[-1] in ". "
+            or part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+        ):
+            return True
+    if not is_file:
+        return False
+    spelled = "/".join(parts)
+    return files_seen.setdefault(_ntfs_case_key(spelled), spelled) != spelled
+
+
 def _rejection_recording_filter(
     rejected: list[str],
+    rejected_named: list[str] | None = None,
 ) -> "Callable[..., tarfile.TarInfo | None]":
     """`_data_filter`, plus a record of every entry it DROPPED for a structural reason.
 
@@ -86,16 +141,42 @@ def _rejection_recording_filter(
     a tree that replace clears: there a hostile entry is dropped and the restore succeeds
     (`test_symlink_filtered_out`). Only inside a cleared tree does a drop delete the
     operator's own tree.
+
+    A drop under a top-level ``workspace-<name>/`` goes to *rejected_named* instead: that
+    tree is replaced only when the manifest declares ``named-workspaces``, which extraction
+    cannot know yet, so the caller decides once it has read the manifest.
+
+    On Windows an entry Windows would not write under its own name
+    (`_windows_cannot_write`) is dropped and goes to *rejected* wherever it sits: written,
+    it would come back empty, renamed or over another file.
     """
     cleared_trees = _tree_roots_replace_clears()
+    cleared_folded = {t.casefold() for t in cleared_trees}
+    files_seen: dict[str, str] = {}
 
     def _f(info: tarfile.TarInfo, dest: str = "") -> tarfile.TarInfo | None:
         kept = _data_filter(info, dest)
+        if kept is not None and platform_compat.IS_WINDOWS:
+            parts = PureWindowsPath(info.name).parts
+            if _windows_cannot_write(parts, info.isreg(), files_seen):
+                name = _safe_name(info.name)
+                print(f"⚠️  Rejecting a name Windows cannot write as given: {name}")
+                rejected.append(name)
+                return None
         if kept is None and not _never_ships(info.name):
-            # Entries are `<bundle-root>/<tree>/...`; the tree is what decides.
-            parts = PurePosixPath(info.name).parts
-            if len(parts) > 1 and parts[1] in cleared_trees:
+            # Entries are `<bundle-root>/<tree>/...`; the tree is what decides. Split the
+            # way extraction will write it: Windows honours `\` as a separator too, so a
+            # `<root>/workspace\x` member lands in `workspace/` there and must count.
+            # Its names compare without case there, as the filesystem does.
+            windows = platform_compat.IS_WINDOWS
+            parts = (PureWindowsPath if windows else PurePosixPath)(info.name).parts
+            tree = parts[1] if len(parts) > 1 else ""
+            if windows:
+                tree = tree.casefold()
+            if tree and tree in (cleared_folded if windows else cleared_trees):
                 rejected.append(_safe_name(info.name))
+            elif rejected_named is not None and tree and is_named_workspace_tree(tree):
+                rejected_named.append(_safe_name(info.name))
         return kept
 
     return _f
@@ -181,6 +262,15 @@ _FIRST_VERSION_WITH_NAMED_STORES = 4
 #: here rather than in `portability` because that module imports this one, and the
 #: restore side has to read the threshold.
 EXPORT_MANIFEST_VERSION = 3
+
+#: Skip reason for a selected component whose tree ROOT is a supported link
+#: (`_LINKABLE_TREE_ROOTS`): the bundle leaves it out rather than follow the link. Not one
+#: of `pinned_fs`'s codes on purpose. Those say "never the intent" (a link INSIDE a tree)
+#: or "lost on the way"; this one is a whole selected component missing, which
+#: `pinned_fs.omits_wanted_data` answers True for, as it does for every code it does not
+#: know. So `--keep` keeps an older bundle that still holds the folder, and `--strict`
+#: reports the bundle incomplete.
+SKIP_LINKED_TREE_ROOT = "linked_tree_root"
 
 
 _FIRST_EXPORT_VERSION_WITH_NAMED_STORES = 3
@@ -374,7 +464,7 @@ def _copy_database_consistently(
                 ),
             )
         return DB_UNSAFE_SOURCE
-    ro_uri = f"{src.absolute().as_uri()}?mode=ro"
+    ro_uri = read_only_uri(src)
     immutable_for: Exception | None = None
     try:
         try:
@@ -729,6 +819,16 @@ def _report_skip(reason: str, path: str) -> None:
         print(f"⚠️  Skipping vanished entry during snapshot copy: {safe}")
     elif reason == pinned_fs.SKIP_UNREADABLE_ENTRY:
         print(f"⚠️  Skipping entry this process may not read: {safe}")
+    elif reason == SKIP_LINKED_TREE_ROOT:
+        print(
+            f"⚠️  Not carrying {safe}: it is a link, and a bundle never follows one. Copy "
+            "the folder it names by hand."
+        )
+    elif reason == pinned_fs.SKIP_MASKED_BY_SANDBOX:
+        print(
+            f"⚠️  Not carrying {safe}: this run is inside Kiro Crew's sandbox, which hides "
+            "it. A `kirocrew snapshot` run from your own terminal carries it."
+        )
     else:
         print(f"⚠️  Skipping hardlinked or non-regular file during snapshot copy: {safe}")
 
@@ -742,7 +842,7 @@ def _staging_is_pinned(*, allow_unpinned: bool, what: str) -> bool:
 
     This is the whole "refuse rather than fall back" rule, in one place. The reason it
     is a refusal and not a warning: a by-name walk is not a slightly weaker version of
-    a pinned walk, it is the mechanism whose failure closed two pull requests. An
+    a pinned walk, because an ancestor swapped mid-walk can redirect every deeper open. An
     operator who needs a snapshot on a platform without ``dir_fd`` can still have one,
     but they say so on the command line and the archive records that they did, so the
     weaker mode is never something the tool chose on their behalf.
@@ -783,7 +883,9 @@ def _staging_ignore(tree: str, root: Path) -> Callable[[str, list[str]], set[str
         rel = os.path.relpath(directory, root_str)
         below = () if rel == os.curdir else Path(rel).parts
         for name in contents:
-            if _is_host_local((*tree_parts, *below, name)):
+            parts = (*tree_parts, *below, name)
+            # Derived layouts must not reach SQLite backup: a hot journal needs a write.
+            if _is_host_local(parts) or is_graph_layout_file(parts):
                 skipped.add(name)
         return skipped
 
@@ -978,30 +1080,84 @@ def _bound_gib(max_bytes: int) -> str:
     return f"{gib:.0f}" if gib >= 1 else f"{gib:.3g}"
 
 
+def _most(tally: dict[str, int]) -> str:
+    """The three biggest entries of *tally*, largest first, as text."""
+    top = sorted(tally.items(), key=lambda kv: kv[1], reverse=True)[:3]
+    return ", ".join(f"{_safe_name(name)} ({n:,})" for name, n in top)
+
+
+def _rebuildable_root(parts: tuple[str, ...], rebuildable_dirs: frozenset[str]) -> str | None:
+    """The rebuildable folder the directory *parts* sits in, or None.
+
+    A rebuildable folder is one named in `REBUILDABLE_DIRS` inside a workspace tree
+    (``workspace/`` or ``workspace-<name>/``), where code checkouts live; elsewhere those
+    names are the person's own data.
+    """
+    if not parts or not (parts[0] == "workspace" or is_named_workspace_tree(parts[0])):
+        return None
+    for i, part in enumerate(parts[1:], start=1):
+        if part in rebuildable_dirs:
+            return PurePosixPath(*parts[: i + 1]).as_posix()
+    return None
+
+
+def _entries_refusal(
+    max_count: int, count: int, by_folder: dict[str, int], rebuildable: dict[str, int]
+) -> _ArchiveTooLarge:
+    """The entry-bound refusal, naming the biggest folders and any that tools rebuild."""
+    message = (
+        f"This snapshot declares more than {max_count:,} entries, which `kirocrew restore` "
+        f"refuses ({count:,} entries; most in {_most(by_folder)})"
+    )
+    if rebuildable:
+        message += (
+            f". Folders that tools rebuild hold {sum(rebuildable.values()):,} of them, most "
+            f"in {_most(rebuildable)}; deleting them is safe, a package install puts them back"
+        )
+    return _ArchiveTooLarge(message, kind="entries")
+
+
 def _refuse_oversized_tree(stage: Path, *, max_bytes: int | None = None) -> None:
     """Refuse a staged bundle the archive bound would refuse, BEFORE it is archived.
 
     The writer's half of :func:`_refuse_oversized_archive`: it counts the same entries
     and regular-file bytes, so what passes here restores at the same bound, and a refusal
-    costs no compression pass. Links count as entries and are never followed. The message
-    names the largest top-level entry, the cheapest one to drop with ``--components``.
+    costs no compression pass. Links count as entries and are never followed. The byte
+    message names the largest top-level entry, the cheapest one to drop with
+    ``--components``. The entry message names the biggest folders two levels deep, as
+    the import's size refusal does, and the rebuildable ones among them, so the walk keeps
+    counting past the entry bound (without stat'ing files) to name them.
     """
     facade = _facade()
+    # Imported here: `portability` imports the snapshot facade at module load.
+    from kiro_crew.portability import REBUILDABLE_DIRS
+
     max_count = facade._MAX_ARCHIVE_MEMBERS
     if max_bytes is None:
         max_bytes = facade._MAX_ARCHIVE_BYTES
     total = 0
     count = 1  # the bundle's root directory is a member of its own
     by_top: dict[str, int] = {}
+    by_folder: dict[str, int] = {}
+    rebuildable: dict[str, int] = {}
     for dirpath, dirnames, filenames in os.walk(stage):
-        count += len(dirnames) + len(filenames)
-        if count > max_count:
-            raise _ArchiveTooLarge(
-                f"This snapshot declares more than {max_count:,} entries, which "
-                "`kirocrew restore` refuses",
-                kind="entries",
-            )
         rel_dir = Path(dirpath).relative_to(stage)
+        names = (*dirnames, *filenames)
+        count += len(names)
+        # An entry counts for the folder two levels deep that holds it, else for its top
+        # folder, as `portability_archive._largest_folders` keys them; the root's own
+        # entries count for themselves.
+        if rel_dir.parts:
+            key = PurePosixPath(*rel_dir.parts[:2]).as_posix()
+            by_folder[key] = by_folder.get(key, 0) + len(names)
+        else:
+            for name in names:
+                by_folder[name] = by_folder.get(name, 0) + 1
+        root = _rebuildable_root(rel_dir.parts, REBUILDABLE_DIRS)
+        if root is not None:
+            rebuildable[root] = rebuildable.get(root, 0) + len(names)
+        if count > max_count:
+            continue  # past the entry bound only the tallies matter
         for fn in filenames:
             try:
                 st = os.lstat(os.path.join(dirpath, fn))
@@ -1012,6 +1168,8 @@ def _refuse_oversized_tree(stage: Path, *, max_bytes: int | None = None) -> None
             total += st.st_size
             top = rel_dir.parts[0] + "/" if rel_dir.parts else fn
             by_top[top] = by_top.get(top, 0) + st.st_size
+    if count > max_count:
+        raise _entries_refusal(max_count, count, by_folder, rebuildable)
     if total > max_bytes:
         largest, largest_bytes = max(by_top.items(), key=lambda kv: kv[1])
         raise _ArchiveTooLarge(
@@ -1099,6 +1257,115 @@ def _manifest_components(snap: Path) -> list[str] | None:
             + ", ".join(_safe_name(d) for d in dropped)
         )
     return known
+
+
+#: The largest ``MANIFEST.json`` the readers below parse. A real one is a few kilobytes
+#: even with a long ``skipped`` list; the bound keeps a hostile member out of memory.
+_MANIFEST_READ_LIMIT = 16 * 1024 * 1024
+
+
+def _skips_in(raw: bytes) -> frozenset[PurePath] | None:
+    """The data-home-relative paths the manifest *raw* lists under ``skipped``.
+
+    ``None`` when *raw* is not a manifest object with a ``skipped`` list.
+    Both slash spellings are accepted so a Windows omission preserves live data on POSIX.
+    """
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    skipped = manifest.get("skipped") if isinstance(manifest, dict) else None
+    if not isinstance(skipped, list):
+        return None
+    return frozenset(
+        PurePath(PureWindowsPath(entry["path"]).as_posix())
+        for entry in skipped
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"]
+    )
+
+
+def _recorded_skips(snap: Path) -> frozenset[PurePath] | None:
+    """What the EXTRACTED bundle *snap* lists as skipped; ``None`` with no skip record.
+
+    A replace restore asks this before it removes a live document the bundle lacks.
+    ``None`` (no manifest, or one with no ``skipped`` list) keeps the ordinary reading of
+    that absence: the source had none. The restore has already parsed this manifest whole
+    (``_manifest_components``), so it is read here with no size bound and no swallowed
+    error: either would turn a record this reader could not take in into that removal.
+    An ``OSError`` propagates, and the replace rolls back instead.
+    """
+    mf = snap / "MANIFEST.json"
+    if not mf.is_file():
+        return None
+    return _skips_in(mf.read_bytes())
+
+
+def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
+    """Whether *skips* lists the data-home-relative *rel*, or a directory above it."""
+    if not skips:
+        return False
+    path = PurePath(rel)
+    return any(path == skip or skip in path.parents for skip in skips)
+
+
+def _could_not_carry(snap: Path, rel: str) -> bool:
+    """Whether the EXTRACTED bundle *snap* lacks the file *rel* and lists it as skipped.
+
+    A replace keeps the live document then: the absence says nothing about it.
+    """
+    return not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel)
+
+
+def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
+    """Whether the published *bundle* is known to hold nothing at or under any of *paths*.
+
+    The ``--keep`` prune asks this of an OLDER bundle after a run that omitted *paths*
+    (data-home-relative). Its manifest must be readable with a ``skipped`` list, and no
+    regular-file member may sit at or under any requested path. A skip record alone
+    does not prove absence: ``db_unpinned_source`` can accompany a staged byte copy.
+
+    False otherwise, an unreadable archive or manifest included: a surplus bundle costs
+    disk, and a prune on a guess can cost the last copy of the data.
+    """
+    wanted = [PurePath(p) for p in paths]
+    manifest_read = False
+    try:
+        with tarfile.open(bundle) as tf:
+            for member in tf:
+                parts = PurePosixPath(member.name).parts
+                if len(parts) < 2:
+                    continue
+                if len(parts) == 2 and parts[1] == "MANIFEST.json" and not manifest_read:
+                    if not member.isfile() or member.size > _MANIFEST_READ_LIMIT:
+                        return False
+                    handle = tf.extractfile(member)
+                    skips = _skips_in(handle.read()) if handle is not None else None
+                    if skips is None:
+                        return False
+                    manifest_read = True
+                    continue
+                rel = PurePath(*parts[1:])
+                if member.isfile() and any(rel == p or p in rel.parents for p in wanted):
+                    return False
+    except (OSError, EOFError, tarfile.TarError, zlib.error):
+        return False
+    return manifest_read
+
+
+def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
+    """Whether the open *archive* holds any regular file besides its root ``MANIFEST.json``.
+
+    A run whose data home holds nothing the selected components carry, as when a
+    scheduled run reads a data home nobody has used, writes a bundle with only its
+    manifest. ``snapshot_main`` asks this of the bundle it just wrote, through the
+    read-back probe that already walked every header, so the ``--keep`` prune never
+    counts such a bundle as a backup.
+    """
+    for member in archive:
+        parts = PurePosixPath(member.name).parts
+        if member.isfile() and len(parts) >= 2 and parts[1:] != ("MANIFEST.json",):
+            return True
+    return False
 
 
 def _bundle_carries_named_stores(snap: Path) -> bool:

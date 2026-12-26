@@ -2,7 +2,9 @@
 
 These two servers' schemas live in several owners, so their registries live here;
 a server whose schemas share one owner keeps its registry beside them. A tool absent
-from its server's registry has its arguments passed through raw.
+from its server's registry has its arguments passed through raw, except a tool an
+installed app declares, which ``mcp_core._validate_args`` checks against its declared
+schema (``mcp_tools.app_tools.tool_schema``).
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
 module never imports that facade.
@@ -10,18 +12,6 @@ module never imports that facade.
 
 from __future__ import annotations
 
-from kiro_crew.apps import builtin_agent_tools as _builtin_agent_tools
-from kiro_crew.validation_parts.app_schemas import (
-    ISSUE_RADAR_CREW_READ_SCHEMA,
-    ISSUE_RADAR_CREW_RECORD_SCHEMA,
-    ISSUE_RADAR_RECORD_INVESTIGATION_SCHEMA,
-    OPS_MISSION_CONTROL_API_SCHEMA,
-    POD_DOWN_SCHEMA,
-    POD_LS_SCHEMA,
-    POD_RESTART_SCHEMA,
-    POD_STATUS_SCHEMA,
-    POD_UP_SCHEMA,
-)
 from kiro_crew.validation_parts.artifact_schemas import (
     ARTIFACT_DELETE_COMMENT_SCHEMA,
     ARTIFACT_DELETE_SCHEMA,
@@ -66,11 +56,14 @@ from kiro_crew.validation_parts.core_agent_schemas import (
     LEARN_ADD_SCHEMA,
     LEARN_LIST_SCHEMA,
     LEARN_REMOVE_SCHEMA,
+    LEARN_UPDATE_SCHEMA,
+    MEMORY_RATE_SCHEMA,
     MONITOR_INSPECT_SCHEMA,
     MONITOR_START_SCHEMA,
     MONITOR_STOP_SCHEMA,
     MONITOR_UPDATE_SCHEMA,
     MONITOR_WATCH_SCHEMA,
+    PINNED_MEMORY_SCHEMA,
     RESOURCE_STATUS_SCHEMA,
     SESSION_LEDGER_READ_SCHEMA,
     SESSION_LEDGER_RECORD_SCHEMA,
@@ -81,11 +74,16 @@ from kiro_crew.validation_parts.core_agent_schemas import (
     TASK_RUN_SCHEMA,
 )
 from kiro_crew.validation_parts.core_turn_schemas import (
+    APP_STORE_SEARCH_SCHEMA,
+    CHAT_RENAME_SCHEMA,
     CHAT_TAG_SCHEMA,
     DELETE_MESSAGE_SCHEMA,
     NOTHING_TO_DO_SCHEMA,
+    PROPOSE_HOOK_SCHEMA,
     REQUEST_SERVER_SCHEMA,
     RESET_CONVERSATION_SCHEMA,
+    SCHEDULE_SCHEMA,
+    SECTION_MARKER_SCHEMA,
     SET_PROJECT_SCHEMA,
     SKILL_DISCOVER_SCHEMA,
     SKILL_FETCH_SCHEMA,
@@ -100,17 +98,23 @@ from kiro_crew.validation_parts.core_turn_schemas import (
 )
 from kiro_crew.validation_parts.field_engine import ToolSchema
 from kiro_crew.validation_parts.messaging_session_schemas import (
+    CREW_LIST_SCHEMA,
     DISMISS_NOTIFICATION_SCHEMA,
     GET_CHAT_SESSION_SCHEMA,
     KNOWLEDGE_ADD_DOCUMENT_SCHEMA,
     KNOWLEDGE_DEDUP_SCHEMA,
     KNOWLEDGE_LIST_SOURCES_SCHEMA,
+    KNOWLEDGE_REMOVE_SOURCE_SCHEMA,
     LIST_SESSIONS_SCHEMA,
     LOCAL_KNOWLEDGE_SEARCH_SCHEMA,
+    MCP_SERVER_WAIT_SCHEMA,
+    OPEN_IN_APP_SCHEMA,
     READ_SLACK_HISTORY_SCHEMA,
     READ_SLACK_PROFILE_SCHEMA,
     REGISTER_HOOK_SCHEMA,
     ROUTE_CREW_SCHEMA,
+    SCREEN_CLEAR_SCHEMA,
+    SCREEN_DRAW_SCHEMA,
     SEARCH_CHAT_HISTORY_SCHEMA,
     SEND_MESSAGE_SCHEMA,
     SEND_NOTIFICATION_SCHEMA,
@@ -124,20 +128,27 @@ from kiro_crew.validation_parts.messaging_session_schemas import (
     SESSION_GENERATE_TITLE_SCHEMA,
     SESSION_HANDOFF_SCHEMA,
     SESSION_HISTORY_LIST_SCHEMA,
+    SESSION_QUEUE_SCHEMA,
     SESSION_READ_MESSAGE_SCHEMA,
     SESSION_RELEASE_SCHEMA,
     SESSION_RELOAD_SCHEMA,
     SESSION_RENAME_SCHEMA,
     SESSION_RETRY_SCHEMA,
     SESSION_REVIVE_SCHEMA,
+    SESSION_RUN_QUEUED_SCHEMA,
     SESSION_SEND_SCHEMA,
     SESSION_SET_COLOR_SCHEMA,
     SESSION_SET_MODEL_SCHEMA,
+    SESSION_SET_NOTE_SCHEMA,
     SESSION_STATUS_SCHEMA,
     SESSION_STOP_SCHEMA,
     SESSION_SUMMARY_SCHEMA,
+    SESSIONS_FIND_SCHEMA,
+    SESSIONS_OVERVIEW_SCHEMA,
     WAIT_SCHEMA,
+    WEBHOOK_CONNECTION_SCHEMA,
     WORK_DISPATCH_SCHEMA,
+    WORKER_CAPABILITIES_SCHEMA,
 )
 
 # ── Schema Registry ──
@@ -152,11 +163,15 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "learn_add": LEARN_ADD_SCHEMA,
     "learn_list": LEARN_LIST_SCHEMA,
     "learn_remove": LEARN_REMOVE_SCHEMA,
+    "learn_update": LEARN_UPDATE_SCHEMA,
+    "pinned_memory": PINNED_MEMORY_SCHEMA,
+    "memory_rate": MEMORY_RATE_SCHEMA,
     "session_ledger_read": SESSION_LEDGER_READ_SCHEMA,
     "session_ledger_record": SESSION_LEDGER_RECORD_SCHEMA,
     "skill_search": SKILL_SEARCH_SCHEMA,
     "skill_discover": SKILL_DISCOVER_SCHEMA,
     "skill_fetch": SKILL_FETCH_SCHEMA,
+    "app_store_search": APP_STORE_SEARCH_SCHEMA,
     "task_run": TASK_RUN_SCHEMA,
     "send_message": SEND_MESSAGE_SCHEMA,
     "send_notification": SEND_NOTIFICATION_SCHEMA,
@@ -164,7 +179,9 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "read_slack_profile": READ_SLACK_PROFILE_SCHEMA,
     "read_slack_history": READ_SLACK_HISTORY_SCHEMA,
     "wait": WAIT_SCHEMA,
+    "mcp_server_wait": MCP_SERVER_WAIT_SCHEMA,
     "register_hook": REGISTER_HOOK_SCHEMA,
+    "webhook_connection": WEBHOOK_CONNECTION_SCHEMA,
     "file_send": FILE_SEND_SCHEMA,
     "autonudge_stop": AUTONUDGE_STOP_SCHEMA,
     "monitor_watch": MONITOR_WATCH_SCHEMA,
@@ -180,13 +197,23 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "knowledge_dedup": KNOWLEDGE_DEDUP_SCHEMA,
     "knowledge_add_document": KNOWLEDGE_ADD_DOCUMENT_SCHEMA,
     "knowledge_list_sources": KNOWLEDGE_LIST_SOURCES_SCHEMA,
+    "knowledge_remove_source": KNOWLEDGE_REMOVE_SOURCE_SCHEMA,
     "search_chat_history": SEARCH_CHAT_HISTORY_SCHEMA,
     "get_chat_session": GET_CHAT_SESSION_SCHEMA,
     "list_sessions": LIST_SESSIONS_SCHEMA,
+    "sessions_overview": SESSIONS_OVERVIEW_SCHEMA,
+    "sessions_find": SESSIONS_FIND_SCHEMA,
+    "open_in_app": OPEN_IN_APP_SCHEMA,
+    "screen_draw": SCREEN_DRAW_SCHEMA,
+    "screen_clear": SCREEN_CLEAR_SCHEMA,
     "set_project": SET_PROJECT_SCHEMA,
     "reset_conversation": RESET_CONVERSATION_SCHEMA,
     "chat_tag": CHAT_TAG_SCHEMA,
+    "schedule": SCHEDULE_SCHEMA,
+    "chat_rename": CHAT_RENAME_SCHEMA,
     "request_server": REQUEST_SERVER_SCHEMA,
+    "propose_hook": PROPOSE_HOOK_SCHEMA,
+    "section_marker": SECTION_MARKER_SCHEMA,
     "suggest_followup": SUGGEST_FOLLOWUP_SCHEMA,
     "artifact_save": ARTIFACT_SAVE_SCHEMA,
     "artifact_get": ARTIFACT_GET_SCHEMA,
@@ -220,21 +247,6 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "workflow_rerun_subtree": WORKFLOW_RERUN_SCHEMA,
     "workflow_library_list": WORKFLOW_LIBRARY_LIST_SCHEMA,
     "deploy_artifact": DEPLOY_ARTIFACT_SCHEMA,
-    "issue_radar_record_investigation": ISSUE_RADAR_RECORD_INVESTIGATION_SCHEMA,
-    "ops_mission_control_api": OPS_MISSION_CONTROL_API_SCHEMA,
-    "pod_up": POD_UP_SCHEMA,
-    "pod_restart": POD_RESTART_SCHEMA,
-    "pod_down": POD_DOWN_SCHEMA,
-    "pod_status": POD_STATUS_SCHEMA,
-    "pod_ls": POD_LS_SCHEMA,
-    # Registered even though ``issue_radar_crew_read`` takes no arguments: an
-    # unregistered tool's args pass through raw, and the empty-field schema is
-    # also what makes an unknown arg an "Error:" string instead of a stdio-loop
-    # crash that takes the whole kirocrew-core server down for the session.
-    "issue_radar_crew_read": ISSUE_RADAR_CREW_READ_SCHEMA,
-    "issue_radar_crew_record": ISSUE_RADAR_CREW_RECORD_SCHEMA,
-    # The tools a built-in app declares as data, each checked by its declared fields.
-    **_builtin_agent_tools.tool_schemas(),
 }
 
 
@@ -256,6 +268,7 @@ MCP_DASHBOARD_SCHEMAS: dict[str, ToolSchema] = {
     "session_set_model": SESSION_SET_MODEL_SCHEMA,
     "session_reload": SESSION_RELOAD_SCHEMA,
     "session_set_color": SESSION_SET_COLOR_SCHEMA,
+    "session_set_note": SESSION_SET_NOTE_SCHEMA,
     "session_rename": SESSION_RENAME_SCHEMA,
     "session_generate_title": SESSION_GENERATE_TITLE_SCHEMA,
     "session_close": SESSION_CLOSE_SCHEMA,
@@ -270,6 +283,10 @@ MCP_DASHBOARD_SCHEMAS: dict[str, ToolSchema] = {
     "session_read_message": SESSION_READ_MESSAGE_SCHEMA,
     "session_summary": SESSION_SUMMARY_SCHEMA,
     "work_dispatch": WORK_DISPATCH_SCHEMA,
+    "session_queue": SESSION_QUEUE_SCHEMA,
+    "crew_list": CREW_LIST_SCHEMA,
+    "worker_capabilities": WORKER_CAPABILITIES_SCHEMA,
+    "session_run_queued": SESSION_RUN_QUEUED_SCHEMA,
     "chat_folder_tree": CHAT_FOLDER_TREE_SCHEMA,
     "chat_folder_create": CHAT_FOLDER_CREATE_SCHEMA,
     "chat_folder_move": CHAT_FOLDER_MOVE_SCHEMA,

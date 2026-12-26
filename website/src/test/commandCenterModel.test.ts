@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { FAILED_WORKFLOW_BLOCKED_MS, buildCommandCenter, questionText, runTitle, scopedSlots, slotKey, type CommandCenterSources } from '../pages/chat/command-center/model'
+import answerableCases from '../../../test/fixtures/inbox_answerable_cases.json'
+import { FAILED_WORKFLOW_BLOCKED_MS, buildCommandCenter, decidedInItsChat, questionText, runTitle, scopedSlots, slotKey, type CommandCenterSources } from '../pages/chat/command-center/model'
+import { slotNeedsMe } from '../pages/chat-sidebar/needsMeCard'
 import type { ChatSlot, SubagentActivity } from '../types'
 
 const slot = (key: string, extra: Partial<ChatSlot> = {}): ChatSlot => ({ key, messages: 0, running: false, ...extra })
@@ -104,14 +106,28 @@ describe('command center projection', () => {
     expect(model.settled).toBe(false)
     expect(buildCommandCenter(sources({ slots: [slot('root', { has_options: false, options: ['stale'] })] })).attention).toEqual([])
   })
-  it.each(['/clear', '  /model x'])('drops the slash-command follow-up label %j while keeping a safe choice', label => {
+  it.each(['/clear', '  /model x', 'Run $deploy now'])('drops the command-shaped follow-up label %j while keeping a safe choice', label => {
     const model = buildCommandCenter(sources({ slots: [slot('root', { has_options: true, options: [label, 'Keep it'] })] }))
     expect(model.attention).toHaveLength(1)
     expect(model.attention[0].question!.questions[0].options).toEqual([{ label: 'Keep it' }])
+    expect(model.attention[0].sessionOnlyOptions).toBe(1)
   })
-  it('omits a follow-up question when every option is a slash command', () => {
-    const model = buildCommandCenter(sources({ slots: [slot('root', { has_options: true, options: ['/clear'] })] }))
-    expect(model.attention).toEqual([])
+  it('withholds a digit-only token, which the resolver loads like any skill name', () => {
+    const model = buildCommandCenter(sources({ slots: [slot('root', { has_options: true, options: ['Approve $40 spend', 'Reject it'] })] }))
+    expect(model.attention[0].question!.questions[0].options).toEqual([{ label: 'Reject it' }])
+    expect(model.attention[0].sessionOnlyOptions).toBe(1)
+  })
+  it('keeps the card when every option is command-shaped, so the ask is not hidden', () => {
+    const model = buildCommandCenter(sources({ slots: [slot('root', { has_options: true, options: ['/clear', 'Run $deploy now'] })] }))
+    expect(model.attention).toHaveLength(1)
+    expect(model.attention[0].kind).toBe('question')
+    expect(model.attention[0].question!.questions[0].options).toEqual([])
+    expect(model.attention[0].sessionOnlyOptions).toBe(2)
+  })
+  it('flags the sidebar needs-me signal for the same all-withheld reply the card keeps', () => {
+    const waiting = slot('root', { has_options: true, options: ['@deploy', 'Approve $40 spend'] })
+    expect(slotNeedsMe(waiting, false)).toBe(true)
+    expect(slotNeedsMe(slot('root', { has_options: true, options: ['@deploy'], running: true }), false)).toBe(false)
   })
   it('keys identical options separately for each new reply but keeps the same reply stable', () => {
     const card = (options_ts: string) => buildCommandCenter(sources({ slots: [slot('root', {
@@ -164,6 +180,14 @@ describe('command center projection', () => {
     }))
     expect(model.attention).toHaveLength(1)
     expect(model.attention[0]).toMatchObject({ id: 'approval:root:req:inst-req', slot: 'root', approvalMode: 'normal', approval: { id: 'req', slot: 'dashboard:root' } })
+  })
+  it('lists a sub-agent override card as its session to open, with no approve to send', () => {
+    const model = buildCommandCenter(sources({
+      approvals: [{ id: 'req', instance: 'inst', slot: 'dashboard:root', tool: 'shell', deny_override_rule: 'local-destructive-chmod-777' }],
+    }))
+    expect(model.attention).toHaveLength(1)
+    expect(model.attention[0]).toMatchObject({ id: 'session-approval:root', slot: 'root', kind: 'approval' })
+    expect(model.attention[0].approval).toBeUndefined()
   })
   it('keys a coordinator replacement request separately from the decided card it replaces', () => {
     const card = (instance: string) => buildCommandCenter(sources({
@@ -220,6 +244,16 @@ describe('command center projection', () => {
     const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval }), slot('child', { created_by: 'root', pending_approval: true, pending_approval_info: approval, trust_reads: true })] }))
     expect(model.attention.map(a => a.id)).toEqual(['native-approval:root:same:row-same', 'native-approval:child:same:row-same'])
     expect(model.attention.map(a => a.approvalMode)).toEqual(['normal', 'trust_reads'])
+  })
+  it('keeps what a yes covers for the session on a native approval', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'aws ec2 x', tool_kind: 'execute', session_allow: 'aws ec2' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention[0].approval?.session_allow).toBe('aws ec2')
+  })
+  it('lists a security-rule override with no buttons, whichever registry holds it', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'x', tool_kind: 'execute', deny_override: '1' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention.map(a => [a.id, a.approval])).toEqual([['session-approval:root', undefined]])
   })
   it('counts only explicit failed and stalled runs as blocked', () => {
     const model = buildCommandCenter(sources({ subagents: { root: {
@@ -310,6 +344,11 @@ describe('command center projection', () => {
     expect(model.settled).toBe(false)
   })
 
+  it('rests a session whose queue holds only restored cards, which wait for the person', () => {
+    const model = buildCommandCenter(sources({ slots: [slot('root', { queue_depth: 1, queue_held_depth: 1 })] }))
+    expect(model.nodes[0].state).toBe('idle')
+  })
+
   it('settles only when every run rests, the plan is complete and the board omitted nothing', () => {
     const done = { item_id: 'a', title: 'a', state: 'accepted' }
     expect(buildCommandCenter(sources({ work: { items: [done] } })).settled).toBe(true)
@@ -336,5 +375,21 @@ describe('effectiveApprovalMode', () => {
     expect(effectiveApprovalMode('normal', slot)).toBe('trust')
     expect(effectiveApprovalMode('normal', slot)).toBe(slotApprovalMode('normal', slot))
     expect(effectiveApprovalMode('normal', { ...slot, trust_scope: '' })).toBe('normal')
+  })
+})
+
+describe('an approval only its chat decides', () => {
+  it('gives every case of the table the gateway reads', () => {
+    for (const c of answerableCases.cases) expect(decidedInItsChat(c.approval, c.slot), c.name).toBe(c.in_its_chat)
+  })
+
+  // The bell's rule only: the Command Center keeps its buttons on these two kinds.
+  it.each([{ soft_confirm: 's3.rb' }, { aws_first_use: '1' }])('leaves the Command Center its Approve and Reject (%o)', mark => {
+    const native = { origin: 'native' as const, request_mid: 'm1', request_id: 'r1', tool: 'shell', tool_input: 'aws s3 rb', tool_kind: 'execute', ...mark }
+    const own = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: native })] }))
+    expect(own.attention.map(a => [a.id, a.approval?.id])).toEqual([['native-approval:root:r1:m1', 'r1']])
+    expect(decidedInItsChat(own.attention[0].approval!, own.attention[0].slot)).toBe(true)
+    const listed = buildCommandCenter(sources({ slots: [slot('root')], approvals: [{ id: 'req', instance: 'inst', slot: 'dashboard:root', tool: 'shell', ...mark }] }))
+    expect(listed.attention.map(a => [a.id, a.approval?.id])).toEqual([['approval:root:req:inst', 'req']])
   })
 })

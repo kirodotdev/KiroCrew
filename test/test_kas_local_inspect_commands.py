@@ -11,19 +11,22 @@ a session, and none prints a server's env, headers, command or args.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from chat_test_helpers import _make_state
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard.chat_runner import _run_chat, effective_session_key
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.testing.synthetic_credentials import github_classic
 
-_SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+_SECRET = github_classic(seed=407)
 
 
 @pytest.fixture(autouse=True)
@@ -412,6 +415,43 @@ class TestMcp:
         assert _SECRET not in text
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("entry", "reads"),
+        [
+            ({"status": "disabled"}, "switched off"),
+            ({"status": "disabled", "failedAuthorization": True}, "waiting for sign-in"),
+        ],
+        ids=["switched-off", "switched-off-awaiting-sign-in"],
+    )
+    async def test_a_host_disabled_server_reads_switched_off(self, tmp_path, entry, reads) -> None:
+        """A server the host reports ``disabled`` is in no bucket of the report, so
+        ``/mcp`` reads its ``states``: switched off, not failed, not unreported. One
+        that also waits for a sign-in keeps the sign-in reading."""
+        from kiro_crew.acp.mcp_session_report import McpSessionReport
+        from kiro_crew.acp.types import JsonRpcMessage
+
+        report = McpSessionReport(folded_on_arrival=True)
+        report.begin_session([{"name": "kirocrew-core"}, {"name": "gh"}])
+        servers = [
+            {"name": "kirocrew-core", "status": "connected"},
+            {"name": "gh", **entry},
+        ]
+        report.fold_frame(
+            JsonRpcMessage.from_dict(
+                {"method": "_kiro/mcp/status", "params": {"sessionId": "s", "servers": servers}}
+            )
+        )
+        state, slot, _client, calls = _live(tmp_path)
+        slot.set_mcp_report(report.payload(), "sid-3")
+
+        await _run_chat(state, slot, "/mcp")
+
+        _assert_local(state, calls)
+        text = _reply(slot)
+        assert "`kirocrew-core`: ready" in text, text
+        assert f"`gh`: {reads}\n" in text + "\n", text
+
+    @pytest.mark.asyncio
     async def test_a_declared_server_with_no_report_is_listed(self, tmp_path) -> None:
         """A server the agent entry declares is listed even before it reports, so
         ``/mcp`` names every server ``/tools`` names."""
@@ -553,6 +593,40 @@ class TestUsage:
         assert "- Resets: 2026-11-01" in text
 
     @pytest.mark.asyncio
+    async def test_a_shared_pool_with_no_personal_limit_shows_the_credits_used(
+        self, tmp_path, usage_cache
+    ) -> None:
+        """RED on main: a shared pool's user read "No credit reading yet"."""
+        state, slot, _client, calls = _live(tmp_path)
+        usage_cache(
+            {
+                "credits_used": 1234,
+                "credits_no_limit": True,
+                "resets": "2027-01-01",
+                "add_on_credits": {"left": 1100, "total": 1500},
+                "credit_pool": {"used": 90000, "total": 100200},
+            }
+        )
+
+        await _run_chat(state, slot, "/usage")
+
+        _assert_local(state, calls)
+        text = _reply(slot)
+        assert "Credits: 1,234 used, with no personal limit (shared credit pool)." in text, text
+        assert "- Resets: 2027-01-01" in text
+        assert "- Additional credits: 1,100 left of 1,500" in text, text
+        assert "- Organization's shared pool: 90,000 of 100,200 used" in text, text
+
+    @pytest.mark.parametrize(
+        ("number", "text"),
+        [(0.004, "<0.01"), (0.005, "0.01"), (0.25, "0.25"), (0.0, "0"), (3.0, "3")],
+    )
+    def test_a_small_positive_figure_never_reads_zero(self, number, text) -> None:
+        from kiro_crew.dashboard.kas_local_commands import _amount
+
+        assert _amount(number) == text
+
+    @pytest.mark.asyncio
     async def test_the_current_crew_sign_ins_reading_is_shown(self, tmp_path, usage_cache) -> None:
         state, slot, _client, calls = _live(tmp_path)
         usage_cache(dict(_READING), published_fp="fp-b", vault_owned=True, current_fp="fp-b")
@@ -632,6 +706,29 @@ class TestUsage:
 
         _assert_local(state, calls)
         assert "sign in again" in _reply(slot)
+
+    @pytest.mark.asyncio
+    async def test_a_plan_without_a_limit_says_so(self, tmp_path, usage_cache) -> None:
+        state, slot, _client, calls = _live(tmp_path)
+        usage_cache({"available": False, "reason": "plan_without_limit"})
+
+        await _run_chat(state, slot, "/usage")
+
+        _assert_local(state, calls)
+        assert "no credit limit for the signed-in account" in _reply(slot), _reply(slot)
+        assert "Try `/usage` again" not in _reply(slot)
+
+    @pytest.mark.asyncio
+    async def test_the_key_as_the_sign_in_says_so(self, tmp_path, usage_cache) -> None:
+        """RED on main: the key's marker read "No credit reading yet. Try again"."""
+        state, slot, _client, calls = _live(tmp_path)
+        usage_cache({"available": False, "reason": "api_key"})
+
+        await _run_chat(state, slot, "/usage")
+
+        _assert_local(state, calls)
+        assert "running on a KIRO_API_KEY" in _reply(slot), _reply(slot)
+        assert "Try `/usage` again" not in _reply(slot)
 
 
 class TestHelp:
@@ -745,6 +842,45 @@ class TestKasVerbs:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_failed_call_shows_a_fixed_line_and_logs_the_error(
+        self, tmp_path, caplog
+    ) -> None:
+        """RED on main: the raised exception's text was shown in the reply."""
+        state, slot, client, calls = _live(tmp_path)
+        client.cwd = str(tmp_path)
+        client.kas_command_call = AsyncMock(side_effect=RuntimeError("/home/u/secret detail"))
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.kas_local_commands"):
+            await _run_chat(state, slot, "/context clear")
+
+        _assert_local(state, calls)
+        text = _reply(slot)
+        assert "/home/u/secret detail" not in text, text
+        assert "The engine could not run the command." in text, text
+        logged = [r for r in caplog.records if r.exc_info]
+        assert logged and "secret detail" in str(logged[0].exc_info[1])
+
+    @pytest.mark.asyncio
+    async def test_a_signed_out_engine_shows_the_sign_in_remedy(self, tmp_path) -> None:
+        """RED before the fix: the host's sign-in remedy became the fixed line."""
+        from kiro_crew.acp.transport_errors import AcpAuthRequired
+        from kiro_crew.agent_sdk.host_auth import signed_out_message
+
+        state, slot, client, calls = _live(tmp_path)
+        client.cwd = str(tmp_path)
+        remedy = signed_out_message(ACP_BACKEND_KAS)
+        client.kas_command_call = AsyncMock(
+            side_effect=AcpAuthRequired(remedy, backend=ACP_BACKEND_KAS)
+        )
+
+        await _run_chat(state, slot, "/context clear")
+
+        _assert_local(state, calls)
+        text = _reply(slot)
+        assert remedy in text, text
+        assert "The engine could not run the command." not in text, text
+
+    @pytest.mark.asyncio
     async def test_an_engine_without_the_verb_says_so(self, tmp_path) -> None:
         state, slot, client, calls = _live(tmp_path)
         self._verb(client, tmp_path, None)
@@ -854,9 +990,7 @@ class TestKasCommandCall:
 
     @staticmethod
     def _handle(methods):
-        from kiro_crew.acp.session_handle import AcpSessionHandle
-
-        handle = AcpSessionHandle.__new__(AcpSessionHandle)
+        handle = bare_session_handle()
         handle._session_id = "s-1"
         handle._runtime = SimpleNamespace(
             acp_backend=ACP_BACKEND_KAS,

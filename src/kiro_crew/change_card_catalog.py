@@ -40,7 +40,11 @@ import sys as _sys
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, guide_catalog
+from kiro_crew import _facade_mirror
+from kiro_crew import change_card_mcp_server as _mcp_server_kind
+from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
+from kiro_crew import guide_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.change_card_catalog_kinds import (
     CHECK_IN_FIELDS,
@@ -61,6 +65,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
     KIND_SCHEDULE_CREATE,
     KIND_SECRET_SAVE,
     KIND_SETTING_CHANGE,
@@ -74,6 +79,7 @@ from kiro_crew.change_card_catalog_plans import (
     DASHBOARD_KEYS,
     DASHBOARD_LIST_OP_KEYS,
     IMPORT_STEP_CRON,
+    IMPORT_STEP_DASHBOARD,
     IMPORT_STEP_FILES,
     IMPORT_STEP_GOAL,
     IMPORT_STEP_RULES,
@@ -127,9 +133,9 @@ def extract_evidence(
     if kind in CREWMATE_CREATING_KINDS and step_index == 0:
         return pick("member_id", "name")
     if kind == KIND_CREWMATE_IMPORT and op == OP_APPLY:
-        # A cron step's job id and the fingerprint of the job as it made it; the
-        # import's Undo reads them only at a cron step.
-        return pick("id", "revision")
+        # A cron step's job id and the fingerprint of the job as it made it, and the
+        # dashboard step's adopted version; the import's Undo reads them at those steps.
+        return pick("id", "revision", "instance_version")
     if kind == KIND_CREWMATE_GOAL and op == OP_APPLY:
         # The goal the write added or changed, so the Undo of an added goal can
         # remove exactly that one.
@@ -151,10 +157,21 @@ def extract_evidence(
     if kind == KIND_CREWMATE_CAPABILITIES and step_index == 0:
         return pick("preview_token")
     if kind == KIND_CREWMATE_CAPABILITIES:
-        return pick("revision")
+        # And whether the Bot's new gateway-routed server waits for a gateway
+        # restart, which the applied record shows (``complete_apply``).
+        return pick("revision", "gateway_restart_required")
     if kind == KIND_TEMPLATE_MCP_SERVER:
         # The card the addition was recorded under: its Undo removes only that one.
         return pick("card_id")
+    if kind == _mcp_server_kind.KIND_MCP_SERVER:
+        # The launch the sharing step approves: read by the step before it.
+        return pick("expected_launch")
+    if kind == _memory_kind.KIND_CREWMATE_MEMORY:
+        # A group's preview returns the signed selection its apply step sends back.
+        return pick("preview_id", "changed_count")
+    if kind == _memory_send_kind.KIND_MEMORY_SEND and op == OP_APPLY:
+        # The copy job the Send started: its Undo is that job's own.
+        return pick("store", "job_id", "run", "epoch")
     if kind == KIND_MCP_INSTALL:
         return pick("name")
     if kind == KIND_MCP_ADD_CUSTOM:
@@ -163,7 +180,12 @@ def extract_evidence(
             {"added": [a for a in added if isinstance(a, str)]} if isinstance(added, list) else {}
         )
     if kind == KIND_CONNECTION_CONNECT:
-        return pick("state")
+        # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
+        # ``not_saved`` marks a sign-in nothing kept (``mint_kas``), so the card did not connect.
+        picked = pick("state", "reason")
+        if data.get("not_saved") is True:
+            picked["not_saved"] = True
+        return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -176,7 +198,8 @@ def poll_outcome(kind: str, evidence: dict[str, Any]) -> str | None:
     if kind == KIND_CONNECTION_CONNECT:
         state = evidence.get("state")
         if state == "granted":
-            return "done"
+            # A sign-in that was not saved leaves the account not connected.
+            return "failed" if evidence.get("not_saved") is True else "done"
         if state in ("failed", "expired", "idle"):
             return "failed"
     return None
@@ -193,7 +216,7 @@ def _apply_step_is_write(step: dict[str, Any]) -> bool:
     if str(step.get("method", "")).upper() == "GET":
         return False
     path = str(step.get("path", "")).partition("?")[0]
-    return not path.endswith("/capabilities/preview")
+    return not path.endswith("/capabilities/preview") and path != _memory_kind.PREVIEW_ROUTE
 
 
 def applied_write_count(apply_plan: list[dict[str, Any]], succeeded: int) -> int:
@@ -252,6 +275,8 @@ def _build_undo(
         return [step("DELETE", f"/api/crons/{_q(str(job_id))}")], None
     if kind == KIND_CREWMATE_IMPORT:
         return import_undo(p, evidence, applied_steps), None
+    if kind == _memory_send_kind.KIND_MEMORY_SEND:
+        return _memory_send_kind.undo_plan(p, ev(0))
     if kind in CREWMATE_CREATING_KINDS:
         plan = []
         at = _create_schedule_index(evidence)
@@ -259,7 +284,9 @@ def _build_undo(
         if applied_steps > at and job_id:
             plan.append(step("DELETE", f"/api/crons/{_q(str(job_id))}"))
         name = ev(0).get("name") or p["name"]
-        plan.append(step("DELETE", f"/api/agents/{_q(str(name))}"))
+        from kiro_crew.agent_url_path import agent_path
+
+        plan.append(step("DELETE", agent_path(str(name))))
         return plan, None
     if kind == KIND_CREWMATE_UPDATE:
         fields = before.get("fields") or {}
@@ -273,8 +300,10 @@ def _build_undo(
         # The undo's expected mode is the one the card WROTE: a profile save
         # that landed since is a newer choice, and the route's compare-and-set
         # refuses to overwrite it (409 approval_mode_conflict).
+        from kiro_crew.agent_url_path import agent_record_write
+
         return [
-            step("PUT", f"/api/agents/{_q(p['name'])}", _crewmate_put_body(old, p["fields"]))
+            step("PUT", *agent_record_write(p["name"], _crewmate_put_body(old, p["fields"])))
         ], None
     if kind == KIND_CREWMATE_GOAL:
         # Back to the goals before the card, and only while the goal still reads
@@ -440,6 +469,15 @@ def undo_label(kind: str) -> str:
     return "undo"
 
 
+def card_ttl_seconds(kind: str, default: float) -> float:
+    """How long a pending card of *kind* stays answerable: *default*, or its kind's own."""
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import TTL_SECONDS
+
+        return float(TTL_SECONDS)
+    return default
+
+
 def result_summary(
     kind: str,
     params: dict[str, Any],
@@ -447,16 +485,23 @@ def result_summary(
     title: str,
     *,
     failed_step: int | None = None,
+    result: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
-    *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *failed_step* is the apply step a ``partial`` card stopped at, when known; *result* the
+    data a step added under the card's ``result`` (an ``owner.action`` card's presser).
     """
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
             return f"Yes: “{name}” is building its Dashboard page"
         return f"Not now: “{name}” keeps its current Dashboard page"
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import ANSWERED_BY, OUTCOME, summary
+
+        kept = result or {}
+        return summary(params, status, kept.get(ANSWERED_BY), title, kept.get(OUTCOME))
     if status == "applied":
         return f"Done: {title}"
     if status == "partial":
@@ -470,6 +515,7 @@ def result_summary(
                     IMPORT_STEP_GOAL: "its goal",
                     IMPORT_STEP_RULES: "its rules",
                     IMPORT_STEP_FILES: "its skills, scripts and picture",
+                    IMPORT_STEP_DASHBOARD: "its dashboard",
                     IMPORT_STEP_CRON: "its schedules",
                 }.get(roles[failed_step] if failed_step < len(roles) else "", "every part")
                 return (
@@ -521,6 +567,9 @@ def describe_manual_change(
         segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))
         if segments & {"token", "secret", "password", "key", "credential", "credentials"}:
             return f"changed config {s(path)}"
+        if b.get("unset") is True:
+            # The leaf is removed, not set to null: the key reads its default again.
+            return f"reset config {s(path)} to its default"
         return f"changed config {s(path)} {s(before)}→{s(b.get('value'))}"
     if route == ("PUT", "/api/members/{slug}/goals/key-results"):
         raw_items = b.get("items")
@@ -551,6 +600,11 @@ def describe_manual_change(
         return f"deleted schedule {s(name)}"
     if route == ("POST", "/api/agents"):
         return f"created Bot “{s(b.get('name'))}”"
+    if route == ("PUT", "/api/agents"):
+        # Body-form route: crew name comes from the request body.
+        body_name = s(b.get("name") or name)
+        update_fields = {k for k in b if k != "name"}
+        return f"updated Bot {body_name!s} ({', '.join(sorted(str(k) for k in update_fields)[:6])})"
     if route == ("PUT", "/api/agents/{name}"):
         return f"updated Bot {s(name)} ({', '.join(sorted(str(k) for k in b)[:6])})"
     if route == ("DELETE", "/api/agents/{name}"):
@@ -573,6 +627,8 @@ def describe_manual_change(
         servers = b.get("servers")
         servers = servers if isinstance(servers, dict) else {}
         return f"added custom MCP server(s) {s(', '.join(str(k) for k in servers))}"
+    if route == ("POST", "/api/mcp/project-file"):
+        return f"added MCP server {s(b.get('name'))} to {s(b.get('file'))} in a chat folder"
     if route == ("POST", "/api/mcp/remove"):
         return f"removed MCP server {s(b.get('name'))}"
     if route == ("POST", "/api/mcp/apply"):
@@ -626,26 +682,45 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/crons/{job_id}"),
         ("DELETE", "/api/crons/{job_id}"),
         ("POST", "/api/agents"),
+        ("PUT", "/api/agents"),
         ("PUT", "/api/agents/{name}"),
         ("DELETE", "/api/agents/{name}"),
         ("POST", "/api/agents/{name}/capabilities/preview"),
         ("PUT", "/api/agents/{name}/capabilities"),
+        # The base64url twins (`kiro_crew/agent_url_path.py`); the hook reads
+        # each as its path-form template (`change_cards.route_key`).
+        ("DELETE", "/api/agents/b64/{name_b64}"),
+        ("POST", "/api/agents/b64/{name_b64}/capabilities/preview"),
+        ("PUT", "/api/agents/b64/{name_b64}/capabilities"),
         ("PATCH", "/api/agents/detail/{name}"),
         ("POST", "/api/agents/detail/{name}/mcp-additions"),
         ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
         ("PUT", "/api/members/{slug}/goals/long-term"),
         ("PUT", "/api/members/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        # The Goals tab's Crew API Owner twins (`dashboard/crew_api_owner_goals.py`);
+        # the hook reads each as its /api template (`OWNER_TWIN_ROUTE_ALIASES`).
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"),
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/rules"),
         ("POST", "/api/members/{slug}/import-files"),
         ("DELETE", "/api/members/{slug}/import-files"),
         ("POST", "/api/members/{slug}/dashboard/page-offer"),
+        ("POST", "/api/members/{slug}/dashboard/template"),
+        ("DELETE", "/api/members/{slug}/dashboard/template"),
         ("POST", "/api/mcp/discover/install"),
         ("POST", "/api/mcp/custom"),
+        ("PUT", "/api/mcp/custom/{name}"),
+        ("POST", "/api/mcp-gateway/enable"),
+        ("GET", "/api/mcp-gateway/servers/launch"),
+        ("POST", "/api/mcp-gateway/servers/stub"),
+        ("POST", "/api/sessions/restart"),
+        ("POST", "/api/mcp/project-file"),
         ("POST", "/api/mcp/remove"),
         ("POST", "/api/mcp/apply"),
         ("POST", "/api/mcp/toggle"),
         ("POST", "/api/mcp/toggle-tool"),
+        ("POST", "/api/mcp/project-servers/approve"),
         ("POST", "/api/connections/mint"),
         ("GET", "/api/connections/mint"),
         ("POST", "/api/connections/disconnect"),
@@ -659,8 +734,25 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/chat/folders/{id}"),
         ("POST", "/api/workflows/definitions"),
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+        ("POST", _memory_kind.PREVIEW_ROUTE),
+        ("POST", _memory_kind.APPLY_ROUTE),
+        ("POST", "/api/hooks"),
+        # An owner action card's one step (``change_card_owner_action``).
+        ("POST", "/api/owner-actions/perform"),
+        # A standing grant's card, made or ended (``change_card_owner_action_grant``).
+        ("POST", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
+        ("POST", _memory_send_kind.START_ROUTE),
+        ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
+#: The Crew API Owner twin of each hooked /api route, as registered. The change-card
+#: hook reads a twin's request as its /api template (``change_cards.route_key``), so
+#: an owner's save through either route writes the same memory line.
+OWNER_TWIN_ROUTE_ALIASES: dict[str, str] = {
+    "/v1/crew/owner/bots/{slug}/goals/long-term": "/api/members/{slug}/goals/long-term",
+    "/v1/crew/owner/bots/{slug}/goals/key-results": "/api/members/{slug}/goals/key-results",
+}
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
@@ -669,21 +761,54 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: is described in Global memory. The workflow-library routes are hooked so a
 #: ``workflow.save`` or ``workflow.update`` card can be applied through them; a
 #: saved script is code, not a setting, and an ordinary save from the Workflows
-#: tab stays off the hook entirely, so neither writes a memory line.
+#: tab stays off the hook entirely, so neither writes a memory line. The memory
+#: page's bulk edit routes are hooked so a ``crewmate.memory`` card can be applied
+#: through them; an ordinary edit from the Memory page writes no memory line.
 MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
+    # An Owner twin is read as its /api route (``OWNER_TWIN_ROUTE_ALIASES``), which is
+    # the memory route; the twin's own template never reaches the memory line.
+    *(("PUT", twin) for twin in OWNER_TWIN_ROUTE_ALIASES),
     # A launch line is code, never described in Global memory; the card itself
     # is the record.
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
+    ("POST", "/api/mcp/project-servers/approve"),
+    # An owner action and a grant are their own audit rows; the card is the record.
+    ("POST", "/api/owner-actions/perform"),
+    ("POST", "/api/owner-actions/grants"),
+    ("POST", "/api/owner-actions/grants/revoke"),
+    # Hooked only so an ``mcp.server`` card records these steps; they write no
+    # memory line, so a save from the MCP page behaves as before.
+    ("PUT", "/api/mcp/custom/{name}"),
+    ("POST", "/api/mcp-gateway/enable"),
+    ("GET", "/api/mcp-gateway/servers/launch"),
+    ("POST", "/api/mcp-gateway/servers/stub"),
+    ("POST", "/api/sessions/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
+    # The hook reads a base64url twin as its path-form route
+    # (``change_cards.route_key``), so only the path form is looked up here.
+    ("DELETE", "/api/agents/b64/{name_b64}"),
+    ("POST", "/api/agents/b64/{name_b64}/capabilities/preview"),
+    ("PUT", "/api/agents/b64/{name_b64}/capabilities"),
     ("GET", "/api/connections/mint"),
     ("PATCH", "/api/chat/folders/{id}"),
     ("POST", "/api/members/{slug}/dashboard/page-offer"),
+    ("POST", "/api/members/{slug}/dashboard/template"),
+    ("DELETE", "/api/members/{slug}/dashboard/template"),
     ("PUT", "/api/members/{slug}/rules"),
     ("POST", "/api/members/{slug}/import-files"),
     ("DELETE", "/api/members/{slug}/import-files"),
     ("POST", "/api/workflows/definitions"),
     ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+    # A bot's memory belongs to that bot, never to Global memory: the bulk edit
+    # writes its own audit and its own memory events.
+    ("POST", _memory_kind.PREVIEW_ROUTE),
+    ("POST", _memory_kind.APPLY_ROUTE),
+    # A hook is a command the gateway runs: code, never a memory line.
+    ("POST", "/api/hooks"),
+    # The copy job keeps its own record of each copy, in the target's memory.
+    ("POST", _memory_send_kind.START_ROUTE),
+    ("POST", _memory_send_kind.UNDO_ROUTE),
 }
 
 
@@ -738,6 +863,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DEFAULT_CREWMATE_TEMPLATE,
         FOLDER_STEERING_DIR_MAX,
         GATEWAY_RESOLVED_KINDS,
+        HEARTBEAT_HOURS_KEY,
+        KIND_CREWMATE_MEMORY,
+        KIND_HOOK_CREATE,
+        KIND_MCP_SERVER,
+        KIND_MEMORY_SEND,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
+        KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
         KIND_WORKFLOW_SAVE,
@@ -763,6 +896,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_bool,
         _clean_cron,
         _clean_str,
+        _connectable_slugs,
         _fail,
         _goal_text,
         _import_parts,
@@ -804,7 +938,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_body,
         _display,
         _impact_rows,
+        _import_applies_dashboard,
         _import_cron_step,
+        _import_dashboard_step,
         _import_files_step,
         _import_member_fills,
         _import_message_crons,
@@ -836,11 +972,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
+    from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
+    from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401
+        DASHBOARD_KEYED_ENV_MAPS,
         DEFAULT_MODEL,
         FEATURE_PREVIEW_FLAGS,
+        MAX_PER_CREATOR_MAX,
+        MAX_PER_CREATOR_MIN,
         MEMBER_APPROVAL_MODES,
+        TASK_KINDS,
         effective_pin_scope,
         normalize_agent_model,
     )

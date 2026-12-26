@@ -23,6 +23,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Tuple
 
+from kiro_crew.constants import ENV_TRUTHY
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.archetypes import (
     MODE_ALLOW,
@@ -57,6 +58,7 @@ logger = logging.getLogger("kiro_crew.platform.governance")
 MAX_DURATION_SECS = threading.TIMEOUT_MAX
 
 _POLICY_DISTRIBUTION_URL_ENV = "KIROCREW_POLICY_URL"
+_POLICY_DISTRIBUTION_CACHE_ONLY_ENV = "KIROCREW_POLICY_CACHE_ONLY"
 
 #: Named here only so the declared-source refusal can point at it; the engine owns it.
 _POLICY_DISTRIBUTION_HEADERS_ENV = "KIROCREW_POLICY_HEADERS"
@@ -82,12 +84,18 @@ class BootControls:
     """Policy-only boot constraints (not a governed scope; checked at startup)."""
 
     require_sandbox: bool = True
-    allow_terminal: bool = False
+    #: ``None`` when no policy tier states the key: the policy has no opinion and
+    #: ``dashboard.terminal.enabled`` alone decides. ``False`` refuses the terminal.
+    allow_terminal: Optional[bool] = None
     fail_closed: bool = True
 
 
 def _version_tuple(value: str) -> Tuple[int, ...]:
     """Parse a version's numeric core into a comparable tuple.
+
+    A prerelease stamp reads as its release in either spelling (``0.3.0rc2``
+    like ``0.3.0-insider.2``). The wheel fold is the changelog's
+    ``base_version``, so a change to it moves the floor too.
 
     The pre-release/build suffix is split off the WHOLE string before splitting
     on dots, because this project's CI stamps a dot INSIDE the pre-release
@@ -95,7 +103,10 @@ def _version_tuple(value: str) -> Tuple[int, ...]:
     per-component would leave ``nightly.20260728t184500`` as its own component
     and read every nightly as version ``0``.
     """
-    core = re.split(r"[-+]", str(value).strip(), maxsplit=1)[0]
+    # Imported here, not at module scope, so an MCP server's tool listing loads no new module.
+    from kiro_crew.changelog import base_version
+
+    core = re.split(r"[-+]", base_version(str(value)), maxsplit=1)[0]
     try:
         return tuple(int(chunk) for chunk in core.split("."))
     except ValueError:
@@ -134,8 +145,9 @@ class UpdatePins:
     min_version: str = ""
     # The release channel this fleet follows (one of :data:`UPDATE_CHANNELS`), in
     # place of the local ``$KIROCREW_HOME/channel`` file (RFC
-    # crew-enterprise-edition, appendix row "Update channel"). Empty = unpinned:
-    # the local file decides, except an enterprise build follows ``stable``.
+    # crew-lts-edition, appendix row "Update channel"). Empty = unpinned:
+    # the local file decides. An LTS build follows ``lts`` whatever this
+    # says (RFC D11).
     channel: str = ""
     # The operator-authored shell commands for the command update provider. Their
     # PRESENCE is what enables the provider (there is no mechanism selector): when
@@ -164,6 +176,10 @@ class UpdatePins:
         exists: an admin's pin must not be satisfied by "we could not tell". So
         does a ``.``/``..`` component — ``*`` spans separators, so
         ``/srv/approved/../evil.git`` would otherwise match ``/srv/approved/*``.
+        A ``scheme://`` URL's components are read after percent-decoding, as git
+        reads it, so ``%2e%2e`` and ``%2f`` count as ``..`` and ``/``. A local or
+        SCP-style path is read as written: git does not decode it, so ``%2e``
+        there is a literal folder name.
 
         ``fnmatchcase``, not ``fnmatch``: the latter normcases via
         ``os.path.normcase``, a no-op on POSIX but lowercasing on Windows — the
@@ -172,12 +188,9 @@ class UpdatePins:
         if not self.source:
             return True
         candidate = url.strip()
-        if not candidate or any(
-            part in (".", "..")
-            for part in candidate.replace("\\", "/").split(
-                "/",
-            )
-        ):
+        as_git_reads = urllib.parse.unquote(candidate) if "://" in candidate else candidate
+        parts = re.split(r"[\\/]", as_git_reads)
+        if not candidate or any(part in (".", "..") for part in parts):
             return False
         return fnmatch.fnmatchcase(candidate, self.source.strip())
 
@@ -316,6 +329,26 @@ def registry_local_control_plane_permitted() -> bool:
         return False
 
 
+def registry_mode_set_by_policy() -> bool:
+    """Whether the admin's security policy turns MCP registry mode on for this host.
+
+    The policy's top-level ``mcp_registry_mode`` (``GovernanceCeiling.mcp_registry_mode``),
+    read from the installed ceiling. ``True`` makes the host registry-governed whatever
+    ``agent.mcp_registry_mode`` says, so a reader of the mode takes
+    ``local is True or registry_mode_set_by_policy()``; the stored local value is never
+    rewritten, so taking the field out of the policy gives it back. Absent, ``false``,
+    no policy at all, or a ceiling that cannot be read all answer ``False``: the local
+    value then decides, as it did before the field existed.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+
+        return getattr(current_context().governance, "mcp_registry_mode", False) is True
+    except Exception:
+        logger.debug("security policy unreadable; agent.mcp_registry_mode decides", exc_info=True)
+        return False
+
+
 # ``distribution.on_unavailable`` dispositions.  Two values, because there are only
 # two questions: may this host run when the central ceiling cannot be established,
 # and may it run on a cache older than the fleet's staleness bound.
@@ -342,15 +375,15 @@ DEFAULT_FETCH_TIMEOUT_SECS = 10.0
 MAX_POLICY_BYTES = 1 << 20  # 1 MiB
 
 
-def _is_enterprise() -> bool:
-    """``kiro_crew.edition.is_enterprise()``, read at call time.
+def _is_lts() -> bool:
+    """``kiro_crew.edition.is_lts()``, read at call time.
 
     Imported here rather than at module scope so the facade family binds no new project
     module name (``test_governance_parts_facade`` keeps that set closed).
     """
-    from kiro_crew.edition import is_enterprise
+    from kiro_crew.edition import is_lts
 
-    return is_enterprise()
+    return is_lts()
 
 
 @dataclass(frozen=True)
@@ -601,12 +634,18 @@ class PolicyDistribution:
                     f"{sorted(_UNAVAILABLE_DISPOSITIONS)}"
                 )
 
+        # A cache-only child receives no source by design; it validates and adopts
+        # the gateway's cached policy without starting a fetch itself. Read with the
+        # same truthy rule as ``policy_distribution_source.cache_only``, so a value
+        # that does not turn cache-only mode on does not lift this refusal either.
         if (
             not source
             and not os.environ.get(_POLICY_DISTRIBUTION_URL_ENV, "").strip()
-            # An enterprise build supplies the source itself (RFC D2), so a block that
+            and os.environ.get(_POLICY_DISTRIBUTION_CACHE_ONLY_ENV, "").strip().lower()
+            not in ENV_TRUTHY
+            # An LTS build supplies the source itself (RFC D2), so a block that
             # only tunes the cadence or staleness bound is not inert there.
-            and not _is_enterprise()
+            and not _is_lts()
             and any(
                 (
                     numbers["refresh_interval_secs"],
@@ -713,8 +752,12 @@ class GovernanceCeiling:
     # Empty when omitted — runtime then uses env or a later default. A profile
     # cannot carry this key. Read through :func:`agentcore_workload_name`.
     agentcore_workload_name: str = ""
+    # Policy-only OTLP collector (``capabilities.telemetry.otlp_endpoint``), read by
+    # an LTS build only. Empty when omitted. A profile cannot carry this key.
+    # Read through :func:`telemetry_otlp_endpoint`.
+    telemetry_otlp_endpoint: str = ""
     # Policy-only cap on an auto-approve (YOLO) grant, in seconds (top-level
-    # ``yolo_max_seconds``; RFC crew-enterprise-edition, appendix row
+    # ``yolo_max_seconds``; RFC crew-lts-edition, appendix row
     # "Auto-approval duration"). 0 = no cap. Read through
     # ``safety_override_permits.yolo_ttl_cap``.
     yolo_max_seconds: int = 0
@@ -726,6 +769,22 @@ class GovernanceCeiling:
     # calls from those servers are refused there. A profile cannot carry this key.
     # Read through ``registry_local_control_plane_permitted`` below.
     mcp_registry_local_control_plane: bool = False
+    # Policy-only fleet switch (top-level ``mcp_registry_mode``). ``True`` puts every
+    # host reading this policy in MCP registry mode whatever its own
+    # ``agent.mcp_registry_mode`` says. A profile cannot carry this key. Read through
+    # ``registry_mode_set_by_policy`` above.
+    mcp_registry_mode: bool = False
+    # Policy-only fleet skill allowances (top-level ``skill_budgets``), in characters:
+    # the startup skill index and a trusted project's ``always: true`` bodies. 0 =
+    # unset, so the host's own ``skills.*`` config decides. A profile cannot carry
+    # this key. Read through ``context_assembly.budget.skill_allowances``.
+    skill_index_budget_chars: int = 0
+    skill_project_always_budget_chars: int = 0
+    # Policy-only minimum deny-rule stop (top-level ``deny_rule_min_stop``): a
+    # built-in rule id, or ``*`` for every rule, to the lowest stop a rule that is
+    # on may sit at. Empty = no minimum. A profile cannot carry this key. Read
+    # through ``security.deny_scope.policy_min_stop``.
+    deny_rule_min_stop: Mapping[str, str] = field(default_factory=dict)
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the
@@ -736,6 +795,10 @@ class GovernanceCeiling:
     # Set per composition, never carried over: a refresh with no lower tier is False.
     # Read by ``redaction_switch.owner_may_disable``.
     lower_tier_folded: bool = False
+    # The retired rows (``catalog.RETIRED_SCOPES``) this document named, grant or deny.
+    # A policy that names one governs the host even when no live row is left, so
+    # ``redaction_switch`` never reads it as ungoverned.
+    retired_rows: Tuple[str, ...] = ()
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)
@@ -790,6 +853,10 @@ class Profile:
     #: Defaults to ``()`` so every existing constructor and ``replace()`` call keeps
     #: working unchanged.
     unknown_scopes: Tuple[str, ...] = ()
+    #: Why the profile store substituted this profile for an unusable file of the
+    #: same name; "" for a profile loaded as written. A denial reports it in place
+    #: of the substitute's own rule, whose empty allow-set reads as a missing entry.
+    fallback_reason: str = ""
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)
@@ -851,6 +918,13 @@ _AGENTCORE_POSTURES = frozenset({"workload", "login"})
 
 _AGENTCORE_POLICY_ONLY = frozenset({"posture", "gateway_url", "workload_name"})
 
+_TELEMETRY_SCOPE = "capabilities.telemetry"
+
+#: Policy-only data on ``capabilities.telemetry``: the OTLP collector an enterprise
+#: build exports metrics to. An ``oss`` build does not read it and leaves it in the
+#: row, so ``CapabilityGate.from_dict`` refuses it as an unknown key, as before.
+_TELEMETRY_OTLP_ENDPOINT = "otlp_endpoint"
+
 
 def _capability_raw_for_gate(
     scope: str, raw: Mapping[str, object], *, is_policy: bool
@@ -863,7 +937,18 @@ def _capability_raw_for_gate(
     ``CapabilityGate.from_dict`` stays ``additionalProperties: false``.
     A profile (or policy fallback body) that carries either key is
     rejected — Rule 6, same fail-closed raise as ``ScopedMap.posture``.
+
+    ``capabilities.telemetry.otlp_endpoint`` gets the same treatment in an
+    LTS build only.
     """
+    if scope == _TELEMETRY_SCOPE:
+        if _TELEMETRY_OTLP_ENDPOINT not in raw or not _is_lts():
+            return raw
+        if not is_policy:
+            raise PlatformCompositionError(
+                "capabilities.telemetry.otlp_endpoint is policy-only; not allowed on a profile"
+            )
+        return {key: value for key, value in raw.items() if key != _TELEMETRY_OTLP_ENDPOINT}
     if scope != _AGENTCORE_SCOPE:
         return raw
     extra = _AGENTCORE_POLICY_ONLY.intersection(raw)
@@ -918,8 +1003,8 @@ def agentcore_posture(ceiling: Optional[GovernanceCeiling]) -> Optional[str]:
     omitted, disabled, or fail-closed-disabled. The single reader later work
     must use — do not re-parse raw policy JSON for this field.
 
-    Always ``None`` in an enterprise build, which also empties the Gateway URL and
-    workload name read through it (RFC enterprise edition, Red "Workload identity"
+    Always ``None`` in an LTS build, which also empties the Gateway URL and
+    workload name read through it (RFC LTS edition, Red "Workload identity"
     and "Identity settings").
     """
     from kiro_crew.edition_locks import locked_off
@@ -1018,6 +1103,56 @@ def agentcore_workload_name(ceiling: Optional[GovernanceCeiling]) -> str:
     if ceiling is None or agentcore_posture(ceiling) is None:
         return ""
     return str(ceiling.agentcore_workload_name or "")
+
+
+def _apply_telemetry_otlp_endpoint(data: Mapping[str, object], boot: "BootControls") -> str:
+    """Validate and return the policy OTLP endpoint, or empty.
+
+    LTS build only; an ``oss`` build never gets here with the key, because
+    :func:`_capability_raw_for_gate` leaves it for the gate to refuse. A present but
+    unusable value aborts when ``boot.fail_closed``; otherwise it is ignored.
+    """
+    from kiro_crew.metrics.otlp_endpoints import EntryError, _endpoint
+
+    if not _is_lts():
+        return ""
+    # Both spellings ``_parse_controls`` accepts: the flat ``"capabilities.telemetry"``
+    # key and ``capabilities: {telemetry: ...}``.
+    raw_caps = data.get("capabilities")
+    rows = (
+        data.get(_TELEMETRY_SCOPE),
+        raw_caps.get("telemetry") if isinstance(raw_caps, dict) else None,
+    )
+    where = "capabilities.telemetry.otlp_endpoint"
+    values = [
+        row[_TELEMETRY_OTLP_ENDPOINT]
+        for row in rows
+        if isinstance(row, dict) and row.get(_TELEMETRY_OTLP_ENDPOINT) not in (None, "")
+    ]
+    if not values:
+        return ""
+    try:
+        if any(value != values[0] for value in values):
+            raise EntryError(f"{where} is set twice with different values")
+        return _endpoint(values[0], where)
+    except EntryError as exc:
+        if boot.fail_closed:
+            raise PlatformCompositionError(str(exc)) from exc
+        return ""
+
+
+def telemetry_otlp_endpoint(ceiling: object) -> str:
+    """The OTLP endpoint the policy supplies, in an LTS build; else empty.
+
+    Empty unless *ceiling* is a ceiling whose ``capabilities.telemetry`` gate is on,
+    so a policy that turns telemetry off, or no policy, names no collector.
+    """
+    if not _is_lts() or not isinstance(ceiling, GovernanceCeiling):
+        return ""
+    control = ceiling.controls.get(_TELEMETRY_SCOPE)
+    if not isinstance(control, CapabilityGate) or not control.enabled:
+        return ""
+    return ceiling.telemetry_otlp_endpoint
 
 
 def compose_profiles(parent: Profile, child: Profile) -> Profile:

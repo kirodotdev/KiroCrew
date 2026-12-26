@@ -34,6 +34,12 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.wait import default_timeout
+
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_build_desktop_managed_marker")
+
 # Tests that RUN the extracted step need bash and node; the pure-source
 # assertions below run everywhere, Windows CI included.
 runs_the_step = pytest.mark.skipif(
@@ -79,13 +85,16 @@ def _run(tmp_path: Path, marker_env: str | None) -> tuple[subprocess.CompletedPr
         + "\n"
         + 'if [ -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" ]; then cp "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/.witness"; fi\n'
     )
-    proc = subprocess.run(
+    # Its own session, so a timeout ends the step's node too, not only bash.
+    proc = platform_compat.run_killing_tree_on_timeout(
         ["bash", "-c", script],
         env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
         cwd=tmp_path,
+        start_new_session=True,
+        timeout=default_timeout(),
     )
     return proc, electron_dir / "EXTERNALLY-MANAGED"
 
@@ -129,6 +138,15 @@ def test_valid_marker_is_staged_verbatim_and_cleaned_up_on_exit(tmp_path: Path) 
 def test_marker_with_a_relaunch_path_is_staged(tmp_path: Path, relaunch: str) -> None:
     src = tmp_path / "marker.json"
     src.write_text(json.dumps({**VALID, "relaunchPath": relaunch}))
+    proc, dest = _run(tmp_path, str(src))
+    assert proc.returncode == 0, proc.stderr
+    assert _witness(dest).read_text() == src.read_text()
+
+
+@runs_the_step
+def test_marker_handing_the_update_prompts_to_the_edition_is_staged(tmp_path: Path) -> None:
+    src = tmp_path / "marker.json"
+    src.write_text(json.dumps({**VALID, "updatePrompts": "edition"}))
     proc, dest = _run(tmp_path, str(src))
     assert proc.returncode == 0, proc.stderr
     assert _witness(dest).read_text() == src.read_text()
@@ -180,6 +198,11 @@ def test_empty_value_means_unset(tmp_path: Path) -> None:
             json.dumps({**VALID, "relaunchPath": "C:drive-relative.exe"}),
             "must be an absolute path",
         ),
+        # The reader honours only "edition"; any other value would ship the
+        # core update dialogs beside the edition widget meant to own them.
+        (json.dumps({**VALID, "updatePrompts": "core"}), 'must be "edition"'),
+        (json.dumps({**VALID, "updatePrompts": " edition"}), "leading/trailing whitespace"),
+        (json.dumps({**VALID, "updatePrompts": True}), "must be a string"),
     ],
     ids=[
         "not-json",
@@ -196,6 +219,9 @@ def test_empty_value_means_unset(tmp_path: Path) -> None:
         "relative-relaunchPath",
         "relaunchPath-over-1024",
         "drive-relative-relaunchPath",
+        "updatePrompts-not-edition",
+        "padded-updatePrompts",
+        "non-string-updatePrompts",
     ],
 )
 def test_malformed_marker_fails_the_build(tmp_path: Path, body: str, reason: str) -> None:

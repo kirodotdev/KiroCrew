@@ -41,9 +41,11 @@ from kiro_crew.constants import MAX_BANNER_CHARS
 from kiro_crew.dashboard.handlers import autonudge as autonudge_handler
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MONITOR_REPLACE_IN_FLIGHT,
     MonitorOutcome,
     MonitorState,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -120,9 +122,7 @@ def broken_sel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonudge_authz, "sel", _raise)
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_update_nudge
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -501,9 +501,7 @@ async def test_clear_monitor_maps_closed_admission_to_503(
     assert audits[-1]["outcome"] == "denied"
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — guard clauses
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -1734,7 +1732,7 @@ async def test_legacy_add_cannot_replace_a_structured_wake_in_flight(
     )
 
     assert loop is None and status == 409
-    assert error == "existing monitor cannot be replaced while a wake is in flight"
+    assert error == MONITOR_REPLACE_IN_FLIGHT
     assert svc.added == []
     assert svc.get_by_slot("chat-1-1") is existing
 
@@ -1904,15 +1902,16 @@ class TestNormalizeBannerTruncate:
     sliced into a raw prefix that defeats full-token detection."""
 
     def test_a_credential_straddling_the_cap_is_masked_not_sliced(self) -> None:
-        # 20-char key starts 10 chars before the cap and runs past it: a
-        # slice-before-redact (the old ``objective[:cap]``) would keep the raw
-        # 10-char prefix ``AKIAIOSFOD`` because the truncated token does not
-        # match the scanner.
-        straddling = "x" * (MAX_BANNER_CHARS - 10) + "AKIAIOSFODNN7EXAMPLE" + " tail"
+        # A 40-char GitHub token (an AWS key ID and a bare 40-character run are kept
+        # visible, so neither can stand in) starts 10 chars before the cap and runs
+        # past it: a slice-before-redact (the old ``objective[:cap]``) would keep the
+        # raw 10-char prefix because the truncated token does not match the scanner.
+        secret = github_classic(seed=113)
+        straddling = "x" * (MAX_BANNER_CHARS - 11) + " " + secret + " tail"
         value, error = normalize_banner(straddling, absent_ok=True, truncate=True)
         assert error is None
         assert len(value) <= MAX_BANNER_CHARS
-        assert "AKIA" not in value, "a raw credential prefix survived the cap cut"
+        assert secret[:10] not in value, "a raw credential prefix survived the cap cut"
 
     def test_a_long_credential_free_objective_truncates_instead_of_dropping(self) -> None:
         value, error = normalize_banner(

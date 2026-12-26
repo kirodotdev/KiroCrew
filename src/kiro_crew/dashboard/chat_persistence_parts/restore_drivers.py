@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.state import SlotOrigin
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _apply_restored_open_slot,
         _build_kiro_model_map,
         _ChatSlot,
+        _commit_tab_id_backfills,
         _deletion_during_read,
         _has_validated_effort_marker,
         _load_restore_cfg,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
         _prefetch_recent_session,
         _prefetch_rehydrate_inputs,
         _read_mcp_app_claims,
+        _read_open_slot_focus,
         _read_open_slots_snapshot,
         _recent_session_slot_name,
         _reconcile_mcp_app_claims,
@@ -41,11 +43,15 @@ if TYPE_CHECKING:
         _sanitize_open_slot_key,
         _sync_dashboard_slots,
         _transcripts_may_be_remote_only,
+        _window_tail,
         crew_bound_on_disk,
         effective_session_key,
+        first_row_time,
+        foreground_slot_keys,
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
+        recent_candidates,
         redact_display_content,
         slot_closed_since,
         slot_transcript_key,
@@ -75,9 +81,10 @@ def _window_can_wait(meta: dict) -> bool:
 
     Only a person's own dashboard tab waits. Something other than the person
     drives every other kind -- a linked channel, cron or workflow session, an
-    app, a remote binding, a session another session created -- and its next
-    delivery would arrive on a path that reads the window before anyone opens
-    the tab. Not either when the line carries a local turn the previous process
+    app, a remote binding -- and its next delivery would arrive on a path that
+    reads the window before anyone opens the tab. A session another session
+    created waits too: its deliveries (session_send, retry, read) load the
+    window off the loop before they read it. Not either when the line carries a local turn the previous process
     never tore down, nor held notes: settling those reconciles rows into the
     window, and the sidebar would show the tab as it was before that settles.
     The two kinds only the slot key can tell (a crew member's tab, a crew worker
@@ -87,7 +94,6 @@ def _window_can_wait(meta: dict) -> bool:
         str(meta.get("origin") or "") in _PERSON_ORIGINS
         and not meta.get("linked_session_key")
         and not meta.get("app")
-        and not meta.get("created_by")
         and not meta.get("remote_slot")
         and not _local_turn_generation(meta)
         and not meta.get("deferred_notes")
@@ -115,10 +121,29 @@ _TAIL_CLS_BOUND = 1024
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
-#: through ``nothing_to_do`` reads as interrupted until the window loads. Each is
-#: kept only as a short scalar; every other key (tool payloads, variants,
-#: records) is left out of the tail.
-_TAIL_META_KEYS = ("kind", "injectKind", "notice", "tool_name", "mcp_server", "ends_turn")
+#: through ``nothing_to_do`` reads as interrupted until the window loads, and a
+#: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person, and the mark of a row the person wrote
+#: (``human``), by which the notification inbox names what they asked, and of one that
+#: joined a running turn (``steer``), by which it finds where the turn began. Each is kept
+#: only as a short scalar; a posted note's ``noteSession`` stamp
+#: (``is_posted_note_row``) is kept as ``True``, since the summary reads it as a flag
+#: and a session key can run past the bound. Every other key (tool payloads,
+#: variants, records) is left out of the tail.
+_TAIL_META_KEYS = (
+    "kind",
+    "injectKind",
+    "notice",
+    "tool_name",
+    "mcp_server",
+    "ends_turn",
+    "approval_mode",
+    "optionAction",
+    "human",
+    "steer",
+)
 _TAIL_SCALAR_BOUND = 128
 
 
@@ -169,6 +194,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
@@ -225,35 +252,126 @@ def _prefetch_open_slot_inputs(
                 )
     return (
         *_prefetch_rehydrate_inputs(
-            conv_log, history_key, kiro_model_map=kiro_model_map, with_status=True
+            conv_log,
+            history_key,
+            kiro_model_map=kiro_model_map,
+            with_status=True,
+            tail_window_above=_window_tail.TAIL_WINDOW_THRESHOLD_BYTES,
         ),
         None,
     )
 
 
-def _open_slot_restore_plan(
-    conv_log: ConversationLog, keys: list[object]
-) -> tuple[list[object], set[str] | None]:
-    """Order the open-tab keys newest first and read which tabs a loop drives. BLOCKING.
+def _recent_row_tail(
+    conv_log: ConversationLog,
+    history_key: str,
+    meta: dict,
+    slot_name: str,
+    member_identity: tuple[str, str] | None,
+) -> list[dict] | None:
+    """The tail a recent session is built from as a sidebar row, or ``None``. BLOCKING.
 
-    Newest is the transcript's mtime, which advances on every message, so the
-    tabs the restore budget keeps are the ones most recently used. The second
-    value is the set of slot keys an armed auto-nudge loop drives (always
-    restored), or ``None`` when the loop store cannot be read; the restore then
-    applies no budget rather than leave a loop's tab unbuilt, which ends the loop.
+    The open-tab restore's row test (:func:`_prefetch_open_slot_inputs`) applied
+    to a recent session: only a person's own tab whose window can wait, never a
+    crew member's tab or a crew worker bound to an open work item. A tail with no
+    row at all returns ``None``, so the caller takes the full read.
+    """
+    if (
+        not slot_name
+        or not _window_can_wait(meta)
+        or member_identity is not None
+        or crew_bound_on_disk(slot_name)
+    ):
+        return None
+    return _display_tail(conv_log.read_messages_chained_tail(history_key, LAZY_TAIL_ROWS)) or None
+
+
+def _loop_slot_keys() -> set[str] | None:
+    """The slot keys an armed auto-nudge loop drives, or ``None`` if unknown. BLOCKING."""
+    looped = live_loop_slot_keys()
+    return stored_loop_slot_keys() if looped is None else looped
+
+
+def _open_slot_transcript_key(transcripts: "dict[str, str] | None", key: str) -> str:
+    """The transcript of open tab *key*: the one the snapshot recorded, else by name."""
+    return (transcripts or {}).get(key) or slot_transcript_key(key)
+
+
+def _open_slot_restore_plan(
+    conv_log: ConversationLog,
+    keys: list[object],
+    transcripts: "dict[str, str] | None" = None,
+) -> tuple[list[object], set[str] | None]:
+    """Order the open-tab keys focus first and read which tabs a loop drives. BLOCKING.
+
+    The tab focused at the last shutdown comes first, then the tabs that were
+    visible beside it, then the rest newest first. Newest is the transcript's
+    mtime, which advances on every message, so the tabs the restore budget keeps
+    are the ones most recently used. The second value is the set of slot keys an
+    armed auto-nudge loop drives or a restart record names (always restored),
+    or ``None`` when the loop
+    store cannot be read; the restore then applies no budget rather than leave a
+    loop's tab unbuilt, which ends the loop.
     """
 
     def _mtime(raw: object) -> float:
         key = _sanitize_open_slot_key(raw)
         if key is None:
             return 0.0
-        mtime = conv_log.session_mtime(slot_transcript_key(key))
+        mtime = conv_log.session_mtime(_open_slot_transcript_key(transcripts, key))
         return float(mtime) if isinstance(mtime, (int, float)) else 0.0
 
-    looped = live_loop_slot_keys()
-    if looped is None:
-        looped = stored_loop_slot_keys()
-    return sorted(keys, key=_mtime, reverse=True), looped
+    focus, visible = _read_open_slot_focus()
+    rank: dict[str, int] = {}
+    for position, raw in enumerate([focus, *visible]):
+        name = _sanitize_open_slot_key(raw)
+        if name is not None:
+            rank.setdefault(name, position)
+
+    def _order(raw: object) -> tuple[int, float]:
+        name = _sanitize_open_slot_key(raw)
+        if name in rank:
+            return (0, float(rank[name]))
+        return (1, -_mtime(raw))
+
+    looped = _loop_slot_keys()
+    if looped is not None:
+        # A chat a restart record names is built like a looped one: the resume
+        # acts only on built tabs, so one left in History would never resume.
+        from kiro_crew.dashboard.restart_resume import recorded_slot_names
+
+        looped = looped | recorded_slot_names()
+    return sorted(keys, key=_order), looped
+
+
+def _restore_queue(state: DashboardState, keys: list[object]) -> "Iterator[tuple[int, object]]":
+    """Yield ``(index, key)`` in restore order, pulling forward tabs a client focused.
+
+    A tab focused while the restore still owes it moves to the front of what is
+    left. *keys* is reordered in place, so ``keys[index:]`` is always the unread
+    remainder, which the abort path carries.
+    """
+    # A focus reported before the owed keys were published (while the snapshot was
+    # still being read) was not enqueued by the report; the live foreground is the
+    # newer answer, so it goes ahead of the saved focus.
+    owed = state.restoring_open_slot_keys
+    live = foreground_slot_keys(state)
+    for name in sorted(live, key=lambda k: k != state.last_focused_slot):
+        if name in owed and name not in state._slots and name not in state.restore_front_keys:
+            state.restore_front_keys.append(name)
+    index = 0
+    while index < len(keys):
+        asked = state.restore_front_keys
+        moved = 0
+        while asked:
+            wanted = asked.pop(0)
+            for at in range(index + moved, len(keys)):
+                if _sanitize_open_slot_key(keys[at]) == wanted:
+                    keys.insert(index + moved, keys.pop(at))
+                    moved += 1
+                    break
+        yield index, keys[index]
+        index += 1
 
 
 def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | None) -> bool:
@@ -263,7 +381,9 @@ def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | Non
     return state.live_slot_count() >= RESTORE_SLOT_BUDGET
 
 
-def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
+def _kept_past_budget(
+    conv_log: ConversationLog, key: str, transcripts: "dict[str, str] | None" = None
+) -> bool:
     """Whether slot *key* takes the normal path past the budget. BLOCKING.
 
     True for a pinned tab, for a tab in a folder (the recent-sessions restore
@@ -276,7 +396,7 @@ def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
     whether the key stays in the reopen seed (unreadable, or remote-only after a
     remote authority restore) or goes.
     """
-    meta, readable = conv_log.get_metadata_status(slot_transcript_key(key))
+    meta, readable = conv_log.get_metadata_status(_open_slot_transcript_key(transcripts, key))
     if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
         return True
     return crew_bound_on_disk(key)
@@ -291,12 +411,7 @@ def _report_restore_budget(state: DashboardState, skipped: int) -> None:
         skipped,
         RESTORE_SLOT_BUDGET,
     )
-    notify_left_in_history(
-        state,
-        skipped,
-        f"{skipped} older open tab(s) were left in History at startup to keep "
-        f"{RESTORE_SLOT_BUDGET} sessions open at most.",
-    )
+    notify_left_in_history(state, "moved_to_history_startup", skipped, limit=RESTORE_SLOT_BUDGET)
 
 
 def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
@@ -316,7 +431,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
         # zero, and one the dashboard must hear (see _report_restore_with_no_seed).
         _report_restore_with_no_seed(state)
         return
-    keys, known = _read_open_slots_snapshot()
+    keys, transcripts, known = _read_open_slots_snapshot()
     # An unknown set must not license the latch its caller flips, so say so before
     # returning: an unreadable registry is not an empty one. Published BEFORE the
     # report below, which reads it to decide which answer it is publishing.
@@ -342,9 +457,9 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     preserve_remote_only = _transcripts_may_be_remote_only()
     # Built once and shared across every tab — it is identical per slot.
     kiro_model_map = _build_kiro_model_map()
-    # main's restore budget plan, kept: past the budget only a pinned or crew-bound
-    # tab is still built. The rest stay in history, out of the reopen seed.
-    keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
+    # Past the budget only a pinned or crew-bound tab is still built. The rest
+    # stay in history, out of the reopen seed.
+    keys, looped = _open_slot_restore_plan(state.conversation_log, keys, transcripts)
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A
     # generator is ABANDONED by a GeneratorExit thrown AT its yield rather than by
@@ -361,7 +476,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # be unreadable.
             if _over_restore_budget(state, key, looped):
                 try:
-                    pinned = _kept_past_budget(state.conversation_log, key)
+                    pinned = _kept_past_budget(state.conversation_log, key, transcripts)
                 except Exception:
                     logger.debug("restore_open_slots: pin read failed for %s", key, exc_info=True)
                     pinned = True
@@ -379,7 +494,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                 meta, readable, messages, model_map, member_identity, agent, effort_marker, tail = (
                     _prefetch_open_slot_inputs(
                         state.conversation_log,
-                        slot_transcript_key(key),
+                        _open_slot_transcript_key(transcripts, key),
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
@@ -398,6 +513,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                     preserve_remote_only=preserve_remote_only,
                     tail=tail,
                     dropped=dropped,
+                    history_key=_open_slot_transcript_key(transcripts, key),
                 )
             except Exception:
                 logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
@@ -436,7 +552,13 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     # After the loop, so the counts are final. Not in a finally: on the abort path the
     # keys were just carried back into the seed, and this restore has no final answer
     # about them to record.
-    _record_unrestored_open_tabs(state, listed=len(keys), restored=restored, kept=dropped)
+    _record_unrestored_open_tabs(
+        state,
+        listed=len(keys),
+        restored=restored,
+        kept=dropped,
+        deferred=frozenset(state.deferred_member_slot_keys),
+    )
 
 
 def _carry_unread_slot_keys(raw_keys: "Sequence[object]", unrestored: set[str]) -> int:
@@ -464,12 +586,14 @@ def _record_unrestored_open_tabs(
     listed: int,
     restored: int,
     kept: "Iterable[str]",
+    deferred: "Iterable[str]" = (),
 ) -> None:
     """Leave a durable account of the listed tabs that should be here and are not.
 
     *kept* is the DROPPED subset, not the whole reopen seed: a remote-only seed
     stays in the seed across boots (see :func:`_apply_restored_open_slot`) and
-    would raise this notice on every healthy restart.
+    would raise this notice on every healthy restart. *deferred* names the crewmate
+    threads waiting for their retry: held like a dropped tab, but not counted.
 
     Blocking (one store read and one queued append per kept key); called from a
     worker thread, and only when a key was kept.
@@ -480,6 +604,8 @@ def _record_unrestored_open_tabs(
     fields eventually checks only the first.
     """
     keys = sorted(kept)
+    # Before the notice: until it is published every seed key is held anyway.
+    state.restore_deferred_slot_keys = frozenset(deferred)
     state.unrestored_slot_notice = {
         "count": len(keys),
         "keys": keys,
@@ -573,7 +699,9 @@ def restore_open_slots(state: DashboardState) -> int:
     return restored
 
 
-async def restore_open_slots_async(state: DashboardState) -> int:
+async def restore_open_slots_async(
+    state: DashboardState, on_restored: "Callable[[], None] | None" = None
+) -> int:
     """:func:`restore_open_slots`, with the disk reads off the loop.
 
     A blocked loop cannot pet the ``LoopStallWatchdog`` (``_loop_heartbeat`` is a
@@ -589,8 +717,16 @@ async def restore_open_slots_async(state: DashboardState) -> int:
 
     ``restoring_open_slots`` is held throughout so the 5s periodic flush cannot
     snapshot a half-restored slot set over open_slots.json.
+
+    *on_restored* is called on the loop after each tab that has its slot.
+
+    Inside the startup restore (``restore_progress`` set by
+    ``begin_slot_list_rebuild``) the loop counts ``(tabs done, tabs to do)`` there,
+    and the finally sets it back to ``(0, 0)``: the passes after this one still add
+    chats. Any other call leaves it alone.
     """
     restored = 0
+    counting = getattr(state, "restore_progress", None) is not None
     state.restoring_open_slots = True
     # Whether this restore reached the END of the seed, which is the only thing that
     # makes ``_slots`` the authoritative open-tab set. Set at each exit that really
@@ -615,11 +751,19 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # A zero the dashboard must hear, like the generator's copy of this exit.
             _report_restore_with_no_seed(state)
             return 0
-        keys, known = await asyncio.to_thread(_read_open_slots_snapshot)
+        keys, transcripts, known = await asyncio.to_thread(_read_open_slots_snapshot)
         # Published before the early return below, for the reason the generator's own
         # copy of this line gives: the latch in the finally reads it, and so does the
         # report, which is a measured zero or an unknowable set depending on it.
         state.open_slots_knowable = known
+        # The tabs this restore still owes, published before any further await so a
+        # send naming one is told the session is loading instead of minting a fresh
+        # slot under its key (``session_still_loading``).
+        state.restoring_open_slot_keys = frozenset(
+            k for k in map(_sanitize_open_slot_key, keys) if k
+        )
+        if (known_event := getattr(state, "owed_slot_keys_known", None)) is not None:
+            known_event.set()
         if not keys:
             enumerated = True
             # Both ways, like the generator: a readable registry with no keys reports
@@ -648,15 +792,21 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # between the next flush merging and pruning.
             kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
             # main's restore budget plan, kept.
-            keys, looped = await asyncio.to_thread(_open_slot_restore_plan, conv_log, keys)
-            for reached, raw in enumerate(keys):
+            keys, looped = await asyncio.to_thread(
+                _open_slot_restore_plan, conv_log, keys, transcripts
+            )
+            for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
+                if counting:
+                    state.restore_progress = (reached, len(keys))
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
                 if _over_restore_budget(state, key, looped):
                     try:
-                        pinned = await asyncio.to_thread(_kept_past_budget, conv_log, key)
+                        pinned = await asyncio.to_thread(
+                            _kept_past_budget, conv_log, key, transcripts
+                        )
                     except Exception:
                         logger.debug(
                             "restore_open_slots: pin read failed for %s", key, exc_info=True
@@ -668,6 +818,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         continue
                 try:
                     started = time.time()
+                    history_key = _open_slot_transcript_key(transcripts, key)
                     (
                         meta,
                         readable,
@@ -680,9 +831,14 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                     ) = await asyncio.to_thread(
                         _prefetch_open_slot_inputs,
                         conv_log,
-                        slot_transcript_key(key),
+                        history_key,
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
+                    )
+                    first_row_at = (
+                        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
+                        if meta and not meta.get("created_at")
+                        else ""
                     )
                     restored += _apply_restored_open_slot(
                         state,
@@ -694,6 +850,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         member_identity=member_identity,
                         agent=agent,
                         effort_marker=effort_marker,
+                        first_row_at=first_row_at,
                         unrestored=unrestored,
                         # Opts into the post-hop re-checks (close tombstone +
                         # deletion): this driver's read ran in a worker thread, so
@@ -706,6 +863,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         # Collect the tab-id backfill this slot mints instead of
                         # firing it off the loop; drained below before we return.
                         pending_backfills=pending_backfills,
+                        history_key=history_key,
                     )
                 except Exception:
                     logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
@@ -717,6 +875,10 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 # A sidebar row recovers its claims when its window loads.
                 if _recovered_slot is not None and not _recovered_slot.window_pending:
                     await _recover_mcp_app_claims_async(_recovered_slot)
+                if on_restored is not None and _recovered_slot is not None:
+                    if counting:
+                        state.restore_progress = (reached + 1, len(keys))
+                    on_restored()
                 # sleep(0) yields to the ready queue without adding wall-clock delay.
                 # Reached on EVERY outcome, including a failing tab (see the
                 # generator's note) — and still needed with the reads offloaded,
@@ -744,34 +906,17 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             listed=len(keys),
             restored=restored,
             kept=dropped,
+            # Copied here, on the loop: the report runs in a worker thread.
+            deferred=frozenset(state.deferred_member_slot_keys),
         )
-        # Commit the tab-id backfills (each an os.replace) BEFORE returning: on
-        # Windows a caller's on-loop read of a file still mid-replace raises
-        # PermissionError. Awaited one at a time off the loop.
-        #
-        # ``update_metadata_if(require_existing=True)``, not ``update_metadata``:
-        # a ``DELETE /api/sessions/{key}`` during the restore must not be undone
-        # by recreating a metadata-only transcript that reopens as an empty tab.
-        # Best-effort: the slot already holds this metadata, so failures are logged.
-        for _bk_key, _bk_fields in pending_backfills:
-            try:
-                await asyncio.to_thread(
-                    conv_log.update_metadata_if,
-                    _bk_key,
-                    _bk_fields,
-                    lambda _meta: True,
-                    require_existing=True,
-                )
-            except Exception:  # noqa: BLE001 - best-effort metadata backfill
-                logger.warning(
-                    "restore_open_slots: tab-id backfill failed for %s",
-                    _bk_key,
-                    exc_info=True,
-                )
+        # Committed BEFORE returning; see _commit_tab_id_backfills.
+        await _commit_tab_id_backfills(conv_log, pending_backfills, driver="restore_open_slots")
     finally:
         # Always clear, even if a rehydrate raises — a stuck flag would silently
         # disable open-tab persistence for the rest of the process's life.
         state.restoring_open_slots = False
+        if counting:
+            state.restore_progress = (0, 0)
         # ``_slots`` is the authoritative open-tab set only once this restore has
         # ENUMERATED the whole seed and the seed was knowable in the first place.
         # Both halves are necessary and neither implies the other: a cancellation
@@ -821,25 +966,30 @@ def _restore_recent_sessions_steps(
         slot_name = _recent_session_slot_name(key)
         if slot_name is None or slot_name in state._slots:
             continue
-        meta, messages, _member_id, agent, effort_marker = _prefetch_recent_session(
+        meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
             conv_log, key, s, folders_only=folders_only, cutoff=cutoff
         )
         if meta is None or messages is None:
             continue
-        _apply_recent_session(
-            state,
-            key,
-            slot_name,
-            s,
-            meta,
-            messages,
-            conv_log=conv_log,
-            kiro_model_map=kiro_model_map,
-            restore_cfg=_restore_cfg,
-            member_identity=_member_id,
-            agent=agent,
-            effort_marker=effort_marker,
-        )
+        try:
+            _apply_recent_session(
+                state,
+                key,
+                slot_name,
+                s,
+                meta,
+                messages,
+                conv_log=conv_log,
+                kiro_model_map=kiro_model_map,
+                restore_cfg=_restore_cfg,
+                member_identity=_member_id,
+                agent=agent,
+                effort_marker=effort_marker,
+            )
+        except Exception:
+            # One bad session must not stop the rest; the build undid its own slot.
+            logger.debug("restore_recent_sessions: restore failed for %s", key, exc_info=True)
+            continue
         restored += 1
         # Recover an app flag whose claim outlived its row, as the open-slots
         # driver does. This driver's reads are inline by construction.
@@ -867,7 +1017,11 @@ def restore_recent_sessions(
 
 
 async def restore_recent_sessions_async(
-    state: DashboardState, window_minutes: int = 30, *, folders_only: bool = False
+    state: DashboardState,
+    window_minutes: int = 30,
+    *,
+    folders_only: bool = False,
+    on_restored: "Callable[[], None] | None" = None,
 ) -> int:
     """:func:`restore_recent_sessions`, with the disk reads off the loop.
 
@@ -876,7 +1030,7 @@ async def restore_recent_sessions_async(
     ``restoring_open_slots`` so an interleaved flush cannot snapshot a partial
     slot set (this path adds slots to the same sidebar).
 
-    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions()``
+    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions_indexed()``
     (which globs + stats + reads the first line of EVERY session file), the
     agent→model map, the config load, and each candidate's metadata + chained
     transcript walk. Only :func:`_apply_recent_session` stays on the loop,
@@ -898,25 +1052,46 @@ async def restore_recent_sessions_async(
     try:
         conv_log = state.conversation_log
         cutoff = time.time() - (window_minutes * 60) if window_minutes > 0 else None
-        sessions = await asyncio.to_thread(conv_log.list_sessions)
+        # Before the first walk: every close check below asks about the whole time since
+        # any answer it relies on was read.
+        started = time.time()
+        # Builds the listing index, so the channel pass and the first Older Sessions
+        # request after this restore read no transcript for their rows.
+        sessions = await asyncio.to_thread(conv_log.list_sessions_indexed)
         kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
         _restore_cfg = await asyncio.to_thread(_load_restore_cfg)
+        looped = await asyncio.to_thread(_loop_slot_keys)
+        # One thread hop judges every saved chat, so an archive of thousands costs no
+        # hop each. Each one kept is judged again on the read that builds it, so a
+        # chat closed since then is still dropped. A chat with a slot is judged too: a
+        # reopen that fails takes its slot back, and the loop below asks at its turn.
+        named = [s for s in sessions if _recent_session_slot_name(s.get("key", "")) is not None]
+        sessions = await asyncio.to_thread(
+            recent_candidates, conv_log, named, folders_only=folders_only, cutoff=cutoff
+        )
         for s in sessions:
             key = s.get("key", "")
             slot_name = _recent_session_slot_name(key)
             if slot_name is None or slot_name in state._slots:
                 continue
-            started = time.time()
-            meta, messages, _member_id, agent, effort_marker = await asyncio.to_thread(
+            meta, messages, _member_id, agent, effort_marker, tail = await asyncio.to_thread(
                 _prefetch_recent_session,
                 conv_log,
                 key,
                 s,
                 folders_only=folders_only,
                 cutoff=cutoff,
+                # A tab a loop drives keeps its window (the next fire reads it),
+                # and so does every tab while which ones a loop drives is unknown.
+                row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
             )
-            if meta is None or messages is None:
+            if meta is None or (messages is None and tail is None):
                 continue
+            first_row_at = (
+                await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                if not meta.get("created_at")
+                else ""
+            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
@@ -933,14 +1108,14 @@ async def restore_recent_sessions_async(
                 continue
             if slot_closed_since(state, slot_name, started):
                 logger.info(
-                    "Restore abandoned: session %s was closed while its " "transcript loaded",
+                    "Restore abandoned: session %s was closed while the restore ran",
                     slot_name,
                 )
                 continue
             # Third window: the session may have been permanently DELETED (or
             # deleted and recreated) during the read. Synchronous and last, so no
             # await separates it from the build it gates.
-            gone = _deletion_during_read(conv_log, key, meta, messages)
+            gone = _deletion_during_read(conv_log, key, meta, messages if tail is None else tail)
             if gone is not None:
                 logger.info(
                     "Restore abandoned: session %s was %s while its transcript "
@@ -950,52 +1125,43 @@ async def restore_recent_sessions_async(
                     gone,
                 )
                 continue
-            _apply_recent_session(
-                state,
-                key,
-                slot_name,
-                s,
-                meta,
-                messages,
-                conv_log=conv_log,
-                kiro_model_map=kiro_model_map,
-                restore_cfg=_restore_cfg,
-                member_identity=_member_id,
-                agent=agent,
-                effort_marker=effort_marker,
-                pending_backfills=pending_backfills,
-            )
+            try:
+                _apply_recent_session(
+                    state,
+                    key,
+                    slot_name,
+                    s,
+                    meta,
+                    messages if messages is not None else [],
+                    conv_log=conv_log,
+                    kiro_model_map=kiro_model_map,
+                    restore_cfg=_restore_cfg,
+                    member_identity=_member_id,
+                    agent=agent,
+                    effort_marker=effort_marker,
+                    first_row_at=first_row_at,
+                    pending_backfills=pending_backfills,
+                    lazy_tail=tail,
+                )
+            except Exception:
+                # As in the inline driver: skip this session, restore the rest.
+                logger.debug("restore_recent_sessions: restore failed for %s", key, exc_info=True)
+                continue
             restored += 1
             # Same recovery, with the spool read awaited: this driver is
-            # loop-affine, so a scan here would stall the gateway.
+            # loop-affine, so a scan here would stall the gateway. A sidebar row
+            # recovers its claims when its window loads.
             _recovered_slot = state._slots.get(slot_name)
-            if _recovered_slot is not None:
+            if _recovered_slot is not None and not _recovered_slot.window_pending:
                 await _recover_mcp_app_claims_async(_recovered_slot)
+            if on_restored is not None and _recovered_slot is not None:
+                on_restored()
             await asyncio.sleep(0)
         _sync_dashboard_slots(state)
-        # Commit the tab-id backfills (each an os.replace) BEFORE returning: on
-        # Windows a caller's on-loop read of a file still mid-replace raises
-        # PermissionError. Awaited one at a time off the loop.
-        #
-        # ``update_metadata_if(require_existing=True)``, not ``update_metadata``:
-        # a ``DELETE /api/sessions/{key}`` during the restore must not be undone
-        # by recreating a metadata-only transcript that reopens as an empty tab.
-        # Best-effort: the slot already holds this metadata, so failures are logged.
-        for _bk_key, _bk_fields in pending_backfills:
-            try:
-                await asyncio.to_thread(
-                    conv_log.update_metadata_if,
-                    _bk_key,
-                    _bk_fields,
-                    lambda _meta: True,
-                    require_existing=True,
-                )
-            except Exception:  # noqa: BLE001 - best-effort metadata backfill
-                logger.warning(
-                    "restore_recent_sessions: tab-id backfill failed for %s",
-                    _bk_key,
-                    exc_info=True,
-                )
+        # Committed BEFORE returning; see _commit_tab_id_backfills.
+        await _commit_tab_id_backfills(
+            conv_log, pending_backfills, driver="restore_recent_sessions"
+        )
     finally:
         state.restoring_open_slots = False
     return restored

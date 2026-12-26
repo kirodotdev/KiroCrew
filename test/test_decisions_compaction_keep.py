@@ -18,13 +18,17 @@ import asyncio
 import json
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.decisions import consent as consent_mod
 from kiro_crew.decisions import gate as gate_mod
+from kiro_crew.decisions import local_models
 from kiro_crew.decisions.points import compaction_keep as point
 from kiro_crew.decisions.types import Answer, Choice
 
-SECRET = "AKIAIOSFODNN7EXAMPLE"
+# An AWS key ID is an Identifier with the structured detectors on, so the
+# credential these tests expect to be redacted is a GitHub token.
+SECRET = github_classic(seed=18)
 
 
 def tool_row(index: int, *, tool: str = "execute_bash", inp: str = "ls", out: str = "ok") -> dict:
@@ -180,12 +184,12 @@ class TestStateShape:
         assert "pinned" not in state["calls"][3]
 
     def test_conversation_text_is_verbatim_until_a_stage_cuts_it(self):
-        rows = [{"role": "user", "content": "q" * 400}, tool_row(0)]
+        rows = [{"role": "user", "content": "q " * 200}, tool_row(0)]
         built = point.build_transcript(rows)
-        assert point.build_state(built, point.STAGES[0])["messages"][0]["text"] == "q" * 400
+        assert point.build_state(built, point.STAGES[0])["messages"][0]["text"] == "q " * 200
         halved = point.build_state(built, point.STAGES[3])["messages"][0]["text"]
         assert len(halved) < 400
-        assert halved.startswith("q") and halved.endswith("q")
+        assert halved.startswith("q q ") and halved.endswith(" q ")
 
     def test_one_line_stage_leaves_no_newline_in_an_input(self):
         built = point.build_transcript(transcript(calls=1, inp="a\nb\nc"))
@@ -374,6 +378,25 @@ class TestRun:
         asked = [qid for _state, ids in seen for qid in ids]
         assert len(asked) == len(set(asked))
 
+    def test_a_call_whose_input_is_cut_before_a_key_is_sent_without_it_and_asked(self, monkeypatch):
+        """A key the redactors leave sits across the clip that bounds a retained input."""
+        monkeypatch.setattr(point, "MAX_FIELD_CHARS", 60)
+        rows = transcript(calls=9)
+        rows[3] = tool_row(1, inp="w " * 20 + "sk-" + "a1B2c3D4e5" * 3 + " tail")
+        cut = point.build_transcript(rows).calls[1]
+        assert cut.raw_input == "w " * 20 + "\u2026" and not cut.pinned
+        self._enable(monkeypatch)
+        self._rows(monkeypatch, rows)
+        self._appended(monkeypatch)
+        seen: list = []
+        self._answer_all(monkeypatch, point.OPTION_DROP, seen=seen)
+        record = asyncio.run(point.score_compaction("sess"))
+        assert record is not None
+        assert any(cut.question_id in ids for _state, ids in seen)
+        sent = [call for state, _ids in seen for call in state["calls"]]
+        assert {c["input"] for c in sent if c["id"] == cut.question_id} == {cut.raw_input}
+        assert record["dropped"] == record["total_calls"] - record["pinned_calls"]
+
     def test_a_partial_answer_is_recorded_and_never_published(self, monkeypatch):
         monkeypatch.setattr(point, "QUESTIONS_PER_REQUEST", 2)
         self._enable(monkeypatch)
@@ -456,6 +479,37 @@ class TestRun:
         assert asyncio.run(point.score_compaction("sess")) is None
         assert [row["error"] for row in written] == [point.ERROR_RUN_TIMEOUT]
 
+    @pytest.mark.parametrize(
+        ("endpoint", "measured"),
+        [
+            (local_models.endpoint_for(8104), False),
+            ("http://127.0.0.1:9443/", True),
+        ],
+    )
+    def test_a_local_preset_is_sent_nothing_and_a_loopback_tunnel_still_is(
+        self, monkeypatch, endpoint, measured
+    ):
+        monkeypatch.setattr(gate_mod, "configured_endpoint", lambda *_a: endpoint)
+        monkeypatch.setattr(gate_mod, "configured_provider_model", lambda *_a: "english")
+        self._enable(monkeypatch)
+        read = {"n": 0}
+
+        def _read(_key, _before=""):
+            read["n"] += 1
+            return transcript(calls=9)
+
+        monkeypatch.setattr(point, "read_rows", _read)
+        written = self._appended(monkeypatch)
+        sent = {"n": 0}
+
+        async def _decide(_p, _state, questions, **_kw):
+            sent["n"] += 1
+            return {q.id: Answer(id=q.id, value=point.OPTION_BOTH, p=0.7) for q in questions}
+
+        monkeypatch.setattr(point.core, "decide", _decide)
+        record = asyncio.run(point.score_compaction("sess"))
+        assert (record is not None, read["n"] > 0, sent["n"] > 0, bool(written)) == (measured,) * 4
+
     def test_a_refused_row_is_never_published(self, monkeypatch):
         self._enable(monkeypatch)
         self._rows(monkeypatch, transcript(calls=9))
@@ -526,10 +580,9 @@ class TestConsentScope:
 
     def test_the_tool_argument_scope_does_not_grant_this_one(self):
         # The narrower yes must never read as the wider one: tool_args was reviewed as
-        # the arguments of the one call about to run.
+        # one tool-call argument.
         state = {consent_mod.STATE_KEY_TOOL_ARGS: True}
         assert gate_mod._scope_consented(point.POINT, state) is False
-        assert gate_mod._scope_consented("tool.risk", state) is True
 
     def test_only_a_literal_true_consents(self):
         for value in ("true", 1, "yes", None):
@@ -550,7 +603,7 @@ class TestOneCharacterUniverse:
     """``chars_today_eligible <= chars_jev_eligible <= chars_all``: a share is a share.
 
     An ``inject`` row is the case that broke it: the replay KEEPS it (it is in
-    ``context.RECALL_ROLES``) but it carries no tool call, so it is not part of the
+    ``REPLAY_ROLES``) but it carries no tool call, so it is not part of the
     state. A denominator built from the state's roles alone omitted bytes the
     numerator counted, and the card rendered a share above 100%.
     """
@@ -597,14 +650,14 @@ class TestOneCharacterUniverse:
         reason -- and this holds the arm to the role filter's own definition so a
         future edit cannot quietly start claiming the narrower thing.
         """
-        from kiro_crew.context import RECALL_ROLES
+        from kiro_crew.context_assembly.replay import REPLAY_ROLES
 
         rows = [
             {"role": role, "content": "x" * 5}
-            for role in list(RECALL_ROLES) + ["chunk", "done", "permission"]
+            for role in list(REPLAY_ROLES) + ["chunk", "done", "permission"]
         ]
         built = point.build_transcript(rows)
-        assert built.chars_today_eligible == 5 * len(RECALL_ROLES)
+        assert built.chars_today_eligible == 5 * len(REPLAY_ROLES)
 
     def test_a_role_in_neither_set_is_in_neither_arm(self):
         # A ``chunk`` row is unflushed streaming text the durable rows already hold:
@@ -913,19 +966,19 @@ class TestRetentionIsBounded:
 
     def test_a_huge_message_is_retained_clipped_and_counted_whole(self, monkeypatch):
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 50)
-        content = "x" * 5000
+        content = "x " * 2500
         transcript = point.build_transcript([{"role": "user", "content": content}])
-        assert transcript.messages[0]["text"] == "x" * 50
+        assert transcript.messages[0]["text"] == "x " * 24 + "x\u2026"
         # The denominator is the transcript's own size, not what was kept of it.
         assert transcript.chars_all == 5000
         assert transcript.chars_today_eligible == 5000
 
     def test_a_huge_tool_input_is_retained_clipped_and_counted_whole(self, monkeypatch):
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 50)
-        rows = [tool_row(0, inp="y" * 9000, out="z" * 7000)]
+        rows = [tool_row(0, inp="y " * 4500, out="z" * 7000)]
         transcript = point.build_transcript(rows)
         call = transcript.calls[0]
-        assert call.raw_input == "y" * 50
+        assert call.raw_input == "y " * 24 + "y\u2026"
         # Both lengths are the real ones, which is what the arms and the placeholder use.
         assert call.input_chars == 9000
         assert call.result_chars == 7000
@@ -989,10 +1042,10 @@ class TestRetentionIsBounded:
         # real length behind the clipped copy.
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 10)
         first = tool_row(0, inp="", out="")
-        second = tool_row(0, inp="a" * 800, out="b" * 400)
+        second = tool_row(0, inp="a " * 400, out="b" * 400)
         transcript = point.build_transcript([first, second])
         assert len(transcript.calls) == 1
-        assert transcript.calls[0].raw_input == "a" * 10
+        assert transcript.calls[0].raw_input == "a " * 4 + "a\u2026"
         assert transcript.calls[0].input_chars == 800
         assert transcript.calls[0].result_chars == 400
 

@@ -128,8 +128,10 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatSidebar from '../pages/ChatSidebar'
 import { crewRowOwnState } from '../pages/chat-sidebar/SessionRow'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
+import chatReducer from '../store/chatSlice'
 import type { RootState } from '../store'
-import { crewModePreviewOn } from './crewModePreview'
+import { turnOffCrewModeAsLts } from './crewModeOff'
 
 type TestSlot = Record<string, unknown>
 
@@ -232,29 +234,30 @@ afterEach(() => {
 })
 
 describe('chat sidebar — conductor lane', () => {
-  it('draws a Ultra Mode root as a plain row with an inline ghost, eyebrow, worker ghosts and what needs you', async () => {
+  it('draws a conductor root with one coloured bolt before its title and what needs you', async () => {
     const slots = [
       { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true },
       { key: 'k-w1', title: 'W1', messages: 2, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
       { key: 'k-w2', title: 'W2', messages: 0, running: false, pending_approval: true, modified: 2000, created_by: 'k-root', crew_root: 'k-root' },
       { key: 'k-plain', title: 'Plain chat', agent: 'kirocrew', messages: 1, running: false, modified: 1000 },
     ]
-    const { container, getByTestId, getAllByTestId } = renderSidebar(slots, [], null, {}, [], slots)
+    const { container, getByTestId } = renderSidebar(slots, [], null, {}, [], slots)
     const card = container.querySelector('[data-crew-root="true"]') as HTMLElement
     expect(card).toBeTruthy()
-    // A plain session row: no tinted card frame.
+    // A plain session row: no tinted card frame and no repeated mode label.
     expect(card.className).not.toContain('crew-card')
-    const eyebrow = within(card).getByTestId('crew-eyebrow')
-    expect(eyebrow).toHaveTextContent('Ultra Mode')
-    // A whole-pixel tracking: an em fraction at this size renders "CRE W MODE".
-    expect(eyebrow.className).toContain('tracking-[1px]')
-    expect(eyebrow.className).not.toMatch(/tracking-\[[\d.]+em\]/)
-    // The Ultra Mode mark is a 12px lightning bolt inline on the eyebrow line, just
-    // before the eyebrow, not a badge before the title: the title keeps the row's width.
+    expect(within(card).queryByText('Conductor mode')).toBeNull()
     expect(within(card).queryByTestId('crew-ghost-badge')).toBeNull()
-    const bolt = eyebrow.previousElementSibling as SVGElement
-    expect(bolt.getAttribute('class')).toContain('lucide-zap')
-    expect(bolt.getAttribute('width')).toBe('12')
+    const title = card.querySelector('[data-session-title]') as HTMLElement
+    const bolt = within(card).getByTestId('conductor-mode-title-mark')
+    // The bolt takes the agent-name slot on the first line, not the title line (#38200).
+    expect(card.querySelector('.session-agent-label')?.contains(bolt)).toBe(true)
+    expect(title.contains(bolt)).toBe(false)
+    expect(bolt.querySelectorAll('.lucide-zap')).toHaveLength(1)
+    expect(bolt.querySelector('.lucide-zap')).toHaveClass('conductor-mode-accent')
+    expect(bolt.querySelector('.lucide-zap')).toHaveAttribute('width', '12')
+    expect(bolt).toHaveAttribute('aria-label', 'Conductor mode')
+    expect(title).toHaveTextContent('Crew root')
     // The conductor's name is not shown: Crew Mode chooses it.
     expect(within(card).queryByText('kirocrew-conductor')).toBeNull()
     // The server's groups, not a guess from the rows: W2 waits on an approval.
@@ -267,31 +270,145 @@ describe('chat sidebar — conductor lane', () => {
     expect(within(live).queryByTestId('crew-worker-stack')).toBeNull()
     // The full counts stay in the tooltip.
     expect(getByTestId('crew-root-attention')).toHaveAttribute('title', '2 sessions, 1 needs you, and 1 waiting')
-    // Only the root wears the eyebrow.
-    expect(getAllByTestId('crew-eyebrow')).toHaveLength(1)
-    // An idle crew's tag stays still: motion on the list means work is running.
-    expect(eyebrow).toHaveAttribute('data-flowing', 'false')
   })
 
-  it('flows the Ultra Mode tag only while the crew root has live work', () => {
-    const slots = [
-      { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: true, modified: 4000, crew_mode_root: true },
-      { key: 'k-plain', title: 'Plain chat', agent: 'kirocrew', messages: 1, running: false, modified: 1000 },
-    ]
-    const { container } = renderSidebar(slots, [], null, {}, [], slots)
-    const card = container.querySelector('[data-crew-root="true"]') as HTMLElement
-    expect(within(card).getByTestId('crew-eyebrow')).toHaveAttribute('data-flowing', 'true')
-  })
-
-  it('flows the Ultra Mode tag while a crew member runs, even with the root idle', () => {
+  it('keeps a conductor root title where a plain row puts it: the bolt sits on the first line', () => {
     const slots = [
       { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true },
-      { key: 'k-w1', title: 'W1', messages: 2, running: true, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
       { key: 'k-plain', title: 'Plain chat', agent: 'kirocrew', messages: 1, running: false, modified: 1000 },
     ]
     const { container } = renderSidebar(slots, [], null, {}, [], slots)
     const card = container.querySelector('[data-crew-root="true"]') as HTMLElement
-    expect(within(card).getByTestId('crew-eyebrow')).toHaveAttribute('data-flowing', 'true')
+    const plain = container.querySelector('[data-session-row="k-plain"]') as HTMLElement
+    const title = card.querySelector('[data-session-title]') as HTMLElement
+    const plainTitle = plain.querySelector('[data-session-title]') as HTMLElement
+    const bolt = within(card).getByTestId('conductor-mode-title-mark')
+    // No indent: the title is the plain row's title, so both start at the same x.
+    expect(title.className).toBe(plainTitle.className)
+    expect(title.querySelector('button')).toBeNull()
+    // The bolt is in flow on the 12px first line, in the agent-name slot.
+    expect(bolt.closest('.session-agent-label')).not.toBeNull()
+    expect(bolt).toHaveClass('h-3', 'w-3')
+    expect(bolt).not.toHaveClass('mc-touch-hit')
+    expect(plain.querySelector('[data-read-only-bolt]')).toBeNull()
+  })
+
+  it('a root with no meta or status keeps vertical bolt overflow and horizontal clipping', async () => {
+    mocks.crewWorkersRows = []
+    const slots = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, crew_mode_root: true }]
+    const { container, qc } = renderSidebar(slots)
+    await waitFor(() => expect(qc.getQueryState(['crew-workers', 'k-root'])?.status).toBe('success'))
+    const card = container.querySelector('[data-crew-root="true"]') as HTMLElement
+    expect(within(card).queryByTestId('crew-root-summary')).toBeNull()
+    expect(within(card).queryByTestId('session-row-time')).toBeNull()
+    // The first line holds only the bolt: no agent name, no text.
+    expect(card.querySelector('.session-agent-label')?.textContent).toBe('')
+    const title = card.querySelector('[data-session-title]') as HTMLElement
+    const bolt = within(card).getByTestId('conductor-mode-title-mark')
+    expect(title.parentElement).toHaveClass('relative', 'overflow-x-clip')
+    expect(title.parentElement).not.toHaveClass('overflow-hidden', 'overflow-x-hidden')
+    expect(title).toHaveClass('truncate', 'leading-[20px]')
+    expect(bolt).toHaveClass('h-3', 'w-3', 'focus-visible:-outline-offset-2')
+  })
+
+  it('a tapped row bolt keeps its tip through the replayed mouse leave until focus leaves', () => {
+    const slots = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true }]
+    const { container } = renderSidebar(slots, [], null, {}, [], slots)
+    vi.useFakeTimers()
+    const bolt = within(container.querySelector('[data-crew-root="true"]') as HTMLElement).getByTestId('conductor-mode-title-mark')
+    fireEvent.pointerDown(bolt, { pointerType: 'touch' })
+    fireEvent.pointerUp(bolt, { pointerType: 'touch' })
+    fireEvent.mouseEnter(bolt)
+    fireEvent.focus(bolt)
+    fireEvent.click(bolt)
+    fireEvent.mouseLeave(bolt)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Conductor mode')
+    expect(screen.getByRole('tooltip')).toHaveAttribute('data-placement', 'below')
+    fireEvent.blur(bolt)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('the row bolt shows its name on hover, focus and tap, and never switches, renames or opens the row', () => {
+    const slots = [
+      { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true },
+      { key: 'k-plain', title: 'Plain chat', agent: 'kirocrew', messages: 1, running: false, modified: 1000 },
+    ]
+    // The chat slice's full initial state, so a row click's `switchSlot.pending`
+    // moves `activeSlot` synchronously and a stray switch is visible below.
+    const { container, store } = renderSidebar(slots, [], null, { ...chatReducer(undefined, { type: '@@test/init' }), revealRequest: null }, [], slots)
+    vi.useFakeTimers()
+    const card = container.querySelector('[data-crew-root="true"]') as HTMLElement
+    const bolt = within(card).getByTestId('conductor-mode-title-mark')
+    // The one visible mark: a single bolt and no mode text on the row.
+    expect(card.querySelectorAll('.lucide-zap')).toHaveLength(1)
+    expect(bolt.textContent).toBe('')
+
+    // Hover, after the intent delay.
+    fireEvent.pointerEnter(bolt, { pointerType: 'mouse' })
+    fireEvent.mouseEnter(bolt)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Conductor mode')
+    fireEvent.mouseLeave(bolt)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // Keyboard focus, at once.
+    fireEvent.focus(bolt)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Conductor mode')
+    fireEvent.blur(bolt)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    // A touch tap: its pointer events, then the mouse events the browser replays.
+    fireEvent.pointerEnter(bolt, { pointerType: 'touch' })
+    fireEvent.pointerDown(bolt, { pointerType: 'touch' })
+    fireEvent.pointerUp(bolt, { pointerType: 'touch' })
+    fireEvent.mouseEnter(bolt)
+    fireEvent.mouseDown(bolt)
+    fireEvent.focus(bolt)
+    fireEvent.mouseUp(bolt)
+    fireEvent.click(bolt)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Conductor mode')
+
+    // None of it reached the row: no switch and no rename box. (The middle-click
+    // tab path is pinned in CrewModeMarks.test.tsx; this harness opens no tabs.)
+    fireEvent.click(bolt, { detail: 2 })
+    fireEvent.doubleClick(bolt)
+    expect(store.getState().chat.activeSlot).toBeNull()
+    expect(card.querySelector('textarea')).toBeNull()
+
+    // The title beside it still switches and renames, so the checks above can fail.
+    const title = card.querySelector('[data-session-title]') as HTMLElement
+    fireEvent.click(title)
+    expect(store.getState().chat.activeSlot).toBe('k-root')
+    fireEvent.doubleClick(title)
+    expect(card.querySelector('textarea')).not.toBeNull()
+  })
+
+  it('a long touch on the row bolt never lifts the row, while the same hold on its title does', async () => {
+    const slots = [
+      { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true },
+      { key: 'k-plain', title: 'Plain chat', agent: 'kirocrew', messages: 1, running: false, modified: 1000 },
+    ]
+    const { container } = renderSidebar(slots, [], null, {}, [], slots)
+    vi.useFakeTimers()
+    const rootRow = () => container.querySelector('[data-crew-root="true"]') as HTMLElement
+    const bolt = within(rootRow()).getByTestId('conductor-mode-title-mark')
+    // The row's TouchSensor arms on touchstart and lifts after a 250ms still hold.
+    fireEvent.pointerDown(bolt, { pointerType: 'touch', clientX: 4, clientY: 4 })
+    fireEvent.touchStart(bolt, { touches: [{ identifier: 1, clientX: 4, clientY: 4 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(rootRow()).not.toHaveClass('opacity-40')
+    fireEvent.touchEnd(bolt, { touches: [], changedTouches: [{ identifier: 1, clientX: 4, clientY: 4 }] })
+    fireEvent.pointerUp(bolt, { pointerType: 'touch', clientX: 4, clientY: 4 })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Conductor mode')
+
+    // The same hold on the title lifts the row, so the bolt check can fail.
+    const title = rootRow().querySelector('[data-session-title]') as HTMLElement
+    fireEvent.touchStart(title, { touches: [{ identifier: 2, clientX: 40, clientY: 4 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(rootRow()).toHaveClass('opacity-40')
+    fireEvent.touchEnd(title, { touches: [], changedTouches: [{ identifier: 2, clientX: 40, clientY: 4 }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(rootRow()).not.toHaveClass('opacity-40')
   })
 
   it('counts the root\'s own question with the crew\'s approvals as needs you', async () => {
@@ -343,7 +460,8 @@ describe('chat sidebar — conductor lane', () => {
     ])
     expect(parts.map(p => p.querySelector('svg')?.getAttribute('width'))).toEqual(['11', '11'])
     expect(parts[0].className).toContain('crew-tone-warn')
-    expect(parts[1].className).toContain('text-[var(--ok)]')
+    // Only "needs you" carries colour on the row (#38200); running is muted.
+    expect(parts[1].className).toContain('crew-tone-muted')
     expect(queryByTestId('crew-root-counts')).toBeNull()
   })
 
@@ -430,6 +548,34 @@ describe('chat sidebar — conductor lane', () => {
     expect(queryByTestId('crew-root-attention')).toBeNull()
   })
 
+  it("reads Done from the ledger's verdict, not from every crew member being done", async () => {
+    mocks.crewWorkersRows = [
+      { key: 'k-w1', title: 'W1', agent: '', status: 'idle', group: 'done', last_activity: '', ledger_item: 'it_1', created_by: 'k-root' },
+    ]
+    const run = { settled: 'stopped', open: 1, accepted: 1, not_done: 0, at_limit: false, patrol_on: false }
+    const stopped = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true,
+      last_message: 'Stopped: docs left.', crew_work: { open: 1, person: 0, conductor_looping: false, run, items: [] } }]
+    const first = renderSidebar(stopped, [], null, {}, [], stopped)
+    await waitFor(() => expect(first.qc.getQueryState(['crew-workers', 'k-root'])?.status).toBe('success'))
+    // A stopped run keeps the row's usual line: the conductor's final report.
+    expect(first.queryByTestId('crew-root-done')).toBeNull()
+    expect(first.getByText('Stopped: docs left.')).toBeInTheDocument()
+    first.unmount()
+    const done = [{ ...stopped[0], crew_work: { open: 0, person: 0, conductor_looping: false, run: { ...run, settled: 'done', open: 0 }, items: [] } }]
+    const second = renderSidebar(done, [], null, {}, [], done)
+    await waitFor(() => expect(second.getByTestId('crew-root-done')).toHaveTextContent(/^Done$/))
+  })
+
+  it('keeps the unread dot beside Done when the finished crew has an unread reply', async () => {
+    mocks.crewWorkersRows = [
+      { key: 'k-w1', title: 'W1', agent: '', status: 'idle', group: 'done', last_activity: '', ledger_item: '', created_by: 'k-root' },
+    ]
+    const slots = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 2, running: false, modified: 4000, crew_mode_root: true, last_message: 'All set.' }]
+    const { getByTestId } = renderSidebar(slots, [], null, {}, ['k-root'], slots)
+    await waitFor(() => expect(getByTestId('crew-root-done')).toHaveTextContent(/^Done$/))
+    expect(within(getByTestId('crew-root-summary')).getByRole('img', { name: 'Agent finished — your turn' })).toBeInTheDocument()
+  })
+
   it('never reads Done while the main chat itself is interrupted or still running', async () => {
     mocks.crewWorkersRows = [
       { key: 'k-w1', title: 'W1', agent: '', status: 'idle', group: 'done', last_activity: '', ledger_item: '', created_by: 'k-root' },
@@ -482,8 +628,8 @@ describe('chat sidebar — conductor lane', () => {
     expect(container.querySelectorAll('[data-crew-parent="true"]')).toHaveLength(1)
   })
 
-  it('marks no crew parent with the Ultra Mode preview off', async () => {
-    localStorage.removeItem('mc-preview-crew-mode')
+  it('marks no crew parent in a build without conductor mode (LTS)', async () => {
+    turnOffCrewModeAsLts()
     const slots = [
       { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true },
       { key: 'k-w1', title: 'W1', messages: 2, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
@@ -567,7 +713,18 @@ describe('chat sidebar — conductor lane', () => {
     })
   })
 
-  it('keeps an Ultra Mode row compact before it has any crew member', async () => {
+  it('a Bot whose own message waits in fair admission reads Waiting, never Running, with no live dot', async () => {
+    mocks.crewWorkersFail = true
+    const slots = [
+      { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: true, admission_queued: true, modified: 4000, crew_mode_root: true },
+      { key: 'k-w1', title: 'W1', messages: 2, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
+    ]
+    renderSidebar(slots, [], null, {}, [], slots)
+    await waitFor(() => expect(screen.getByTestId('crew-root-state')).toHaveTextContent(/^Waiting$/))
+    expect(screen.queryByTestId('session-live-dot')).toBeNull()
+  })
+
+  it('keeps a conductor mode row compact before it has any crew member', async () => {
     mocks.crewWorkersNotServed = true
     const slots = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, needs_input: true, modified: 4000, crew_mode_root: true }]
     renderSidebar(slots, [], null, {}, [], slots)
@@ -607,6 +764,8 @@ describe('chat sidebar — conductor lane', () => {
     expect(summary).toHaveTextContent('Could not load the crew.')
     expect(summary).not.toHaveTextContent('needs you')
     expect(summary.querySelector('[role="alert"]')).not.toBeNull()
+    // The row cuts the sentence short, so hovering it gives the whole of it.
+    expect(within(summary).getByText('Could not load the crew.')).toHaveAttribute('title', 'Could not load the crew.')
     unmount()
     // Never any data: the row still says the read failed, in place of its last message.
     const second = renderSidebar(slots, [], null, {}, [], slots)
@@ -618,7 +777,7 @@ describe('chat sidebar — conductor lane', () => {
     })
   })
 
-  it("leaves a Ultra Mode root's workers out of the person's list and keeps the root", () => {
+  it("leaves a conductor mode root's workers out of the person's list and keeps the root", () => {
     const { queryByText } = renderSidebar([
       { key: 'k-root', title: 'Crew root', messages: 1, running: false, modified: 4000, crew_mode_root: true },
       { key: 'k-w1', title: 'Crew worker', messages: 1, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
@@ -763,7 +922,7 @@ describe('chat sidebar — conductor lane', () => {
     expect(getByTestId('conductor-running-k-conductor').textContent).toBe('1')
   })
 
-  it('a Ultra Mode worker raises no needs-your-answer count on its conductor (S3)', () => {
+  it('a conductor mode worker raises no needs-your-answer count on its conductor (S3)', () => {
     // Its question goes to the conductor; its unread reply is the conductor's to read.
     localStorage.setItem('mc-sidebar-lane', 'conductor')
     openAllBut('k-conductor')
@@ -948,6 +1107,22 @@ describe('chat sidebar — conductor lane', () => {
     expect(hint.getAttribute('data-orphan-of')).toBe('k-gone')
     expect(hint.querySelector('svg')).toBeTruthy()
     expect(hint.textContent).toBe('')
+  })
+
+  it('nests a tab under the parent the owner named, and never says that parent opened it', () => {
+    localStorage.setItem('mc-sidebar-lane', 'conductor')
+    const { getByTestId } = renderSidebar([
+      { key: 'k-lead', title: 'Lead', messages: 1, running: false, modified: 3000 },
+      { key: 'k-nested', title: 'Nested', messages: 1, running: false, modified: 2500, parent: { slot: 'k-lead', key: 'k-lead', via: 'nest' } },
+      { key: 'k-gone-nest', title: 'Parent closed', messages: 1, running: false, modified: 2000, parent: { slot: 'k-gone', key: null, via: 'nest', title: 'Old work' } },
+      { key: 'k-up', title: 'Placed under lead', messages: 1, running: false, modified: 1000, parent: { slot: 'k-mid', key: 'k-lead', ancestor: true, via: 'nest' } },
+    ] as never)
+    const lane = getByTestId('conductor-view-lane')
+    const nested = lane.querySelector('[data-slot-key="k-nested"]')!.closest('[data-conductor-depth]')
+    expect(nested?.getAttribute('data-conductor-depth')).toBe('1')
+    expect(within(lane).queryByTestId('conductor-orphan-k-gone-nest')).toBeNull()
+    expect(within(lane).queryByTestId('conductor-orphan-k-up')).toBeNull()
+    expect(within(lane).queryByTestId('conductor-cites-parent-k-gone-nest')).toBeNull()
   })
 
   it('names a closed creator by its last-known title on the orphan glyph', () => {
@@ -1178,7 +1353,6 @@ describe('chat sidebar — conductor lane', () => {
     expect(fromTree.getAttribute('data-lane')).toBe('tree')
     expect(fromTree.getAttribute('data-next-lane')).toBe('conductor')
     expect(fromTree.getAttribute('aria-label')).toBe('Switch to conductor view (sessions nested under the session that opened them)')
-    expect(fromTree.getAttribute('title')).toBe(fromTree.getAttribute('aria-label'))
 
     // One press later the lane IS conductor, and with no folders the cycle returns to
     // the tree -- so the copy must now offer the tree, not the lane being left.
@@ -1342,7 +1516,7 @@ describe('chat sidebar — conductor lane', () => {
     expect(queryByTestId('flat-view-toggle')).toBeNull()
   })
 
-  it("carries a Ultra Mode worker's tool approval on its conductor's own summary once the worker leaves the lane", async () => {
+  it("carries a conductor mode worker's tool approval on its conductor's own summary once the worker leaves the lane", async () => {
     // With the list rule on, a worker is no row in the lane, so the collapsed
     // root's needs-you badge cannot count it; the root's crew summary does
     // ("Approval needed · 1"), from the live rows this gateway stamps, so the ask
@@ -1407,7 +1581,7 @@ describe('chat sidebar — conductor lane', () => {
     localStorage.setItem('mc-sidebar-lane', 'flat')
     const { getByTestId } = renderSidebar()
     const toggle = getByTestId('flat-view-toggle')
-    const says = `${toggle.getAttribute('title') ?? ''} ${toggle.getAttribute('aria-label') ?? ''}`
+    const says = toggle.getAttribute('aria-label') ?? ''
     expect(says.toLowerCase()).toContain('conductor')
   })
 
@@ -1520,6 +1694,17 @@ describe('chat sidebar — conductor lane', () => {
     // while the lane is flattened, and one tooltip for both facts would be a lie.
     expect(marker.getAttribute('title') ?? '').not.toMatch(/closed/i)
     expect(queryByTestId('conductor-orphan-k-kid')).toBeNull()
+  })
+
+  it('does not mark a flattened match whose parent the owner only named', () => {
+    localStorage.setItem('mc-sidebar-lane', 'conductor')
+    const { getByTestId, queryByTestId, getByPlaceholderText } = renderSidebar([
+      { key: 'k-root', title: 'Pipeline work', messages: 1, running: false, modified: 3000 },
+      { key: 'k-kid', title: 'Pipeline helper', messages: 1, running: false, modified: 2000, parent: { slot: 'k-root', key: 'k-root', via: 'nest' } },
+    ] as never)
+    fireEvent.change(getByPlaceholderText(/search/i), { target: { value: 'Pipeline' } })
+    expect(laneRows(getByTestId('conductor-view-lane'))).toContain('k-kid')
+    expect(queryByTestId('conductor-cites-parent-k-kid')).toBeNull()
   })
 
   describe('a creator this page does not list (a crew member\u2019s own thread)', () => {
@@ -1772,6 +1957,3 @@ describe('chat sidebar — conductor lane', () => {
     })
   })
 })
-
-// Last, after the file's own hooks that clear localStorage: Crew Mode is a feature preview.
-crewModePreviewOn()

@@ -57,6 +57,7 @@ import {
   type AvatarMotions,
   type AvatarSounds,
 } from '../lib/crewAvatarState'
+import { agentPath } from '../api/agentPath'
 import { BUILTIN_PACK_ID } from '../lib/appearancePacks/library'
 import {
   DEFAULT_POSE_BG,
@@ -69,6 +70,7 @@ import {
 } from '../lib/avatarPoses'
 import './crewIconMotion.css'
 import PackAvatar from './appearancePacks/PackAvatar'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Kiro's own ghost, built on the shipped mark. See `lib/kiroGhostAvatar.ts`. */
 const STYLE = kiroGhost
@@ -311,6 +313,13 @@ const CACHE = new Map<string, string>()
  */
 const SEEDED_TRAITS = new Map<string, KiroGhostTraits>()
 
+/** Test seam: no image or traits drawn yet, as at load. */
+function __resetAvatarCachesForTests(): void {
+  CACHE.clear()
+  SEEDED_TRAITS.clear()
+}
+registerModuleStateReset(__resetAvatarCachesForTests)
+
 export interface CrewAvatarProps {
   /** Crew name — the identity of the image when no override is pinned. */
   seed: string
@@ -422,7 +431,7 @@ export default function CrewAvatar({
   // waiting out the browser cache.
   const imageSrc = image
     ? (image.pendingData ??
-      `/api/agents/${encodeURIComponent(seed)}/avatar${image.v ? `?v=${image.v}` : ''}`)
+      `${agentPath(seed, '/avatar')}${image.v ? `?v=${image.v}` : ''}`)
     : null
   const ghost = (
     <img

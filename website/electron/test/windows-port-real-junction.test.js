@@ -16,6 +16,10 @@
 // execFile refuses a `.cmd` here (EINVAL), so `kirocrew gateway-pid` is reached
 // only through gatewayCliInvocation's unwrap of the bundled
 // backend-dist\kirocrew-backend\bin\kirocrew.cmd to the python.exe beside it.
+//
+// A fourth asks real PowerShell 5.1 for a process's ExecutablePath under an
+// ASCII and a non-ASCII folder, so the identity probe's UTF-8 output line is
+// proven on Windows, not only by the argv it sends.
 
 const { describe, it, test } = require("node:test");
 const assert = require("node:assert");
@@ -77,10 +81,11 @@ test("realpathSync.native follows a real directory junction to the versioned tre
 // `windowsProcessCommand`'s defaults (PowerShell 8 s, WMIC 5 s) are the
 // launcher's stop-path budget: a probe that overruns them returns "" so the
 // caller treats the process as foreign. This test proves the spelling
-// contract, not that budget, and a hosted Windows runner's first
-// Get-CimInstance call can take longer than 8 s while wmic.exe is absent on
-// current runner images. The asserted probe therefore gets a CI-sized budget,
-// and the CIM cold start is paid once beforehand against our own pid.
+// contract, not that budget, and a loaded runner can stall the WMI provider's
+// cold start while wmic.exe is absent on current runner images. The asserted
+// probe therefore gets a CI-sized budget, and the cold start is paid once
+// beforehand against our own pid. The step's run time, not this budget, is
+// what shows a slow probe.
 const CI_PROBE_BUDGET = { powershellTimeoutMs: 30000, wmicTimeoutMs: 15000 };
 const CIM_WARMUP_BUDGET = { powershellTimeoutMs: 60000, wmicTimeoutMs: 15000 };
 
@@ -118,6 +123,10 @@ test("a process launched through a junction is matched however Win32_Process spe
     );
     const reported = /^"([^"]+)"/.exec(identity);
     assert.ok(reported, `identity starts with a quoted ExecutablePath: ${identity}`);
+    assert.ok(
+      identity.endsWith("-e \"setTimeout(() => {}, 120000)\""),
+      `identity ends with the child's real command line: ${identity}`
+    );
 
     // The reported spelling is whatever Windows chose. Canonicalised, it is
     // the same file the resolver spelled through the junction.
@@ -144,6 +153,47 @@ test("a process launched through a junction is matched however Win32_Process spe
     await new Promise((resolve) => child.once("exit", resolve));
   }
 }));
+
+// The identity probe's output encoding, asked of real Windows PowerShell 5.1
+// from a hidden-console child, as the desktop app spawns it. An interpreter
+// under an ASCII folder and one under a non-ASCII folder must each come back
+// as the exact path it was launched from: the ASCII one proves the encoding
+// line changes nothing for an ordinary install, the non-ASCII one that it
+// keeps the letters the OEM code page used to turn into replacement marks.
+for (const folder of ["Programs", "José Zoë Ünïcode"]) {
+  test(`the identity probe reports a process under "${folder}" byte-exact`, { skip }, () => withScratch(async (root) => {
+    const dir = path.join(root, folder);
+    fs.mkdirSync(dir);
+    const exe = path.join(dir, "python.exe");
+    fs.copyFileSync(process.execPath, exe);
+
+    await warmUpCimProvider();
+
+    const child = spawn(exe, ["-e", "setTimeout(() => {}, 120000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      const identity = await windowsProcessCommand(child.pid, CI_PROBE_BUDGET);
+      const reported = /^"([^"]+)"/.exec(identity);
+      assert.ok(reported, `identity starts with a quoted ExecutablePath: ${JSON.stringify(identity)}`);
+      assert.ok(!reported[1].includes("\uFFFD"), `no replacement character: ${JSON.stringify(reported[1])}`);
+      assert.ok(canonicalWindowsPath(exe), "the launched interpreter resolves");
+      assert.strictEqual(
+        canonicalWindowsPath(reported[1]),
+        canonicalWindowsPath(exe),
+        `reported=${JSON.stringify(reported[1])} launched=${JSON.stringify(exe)}`
+      );
+    } finally {
+      child.kill();
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
+  }));
+}
 
 describe("gatewayCliInvocation on a real Windows host", { skip: IS_WIN ? false : "a .cmd launcher and its EINVAL refusal exist only on Windows" }, () => {
   it("unwraps the bundled kirocrew.cmd to the bundled python.exe with -s -P -m kiro_crew", () => {

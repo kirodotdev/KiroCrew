@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check } from 'lucide-react'
+import { Check, Loader2 } from 'lucide-react'
 import { Card, CardTitle, Btn } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import { MemoryScopeNotice, memoryQueryRetry } from './MemoryStoreCard'
 import { i18nT } from '../../i18n/t'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 
 /** One markdown memory document, as an editable card.
  *
@@ -23,7 +24,8 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   mono?: boolean
   placeholder: string
   read: (store?: string) => Promise<{ content?: string; content_redacted?: boolean }>
-  write: (content: string, store?: string) => Promise<unknown>
+  /** `base` is the loaded text the draft was started from. */
+  write: (content: string, store?: string, base?: string) => Promise<unknown>
   onDirtyChange?: (dirty: boolean) => void
   /** Overrides the bare "Save" on the button. The crewmate editor passes a
    *  surface-specific label ("Save profile") so it does not collide with the
@@ -41,6 +43,10 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
     // The backend has the final CAS guard, but this keeps a remounted editor from
     // offering an action while its source may already require masking.
     refetchOnMount: 'always',
+    // As the Save below: the gateway is usually on loopback, whatever the browser says.
+    networkMode: 'always',
+    // Only a read that failed is tried again on a reconnect: never under a draft or a Save.
+    refetchOnReconnect: query => (query.state.status === 'error' ? 'always' : false),
   })
   /** The user's in-progress body, or null when they have not typed since the last
    *  load. Null rather than "equal to the server copy" so a background refetch
@@ -54,9 +60,25 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current) }, [])
 
+  /** The text the next Save is checked against (its `base`): the loaded text the
+   *  draft was started from. A background refetch never moves it, so a draft typed
+   *  over an older copy is refused (409) and stays in the card instead of replacing
+   *  what was written since. The box takes no typing while its Save is in flight,
+   *  so no draft outlives a Save with a base the user never saw. */
+  const draftBase = useRef<string | undefined>(undefined)
+  const loaded = doc.data?.content
+  /** True from a written Save until the read that follows it lands. The box is
+   *  read-only for that read, not disabled, so focus and the caret stay in it. */
+  const [settling, setSettling] = useState(false)
+  useEffect(() => { if (!doc.isFetching) setSettling(false) }, [doc.isFetching])
+
   const save = useMutation({
-    mutationFn: (content: string) => write(content, store || undefined),
-    onSuccess: (_result, saved) => {
+    // The gateway is usually on loopback: a browser that reports itself offline must
+    // not park the Save or its confirming read, or the card would sit on a stale base.
+    networkMode: 'always',
+    mutationFn: ({ content, base }: { content: string; base: string | undefined }) => write(content, store || undefined, base),
+    onSuccess: (_result, { content: saved }) => {
+      setSettling(true)
       // Clear the draft ONLY when it is still what was saved. A PUT of a whole
       // document is not instant, and the textarea stays editable while it is in
       // flight — so an unconditional reset discards every keystroke typed during
@@ -76,25 +98,32 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   // keeping `draft` intact here lets the owner recover unrelated edits after the
   // refusal instead of losing them to the newly masked response.
   const editable = doc.isSuccess && !doc.isFetching && !doc.error && !contentRedacted
-  const value = draft ?? doc.data?.content ?? ''
+  const saving = save.isPending || (settling && doc.isFetching && doc.isSuccess && !contentRedacted)
+  const value = draft ?? loaded ?? ''
   return (
     <Card>
       <CardTitle>
         {title} {info && <InfoTip text={info} />}{' '}
-        <Btn disabled={save.isPending || !editable} onClick={() => save.mutate(value)}>
-          {saved && draft === null ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : saveLabel ?? i18nT('pages.overview.memoryTab.save')}
+        <Btn disabled={!saving && !editable} busy={saving} onClick={() => save.mutate({ content: value, base: draft === null ? loaded : draftBase.current })}>
+          {saving ? <><Loader2 size={14} className="lucide-inline animate-spin" aria-hidden="true" /> {i18nT('pages.settings.remoteCrewPanel.saving')}</>
+            : saved && draft === null ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : saveLabel ?? i18nT('pages.overview.memoryTab.save')}
         </Btn>
       </CardTitle>
       <MemoryScopeNotice error={doc.error ?? save.error} />
-      {!!doc.error && onDirtyChange && <Btn className="mb-3 min-h-11" disabled={doc.isFetching} onClick={() => void doc.refetch()}>{i18nT('memoryV2.retry_read')}</Btn>}
+      {queryReadFailed(doc) && onDirtyChange && <Btn className="mb-3 min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={doc.isFetching || undefined} onClick={() => { if (!doc.isFetching) void doc.refetch() }}>{i18nT('memoryV2.retry_read')}</Btn>}
       {contentRedacted && <p role="status" className="mb-3 text-[13px] text-warn">{i18nT('memoryV2.sensitive_document_read_only')}</p>}
       <textarea
         aria-label={title}
-        disabled={!editable}
-        className={`w-full bg-bg-elevated border border-border rounded-md p-3 text-text text-sm ${mono ? 'font-mono' : 'font-body'} outline-hidden resize-y leading-relaxed transition-colors focus-ring`}
+        disabled={!editable && !saving}
+        readOnly={saving}
+        aria-busy={saving || undefined}
+        className={`w-full bg-bg-elevated border border-border rounded-md p-3 text-text text-sm ${mono ? 'font-mono' : 'font-body'} outline-hidden resize-y leading-relaxed transition-colors focus-ring ${saving ? 'cursor-progress' : ''}`}
         rows={rows}
         value={value}
-        onChange={e => setDraft(e.target.value)}
+        onChange={e => {
+          if (draft === null) draftBase.current = loaded
+          setDraft(e.target.value)
+        }}
         placeholder={placeholder}
       />
     </Card>

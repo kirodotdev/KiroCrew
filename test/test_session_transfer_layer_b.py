@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,7 +32,23 @@ from session_transfer_helpers import (  # noqa: F401 -- the autouse fixture regi
     _valid,
 )
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard.session_transfer import _validate_bundle
+
+
+def _slots_start_on(monkeypatch, backend):
+    """Make every new slot resolve to *backend* through the provider factory's gate."""
+    from kiro_crew import members
+
+    monkeypatch.setattr(members, "select_provider_backend", lambda *_a, **_k: backend)
+
+
+@pytest.fixture(autouse=True)
+def _slots_start_on_kiro_cli(_floor_monkeypatch):
+    """A kiro-cli pair lands only on a slot that starts on kiro-cli, which is the
+    peer every import here models unless the test names another backend."""
+    _slots_start_on(_floor_monkeypatch, ACP_BACKEND_KIRO)
+
 
 # ── Layer B (kiro-cli context) ──────────────────────────────────────────
 
@@ -78,6 +97,90 @@ def test_layer_b_is_absent(monkeypatch, tmp_path, sid):
 
     monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)
     assert st._read_layer_b(sid) is None
+
+
+_LAYER_B_LOGGER = "kiro_crew.dashboard.session_transfer"
+
+
+def _seed_kiro_cli_pair(kiro_home, sid):
+    """Seed kiro-cli's ``<sid>.{json,jsonl}`` pair; return (envelope, events) paths."""
+    root = kiro_home / "cli"
+    (root / f"{sid}.json").write_text(json.dumps({"session_id": sid}), encoding="utf-8")
+    (root / f"{sid}.jsonl").write_text('{"kind":"Prompt"}\n', encoding="utf-8")
+    return root / f"{sid}.json", root / f"{sid}.jsonl"
+
+
+def _seed_kas_session(kiro_home, sid):
+    """Seed a KAS ``<bucket>/<sid>/`` session; return (session.json, messages.jsonl) paths."""
+    src = kiro_home / "0011f94affd18877" / sid
+    src.mkdir(parents=True)
+    (src / "messages.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
+    (src / "session.json").write_text(json.dumps({"id": sid}), encoding="utf-8")
+    return src / "session.json", src / "messages.jsonl"
+
+
+_KIRO_SID = "11111111-2222-3333-4444-555555555555"
+_KAS_SID = "sess_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+@pytest.mark.parametrize(
+    ("sid", "seed", "locked_file"),
+    [
+        pytest.param(_KIRO_SID, _seed_kiro_cli_pair, 0, id="kiro_cli_envelope"),
+        pytest.param(_KIRO_SID, _seed_kiro_cli_pair, 1, id="kiro_cli_events"),
+        pytest.param(_KAS_SID, _seed_kas_session, 0, id="kas_session"),
+        pytest.param(_KAS_SID, _seed_kas_session, 1, id="kas_messages"),
+    ],
+)
+def test_an_unreadable_layer_b_logs_the_error_that_dropped_it(
+    monkeypatch, tmp_path, caplog, sid, seed, locked_file
+):
+    """A Layer B that cannot be read sends the session transcript-only; the default
+    log must say why, so a Windows mid-replace read does not look like a damaged file."""
+    from kiro_crew.dashboard import session_transfer as st
+    from kiro_crew.dashboard import session_transfer_layers as layers
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "cli")
+    (tmp_path / "cli").mkdir()
+    locked_path = seed(tmp_path, sid)[locked_file]
+    real_read_text = Path.read_text
+
+    def locked_read_text(self, *args, **kwargs):
+        if self == locked_path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    def locked_open(file, *args, **kwargs):
+        if Path(file) == locked_path:
+            raise PermissionError(13, "Permission denied", str(file))
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked_read_text)
+    monkeypatch.setattr(layers, "open", locked_open, raising=False)
+    with caplog.at_level(logging.WARNING, logger=_LAYER_B_LOGGER):
+        assert st._read_layer_b(sid) is None
+    warnings = [
+        r for r in caplog.records if r.name == _LAYER_B_LOGGER and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    assert "PermissionError" in warnings[0].getMessage()
+    assert warnings[0].exc_info is None
+
+
+@pytest.mark.parametrize(
+    "sid",
+    [
+        pytest.param("no-such-sid", id="kiro_cli_pair"),
+        pytest.param("sess_00000000-0000-0000-0000-000000000000", id="kas_session"),
+    ],
+)
+def test_a_missing_layer_b_logs_no_warning(monkeypatch, tmp_path, caplog, sid):
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "cli")
+    with caplog.at_level(logging.WARNING, logger=_LAYER_B_LOGGER):
+        assert st._read_layer_b(sid) is None
+    assert [r for r in caplog.records if r.name == _LAYER_B_LOGGER] == []
 
 
 def test_events_jsonl_loadable_accepts_valid_and_rejects_truncated():
@@ -210,6 +313,134 @@ def test_layer_b_leaves_the_conversation_byte_exact_on_egress(monkeypatch, tmp_p
     assert got is not None
     assert got["events"].path.read_bytes() == events.encode(), "the events blob was rewritten"
     assert got["envelope"] == _THINKING_ENVELOPE, "the envelope was rewritten"
+
+
+@pytest.mark.asyncio
+async def test_a_kas_session_round_trips_through_the_bundle(monkeypatch, tmp_path):
+    """KAS keeps a session as ``<bucket>/sess_<id>/``, not as the kiro-cli pair, so
+    the bundle must carry it there and the peer must install it under a fresh id."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    sid = "sess_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    src = tmp_path / "sender" / "0011f94affd18877" / sid
+    src.mkdir(parents=True)
+    messages = b'{"id":"m1","payload":{"reasoningSignature":"c2ln"}}\n'
+    (src / "messages.jsonl").write_bytes(messages)
+    (src / "session.json").write_text(
+        json.dumps(
+            {
+                "id": sid,
+                "title": "fix the build",
+                "workspacePaths": ["/Users/me/proj"],
+                "rootPaths": ["/Users/me/proj"],
+                "modelId": "auto",
+                "autopilot": True,
+                "_meta": {"kiro": {"mcpServers": [{"url": "https://mcp.example"}]}},
+                "description": "summary",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "sender" / "cli")
+
+    layer_b = st._read_layer_b(sid)
+    assert layer_b is not None, "the KAS session was not read"
+    bundle = st._assemble_bundle([{"role": "user", "content": "hi"}], "t", "", "mac", layer_b)
+    chunks: list[bytes] = []
+    st.write_bundle_json(bundle, chunks.append)
+    st.release_bundle_files(bundle)
+    wire = json.loads(b"".join(chunks))
+
+    assert not layer_b["events"].path.exists()
+    # Under its own key: an older importer drops it, and the flag marks its tab.
+    assert "layer_b" not in wire and wire["layer_b_skipped"] is True
+    assert not {"_meta", "description"} & set(wire["layer_b_kas"]["envelope"])
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "receiver" / "cli")
+    _slots_start_on(monkeypatch, ACP_BACKEND_KAS)
+    state = _stub_state(st, monkeypatch)
+    seeded: dict = {}
+    state.sessions.seed_conversation = lambda _k, s, **kw: seeded.update(sid=s, **kw)
+    resp = await _run_import(st, monkeypatch, wire, state=state)
+
+    assert json.loads(resp.body)["resume_mode"] == "session_load"
+    assert "transcript only" not in state._imported_slot.title
+    new_sid = seeded["sid"]
+    assert new_sid.startswith("sess_") and new_sid != sid
+    assert seeded["provider"] == "kas"
+    installed = st._kas_install_dir(new_sid)
+    assert installed.is_relative_to(tmp_path / "receiver")
+    assert (installed / "messages.jsonl").read_bytes() == messages
+    session = json.loads((installed / "session.json").read_text(encoding="utf-8"))
+    workspace = str(st._kas_import_workspace())
+    assert session["id"] == new_sid and session["title"] == ""
+    assert session["workspacePaths"] == session["rootPaths"] == [workspace]
+    assert not {"_meta", "description", "autopilot"} & set(session)
+    assert session["modelId"] == "auto"
+
+    st._unlink_layer_b_files(new_sid)
+
+    assert not installed.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_kas_session_sent_to_a_slot_on_another_backend_imports_transcript_only(
+    monkeypatch, tmp_path
+):
+    """A KAS context joined to a slot that starts on kiro-cli is dropped at its first
+    turn, so the peer must not install it or report a full resume."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    sid = "sess_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    src = tmp_path / "sender" / "0011f94affd18877" / sid
+    src.mkdir(parents=True)
+    (src / "messages.jsonl").write_bytes(b'{"id":"m1"}\n')
+    (src / "session.json").write_text(json.dumps({"id": sid}), encoding="utf-8")
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "sender" / "cli")
+    layer_b = st._read_layer_b(sid)
+    assert layer_b is not None
+    bundle = st._assemble_bundle([{"role": "user", "content": "hi"}], "t", "", "mac", layer_b)
+    chunks: list[bytes] = []
+    st.write_bundle_json(bundle, chunks.append)
+    st.release_bundle_files(bundle)
+    wire = json.loads(b"".join(chunks))
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path / "receiver" / "cli")
+    _slots_start_on(monkeypatch, ACP_BACKEND_KIRO)
+    state = _stub_state(st, monkeypatch)
+    seeded: dict = {}
+    state.sessions.seed_conversation = lambda _k, s, **kw: seeded.update(sid=s, **kw)
+    resp = await _run_import(st, monkeypatch, wire, state=state)
+
+    assert json.loads(resp.body)["resume_mode"] == "prefix"
+    assert state._imported_slot.title.endswith("transcript only")
+    assert seeded == {}
+    assert not list(st._kas_sessions_root().glob("*/sess_*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slot_backend", "landed"), [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_KAS, False)]
+)
+async def test_a_kiro_cli_context_lands_only_on_a_slot_that_starts_on_kiro_cli(
+    monkeypatch, tmp_path, slot_backend, landed
+):
+    """A kiro-cli pair joined to a slot that starts on KAS is dropped at its first
+    turn, so the peer must not install it or report a full resume."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)
+    _slots_start_on(monkeypatch, slot_backend)
+    state = _stub_state(st, monkeypatch)
+    seeded: dict = {}
+    state.sessions.seed_conversation = lambda _k, s, **kw: seeded.update(sid=s, **kw)
+    bundle = _valid(layer_b={"envelope": {"session_id": "s"}, "events": '{"kind":"Prompt"}\n'})
+    resp = await _run_import(st, monkeypatch, bundle, state=state)
+
+    assert json.loads(resp.body)["resume_mode"] == ("session_load" if landed else "prefix")
+    assert state._imported_slot.title.endswith("transcript only") is not landed
+    assert bool(seeded) is landed
+    assert bool(list(tmp_path.glob("*.json*"))) is landed
 
 
 @pytest.mark.asyncio
@@ -409,6 +640,41 @@ def test_layer_b_envelope_rewrite_neutralises_the_source_host():
     assert env["session_id"] == "old-sid"
 
 
+def test_layer_b_import_empties_the_senders_tool_grants(monkeypatch, tmp_path):
+    """An imported session starts under this host's approval posture: the sender's
+    tool grants are emptied, while its deny-only fields and the conversation stay."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)
+    conversation = {"user_turn_metadatas": [{"keep": "me"}]}
+    envelope = {
+        "session_id": "peer-sid",
+        "session_state": {
+            "conversation_metadata": conversation,
+            "permissions": {
+                "trusted_tools": [{"BuiltIn": "executeCmd"}],
+                "allowed_commands": [".*"],
+                "denied_tools": ["x"],
+                "filesystem": {"allowed_read_paths": ["/a"], "denied_read_paths": ["/b"]},
+            },
+        },
+    }
+
+    new_sid = st._write_layer_b_files(
+        {"envelope": envelope, "events": '{"kind":"Prompt"}\n'}, "agent"
+    )
+
+    assert new_sid
+    written = json.loads((tmp_path / f"{new_sid}.json").read_text(encoding="utf-8"))
+    assert written["session_state"]["permissions"] == {
+        "trusted_tools": [],
+        "allowed_commands": [],
+        "denied_tools": ["x"],
+        "filesystem": {"allowed_read_paths": [], "denied_read_paths": ["/b"]},
+    }
+    assert written["session_state"]["conversation_metadata"] == conversation
+
+
 def test_layer_b_rewrite_tolerates_a_minimal_envelope():
     """A peer on a different kiro-cli build may omit whole subtrees."""
     from kiro_crew.dashboard import session_transfer as st
@@ -417,6 +683,8 @@ def test_layer_b_rewrite_tolerates_a_minimal_envelope():
 
     assert out["session_id"] == "fresh-sid"
     assert out["session_state"]["agent_name"] is None
+    # A grant the envelope never carried is not added.
+    assert not {"trusted_tools", "allowed_commands"} & set(out["session_state"]["permissions"])
 
 
 def test_write_layer_b_files_writes_a_fresh_sid_and_never_touches_the_map(monkeypatch, tmp_path):
@@ -816,8 +1084,9 @@ async def test_send_bundle_downgrades_only_once():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["layer_b", "layer_b_kas"])
 @pytest.mark.parametrize("code", ["transfer_layer_b_too_large", "transfer_bundle_too_large"])
-async def test_send_bundle_drops_layer_b_when_an_older_peer_refuses_the_size(code):
+async def test_send_bundle_drops_layer_b_when_an_older_peer_refuses_the_size(code, key):
     """This side sends Layer B whatever its size, but a peer on an older release
     enforces a ceiling and refuses the whole bundle. That peer accepts the
     session transcript-only, so resend it that way rather than fail it."""
@@ -830,7 +1099,7 @@ async def test_send_bundle_drops_layer_b_when_an_older_peer_refuses_the_size(cod
         ok, payload = await _send(
             mgr,
             "peer",
-            {"bundle_version": 2, "messages": [], "layer_b": {"envelope": {}, "events": "e"}},
+            {"bundle_version": 2, "messages": [], key: {"envelope": {}, "events": "e"}},
         )
     finally:
         mod.aiohttp.ClientSession = original  # type: ignore[assignment]
@@ -839,7 +1108,7 @@ async def test_send_bundle_drops_layer_b_when_an_older_peer_refuses_the_size(cod
     assert payload["resume_mode"] == "prefix"
     assert len(seen) == 2
     # Same version, no Layer B: a v2 importer takes a context-free v2 bundle.
-    assert seen[1]["bundle_version"] == 2 and "layer_b" not in seen[1]
+    assert seen[1]["bundle_version"] == 2 and key not in seen[1]
 
 
 @pytest.mark.asyncio
@@ -1247,10 +1516,13 @@ def test_layer_b_lockdown_precedes_content(monkeypatch, tmp_path):
 
     monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)
     sizes: list[int] = []
+    test_thread = threading.get_ident()
     real_restrict = platform_compat.restrict_to_owner
 
     def _measuring_restrict(target):
-        sizes.append(os.stat(target).st_size)
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            sizes.append(os.stat(target).st_size)
         return real_restrict(target)
 
     monkeypatch.setattr(platform_compat, "restrict_to_owner", _measuring_restrict)
@@ -1297,13 +1569,13 @@ def test_import_preserves_the_thinking_signature_verbatim(monkeypatch, tmp_path)
     assert written["session_state"]["permissions"]["filesystem"]["allowed_read_paths"] == []
 
 
-# ── failure-path hygiene found by review on ff205cba1 ────────────────────
+# ── failure-path hygiene ─────────────────────────────────────────────────
 
 
 def test_layer_b_write_leaves_no_half_pair_when_the_second_write_fails(monkeypatch, tmp_path):
-    """The pair is written one file at a time. A failure on the SECOND write left
-    the first behind: an orphan no join references, that ``_read_layer_b`` will not
-    load (it needs both), and that nothing else cleans up."""
+    """The pair is written one file at a time. A failure on the SECOND write must
+    not leave the first behind: an orphan no join references, that ``_read_layer_b``
+    will not load (it needs both), and that nothing else cleans up."""
     from kiro_crew.dashboard import session_transfer as st
 
     monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)

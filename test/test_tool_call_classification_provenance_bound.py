@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import on_a_small_stack, too_deep_to_encode_depth
 
 from kiro_crew.acp._dispatch import build_permission_event, parse_session_update
 from kiro_crew.acp.types import JsonRpcMessage
@@ -172,9 +173,10 @@ class TestTheProvenanceCachesShareOneBound:
         assert all("tc-2" not in c for c in self._dicts(caches))
         assert caches["cache_overflow"] == self._over("")
 
-    # The 5,000-deep payload walks the encoder to its recursion limit, so the cyclic
+    # The nested payload walks the encoder to its recursion limit, so the cyclic
     # collector is held off for the test (testing-conventions.md, RecursionError).
     @pytest.mark.usefixtures("cyclic_gc_quiesced")
+    @on_a_small_stack
     def test_a_payload_the_encoder_could_not_render_is_refused_not_retained_unmeasured(
         self,
     ) -> None:
@@ -197,7 +199,9 @@ class TestTheProvenanceCachesShareOneBound:
                 node = {"k": node}
             return {"path": "/tmp/f1", "deep": node}
 
-        too_deep = nest(5000, "x" * (TOOL_CALL_CACHE_MAX_PAYLOAD_CHARS + 1))
+        too_deep = nest(
+            too_deep_to_encode_depth(indent=2), "x" * (TOOL_CALL_CACHE_MAX_PAYLOAD_CHARS + 1)
+        )
         caches = self._caches()
         events = parse_session_update(self._call(1, rawInput=too_deep), **caches)
         assert all("tc-1" not in c for c in self._dicts(caches)), "unmeasured params retained"
@@ -612,6 +616,12 @@ class TestTheProvenanceCachesShareOneBound:
         )
 
         handle, sent = self._handle()
+
+        async def _send_request(method, params, **_kw):
+            sent.append((method, params))
+            return 1
+
+        handle._runtime.send_request = _send_request
         for i in range(TOOL_CALL_CACHE_MAX_ENTRIES + 1):
             handle._handle_update(self._frame(self._call(i)))
         over = f"tc-{TOOL_CALL_CACHE_MAX_ENTRIES}"
@@ -620,7 +630,16 @@ class TestTheProvenanceCachesShareOneBound:
         assert event is not None and event.raw_params_trusted is False
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.session_handle"):
             assert await handle._refuse_unretained_provenance(msg, event) is True
-        assert sent == [(21, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
+        # The host notice is steered first: the reject alone reads as a user's no.
+        assert [entry[0] for entry in sent] == ["_session/steer", 21], sent
+        rid, body = sent[1]
+        body = dict(body)
+        # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+        assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+        assert (rid, body) == (21, {"outcome": {"outcome": "selected", "optionId": "reject"}})
+        notice = sent[0][1]["message"]
+        assert "[Kiro Crew host notice]" in notice and "NOT a user action" in notice
+        assert "could not keep the details it needs to check the call" in notice
         refusal = [r.getMessage() for r in caplog.records if "did not retain" in r.getMessage()]
         assert len(refusal) == 1
         assert str(TOOL_CALL_CACHE_MAX_ENTRIES) in refusal[0]
@@ -733,7 +752,7 @@ class TestTheProvenanceCachesShareOneBound:
             )
         queue = handle._queue
 
-        async def _send_request(method, params):
+        async def _send_request(method, params, **_kwargs):
             for f in frames:
                 queue.put_nowait(f)
             queue.put_nowait(JsonRpcMessage(id=7, result={"stopReason": "end_turn"}))
@@ -994,4 +1013,8 @@ class TestTheProvenanceCachesShareOneBound:
         event = handle._build_permission_event(msg)
         assert event is not None and event.raw_params_trusted is False
         assert await handle._refuse_unretained_provenance(msg, event) is True
-        assert sent == [(41, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
+        [(rid, body)] = sent
+        body = dict(body)
+        # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+        assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+        assert (rid, body) == (41, {"outcome": {"outcome": "selected", "optionId": "reject"}})

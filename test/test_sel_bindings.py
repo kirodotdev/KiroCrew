@@ -43,6 +43,11 @@ from kiro_crew.sel import SecurityEventLog
 # The reach check parses the test trees; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sel_bindings")
 
+SHARED_BINDINGS_CHECKS = (
+    "the_class_only_scan_can_fail",
+    "the_field_scan_counts_every_read_and_write_shape",
+)
+
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
@@ -57,6 +62,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_chain_locked": ("function", False, "9b85ac532e17", "sel_append"),
     "_compute_hash": ("function", False, "e00b66d886a5", "sel_trust_root"),
     "_decr_pending": ("function", False, "7722f6b4d0a5", "sel"),
+    "_drop_unsigned": ("function", False, "5707dd0b01c5", "sel"),
     "_ends_without_newline": ("function", False, "a6632a57e602", "sel_append"),
     "_enforce_segment_retention_locked": ("function", False, "fa6cfecd5574", "sel_rotation"),
     "_ensure_segment_dir": ("function", False, "a6632a57e602", "sel_rotation"),
@@ -69,12 +75,16 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_initialized": ("data", False, "", ""),
     "_instance": ("data", False, "", ""),
     "_iter_lines_backward": ("function", False, "7a5aa6573f86", "sel_reader"),
+    # The one window walk behind `recent` and `security events --by-type`.
+    "_iter_window_rows": ("function", False, "0e7bda49b4a3", "sel_reader"),
     "_live_identity": ("function", False, "73f46ab0b3bf", "sel_append"),
     "_live_size": ("function", False, "fa6cfecd5574", "sel_append"),
     "_load_or_create_hmac_key": ("function", False, "d535b099352d", "sel_trust_root"),
     "_may_rotate": ("function", False, "a6632a57e602", "sel"),
     "_newest_timestamp": ("function", False, "dd4f3743646b", "sel_rotation"),
     "_next_segment_path": ("function", False, "d921fd8d443d", "sel_rotation"),
+    "_no_write": ("data", False, "", ""),
+    "_no_write_warned": ("data", False, "", ""),
     "_open_rotation_lock": ("function", False, "f55b53a55ebd", "sel_rotation"),
     "_probe_live": ("function", False, "a8889b3a4593", "sel_append"),
     "_prune_live_locked": ("function", False, "70e0bd12cbf4", "sel_rotation"),
@@ -85,18 +95,21 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_reanchor_if_replaced": ("function", False, "fa6cfecd5574", "sel_append"),
     "_reanchor_now": ("function", False, "b60c5fea256e", "sel_append"),
     "_record_signature_matches": ("function", False, "dff636aaefc0", "sel_trust_root"),
+    # Not at the split: the writer thread's pre-lock read of the operator's keep count.
+    "_refresh_operator_keep": ("function", False, "b60c5fea256e", "sel_rotation"),
     "_rotate_under_lock": ("function", False, "b60c5fea256e", "sel_rotation"),
     "_rotation_event": ("function", False, "20d63be29459", "sel"),
     "_rotation_window": ("function", False, "c323b5c58041", "sel_rotation"),
     "_segment_is_signed_by_us": ("function", False, "f149e3ce4665", "sel_reader"),
     "_segments_oldest_first": ("function", False, "caf1b654cf48", "sel_rotation"),
-    "_verify_file": ("function", False, "b3f842b77537", "sel_reader"),
+    "_spawned_tree_key": ("function", False, "d535b099352d", "sel_trust_root"),
+    "_verify_file": ("function", False, "43312a39061e", "sel_reader"),
     "_writer_loop": ("function", False, "b60c5fea256e", "sel"),
     "flush": ("function", False, "a9c45e0c08a5", "sel"),
     "log": ("function", False, "105f9e23f712", "sel"),
-    "log_api_access": ("function", False, "205f9b11a348", "sel"),
+    "log_api_access": ("function", False, "8a1e81408cf9", "sel"),
     # `redact` added for the context-less MCP gateway daemon (OTLP host audit).
-    "log_governance_decision": ("function", False, "f3c3785395e6", "sel"),
+    "log_governance_decision": ("function", False, "e8cd16882ec6", "sel"),
     "log_governance_degraded": ("function", False, "9b129b9270d1", "sel"),
     "log_tool_invocation": ("function", False, "28f3ece4bc30", "sel"),
     "prune": ("function", False, "254f3f4fcb91", "sel_rotation"),
@@ -205,13 +218,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    node = tree.body[0]
-    assert isinstance(node, ast.FunctionDef)
-    assert sorted(_class_only_constructs(node)) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", sel_mod._OWNERS)
@@ -343,18 +349,6 @@ def _fields(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> tuple[set[str]
             ):
                 (written if func.id == "setattr" else read).add(node.args[1].value)
     return written - set(_MEMBERS), read - written - set(_MEMBERS)
-
-
-def test_the_field_scan_counts_every_read_and_write_shape() -> None:
-    tree = ast.parse(
-        "def f(self):\n"
-        "    self.a = 1\n    del self.b\n    self.c[k] = v\n    del self.d[k]\n"
-        "    self.e.add(1)\n    self.f.setdefault(k, v)\n    setattr(self, 'g', 1)\n"
-        "    return self.h, getattr(self, 'i', None), hasattr(self, 'j'), self.e\n"
-    )
-    node = tree.body[0]
-    assert isinstance(node, ast.FunctionDef)
-    assert _fields([node]) == ({"a", "b", "c", "d", "e", "f", "g"}, {"h", "i", "j"})
 
 
 def _listed(doc: str, label: str) -> set[str]:

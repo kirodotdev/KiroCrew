@@ -19,10 +19,13 @@ from typing import Any
 
 import pytest
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.history import _safe_key
+from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_projection import METADATA_LINE_READABLE
+from kiro_crew.history_search import SessionCatalogProjection
 from kiro_crew.messaging.link import (
     channel_namespace_of,
     is_channel_session_key,
@@ -311,6 +314,20 @@ class TestSurfaceChannelSession:
         assert slot.title == "Ship the thing"
         assert [m["content"] for m in slot.messages] == ["hi", "hello"]
 
+    @pytest.mark.parametrize(
+        "meta,agent", [({}, "shop-helper"), ({"agent": "sales-agent"}, "sales-agent")]
+    )
+    def test_a_line_without_an_agent_leaves_it_to_the_session_key(
+        self, dashboard_state: Any, meta: dict[str, str], agent: str
+    ) -> None:
+        """Else the tab starts the chat's session on the default agent."""
+        key = "whatsapp:shop-helper:direct:447700900000@s.whatsapp.net"
+        slot = channel_slots.surface_channel_session(
+            dashboard_state, _session(_safe_key(key)), meta, [], session_key=key
+        )
+        assert slot is not None
+        assert slot.agent == agent
+
     def test_binds_the_slot_to_the_real_channel_session_key(self, dashboard_state: Any) -> None:
         """The tab IS the conversation, not a picture of it: a reply typed in it
         runs on the channel's own session and lands in the channel transcript,
@@ -338,8 +355,9 @@ class TestSurfaceChannelSession:
             "wecom:crew_agent:direct:user_1",
         ],
     )
+    @pytest.mark.parametrize("meta", [{}, {"agent": "sales-agent"}])
     def test_an_unbound_survivor_is_healed_from_the_trusted_map(
-        self, dashboard_state: Any, live: str
+        self, dashboard_state: Any, live: str, meta: dict[str, str]
     ) -> None:
         """A slot surfaced unbound is rebound once the map can answer for its stem.
 
@@ -347,26 +365,30 @@ class TestSurfaceChannelSession:
         without a resolvable key stayed silent until someone re-linked it by hand.
         Parametrised across the reply-token-bound transports as well, because those go
         quiet on the same path and a Slack-only proof leaves them unestablished.
+
+        The key then names the agent too, for a line that names none: else the tab's next
+        message starts the chat's session on the default agent.
         """
         from kiro_crew.history import transcript_stem
+        from kiro_crew.messaging.link import session_key_agent
 
         assert channel_slots.is_channel_session_key(live), f"precondition: {live} is a channel key"
         stem = transcript_stem(live)
 
+        # The pass that cannot resolve the key leaves the slot unbound.
         created = channel_slots.surface_channel_session(
-            dashboard_state, _session(stem), {}, [], session_key=live
+            dashboard_state, _session(stem), meta, [], session_key=""
         )
-        assert created is not None and created.linked_session_key == live
-
-        # Exactly what an unresolvable-key surface leaves behind: the slot survives, unbound.
-        created.linked_session_key = ""
+        assert created is not None and created.linked_session_key == ""
+        assert created.agent == meta.get("agent", "")
         created._dirty = False
 
         channel_slots.surface_channel_session(
-            dashboard_state, _session(stem), {}, [], session_key=live
+            dashboard_state, _session(stem), meta, [], session_key=live
         )
         assert created.linked_session_key == live, "the trusted map answer did not heal the slot"
         assert created._dirty, "an unflagged heal is lost on restart, so the silence would repeat"
+        assert created.agent == meta.get("agent", session_key_agent(live))
 
     def test_a_slot_without_channel_provenance_is_never_rebound(self, dashboard_state: Any) -> None:
         """A NAME is not provenance, and the rebind reaches an existing slot whoever made it.
@@ -537,15 +559,16 @@ class TestSurfaceChannelSession:
         assert tampered.reasoning_effort == ""
 
     def test_redacts_titles_and_messages(self, dashboard_state: Any) -> None:
+        secret = github_classic(seed=141)
         slot = channel_slots.surface_channel_session(
             dashboard_state,
-            _session("slack:1.1", title="key AKIAIOSFODNN7EXAMPLE"),
+            _session("slack:1.1", title=f"key {secret}"),
             {},
-            [{"role": "assistant", "content": "token AKIAIOSFODNN7EXAMPLE"}],
+            [{"role": "assistant", "content": f"token {secret}"}],
         )
         assert slot is not None
-        assert "AKIAIOSFODNN7EXAMPLE" not in slot.title
-        assert "AKIAIOSFODNN7EXAMPLE" not in slot.messages[0]["content"]
+        assert secret not in slot.title
+        assert secret not in slot.messages[0]["content"]
 
 
 class _FakeLog:
@@ -972,7 +995,6 @@ class TestReconcilePass:
         """A tombstone follows the same outrun rule as the disk flag: channel
         activity strictly newer than the close re-surfaces the conversation."""
         channel_slots.note_slot_closed(dashboard_state, "slack_1.1")
-        time.sleep(0.01)
         # Activity AFTER the close: the person kept talking on the channel.
         log = _FakeLog([_session("slack:1.1", modified=time.time() + 1)], {})
         dashboard_state.conversation_log = log
@@ -1444,6 +1466,47 @@ class TestFailedTranscriptReadDefers:
         # The pass still cannot name the session it skipped, so every channel key stays held.
         assert complete is False
         assert state.slot_list_hold_channels() is True
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_a_pass_after_a_channel_turn_reads_one_listing_row_at_any_size(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass lists sessions from the listing index, so its cost follows the change.
+
+    A channel turn written in this process moves the write epoch, which made the
+    direct scan re-read a row per transcript on the next pass; the index re-reads
+    the one transcript that changed, however many sit beside it.
+    """
+    reads: dict[int, int] = {}
+    real = SessionCatalogProjection._listing_row
+    for bulk in (50, 800):
+        (tmp_path / str(bulk)).mkdir()
+        state = _make_state(tmp_path / str(bulk))
+        _map_stems(state, "slack:1.1")
+        state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        log = state.conversation_log
+        # A stopped clock: no stat reconcile falls due, so none can add its reads to the count.
+        log._listing_index = SessionListingIndex(log, clock=lambda: 0.0)
+        log.append("slack:1.1", "user", "hi")
+        for i in range(bulk):
+            (log._dir / f"dashboard_chat-{i}-{i}.jsonl").write_text(
+                json.dumps({"_type": "metadata", "title": f"t{i}"}) + "\n", encoding="utf-8"
+            )
+        assert asyncio.run(channel_slots.reconcile_channel_slots(state, 30)) == 1
+        log.append("slack:1.1", "assistant", "a channel reply")
+        calls: list[str] = []
+
+        def _counted(self: Any, path: str, key: str, entry: Any) -> Any:
+            if self._log is log:
+                calls.append(key)
+            return real(self, path, key, entry)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(SessionCatalogProjection, "_listing_row", _counted)
+            asyncio.run(channel_slots.reconcile_channel_slots(state, 30))
+        reads[bulk] = len(calls)
+    assert reads == {50: 1, 800: 1}
 
 
 @pytest.mark.usefixtures("frozen_clock")

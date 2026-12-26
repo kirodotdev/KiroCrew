@@ -41,6 +41,7 @@ REASONS = frozenset(
         "deadline",
         "process_exit",
         "transport_closed",
+        "error_response",
         "unknown",
     }
 )
@@ -53,12 +54,25 @@ _ID_BYTES = 8
 def heartbeat_recycle_reason(state: str, returncode: Optional[int]) -> str:
     """The ``reason`` for a heartbeat recycle of a ``"gone"`` or ``"wedged"`` backend.
 
-    ``"gone"`` is either a reaped process or a ping write that hit a broken
-    pipe on a process that has not exited; only the first is ``process_exit``.
+    ``"gone"`` is a reaped process or, on a process that has not exited, a
+    ping write that hit a broken pipe or a stdin found closing with nothing in
+    flight; only the first is ``process_exit``.
     """
     if state == "wedged":
         return "deadline"
     return "process_exit" if returncode is not None else "transport_closed"
+
+
+def error_code_field(error: object) -> str:
+    """`` error_code=<n>`` when a JSON-RPC ``error`` object has an integer ``code``, else ``""``.
+
+    The server's own code sits beside the bounded ``reason``: a reader sees
+    why a backend refused ``initialize`` without parsing the error text.
+    """
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        return f" error_code={code}"
+    return ""
 
 
 def new_lifecycle_id() -> str:

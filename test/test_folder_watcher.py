@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -15,9 +16,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.knowledge import folder_watcher
+from kiro_crew.knowledge import folder_watcher, llm_pool
 from kiro_crew.knowledge.connectors.local_folder import LocalFolderConnector
 from kiro_crew.knowledge.folder_watcher import MAX_SCAN_ATTEMPTS, FolderWatcher
+from kiro_crew.knowledge.ingestion import FileTooLargeError
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -87,17 +89,18 @@ class TestFolderWatcherWalk:
         assert any("note2.md" in p for p in paths)
         assert any("deep.md" in p for p in paths)
 
-    def test_skips_git_dir(self, store, pipeline, vault):
+    @pytest.mark.parametrize(
+        "needle",
+        [
+            pytest.param(".git", id="git_dir"),
+            pytest.param("image.png", id="unsupported_extensions"),
+        ],
+    )
+    def test_skips(self, store, pipeline, vault, needle):
         fw = FolderWatcher(store, pipeline)
         files = fw._walk(str(vault), [], set())
         paths = [p for p, _ in files]
-        assert not any(".git" in p for p in paths)
-
-    def test_skips_unsupported_extensions(self, store, pipeline, vault):
-        fw = FolderWatcher(store, pipeline)
-        files = fw._walk(str(vault), [], set())
-        paths = [p for p, _ in files]
-        assert not any("image.png" in p for p in paths)
+        assert not any(needle in p for p in paths)
 
     def test_respects_ignore_patterns(self, store, pipeline, vault):
         fw = FolderWatcher(store, pipeline)
@@ -386,6 +389,48 @@ class TestFolderWatcherScan:
         stats = await fw.scan_source(source)
         assert stats["new"] == 5
         assert stats["capped"] == 5
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("props", [
+        {"max_files": "5"},          # a string from a hand-written add-source body
+        {"max_files": 0.5},          # positive, but truncates to a cap of 0
+        {"ignore_patterns": "*.log"},  # a bare string, not a list
+        {"ignore_patterns": [1]},    # a non-string entry
+    ])
+    async def test_a_malformed_scan_property_falls_back_instead_of_breaking_the_scan(
+        self, store, pipeline, tmp_path, props
+    ):
+        """The add-source route stores ``properties`` as sent. A wrong-shaped
+        value is ignored, as the preview already ignores it, so the scan takes
+        every file rather than raising or ignoring them all."""
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        for i in range(3):
+            (vault / f"note{i}.md").write_text(f"Note {i}")
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(vault))
+        source = {"id": source_id, "uri": str(vault), "source_type": "local_folder",
+                  "properties": json.dumps(props)}
+
+        stats = await fw.scan_source(source)
+        assert stats["new"] == 3
+        assert stats["capped"] == 0
+
+    @pytest.mark.asyncio
+    async def test_an_int_cap_of_zero_still_caps_every_file(self, store, pipeline, tmp_path):
+        """An int cap is used as stored, so 0 keeps capping every file."""
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        for i in range(3):
+            (vault / f"note{i}.md").write_text(f"Note {i}")
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(vault))
+        source = {"id": source_id, "uri": str(vault), "source_type": "local_folder",
+                  "properties": json.dumps({"max_files": 0})}
+
+        stats = await fw.scan_source(source)
+        assert stats["new"] == 0
+        assert stats["capped"] == 3
 
     @pytest.mark.asyncio
     async def test_changed_file_reingested(self, store, pipeline, vault):
@@ -709,14 +754,21 @@ class TestFolderWatcherFailedFiles:
     """Test that failed ingestion records error and doesn't block scan."""
 
     @pytest.mark.asyncio
-    async def test_failed_ingestion_records_error(self, store, pipeline, vault):
+    @pytest.mark.parametrize("exc, logs_error", [
+        (RuntimeError("parse error"), True),
+        # The pipeline already warned about an oversized file: the scan logs no ERROR.
+        (FileTooLargeError("raise knowledge.max_ingest_file_mb in config to ingest it"), False),
+    ], ids=["read_error", "oversized"])
+    async def test_failed_ingestion_records_error(
+            self, store, pipeline, vault, caplog, exc, logs_error):
         fw = FolderWatcher(store, pipeline)
         source_id = store.add_source("test", "local_folder", str(vault))
         source = {"id": source_id, "uri": str(vault), "source_type": "local_folder", "properties": "{}"}
 
-        pipeline.ingest_file = AsyncMock(side_effect=RuntimeError("parse error"))
+        pipeline.ingest_file = AsyncMock(side_effect=exc)
 
-        stats = await fw.scan_source(source)
+        with caplog.at_level(logging.ERROR, logger=folder_watcher.logger.name):
+            stats = await fw.scan_source(source)
         assert stats["failed"] == 3  # all 3 files fail
 
         rows = store.db.execute(
@@ -724,7 +776,25 @@ class TestFolderWatcherFailedFiles:
             (source_id,)).fetchall()
         for row in rows:
             assert row["status"] == "failed"
-            assert "parse error" in row["error_message"]
+            assert str(exc) in row["error_message"]
+        errors = [r for r in caplog.records if r.name == folder_watcher.logger.name]
+        assert bool(errors) is logs_error
+
+    @pytest.mark.asyncio
+    async def test_a_pool_shut_down_at_exit_leaves_the_file_to_the_next_start(
+            self, store, pipeline, vault):
+        """Gateway exit is not a defect in the file: a terminal 'failed' would keep
+        it out of every later scan until the user retried it by hand."""
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(vault))
+        source = {"id": source_id, "uri": str(vault), "source_type": "local_folder", "properties": "{}"}
+        pipeline.ingest_file = AsyncMock(side_effect=llm_pool.LLMPoolClosed())
+
+        with pytest.raises(llm_pool.LLMPoolClosed):
+            await fw.scan_source(source)
+        rows = store.db.execute(
+            "SELECT status FROM folder_file_state WHERE source_id = ?", (source_id,)).fetchall()
+        assert [row["status"] for row in rows] == ["scanning"]
 
 
 class TestHashFileSecurity:
@@ -939,7 +1009,7 @@ class TestAsyncToThread:
         pipeline = MagicMock()
         pipeline._dedup_enabled = False
         fw = FolderWatcher(store, pipeline)
-        monkeypatch.setattr(fw, "_walk", lambda *a, **kw: [(str(note), 1.0)])
+        monkeypatch.setattr(fw, "_walk", lambda *a, **kw: [(str(note), 2.0)])
         monkeypatch.setattr(
             fw,
             "_load_state",
@@ -1132,6 +1202,123 @@ class TestIngestTimeConfinement:
             watcher.pipeline.ingest_file.assert_not_awaited()
         finally:
             store.db.close()
+
+
+class TestLoggedPathStaysOnOneLine:
+    """A file name may hold a line break; the log never starts a line inside it."""
+
+    NAME = "deck\nforged\rline.md"
+
+    def _assert_name_on_one_line(self, caplog, text: str, count: int = 1) -> None:
+        records = [r for r in caplog.records if r.name == folder_watcher.logger.name]
+        named = [r.getMessage() for r in records if text in r.getMessage()]
+        assert len(named) == count, [r.getMessage() for r in records]
+        # The name is still there to read, with each break escaped.
+        assert all("deck\\nforged\\rline.md" in m for m in named), named
+        # Read as the log file holds each record, traceback included: no line
+        # starts part-way through the name.
+        lines = [line for r in records for line in logging.Formatter().format(r).splitlines()]
+        assert not [line for line in lines
+                    if "forged" in line and "deck\\nforged\\rline.md" not in line], lines
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("confined, sensitive, text", [
+        (False, False, "Failed to ingest"),
+        (True, False, "path escaped the source root"),
+        (False, True, "sensitive path blocked"),
+    ], ids=["ingest_failure", "escaped_root", "sensitive_path"])
+    async def test_a_file_the_ingest_gives_up_on(
+            self, store, pipeline, tmp_path, caplog, monkeypatch, confined, sensitive, text):
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(tmp_path))
+
+        async def unreadable(path, **kwargs):
+            # The pipeline's read error quotes the path it was given.
+            raise RuntimeError(f"Failed to read {path}: parse error")
+
+        pipeline.ingest_file = unreadable
+        monkeypatch.setattr(folder_watcher, "is_sensitive_path", lambda path: sensitive)
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            result = await fw._ingest_file(
+                str(tmp_path / self.NAME), source_id, "default",
+                {"confine_to_root": confined}, [], root=str(tmp_path / "root"))
+
+        assert result == (None, "failed")
+        self._assert_name_on_one_line(caplog, text)
+        if text == "Failed to ingest":
+            # The record still says where the error was raised.
+            assert ", in unreadable" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_committed_group_the_callback_cannot_record(
+            self, store, tmp_path, caplog, monkeypatch):
+        async def ingest_file(path, *, on_committed, **kwargs):
+            await asyncio.to_thread(on_committed, ["item-1"])
+
+        pipeline = MagicMock()
+        pipeline.ingest_file = ingest_file
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(tmp_path))
+        monkeypatch.setattr(
+            fw, "_mark_committed", MagicMock(side_effect=sqlite3.OperationalError("locked")))
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            result = await fw._ingest_file(
+                str(tmp_path / self.NAME), source_id, "default", {}, [])
+
+        assert result == (["item-1"], "done")
+        # The first write and its retry under the writer lock each log once.
+        self._assert_name_on_one_line(caplog, "could not persist committed group", count=2)
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_file(self, store, pipeline, tmp_path, caplog):
+        fw = FolderWatcher(store, pipeline)
+        source_id = store.add_source("test", "local_folder", str(tmp_path))
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            await fw._handle_deleted(source_id, str(tmp_path / self.NAME), {"item_ids": "[]"})
+
+        self._assert_name_on_one_line(caplog, "Deleted file removed")
+
+    def test_a_file_the_dedup_pass_skips(self, store, pipeline, tmp_path, caplog, monkeypatch):
+        fw = FolderWatcher(store, pipeline)
+        monkeypatch.setattr(
+            folder_watcher, "dedup_document", MagicMock(side_effect=RuntimeError("boom")))
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            fw._dedup_ingested("source-1", [str(tmp_path / self.NAME)])
+
+        self._assert_name_on_one_line(caplog, "Per-file dedup skipped")
+
+    @pytest.mark.asyncio
+    async def test_a_source_folder_that_is_missing(self, store, pipeline, tmp_path, caplog):
+        fw = FolderWatcher(store, pipeline)
+        missing = str(tmp_path / self.NAME)
+        source_id = store.add_source("test", "local_folder", missing)
+        source = {"id": source_id, "uri": missing, "source_type": "local_folder",
+                  "properties": "{}"}
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            stats = await fw.scan_source(source)
+
+        assert "error" in stats
+        self._assert_name_on_one_line(caplog, "path missing")
+
+    @pytest.mark.skipif(os.name == "nt", reason="a Windows file name cannot hold a line break")
+    def test_a_walked_link_that_leaves_the_root(self, store, pipeline, tmp_path, caplog):
+        root = tmp_path / "root"
+        root.mkdir()
+        outside = tmp_path / "outside.md"
+        outside.write_text("# Outside\n")
+        (root / self.NAME).symlink_to(outside)
+        fw = FolderWatcher(store, pipeline)
+
+        with caplog.at_level(logging.DEBUG, logger=folder_watcher.logger.name):
+            walked = fw._walk(str(root), [], set(), confine_to_root=True)
+
+        assert walked == []
+        self._assert_name_on_one_line(caplog, "resolves outside")
 
 
 class TestFailedIngestLeavesNoRetryLoop:

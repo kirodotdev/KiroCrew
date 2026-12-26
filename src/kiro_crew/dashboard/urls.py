@@ -19,12 +19,20 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import socket
+import string
+import sys
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 logger = logging.getLogger(__name__)
+
+# Marker phrase in the dashboard's "static files not found" fallback page. It lives in
+# this stdlib-only leaf so the CLI's stale-dashboard probe can read it without importing
+# the handler tree; ``handlers.core`` builds the page from it and re-exports the name.
+DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
 
 _DEFAULT_PORT = 5476
 
@@ -62,6 +70,88 @@ def machine_hostname() -> str | None:
         return None
 
 
+def ssh_server_address() -> str | None:
+    """Return the address the SSH client connected to, or ``None``.
+
+    ``SSH_CONNECTION`` is ``client_ip client_port server_ip server_port``. The
+    third field is the address the client reached this box on, which is the host
+    a laptop can actually resolve -- unlike ``gethostname()``, which on a cloud
+    VM is a private ``ip-<addr>`` name the laptop cannot resolve.
+
+    Returns the value only when it parses as a *globally routable* IP address. A
+    box behind NAT (an EC2 instance reached on its public IP) sees the server
+    field as its own PRIVATE address, which a laptop outside the VPC can no more
+    reach than the private hostname; falling back to the placeholder is the
+    honest answer there. A malformed or non-global value yields ``None``.
+    """
+    conn = os.environ.get("SSH_CONNECTION", "")
+    parts = conn.split()
+    if len(parts) < 3:
+        return None
+    server = parts[2]
+    try:
+        if not ipaddress.ip_address(server).is_global:
+            return None
+    except ValueError:
+        return None
+    return server
+
+
+#: Bound on the ancestry walk. A shell is a handful of hops below the SSM worker
+#: even after a sudo/su switch; the cap stops a cycle or a long chain from
+#: stalling boot.
+SSM_ANCESTRY_MAX_DEPTH = 20
+
+#: The kernel caps a process ``comm`` at ``TASK_COMM_LEN`` (16 bytes including
+#: the NUL), so ``/proc/<pid>/comm`` reports at most 15 characters. The SSM
+#: worker's name is ``ssm-session-worker`` (18), which the kernel shows as its
+#: 15-char prefix; matching the full name would never fire on a real host.
+_SSM_WORKER_COMM = "ssm-session-worker"[:15]
+
+
+def is_ssm_session() -> bool:
+    """Return ``True`` when this process descends from an SSM Session Manager shell.
+
+    SSM sets no environment variable the shell can read, and no env hint
+    survives ``sudo -iu <user>``. The reliable signal is process ancestry: an
+    interactive Session Manager shell runs under ``ssm-session-worker``. Walking
+    the ancestor chain (not just the direct parent) keeps the signal after a
+    ``sudo``/``su`` user switch, which reparents the shell but leaves the worker
+    higher in the chain.
+
+    Linux-only (``parent_pid`` and ``linux_process_name`` answer ``None`` off
+    Linux). An unreadable ``/proc`` means "not detected", never an exception on
+    the boot path.
+    """
+    from kiro_crew.platform_compat import linux_process_name, parent_pid
+
+    try:
+        pid: int | None = os.getpid()
+        for _ in range(SSM_ANCESTRY_MAX_DEPTH):
+            if pid is None or pid <= 1:
+                break
+            comm = linux_process_name(pid)
+            if comm is not None and comm == _SSM_WORKER_COMM:
+                return True
+            pid = parent_pid(pid)
+    except Exception:
+        return False
+    return False
+
+
+def is_ssh_session() -> bool:
+    """Return ``True`` when this shell was reached over SSH."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+
+
+def is_remote_session() -> bool:
+    """Return ``True`` for an SSH or a Session Manager shell, whose user's browser is elsewhere.
+
+    The SSH variables alone are not enough: a Session Manager shell sets neither.
+    """
+    return is_ssh_session() or is_ssm_session()
+
+
 #: Ceiling on the startup hostname lookup. The hint it feeds is cosmetic; the
 #: gateway's event loop is not.
 HOSTNAME_RESOLVE_TIMEOUT_SECS = 2.0
@@ -88,6 +178,7 @@ def _resolve_hostname_bounded(host: str, timeout: float | None = None) -> str | 
         try:
             result.append(socket.gethostbyname(host))
         except Exception:
+            # No address: the empty result reads as unresolved.
             pass
 
     worker = threading.Thread(target=_lookup, name="kc-hostname-resolve", daemon=True)
@@ -229,6 +320,28 @@ def dashboard_origin(url: str) -> str:
     return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
 
 
+#: What one segment of a sub-path may hold: RFC 3986's unreserved characters, so a
+#: prefix can never end a cookie's ``Path`` attribute early or name another path.
+_PATH_SEGMENT_CHARS = frozenset(string.ascii_letters + string.digits + "-._~")
+
+
+def dashboard_path_prefix(url: str) -> str:
+    """Return the sub-path *url* serves the dashboard under (``/kirocrew``), or ``""``.
+
+    Behind a proxy that publishes the dashboard at ``https://host/kirocrew`` and strips
+    ``/kirocrew`` before forwarding, ``dashboard.url`` is that public URL, sub-path
+    included. ``""`` (the root) for an invalid URL, no path or ``/``, and for a path with
+    an empty, ``.``/``..`` or other-character segment.
+    """
+    if not dashboard_origin(url):
+        return ""
+    path = urlsplit(_ensure_scheme(url)).path.rstrip("/")
+    for segment in path.split(sep="/")[1:]:  # URL text, not a filesystem path
+        if segment in ("", ".", "..") or not set(segment) <= _PATH_SEGMENT_CHARS:
+            return ""
+    return path
+
+
 def dashboard_link_origin(dashboard_url: str, tunnel_url: str = "") -> str:
     """Browser-facing origin for a Slack->dashboard link, or ``""``.
 
@@ -248,6 +361,26 @@ def dashboard_link_origin(dashboard_url: str, tunnel_url: str = "") -> str:
     if tunnel_url:
         return tunnel_url.rstrip("/")
     return dashboard_origin(dashboard_url or "")
+
+
+def configured_link_origin() -> str:
+    """The origin a link read outside the dashboard opens from, or ``""``. Blocking.
+
+    :func:`dashboard_link_origin` over the loaded config: the tunnel when
+    ``slack.use_tunnel_url`` opts in and one is connected, else the configured
+    dashboard origin. Never raises: an unreadable config is no origin, and a caller
+    then omits the link. No click token rides on it.
+    """
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        return dashboard_link_origin(
+            cfg.dashboard.url, tunnel_origin_if_opted_in(cfg.slack.use_tunnel_url)
+        )
+    except Exception:  # noqa: BLE001 - no origin: the caller links nothing
+        logger.debug("dashboard link origin unavailable", exc_info=True)
+        return ""
 
 
 def tunnel_origin_if_opted_in(use_tunnel_url: bool) -> str:
@@ -275,7 +408,7 @@ def tunnel_origin_if_opted_in(use_tunnel_url: bool) -> str:
 
 
 def slack_tunnel_opt_in(use_tunnel_url: bool) -> bool:
-    """``slack.use_tunnel_url`` as read; an enterprise build reads it as off.
+    """``slack.use_tunnel_url`` as read; an LTS build reads it as off.
 
     The opt-in is a local switch that can point links at, and provision, a public
     tunnel, so it shares the ``tunnel`` lock (RFC D3, ``kiro_crew.edition_locks``).
@@ -390,19 +523,11 @@ def _governed_bind(address: str) -> str:
     """*address*, or loopback when the ``bind_address`` policy refuses it.
 
     ``127.0.0.1`` is the floor and is never asked. Any other address is asked as its
-    canonical IP text (``edition_locks.policy_permits``): in an enterprise build only
+    canonical IP text (``edition_locks.policy_permits``): in an LTS build only
     a policy that names it can widen the bind (RFC D3), and an ``oss`` build with no
     policy naming the key binds as before. Fail-closed: an error binds loopback.
     """
-    if address == _BIND_LOCAL:
-        return address
-    from kiro_crew.edition_locks import policy_permits
-
-    try:
-        item = str(ipaddress.ip_address(address))
-    except ValueError:
-        item = address
-    if policy_permits("bind_address", item, audit_tool="gateway_bind"):
+    if bind_permitted(address, audit_tool="gateway_bind"):
         return address
     logger.warning(
         "bind address %s is not permitted by governance (bind_address); binding %s",
@@ -412,13 +537,31 @@ def _governed_bind(address: str) -> str:
     return _BIND_LOCAL
 
 
+def bind_permitted(address: str, *, audit_tool: str = "") -> bool:
+    """Whether the ``bind_address`` policy permits *address*; ``127.0.0.1`` is never asked."""
+    if address == _BIND_LOCAL:
+        return True
+    from kiro_crew.edition_locks import policy_permits
+
+    try:
+        item = str(ipaddress.ip_address(address))
+    except ValueError:
+        item = address
+    return policy_permits("bind_address", item, audit_tool=audit_tool)
+
+
 # ---------------------------------------------------------------------------
 # Dashboard host / URL helpers
 # ---------------------------------------------------------------------------
 
 
 def resolve_dashboard_host(local_only: bool, configured_host: str = "") -> str:
-    """Return the hostname users should use to reach the dashboard."""
+    """Return the hostname users should use to reach the dashboard.
+
+    A login link, which carries a credential, passes the result through
+    :func:`login_link_host`: ``localhost`` unless the gateway could not hold
+    the other loopback family, then the literal it holds.
+    """
     if configured_host:
         return configured_host
     if local_only:
@@ -434,6 +577,37 @@ def resolve_dashboard_host(local_only: bool, configured_host: str = "") -> str:
         # iframes; it is just not the single host the emitters + 302 converge on.
         return "localhost"
     return machine_hostname() or "localhost"
+
+
+def login_link_host(host: str, port: int) -> str:
+    """The host a login link for the gateway on *port* names, URL-ready.
+
+    *host* as given, unless it is ``localhost`` and the gateway recorded that
+    it could not hold the other loopback family (``run_marker.write_login_host``).
+    The name can then reach another process on that family, so the link names
+    the literal the gateway holds instead: a
+    credential goes to a name only while this gateway holds every family the
+    name reaches (``_start_secondary_loopback_site``).
+    """
+    if host != "localhost":
+        return host
+    from kiro_crew.instances import run_marker
+
+    held = run_marker.read_login_host(port)
+    if held == "::1":
+        return "[::1]"
+    return held or host
+
+
+def ssh_forward_spec(port: int) -> str:
+    """The ``ssh -L`` spec forwarding *port* to :func:`login_link_host` on this host.
+
+    A bracketed target is double-quoted so the user's local shell never globs
+    ``[::1]``; every shell they may paste into, ``cmd.exe`` included, strips them.
+    """
+    target = login_link_host("localhost", port)
+    spec = f"{port}:{target}:{port}"
+    return f'"{spec}"' if target.startswith("[") else spec
 
 
 def _host_without_port(host_header: str) -> str:
@@ -510,42 +684,116 @@ def build_dashboard_url(base_url: str, token: str = "", *, local_only: bool = Tr
     return f"{base_url}?token={quote(token, safe='')}" if token else base_url
 
 
+def login_link_may_print() -> bool:
+    """Whether a printed dashboard URL may carry its login link: stdout is a terminal.
+
+    Any other stdout is a log something keeps (the systemd journal, the launchd log
+    file, the ``gateway.log`` a detached gateway or ``kirocrew restart`` appends to),
+    and whoever reads a ``?token=`` link there inside its click window can redeem it
+    for a dashboard session. The gateway's startup lines and ``kirocrew restart`` ask
+    this one question; ``kirocrew token`` and the opt-in ``KIROCREW_READY`` line do
+    not, because their caller asked for the link. A stdout that is absent
+    (``pythonw``) or has no ``isatty`` is not a terminal.
+    """
+    isatty = getattr(sys.stdout, "isatty", None)
+    return bool(isatty and isatty())
+
+
 def format_dashboard_urls(
     authed_url: str,
     *,
     port: int,
     local_only: bool = True,
     has_custom_host: bool = False,
+    with_token: bool = True,
 ) -> list[str]:
-    """Return startup log lines describing how to reach the dashboard."""
-    parsed_query = urlparse(authed_url).query
-    _qs = f"?{parsed_query}" if parsed_query else ""
-    if local_only is not True and "token" not in parse_qs(parsed_query):
-        raise ValueError("token is required when dashboard is not local-only")
-    _is_remote = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+    """Return startup log lines describing how to reach the dashboard.
 
-    if _is_remote:
-        mh = machine_hostname() or "localhost"
-        lines: list[str] = [
-            f"👻 Dashboard: ssh -NL {port}:localhost:{port} {mh}",
-            f"             then open http://localhost:{port}{_qs}",
+    With *with_token* false every URL is printed without its query string and a
+    line names ``kirocrew token`` instead. The gateway passes that when
+    :func:`login_link_may_print` is false.
+
+    The ``http://localhost`` a forwarded link names is the laptop's own end of
+    the forward. The forward's target is resolved on this host, so it names the
+    loopback address this gateway holds (:func:`ssh_forward_spec`).
+    """
+    parsed = urlparse(authed_url)
+    if local_only is not True and "token" not in parse_qs(parsed.query):
+        raise ValueError("token is required when dashboard is not local-only")
+    if not with_token:
+        authed_url = parsed._replace(query="").geturl()
+    _qs = f"?{parsed.query}" if parsed.query and with_token else ""
+    _is_ssh = is_ssh_session()
+    _is_ssm = is_ssm_session()
+    _is_remote = _is_ssh or _is_ssm
+    _forward = ssh_forward_spec(port)
+
+    if _is_ssm and not _is_ssh:
+        # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
+        # user may have no SSH access at all). Point at the localhost link plus
+        # both ways to forward the port. The port-forward document name is owned
+        # by the cloud SSM module; import it rather than spelling it here.
+        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
+
+        if has_custom_host:
+            # A configured dashboard.url or non-loopback host is reachable
+            # directly, so keep the working URL main printed; the forward hint
+            # still helps a user who reaches the box only over Session Manager.
+            lines: list[str] = ["Dashboard:", f"   {authed_url}"]
+        else:
+            lines = [
+                "Dashboard: forward the port to your laptop, then open",
+                f"           http://localhost:{port}{_qs}",
+            ]
+        lines += [
+            f"Forward:   ssh -NL {_forward} <the host you reach this box on>",
         ]
+        # main's Remote line named the machine; keep it as a hint, not a target.
+        mh_ssm = machine_hostname()
+        if mh_ssm and mh_ssm != "localhost":
+            lines.append(f"           (this machine calls itself {mh_ssm})")
+        lines += [
+            (
+                f"           or Session Manager: {_PORT_FORWARD_DOC} "
+                f"(localPortNumber={port}, portNumber={port})"
+            ),
+            "           see docs/guides/cloud-instance-ssm-vs-ssh.md",
+        ]
+    elif _is_ssh:
+        # Prefer the address the client actually connected to; the box's own
+        # gethostname() is a private name the laptop usually cannot resolve.
+        server = ssh_server_address()
+        host = server or "<the host you ssh to>"
+        lines = [
+            f"Dashboard: ssh -NL {_forward} {host}",
+        ]
+        if server is None:
+            # The reachable address is unknown (private server address, or only
+            # SSH_CLIENT set). The machine's own name is often the one the user
+            # typed -- a VPN-reached box with a resolvable FQDN -- so show it as
+            # a hint beside the placeholder without offering it as the target.
+            mh = machine_hostname()
+            if mh:
+                lines.append(f"           (this machine calls itself {mh})")
+        lines.append(f"           then open http://localhost:{port}{_qs}")
     else:
-        lines = ["👻 Dashboard:", f"   {authed_url}"]
+        lines = ["Dashboard:", f"   {authed_url}"]
+    if not with_token:
+        lines.append("Sign in:   run kirocrew token for a sign-in link")
 
     if local_only and not has_custom_host and not _is_remote:
         mh_local = machine_hostname()
         if mh_local and mh_local != "localhost":
             ip = _resolve_hostname_bounded(mh_local)
             if ip and ip != "127.0.0.1":
-                lines.append(f"👻 Remote:    ssh -NL {port}:localhost:{port} {mh_local}")
+                lines.append(f"Remote:    ssh -NL {_forward} {mh_local}")
 
     proxy = devspaces_proxy_url(port)
     if proxy and not local_only:
-        lines.append(f"👻 Proxy:     {proxy}{_qs}")
+        lines.append(f"Proxy:     {proxy}{_qs}")
 
     if _is_remote:
-        lines.append("👻 Run 24/7:  see docs/guides/remote-and-mobile.md for systemd service setup")
+        lines.append("Run 24/7:  kirocrew service install")
 
     return lines
 
@@ -555,12 +803,21 @@ def format_dashboard_urls(
 # ---------------------------------------------------------------------------
 
 
+def tailnet_https_origin(host: str, https_port: int = 443) -> str:
+    """The origin a browser sends for *host* served by ``tailscale serve`` on *https_port*.
+
+    A browser omits ``:443`` from ``Origin``, so the default port gives the bare name.
+    """
+    return f"https://{host}" if https_port == 443 else f"https://{host}:{https_port}"
+
+
 def build_allowed_origins(
     port: int,
     local_only: bool,
     configured_host: str = "",
     dashboard_url: str = "",
     tailnet_host: str = "",
+    tailnet_https_port: int = 443,
 ) -> set[str]:
     """Compute the set of allowed origins for the dashboard.
 
@@ -569,8 +826,9 @@ def build_allowed_origins(
     a custom domain) pass the CSRF check without code changes.
 
     *tailnet_host* is this machine's MagicDNS name when tailnet access is
-    enabled, and adds ``https://<name>`` — no port, because ``tailscale serve``
-    fronts the dashboard on 443. Kept as a **parameter rather than a lookup** so
+    enabled, and adds :func:`tailnet_https_origin` for it on *tailnet_https_port*
+    (the port ``tailscale serve`` fronts the dashboard on): ``https://<name>`` at
+    443, ``https://<name>:<port>`` otherwise. Kept as a **parameter rather than a lookup** so
     this function stays pure and testable: the caller owns the daemon call and
     the validation (``dashboard/tailnet.py``), and passes "" when Tailscale is
     disabled, absent, or produced nothing trustworthy. Nothing here re-validates
@@ -581,12 +839,14 @@ def build_allowed_origins(
         f"http://localhost:{port}",
         f"http://[::1]:{port}",
         f"http://kirocrew.localhost:{port}",
+        *_served_pod_link(port),
     }
     # Each also as a browser sends it (``dashboard_origin`` drops port 80).
     origins |= {dashboard_origin(o) for o in origins}
-    if os.environ.get("KIROCREW_HOME"):
-        origins.add("http://localhost:3000")
-        origins.add("http://127.0.0.1:3000")
+    # No port is trusted because of where the data home lives: KIROCREW_HOME
+    # says nothing about who owns another loopback port, and the session
+    # cookie reaches every port. The Vite dev server's :3000 is opted in
+    # through KIROCREW_ALLOWED_LOOPBACK_PORTS below like any other port.
     if configured_host:
         origins.add(f"http://{configured_host}:{port}")
     if dashboard_url:
@@ -597,7 +857,7 @@ def build_allowed_origins(
     # docstring: this function must not be the place that decides whether a
     # subprocess-derived hostname is trustworthy.
     if tailnet_host:
-        origins.add(f"https://{tailnet_host}")
+        origins.add(tailnet_https_origin(tailnet_host, tailnet_https_port))
     if not local_only:
         mh = machine_hostname()
         if mh:
@@ -622,7 +882,7 @@ def build_allowed_origins(
             origins.add(f"http://localhost:{_p}")
             origins.add(f"http://[::1]:{_p}")
             origins.add(f"http://kirocrew.localhost:{_p}")
-    return _governed_origins(origins, port, tailnet_host)
+    return _governed_origins(origins, port, tailnet_host, tailnet_https_port)
 
 
 def origin_policy_item(origin: str) -> str:
@@ -663,17 +923,19 @@ def origin_permitted(origin: str, *, audit_tool: str = "") -> bool:
     return policy_permits("dashboard_origins", item, audit_tool=audit_tool)
 
 
-def _governed_origins(origins: set[str], port: int, tailnet_host: str) -> set[str]:
+def _governed_origins(
+    origins: set[str], port: int, tailnet_host: str, tailnet_https_port: int
+) -> set[str]:
     """*origins* without the extras the ``dashboard_origins`` policy refuses.
 
     This machine's loopback origins on the bound *port* are the floor and are never
     asked. The tailnet origin answers to ``capabilities.tailnet_origin``
-    (``dashboard/tailnet.py``; off in an enterprise build), so it is not asked twice. Every
+    (``dashboard/tailnet.py``; off in an LTS build), so it is not asked twice. Every
     other origin is asked by its own text (``edition_locks.policy_permits``): in an
-    enterprise build none passes unless a policy names it (RFC D3); an ``oss`` build
+    LTS build none passes unless a policy names it (RFC D3); an ``oss`` build
     with no policy naming the key keeps every origin, as before.
     """
-    extras = sorted(origins - origin_floor(port, tailnet_host))
+    extras = sorted(origins - origin_floor(port, tailnet_host, tailnet_https_port))
     if not extras:
         return origins
     refused = {o for o in extras if not origin_permitted(o, audit_tool="dashboard_origin")}
@@ -686,31 +948,78 @@ def _governed_origins(origins: set[str], port: int, tailnet_host: str) -> set[st
     return (origins - set(extras)) | {stored_origin(o) for o in approved}
 
 
-def origin_floor(port: int, tailnet_host: str) -> set[str]:
+def pod_link_origin(port: int, tag: str = "") -> str:
+    """The origin a browser opens the pod on *port* at: ``http://kc-pod-<port>.localhost:<port>``.
+
+    With a *tag* (1 to 16 of ``a-z0-9``), ``http://kc-pod-<port>-<tag>.localhost:<port>``:
+    the name an app's host pod opens at, tagged with its host's job id, so a pod of the
+    same name, and so the same port, on another host has a cookie jar of its own. A pod
+    gateway serves every tag on its own port (:func:`untagged_pod_link_origin`).
+
+    Every pod link a person opens is built from this. Browsers scope cookies by
+    host, not port, so a link on ``127.0.0.1`` would send the pod the dashboard's
+    ``mc_token_<port>`` session cookie, and the pod's own ``Set-Cookie`` would land
+    in the dashboard's jar. A ``*.localhost`` name resolves to loopback in the
+    browser, and no dashboard is served on this one, so it is a cookie jar of its
+    own: a host-only cookie crosses in neither direction, and the pod cannot set
+    one for ``localhost`` (an unlisted top-level name is a public suffix). The
+    port in the name keeps each pod apart from every other. A browser that does
+    not resolve ``*.localhost`` (Safari) fails to open the link rather than
+    sending the cookie.
+    """
+    name = f"kc-pod-{port}-{tag}" if tag else f"kc-pod-{port}"
+    return f"http://{name}.localhost:{port}"
+
+
+_TAGGED_POD_LINK = re.compile(r"http://kc-pod-([1-9][0-9]{0,4})-[a-z0-9]{1,16}\.localhost:\1\Z")
+
+
+def untagged_pod_link_origin(origin: str) -> str:
+    """The port-only link origin a tagged one (``kc-pod-<port>-<tag>``) stands for, or ``""``.
+
+    A gateway that serves its pod link (:func:`_served_pod_link`) admits every tag of it:
+    each name is ``*.localhost`` on the same port, so whatever serves one serves them all,
+    and admitting a tag lets no other server in.
+    """
+    match = _TAGGED_POD_LINK.match(origin)
+    return pod_link_origin(int(match.group(1))) if match else ""
+
+
+def _served_pod_link(port: int) -> tuple[str, ...]:
+    """The pod's own link origin when this gateway is a pod (``KIROCREW_POD=1``), else none.
+
+    A loopback-only name like ``kirocrew.localhost``, so it is floor: no
+    ``dashboard_origins`` policy decides whether a pod serves its own link.
+    """
+    return (pod_link_origin(port),) if os.environ.get("KIROCREW_POD") == "1" else ()
+
+
+def origin_floor(port: int, tailnet_host: str, tailnet_https_port: int = 443) -> set[str]:
     """The origins ``dashboard_origins`` is never asked about (:func:`_governed_origins`)."""
     floor = {
         f"http://127.0.0.1:{port}",
         f"http://localhost:{port}",
         f"http://[::1]:{port}",
         f"http://kirocrew.localhost:{port}",
+        *_served_pod_link(port),
     }
     floor |= {dashboard_origin(o) for o in floor}
     if tailnet_host:
-        floor.add(f"https://{tailnet_host}")
+        floor.add(tailnet_https_origin(tailnet_host, tailnet_https_port))
     return floor
 
 
 def stored_origin(origin: str) -> str:
     """The spelling an approved extra *origin* is kept in ``allowed_origins``.
 
-    In an enterprise build that is :func:`origin_policy_item`, the item the policy
+    In an LTS build that is :func:`origin_policy_item`, the item the policy
     approved and the form a browser sends. ``check_origin`` matches a non-loopback
     Origin exactly there, so a configured ``https://Crew.Example.com:443`` is kept as
     ``https://crew.example.com``. An ``oss`` build keeps the text as configured.
     """
     from kiro_crew import edition
 
-    return origin_policy_item(origin) if edition.is_enterprise() else origin
+    return origin_policy_item(origin) if edition.is_lts() else origin
 
 
 def build_allowed_hosts(allowed_origins: set[str]) -> set[str]:

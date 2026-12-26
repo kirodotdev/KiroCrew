@@ -89,6 +89,7 @@ from kiro_crew.agent_spec_format import (
 )
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import data_home, kiro_agents_dir, kiro_home, project_agents_dir
+from kiro_crew.file_uri import file_uri_path_text
 from kiro_crew.user_json import copy_json_document
 from kiro_crew.workspace_cli_settings import workspace_cli_settings_lock
 
@@ -186,6 +187,37 @@ def _count_projected_aliases(directory: Path, ceiling: int) -> int:
     return count
 
 
+def _skill_view_census(directory: Path) -> tuple[int, int]:
+    """``(views on disk, view ceiling)`` for *directory*, the view ceiling's one test.
+
+    The ceiling is reached when the first is at least the second. The spawn's
+    admission decision and :func:`next_spawn_projects_skill_view` both read it
+    here, so the two cannot answer by different rules.
+    """
+    ceiling = skill_view_ceiling(
+        count_authored_agent_files(directory), SKILL_VIEW_PROJECTION_CEILING
+    )
+    return _count_projected_aliases(directory, ceiling), ceiling
+
+
+def next_spawn_projects_skill_view() -> bool:
+    """Whether a spawn that does not pass ``enabled`` projects the skill view now.
+
+    The admission decision :func:`prepare_native_skill_projection` takes on that
+    path, read and not acted on: projection switched on (:func:`_projection_enabled`)
+    and the agents directory under the view ceiling. Nothing is warned, pruned,
+    locked or written, so a read-only diagnostic may ask it. A spawn can still fall
+    back for a reason only that spawn meets (the alias lock busy, the global
+    ``cli.json`` unreadable, one agent's view refused); this answers only the
+    decision every spawn of the process shares. Blocking: a config read and two
+    bounded directory scans.
+    """
+    if not _projection_enabled():
+        return False
+    view_count, ceiling = _skill_view_census(kiro_agents_dir())
+    return view_count < ceiling
+
+
 def _warn_ceiling_fallback_once(directory: Path, count: int, ceiling: int) -> None:
     """Warn, at most once per process, that the view ceiling is now in effect."""
     global _CEILING_FALLBACK_WARNED
@@ -217,6 +249,7 @@ def project_agent_view(
     crew_home_id: str,
     inherits_skills: bool,
     per_session_element: bool,
+    registry_ceiling: bool | None = None,
 ) -> tuple[dict[str, Any] | None, bool, str | None]:
     """*spec*'s native skill view: ``(view, is_search_agent, refusal)``.
 
@@ -224,11 +257,22 @@ def project_agent_view(
     ``kirocrew-core``'s ``skill_search`` instead; every other field is the spec's own.
     *source* is the spec's file, which a relative ``file://`` prompt is anchored to.
     *inherits_skills* says the agent's workspace lends it inherited skill trees.
+    Under the registry ceiling (:func:`session_mcp.registry_withholds_control_plane`:
+    the control plane is marked for the admin's catalog and the security policy
+    does not set ``mcp_registry_local_control_plane``) the agent is left as
+    authored: its ``skill://`` resources kept, no ``kirocrew-core`` element and no
+    ``skill_search`` injected, never a search agent -- see
+    :func:`prepare_native_skill_projection`. *registry_ceiling* ``None`` reads
+    that predicate here, so every caller (the app launch copy too) asks the
+    mount's question; :func:`prepare_native_skill_projection` passes the value it
+    read once for all its agents.
     ``view`` is ``None``, with the sentence that says why, when the view is refused.
     Shared by :func:`prepare_native_skill_projection` and the app launch copy
     (``apps.agent_launch``), so the two views cannot drift apart.
     """
     search = False
+    if registry_ceiling is None:
+        registry_ceiling = session_mcp.registry_withholds_control_plane()
     # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
     # nested hundreds of levels deep, and a recursive copy of it would
     # raise ``RecursionError`` out of the projection.
@@ -242,9 +286,17 @@ def project_agent_view(
     view["description"] = _managed_view_description(agent_name, crew_home_id)
     resources = view.get("resources", [])
     resources = resources if isinstance(resources, list) else []
-    view["resources"] = [
-        r for r in resources if not (isinstance(r, str) and r.startswith("skill://"))
-    ]
+    # Under the registry ceiling the view is left as authored (see the note in
+    # prepare_native_skill_projection): the ``skill://`` resources are KEPT,
+    # because the element that would replace them with ``skill_search`` cannot
+    # mount, and stripping them would cost the agent its native skills for
+    # nothing. The key is set either way so the inheritance-append always finds
+    # a list.
+    view["resources"] = (
+        list(resources)
+        if registry_ceiling
+        else [r for r in resources if not (isinstance(r, str) and r.startswith("skill://"))]
+    )
     mapped = any(isinstance(r, str) and r.startswith("skill://") for r in resources)
     # An unmapped custom agent reaches the block below only through its
     # inherited skill trees. Where the block would refuse a mapped agent, this
@@ -256,7 +308,7 @@ def project_agent_view(
         and inherits_skills
         and can_inherit_skills(spec)
     )
-    if agent_name in WHOLE_CATALOG_TEMPLATES or mapped or inherited_only:
+    if not registry_ceiling and (agent_name in WHOLE_CATALOG_TEMPLATES or mapped or inherited_only):
         refusal = skill_search_refusal(view)
         if refusal is not None:
             return None, False, refusal
@@ -318,17 +370,45 @@ def project_agent_view(
                     entry[key] = original_core[key]
             view.setdefault("mcpServers", {})["kirocrew-core"] = entry
             tools = view.get("tools", [])
-            if tools != "*" and isinstance(tools, list):
-                if not any(t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)):
-                    view["tools"] = [*tools, _SEARCH_TOOL]
+            if isinstance(tools, list) and not any(
+                t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)
+            ):
+                view["tools"] = [*tools, _SEARCH_TOOL]
             if not inherited_only:
                 search = True
+    _relaunch_reserved_servers(view)
     prompt = view.get("prompt")
     if isinstance(prompt, str) and prompt.startswith("file://"):
-        path = Path(prompt[7:]).expanduser()
+        path = Path(file_uri_path_text(prompt)).expanduser()
         if not path.is_absolute():
             view["prompt"] = "file://" + (source.parent / path).absolute().as_posix()
     return view, search, None
+
+
+def _relaunch_reserved_servers(view: dict[str, Any]) -> None:
+    """Point each reserved ``kirocrew-*`` entry of *view* at Crew's installed launch.
+
+    kiro-cli starts a view's entry as written wherever no per-session element
+    replaces it: on the direct client, and on the shared runtime when a key the
+    element cannot carry (a ``timeout``) withholds the element. The managed path
+    names the installed version, so a spec copied from ``kirocrew.json`` would
+    start a payload a later upgrade removed. The view is Crew's own file, so its
+    ``command`` and ``args`` are re-derived here
+    (:func:`~kiro_crew.agent.with_managed_launch`) and every other key stays the spec's.
+    """
+    servers = view.get("mcpServers")
+    if not isinstance(servers, dict):
+        return
+    from kiro_crew.agent import managed_mcp_spec_entry, with_managed_launch
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+
+    for name in KIROCREW_BIN_MCP_SERVERS:
+        entry = servers.get(name)
+        if isinstance(entry, dict) and "command" in entry:
+            # include_opt_in: the spec already grants the server, so the question
+            # is what its launch is, not whether a rebuild would emit it.
+            managed = managed_mcp_spec_entry(name, include_opt_in=True)
+            servers[name] = with_managed_launch(entry, managed)
 
 
 def _contested_names(directory: Path) -> frozenset[str]:
@@ -447,10 +527,7 @@ def prepare_native_skill_projection(
         # fallback. So the ceiling never touches an explicit caller; it only
         # declines to START projecting when nothing asked for it specifically.
         if enabled:
-            ceiling = skill_view_ceiling(
-                count_authored_agent_files(directory), SKILL_VIEW_PROJECTION_CEILING
-            )
-            view_count = _count_projected_aliases(directory, ceiling)
+            view_count, ceiling = _skill_view_census(directory)
             if view_count >= ceiling:
                 # The safety net: the agents directory already holds at least the
                 # ceiling of views, so minting more would deepen a backlog
@@ -461,12 +538,11 @@ def prepare_native_skill_projection(
                 # already has a valid view does NOT get to keep reusing it above
                 # the ceiling on this path: no projection is prepared at all, so
                 # every agent of this spawn runs under its authored name until the
-                # backlog drains. That is deliberate -- it matches
-                # ``enabled=False`` exactly and needs no per-agent accounting on
-                # the hot path -- and the recorded choice in the PR. A healthy
-                # host never reaches here; see the ceiling constant. The fallback
-                # still prunes below (``ceiling_tripped``) so the count can fall
-                # back under the ceiling without a restart.
+                # backlog drains. That is deliberate: it matches ``enabled=False``
+                # exactly and needs no per-agent accounting on the hot path. A
+                # healthy host never reaches here; see the ceiling constant. The
+                # fallback still prunes below (``ceiling_tripped``) so the count
+                # can fall back under the ceiling without a restart.
                 _warn_ceiling_fallback_once(directory, view_count, ceiling)
                 enabled = False
                 ceiling_tripped = True
@@ -551,7 +627,8 @@ def prepare_native_skill_projection(
     inherited_globs = inherited_skill_globs(work_dir, kiro_home_dir=kiro_home())
     # Call-time: a module-level name here would be served by the facade as well.
     from kiro_crew import agent as agent_mod
-    from kiro_crew.acp.default_crew_servers import with_default_crew_servers
+    from kiro_crew.acp.default_crew_servers import one_pass, with_default_crew_servers
+    from kiro_crew.acp.kas_auto_approve import grant_in_skill_view
 
     # A crew-bound spec's view carries only the grants the governance ceiling
     # permits: kiro-cli runs the view, not the authored file, which is never written.
@@ -562,53 +639,146 @@ def prepare_native_skill_projection(
     # never handed a name whose file it would choose itself.
     contested = _contested_names(directory)
 
-    for agent in list_agents(project_dir=str(work_dir)):
-        if not agent.filename:
-            continue
-        source_dir = (
-            project_agents_dir(str(work_dir)) if agent.scope == SCOPE_PROJECT else directory
+    # Registry mode is a whole-install CEILING, not a settings-file restriction:
+    # kiro-cli resolves every managed ``mcpServers`` entry against the admin's
+    # catalog by map key and its registry filter is SYMMETRIC -- under registry
+    # mode it keeps only the entries carrying ``"type": "registry"`` and DROPS
+    # every unmarked one (see ``session_mcp.kiro_control_plane_servers``). So
+    # while an admin registry may govern the sign-in, the managed
+    # ``kirocrew-core`` element Crew mounts for a search agent cannot bind for
+    # ANY agent on EITHER client: the shared runtime cannot mint the per-session
+    # identity element, and the direct client's injected ``kirocrew-core`` entry
+    # is unmarked, so kiro-cli drops it. When it is known that no registry can
+    # govern the sign-in, the control plane is unmarked, the mount gives it its
+    # element and ``skill_search`` binds. The admin's security policy can also
+    # opt Crew's own servers past the registry
+    # (``mcp_registry_local_control_plane``, read through
+    # ``platform.governance.registry_local_control_plane_permitted``); the shared
+    # runtime's mount then gives the control plane its element under the ceiling
+    # too, so ``skill_search`` binds there. The ceiling below is the mount's own
+    # gate, ``session_mcp.registry_withholds_control_plane`` (the spec writer's
+    # marker for the control plane, minus that opt-in), read once here for every
+    # agent this preparation projects. It is not the direct client's whole
+    # answer: with the opt-in on, that client's injected ``kirocrew-core`` entry
+    # is still unmarked, so kiro-cli's filter can drop it there.
+    #
+    # Therefore under the ceiling every agent is left EXACTLY as authored, on
+    # BOTH clients -- its ``skill://`` resources kept, no managed element, no
+    # ``skill_search`` injected, not a search agent -- rather than stripped on the
+    # promise of a ``skill_search`` that cannot bind, which would cost the agent
+    # its native skills AND leave ``skill_search`` answering ``identity_unattested``
+    # (shared runtime) or dropped outright (direct client). The decision is gated
+    # on that predicate alone, not on ``per_session_element``: gating on the
+    # element would still strip + inject on the direct client, promising a
+    # ``skill_search`` whose unmarked server kiro-cli then drops. The mount's
+    # empty verdict under the ceiling then has no search agent to collide with
+    # and no session is refused for it.
+    #
+    # The INHERITANCE overlay follows the same ceiling: it turns off kiro-cli's
+    # native default-resource inheritance, and under the ceiling no client can
+    # replace that with Crew's own discovery (the unmarked managed entry is
+    # dropped on both clients). So the overlay is off for BOTH clients under the
+    # ceiling -- also gated on the predicate alone -- or the two clients write
+    # opposite overlay states on one workspace and whichever spawned last
+    # decides what every agent inherits.
+    registry_ceiling = session_mcp.registry_withholds_control_plane()
+    if registry_ceiling:
+        # The degradation is logged, never silent: one line names that
+        # skill_search is withheld and that discovery falls back to kiro-cli's
+        # native resource inheritance.
+        logger.warning(
+            "skill projection: registry mode active, an admin registry may govern "
+            "this sign-in and the security policy does not set "
+            "mcp_registry_local_control_plane -- skill_search is withheld (no managed "
+            "element can bind under the admin catalog); agents are left as authored and skill "
+            "discovery falls back to kiro-cli's native resource inheritance."
         )
-        filename = agent.filename
-        # A pinned name goes through the resolver even with one file left: the pin
-        # may name a file that is gone, which refuses rather than view another one.
-        if agent.scope != SCOPE_PROJECT and (agent.name in contested or _has_spec_pin(agent.name)):
-            chosen = _pinned_source(directory, agent.name, errors, refusals)
-            if chosen is None:
+    # The Bot conductor and worker live where kiro-cli never looks
+    # (``paths.mate_agents_dir``), so their view is the only way kiro-cli can select
+    # them. That folder's copy wins over a same-named user-level file, as it does in
+    # the KAS projection (``kas_spec_projection.resolve_projected_spec``). Call-time
+    # imports, as below: a module-level name would be served by the facade as well.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_files import MATE_SERVICE_AGENT_FILENAMES
+    from kiro_crew.config.paths import mate_agents_dir
+
+    mate_dir = mate_agents_dir()
+    # The scope of a Bot service spec's row: its file is in ``mate_dir``.
+    scope_mates = "mates"
+    mate_rows = [
+        SimpleNamespace(name=filename[: -len(".json")], filename=filename, scope=scope_mates)
+        for filename in MATE_SERVICE_AGENT_FILENAMES
+        if (mate_dir / filename).is_file()
+    ]
+    mate_names = {row.name for row in mate_rows}
+    rows: list[Any] = [
+        agent for agent in list_agents(project_dir=str(work_dir)) if agent.name not in mate_names
+    ]
+    # The host state every agent's default servers read (the edition's servers) is
+    # the same for all of them, so it is read once for the whole pass.
+    with one_pass():
+        for agent in [*rows, *mate_rows]:
+            if not agent.filename:
                 continue
-            filename = chosen or filename
-        source = source_dir / filename
-        spec = _read_agent_spec(source, operation="native_skill_projection", source="acp")
-        if spec is None:
-            # A spec ``list_agents`` yielded but the reader refuses here changed
-            # between the two reads; skip it, exactly as an absent spec is skipped.
-            continue
-        display_sizes[agent.name] = (_display_text_bytes(spec), source.absolute().as_posix())
-        if agent.scope != SCOPE_PROJECT:
-            # The knowledge agent must run with zero tools. When the only change to its
-            # file is an injection a filter registered by the edition removes exactly
-            # (the tool writes it back on every launch), the view is built from the
-            # template instead of the file being rewritten.
-            spec = agent_mod.knowledge_view_without_registered_injection(agent.name, spec, source)
-            # A user-level custom agent gets Crew's default servers in its view; the
-            # KAS projection applies the same helper (acp/default_crew_servers.py).
-            spec = with_default_crew_servers(agent.name, spec)
-        view, search, refusal = project_agent_view(
-            spec,
-            source,
-            agent.name,
-            crew_home_id=crew_home_id,
-            inherits_skills=bool(inherited_globs),
-            per_session_element=per_session_element,
-        )
-        if view is None:
-            errors[agent.name] = refusal or ""
-            continue
-        if governed_names is None or agent.name in governed_names:
-            agent_mod.govern_shared_template_view(agent.name, view)
-        if search:
-            search_agents.add(agent.name)
-        specs[agent.name] = view
-        sources[agent.name] = source.absolute().as_posix()
+            if agent.scope == scope_mates:
+                source_dir = mate_dir
+            elif agent.scope == SCOPE_PROJECT:
+                source_dir = project_agents_dir(str(work_dir))
+            else:
+                source_dir = directory
+            filename = agent.filename
+            # A pinned name goes through the resolver even with one file left: the pin
+            # may name a file that is gone, which refuses rather than view another one.
+            if agent.scope not in (SCOPE_PROJECT, scope_mates) and (
+                agent.name in contested or _has_spec_pin(agent.name)
+            ):
+                chosen = _pinned_source(directory, agent.name, errors, refusals)
+                if chosen is None:
+                    continue
+                filename = chosen or filename
+            source = source_dir / filename
+            spec = _read_agent_spec(source, operation="native_skill_projection", source="acp")
+            if spec is None:
+                # A spec ``list_agents`` yielded but the reader refuses here changed
+                # between the two reads; skip it, exactly as an absent spec is skipped.
+                continue
+            display_sizes[agent.name] = (_display_text_bytes(spec), source.absolute().as_posix())
+            if agent.scope != SCOPE_PROJECT:
+                # The knowledge agent must run with zero tools. When the only change to its
+                # file is an injection a filter registered by the edition removes exactly
+                # (the tool writes it back on every launch), the view is built from the
+                # template instead of the file being rewritten.
+                spec = agent_mod.knowledge_view_without_registered_injection(
+                    agent.name, spec, source
+                )
+                # A user-level custom agent gets Crew's default servers in its view; the
+                # KAS projection applies the same helper (acp/default_crew_servers.py).
+                spec = with_default_crew_servers(agent.name, spec)
+            view, search, refusal = project_agent_view(
+                spec,
+                source,
+                agent.name,
+                crew_home_id=crew_home_id,
+                inherits_skills=bool(inherited_globs),
+                per_session_element=per_session_element,
+                registry_ceiling=registry_ceiling,
+            )
+            if view is None:
+                errors[agent.name] = refusal or ""
+                continue
+            # A Bot service spec's view is always governed: the KAS projection
+            # re-applies the ceiling to it too, and no crew binding names it.
+            if governed_names is None or agent.name in governed_names or agent.scope == scope_mates:
+                agent_mod.govern_shared_template_view(agent.name, view)
+            # kiro-cli has no `autoApprove` field, so a verb governance keeps runs without
+            # a prompt only as an `allowedTools` entry. Every agent's view gets that grant,
+            # the one the KAS projection derives, after the pass above.
+            grant_in_skill_view(agent.name, view)
+            if search:
+                search_agents.add(agent.name)
+            specs[agent.name] = view
+            sources[agent.name] = source.absolute().as_posix()
 
     _warn_on_display_text(display_sizes)
     try:
@@ -627,11 +797,10 @@ def prepare_native_skill_projection(
         )
         if on_lock_unavailable is not None:
             on_lock_unavailable(exc)
-        # `local` was read before agent enumeration and lock acquisition. A
-        # concurrent projection can write a newer overlay or unrelated setting
-        # while this process waits, so writing this stale snapshot would clobber
-        # that update. Keep the current file byte-for-byte; a later successful
-        # preparation or explicit rollback can update it under normal ownership.
+        # The workspace settings are neither read nor rolled back on this path,
+        # so the file is kept byte-for-byte: when the lock is busy, its holder
+        # may be writing a newer overlay or unrelated setting. A later successful
+        # preparation or explicit rollback updates it under normal ownership.
         return None
     with alias_lock:
         try:
@@ -661,7 +830,7 @@ def prepare_native_skill_projection(
                         "value": local.get(_INHERIT_SETTING),
                     }
 
-                if inherited:
+                if inherited and not registry_ceiling:
                     for view in specs.values():
                         for resource in (
                             f"file://{kiro_home().as_posix()}/steering/**/*.md",
@@ -754,10 +923,27 @@ def prepare_native_skill_projection(
                             # The ledger only serves names stored before a
                             # restart; losing one write never blocks a spawn.
                             logger.debug("skill projection: view ledger not written", exc_info=True)
-                    local[_MANAGED_SETTING] = inherited
-                    local[_INHERIT_SOURCE] = preference_source
-                    local[_INHERIT_SETTING] = True
-                    atomic_write(locked_settings, json.dumps(local, indent=2))
+                    if registry_ceiling:
+                        # Under the registry ceiling the projection supplies NO
+                        # discovery for either client (the managed entry is
+                        # unmarked, so kiro-cli's registry filter drops it even on
+                        # the direct client), so the overlay that turns off
+                        # kiro-cli's native inheritance must not be applied: that
+                        # would leave an inherited-only agent (and ``kirocrew``
+                        # with no ``skill://`` resources) with neither Crew's
+                        # bounded skill directory NOR kiro-cli's native default
+                        # skill trees -- no skills at all. Gated on the shared
+                        # predicate, not on ``per_session_element``, so both
+                        # clients agree and alternating spawns on one workspace do
+                        # not rewrite the setting against each other.
+                        # Restore native inheritance (undoing any overlay a
+                        # non-governed spawn left) so kiro-cli loads the defaults.
+                        _restore_inheritance(locked_settings, local)
+                    else:
+                        local[_MANAGED_SETTING] = inherited
+                        local[_INHERIT_SOURCE] = preference_source
+                        local[_INHERIT_SETTING] = True
+                        atomic_write(locked_settings, json.dumps(local, indent=2))
                     prepared = NativeSkillProjection(
                         aliases,
                         specs,

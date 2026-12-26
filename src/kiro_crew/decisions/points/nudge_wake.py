@@ -54,7 +54,9 @@ from typing import Any, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew import irq
 from kiro_crew import validation as _validation
+from kiro_crew.credential_cut import MARK, cut_head, cut_head_noting, without_unread_keys
 from kiro_crew.decisions import gate as _gate
+from kiro_crew.decisions.scan_text import UNREAD, without_unread
 from kiro_crew.decisions.types import Answer, Answers, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -133,7 +135,7 @@ OUTCOME_OPTIONS = (
 #: leave the loop armed: a judge reading prose must not be able to end a watch,
 #: because one hostile or mistaken comment in a watched transcript would then buy
 #: permanent silence. Only a typed probe -- a pull request actually merged or
-#: closed, a work ledger with every item closed -- may end a loop.
+#: closed -- may end a loop.
 TERMINAL_OUTCOMES = frozenset({OUTCOME_FINISHED, OUTCOME_BROKEN})
 
 #: The two outcomes that need the owning session even when ``needs_owner`` answered
@@ -270,13 +272,17 @@ def evidence_item(
     text: str,
     refusals: dict[str, int] | None = None,
     first_seen: bool = True,
+    credential_cut: bool = False,
 ) -> dict[str, Any] | None:
     """One screened evidence item, or ``None`` when it may not be sent.
 
     ``None`` for an unknown *kind*, for empty text, and for text the seam's scrub
-    refuses. A refused item is DROPPED rather than redacted: a redaction could leave a
-    partly cleaned credential in third-party text, and losing one observation only
-    spends the turn anyway.
+    refuses. So is text whose cut left a credential out, here or where the reading was
+    fetched (*credential_cut*): the scrub finds nothing in what is kept. Text the cut
+    keeps nothing of but a mark (one long run with no space) is refused too, since the
+    judge would read an item that says nothing. A refused item is DROPPED rather than
+    redacted: a redaction could leave a partly cleaned credential in third-party text,
+    and losing one observation only spends the turn anyway.
 
     *refusals* counts the SCRUB case alone, under ``"scrubbed"``: an unknown kind or
     empty text carried nothing, while a scrub refusal removed evidence that may have
@@ -291,7 +297,9 @@ def evidence_item(
     if kind not in EVIDENCE_KINDS:
         logger.debug("nudge.wake: dropping evidence of unknown kind")
         return None
-    body = _clip(text, MAX_ITEM_CHARS)
+    # Before the cut: a run escaped too deep to read goes whole, never a piece of it.
+    readable = without_unread(text) if isinstance(text, str) else ""
+    body, cut_here = cut_head_noting(readable, MAX_ITEM_CHARS)
     if not body:
         return None
     item = {
@@ -304,7 +312,11 @@ def evidence_item(
     # tiny state, with no questions, so a hit is attributable to THIS item. The
     # gate re-scans the whole assembled request before anything is sent, so this
     # is the per-item drop the design asks for, not the only scan.
-    if _gate.scrub_reason({"text": body}, []) is not None:
+    # Also a key the gate would not read behind the quotes of a JSON field, and a text of
+    # which nothing is left but the mark: the judge would call calm what it never read.
+    unread = not body.replace(UNREAD, "").strip()
+    lost = credential_cut or cut_here or unread or body == MARK or without_unread_keys(body) != body
+    if lost or _gate.scrub_reason({"text": body}, []) is not None:
         logger.debug("nudge.wake: dropping evidence item the scrub refused")
         if refusals is not None:
             refusals["scrubbed"] = refusals.get("scrubbed", 0) + 1
@@ -352,6 +364,7 @@ def screen_evidence(
             str(raw.get("text", "") or ""),
             refusals,
             first_seen,
+            raw.get("credential_cut") is True,
         )
         if item is None:
             dropped += 1
@@ -579,7 +592,7 @@ def map_answers(answers: Answers | None) -> irq.Verdict:
 
     **The judge never returns ``TERMINAL``.** This judge reads PROSE, and one hostile
     or mistaken comment must not buy permanent silence, so only a TYPED probe may end
-    a loop (a pull request merged or closed, a work ledger with every item closed).
+    a loop (a pull request merged or closed).
     :data:`TERMINAL_MIN_P` decides only how the body is WORDED ("is finished" versus
     "may be"); either way the loop stays armed.
 
@@ -816,18 +829,18 @@ def _answer(answers: Answers | None, question_id: str) -> Answer | None:
 
 
 def _clip(value: object, limit: int) -> str:
-    """*value* as a string of at most *limit* characters. A non-string folds to empty."""
-    return value[:limit] if isinstance(value, str) else ""
+    """*value* as a string of at most *limit* characters, cut with
+    ``credential_cut.cut_head``: an item's text is another session's or a reviewer's, not
+    redacted. A key the gate would not read in the field, or after a question's own words,
+    is replaced (``without_unread_keys``). A non-string folds to empty."""
+    return (
+        without_unread_keys(cut_head(value, limit), quoted=True) if isinstance(value, str) else ""
+    )
 
 
 def _age(raw: object) -> float:
     """A non-negative finite age in seconds, or 0.0. A bool is not an age."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0.0
-    value = float(raw)
-    if not math.isfinite(value):
-        return 0.0
-    return max(0.0, value)
+    return _non_negative(raw) or 0.0
 
 
 #: Longest outcome name a recent-verdict row carries. The values this point writes

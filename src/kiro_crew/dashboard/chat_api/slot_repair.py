@@ -22,6 +22,8 @@ if TYPE_CHECKING:
         _subagents_attached_response,
         _switch_target_busy,
         continue_slot_turn,
+        cron_creator_admission,
+        cron_slot_creator,
         effective_session_key,
         logger,
         read_bounded_json,
@@ -66,6 +68,7 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
     """
     from kiro_crew import session_image_repair
     from kiro_crew.config.paths import kiro_sessions_dir
+    from kiro_crew.dashboard.outside_text import asked_by_owner
 
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -250,6 +253,7 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
             state,
             slot,
             directive_user_origin=not bool(request.get("app", "")),
+            directive_owner_origin=asked_by_owner(request),
             # Same-name registration can change while the lock or child probe
             # waits, exactly as it can for the plain Continue endpoint.
             replaced=lambda: _slot_replaced_while_queued(
@@ -315,8 +319,11 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     edge — a turn holding the semaphore but not yet having a prompt in flight
     is invisible to it — and the atomic guard is what closes it, the same
     contract the sibling reload route rests on, so the two teardowns keep one
-    notion of "busy". Of the refusal paths, only the atomic guard's decline is
-    SEL-recorded (``outcome="denied"``): it is the one refusal that happens
+    notion of "busy". The same atomic call also refuses while a start that
+    would register the saved conversation is in flight with nothing registered
+    yet (``SessionManager.restoring_start_in_flight``): the tab's resume
+    prefetch, which no probe above sees. Of the refusal paths, only the atomic
+    guard's decline is SEL-recorded (``outcome="denied"``): it is the one refusal that happens
     after the route has committed to the teardown, while the fast-path 409s
     are pre-checks and stay unlogged, as they are on the sibling.
 
@@ -346,6 +353,12 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     denied = _app_cancel_denied(request, slot, "slot_reset_conversation", key)
     if denied is not None:
         return denied
+    # A script cron resets only a slot it created, the fence its other chat routes keep.
+    cron_creator = await cron_slot_creator(request)
+    if cron_creator:
+        refusal, _, _ = await cron_creator_admission(request, state, name, cron_creator)
+        if refusal is not None:
+            return refusal
 
     # Read the body HERE — after authorization, before the busy guards. Reading it
     # is an await the CLIENT controls the duration of, and every guard below
@@ -422,7 +435,18 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # probes the semaphore atomically with the session pop, so a turn admitted
     # after the guards above answered False is refused here instead of being
     # torn down mid-lease.
-    discarded = await state.sessions.discard_conversation(key, replay=replay, skip_if_busy=True)
+    #
+    # ``refuse_if``: a start still loading the saved conversation (the tab's
+    # resume prefetch after a focus) has registered nothing to pop, so the
+    # discard would only clear the pointer, and the start would then register
+    # the old conversation and map it again. Read in the discard's lock hold,
+    # where starts reserve the key. A press once the load lands takes.
+    discarded = await state.sessions.discard_conversation(
+        key,
+        replay=replay,
+        skip_if_busy=True,
+        refuse_if=lambda: state.sessions.restoring_start_in_flight(key),
+    )
     if not discarded:
         sel().log_api_access(
             caller=request.get("app", "") or "dashboard",
@@ -439,6 +463,12 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # discard: a refusal above leaves the old conversation (and its verdict) in
     # place.
     slot.forget_session_model_state()
+    if not replay:
+        from kiro_crew.dashboard import stop_report_hold, terminal_run_output
+
+        # The reports a Stop held for the old conversation do not reach the fresh one.
+        stop_report_hold.drop(state, slot)
+        terminal_run_output.drop(state, slot)
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
         operation="slot_reset_conversation",

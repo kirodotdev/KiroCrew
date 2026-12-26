@@ -37,6 +37,7 @@ Three things are its own:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import stat
@@ -46,16 +47,16 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import TOOL_CALL_CACHE_MAX_KEY_CHARS
-from kiro_crew.acp.harness.base import ProcessAdapter, SpawnContext, SpawnPlan
+from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
 from kiro_crew.acp.mcp_startable import prune_unstartable
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT
 from kiro_crew.config.paths import config_dir
 from kiro_crew.hidden_leaf_staging import auth_store_staging_dir
-from kiro_crew.security.paths import is_sensitive_path
+from kiro_crew.security.paths import is_sensitive_canonical_path, is_sensitive_path
 
 __all__ = [
     "COPILOT_DROPPED_ENV",
@@ -123,8 +124,10 @@ def copilot_installed_version(copilot_bin: str) -> str:
     so it is the one ``initialize`` will report. On POSIX the bin link resolves into
     the package; on Windows the bin is a ``copilot.cmd`` shim in the npm prefix, with
     the package under that directory's ``node_modules`` (or beside it, from
-    ``node_modules/.bin``). A standalone build carries no manifest and answers
-    ``""``: an unread version is not a wrong one, and the handshake still checks.
+    ``node_modules/.bin``). A Volta shim runs the package Volta keeps beside its
+    ``bin`` folder (:func:`~kiro_crew.acp.launch._volta_package_manifests`). A
+    standalone build carries no manifest and answers ``""``: an unread version is
+    not a wrong one, and the handshake still checks.
 
     Blocking (reads files); the probe runs off the loop.
     """
@@ -136,6 +139,7 @@ def copilot_installed_version(copilot_bin: str) -> str:
     if here.name == ".bin":
         roots.append(here.parent)
     candidates = [root / _COPILOT_NPM_PACKAGE / "package.json" for root in roots]
+    candidates += launch_mod._volta_package_manifests(copilot_bin, _COPILOT_NPM_PACKAGE)
     candidates += [
         directory / "package.json"
         for directory in [here, *here.parents][:_COPILOT_MANIFEST_SEARCH_DEPTH]
@@ -337,6 +341,20 @@ def note_copilot_identity_record(records: set[str], ambiguous: set[str], key: st
 _GIT_POINTER_MAX_BYTES = 4096
 
 
+def _is_sensitive_pointer(marker: str) -> bool:
+    """The sensitive-path verdict for the ``.git`` file *marker*, inline when that is sound.
+
+    A strict ``realpath`` is canonical, so off the event loop (the repo-config search runs
+    under ``asyncio.to_thread``) ``is_sensitive_canonical_path`` answers it with no resolver
+    pool request; a ``.git`` it cannot resolve goes to the re-resolving gate.
+    """
+    try:
+        canonical = os.path.realpath(marker, strict=True)
+    except OSError:
+        return is_sensitive_path(os.path.realpath(marker))
+    return is_sensitive_canonical_path(canonical)
+
+
 def _is_git_root(directory: str) -> bool:
     """Whether *directory* holds a ``.git`` git itself would stop at.
 
@@ -365,7 +383,7 @@ def _is_git_root(directory: str) -> bool:
         not stat.S_ISREG(seen.st_mode)
         or seen.st_nlink != 1
         or seen.st_size > _GIT_POINTER_MAX_BYTES
-        or is_sensitive_path(os.path.realpath(marker))
+        or _is_sensitive_pointer(marker)
     ):
         return False
     flags = (
@@ -452,7 +470,7 @@ class CopilotLaunch(ProcessAdapter):
     backend = ACP_BACKEND_COPILOT
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
-        """Resolve the binary, warm the MCP array, write its stdio half, then mask."""
+        """Refuse or mask, then resolve the binary, warm MCP and write its stdio half."""
         session = ctx.session
         assert session is not None, "copilot is launched for one session"
         # Before anything is written or resolved: a project whose own Copilot CLI
@@ -465,12 +483,35 @@ class CopilotLaunch(ProcessAdapter):
             # A fact about the folder, so a retry refuses the same way: every surface
             # shows the remedy rather than a generic "try again".
             raise AcpToolGateUnroutable(repo_issue, transient=False, user_worded=True)
+        # The same refuse-then-mask preflight the other enforced hosts run, keyed on
+        # the routing question rather than on this harness's identity. ACP v1 cannot
+        # make Copilot CLI ask about a passive read inside its own directory, so the
+        # OS credential mask is the compensating control, as it is for Codex. Before
+        # the binary lookup, so a host that refuses the session never names an
+        # install command, and before the launch file below is written.
+        try:
+            hidden = await launch_mod._run_preflight_bounded(
+                launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
+            )
+        except BaseException:
+            # A refused spawn never starts a child to read a file an earlier spawn
+            # of this session left, and it carries a session credential, so it does
+            # not wait for a later sweep.
+            await session._discard_copilot_mcp_config()
+            raise
         (
             _bin,
             argv,
             spawn_label,
             stderr_label,
         ) = await launch_mod.resolve_self_served_launch(self.backend)
+        # On Windows the session runs the file the npm ``.cmd`` shim launches, so the
+        # shim's ``cmd.exe`` does not run between Crew and the harness. OFF-LOOP: it
+        # stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, _bin, session._extra_env
+        )
+        argv = [*command, *argv[1:]]
         # The agent spec is translated into this session's MCP array HERE, for the
         # reason every array-backed adapter does it in its own launch: the
         # translation reads disk, and doing it at the shared session/new call site
@@ -501,19 +542,6 @@ class CopilotLaunch(ProcessAdapter):
             # Appended AFTER the shared resolution, so the spawn label stays the
             # harness plus its ACP arguments and carries no per-session path.
             argv = [*argv, _ADDITIONAL_MCP_CONFIG_ARG, _FILE_VALUE_PREFIX + path]
-        # The same refuse-then-mask preflight the other enforced hosts run, keyed on
-        # the routing question rather than on this harness's identity. ACP v1 cannot
-        # make Copilot CLI ask about a passive read inside its own directory, so the
-        # OS credential mask is the compensating control, as it is for Codex.
-        try:
-            hidden = await launch_mod._run_preflight_bounded(
-                launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
-            )
-        except BaseException:
-            # A refused spawn never starts a child to read the file, and it carries
-            # a session credential, so it does not wait for a later sweep.
-            await session._discard_copilot_mcp_config()
-            raise
         return SpawnPlan(
             argv=argv,
             spawn_label=spawn_label,
@@ -522,11 +550,21 @@ class CopilotLaunch(ProcessAdapter):
             # The launch config is handed back to THIS child alone; every other
             # sandbox masks the directory it lives in.
             extra_expose_files=(
-                (session._copilot_mcp_config_path,) if session._copilot_mcp_config_path else ()
+                *acp_tool_gate.adapter_expose_files(self.backend, hidden),
+                *((session._copilot_mcp_config_path,) if session._copilot_mcp_config_path else ()),
             ),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
+    def session_mcp_servers(self, session: ProcessSession) -> list[dict[str, Any]]:
+        """The Copilot CLI session's own ``mcpServers`` entries, warmed by the spawn."""
+        return session._copilot_session_mcp_servers()
+
     def apply_spawn_env(self, env: dict[str, str], *, spawned_binary: str | None = None) -> None:
-        """Drop the permission sources Copilot CLI would otherwise read above the session."""
-        for name in COPILOT_DROPPED_ENV:
-            env.pop(name, None)
+        """Drop the permission sources Copilot CLI would otherwise read above the session.
+
+        Matches by the platform env-key convention (exact on POSIX, case-folded on
+        Windows), so a differently-cased Windows spelling cannot reach the child.
+        """
+        for key in [k for k in env if platform_compat.env_key_allowed(k, COPILOT_DROPPED_ENV)]:
+            del env[key]

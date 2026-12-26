@@ -542,83 +542,21 @@ class TestTheKindCarryOverIsKasOnly:
         assert flow(with_cache=True).tool_kind == "edit"
 
 
-class TestKasSpawnWarnsOnVocabularyDrift:
-    """The policy fold fails permissive on engine drift, so the KAS harness says
-    once per kiro-cli release when it spawns the relay -- where an operator sees
-    it without running ``kirocrew doctor`` -- that the installed kiro-cli is not
-    the one the tables were measured on. Same comparison and same reading (the
-    pinned binary's ``--version``) as the doctor row. It lives on the harness,
-    not on the shared runtime (H13)."""
+class TestKasSpawnReadsNoKiroCliVersion:
+    """A KAS spawn runs Kiro Crew's own engine, never kiro-cli's relay, so the
+    spawn does not probe an installed kiro-cli release for vocabulary drift.
+    The doctor row still compares the release. Neither the KAS harness nor the
+    shared runtime reads a kiro-cli version at spawn time (H13)."""
 
-    def test_a_different_engine_release_is_logged_once_per_process(
-        self, caplog, monkeypatch
-    ) -> None:
-        import logging
-
-        from kiro_crew.acp.harness import kas as kas_mod
-        from kiro_crew.platform.tool_names import KAS_TOOL_IDS_VERIFIED_ON_KIRO_CLI
-
-        newer = (*KAS_TOOL_IDS_VERIFIED_ON_KIRO_CLI[-1][:2], 99)
-        monkeypatch.setattr(kas_mod, "_DRIFT_WARNED_VERSION", None)
-        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.harness.kas"):
-            kas_mod.warn_kas_vocabulary_drift(newer)
-            kas_mod.warn_kas_vocabulary_drift(newer)
-        hits = [r for r in caplog.records if "tool-name tables" in r.getMessage()]
-        assert len(hits) == 1
-        shown = ".".join(str(p) for p in newer)
-        assert shown in hits[0].getMessage() and "newer" in hits[0].getMessage()
-
-    def test_the_warned_release_is_one_slot_and_a_changed_release_warns_again(
-        self, caplog, monkeypatch
-    ) -> None:
-        """The process keeps the one release it last warned for, nothing more: a
-        repeat is silent, a different release (kiro-cli upgraded under a running
-        gateway) warns, and what is retained is a fixed-shape tuple."""
-        import logging
-
-        from kiro_crew.acp.harness import kas as kas_mod
-
-        monkeypatch.setattr(kas_mod, "_DRIFT_WARNED_VERSION", None)
-        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.harness.kas"):
-            kas_mod.warn_kas_vocabulary_drift((9, 1, 0))
-            kas_mod.warn_kas_vocabulary_drift((9, 1, 0))
-            assert kas_mod._DRIFT_WARNED_VERSION == (9, 1, 0)
-            kas_mod.warn_kas_vocabulary_drift((9, 2, 0))
-            assert kas_mod._DRIFT_WARNED_VERSION == (9, 2, 0)
-            kas_mod.warn_kas_vocabulary_drift((9, 2, 0))
-        drift = [r.getMessage() for r in caplog.records if "tool-name tables" in r.getMessage()]
-        assert len(drift) == 2
-        assert "9.1.0" in drift[0] and "9.2.0" in drift[1]
-
-    def test_the_measured_release_and_an_unknown_version_are_silent(
-        self, caplog, monkeypatch
-    ) -> None:
-        import logging
-
-        from kiro_crew.acp.harness import kas as kas_mod
-        from kiro_crew.platform.tool_names import KAS_TOOL_IDS_VERIFIED_ON_KIRO_CLI
-
-        monkeypatch.setattr(kas_mod, "_DRIFT_WARNED_VERSION", None)
-        with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.harness.kas"):
-            kas_mod.warn_kas_vocabulary_drift(KAS_TOOL_IDS_VERIFIED_ON_KIRO_CLI[0])
-            kas_mod.warn_kas_vocabulary_drift(None)
-        assert not [r for r in caplog.records if "tool-name tables" in r.getMessage()]
-        assert kas_mod._DRIFT_WARNED_VERSION is None
-
-    def test_the_warning_lives_on_the_kas_harness_and_nowhere_shared(self) -> None:
-        """Pin by source (H13): the KAS spawn feeds the warning the pinned
-        binary's version off the loop, and the shared runtime carries no
-        vocabulary comparison and no KAS-membership conditional for it."""
+    def test_neither_the_kas_spawn_nor_the_shared_runtime_reads_kiro_cli(self) -> None:
         import inspect
 
         from kiro_crew.acp import runtime as runtime_mod
         from kiro_crew.acp.harness.kas import KasHarness
 
         spawn = inspect.getsource(KasHarness.resolve_spawn)
-        assert (
-            "kiro_cli_version = await asyncio.to_thread(installed_kiro_cli_version)\n"
-            "        warn_kas_vocabulary_drift(kiro_cli_version)\n"
-        ) in spawn
+        assert "installed_kiro_cli_version" not in spawn
+        assert "vocabulary_drift" not in spawn
         import sys
 
         # runtime.py's owner modules (runtime_*.py) hold code that was its own.
@@ -628,36 +566,6 @@ class TestKasSpawnWarnsOnVocabularyDrift:
         )
         assert "vocabulary_drift" not in runtime_src
         assert "installed_kiro_cli_version" not in runtime_src
-
-    @pytest.mark.asyncio
-    async def test_the_kas_spawn_probes_the_pinned_binary_once_per_call(
-        self, monkeypatch, tmp_path
-    ) -> None:
-        """The spawn hands the probe's answer to the warning; a probe that cannot
-        answer hands ``None`` and the spawn still resolves."""
-        from kiro_crew.acp.harness import kas as kas_mod
-        from kiro_crew.acp.harness.base import SpawnContext
-
-        seen: list[object] = []
-        monkeypatch.setattr(kas_mod, "installed_kiro_cli_version", lambda: (2, 30, 1))
-        monkeypatch.setattr(kas_mod, "warn_kas_vocabulary_drift", seen.append)
-
-        async def _bin(**_kw):
-            return str(tmp_path / "kiro-cli")
-
-        async def _no_vault():
-            return False
-
-        from kiro_crew.acp import client as client_mod
-
-        monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", _bin)
-        monkeypatch.setattr(kas_mod, "vault_holds_identity_off_loop", _no_vault)
-        ctx = SpawnContext(agent="a", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path)
-        plan = await kas_mod.KasHarness().resolve_spawn(ctx)
-        assert plan.argv and seen == [(2, 30, 1)]
-        monkeypatch.setattr(kas_mod, "installed_kiro_cli_version", lambda: None)
-        await kas_mod.KasHarness().resolve_spawn(ctx)
-        assert seen == [(2, 30, 1), None]
 
 
 class TestKasPermissionFrameCarriesTheBuiltinId:
@@ -860,7 +768,9 @@ class TestKasMcpServedIdentity:
 
     @pytest.mark.parametrize(
         "server",
-        ["s" * 513, "s" * (8 * 1024 * 1024), "", None, ["probefs"]],
+        # The 8 MiB name is built in the test: a parametrize literal is held by every
+        # xdist worker for the whole run.
+        ["s" * 513, lambda: "s" * (8 * 1024 * 1024), "", None, ["probefs"]],
         ids=["over-bound", "8MiB", "empty", "none", "list"],
     )
     def test_an_oversized_or_malformed_server_name_on_the_frame_is_read_as_absent(
@@ -872,6 +782,8 @@ class TestKasMcpServedIdentity:
         characters): a repeated 8 MiB ``serverName`` retains nothing. The kiro-cli
         ``mcpServerName`` channel is a first-class path and reads as it always did
         (a string verbatim, anything else absent), gaining no bound (H13)."""
+        if callable(server):
+            server = server()
         frame = dict(self._TOOL_CALL)
         frame["_meta"] = {"kiro": {"serverName": server, "toolOrigin": "client"}}
         identity = classify_tool_call(frame)
@@ -909,18 +821,30 @@ class TestKasMcpServedIdentity:
         parse_session_update(frame, **caches)
         assert caches["mcp_server_name_cache"]["tc-mcp"] == server
 
-    def test_only_the_kas_channel_bounds_its_halves(self) -> None:
-        """The bound is a property of the KAS channel row (``bounds_names``): its
-        two halves are bounded before retention and goose/kiro-cli/codex -- the
-        first-class channels -- retain a string verbatim as they always did, so no
-        first-class path gains a bound or a refusal (H13)."""
+    def test_only_the_kas_and_antigravity_channels_bound_their_halves(self) -> None:
+        """The bound is a property of a channel row (``bounds_names``): the KAS and
+        Antigravity rows bound both halves before retention, and goose/kiro-cli/
+        codex -- the first-class channels -- retain a string verbatim as they always
+        did, so no first-class path gains a bound or a refusal (H13). Only the KAS
+        row needs its own server field present to answer (``requires_server``)."""
         from kiro_crew.acp._dispatch import (
             _CODEX_MCP_TOOL_CALL_MARKER,
             _MCP_IDENTITY_META_CHANNELS,
             _meta_identity,
         )
 
-        assert [c.bounds_names for c in _MCP_IDENTITY_META_CHANNELS] == [True, False, False]
+        assert [c.bounds_names for c in _MCP_IDENTITY_META_CHANNELS] == [
+            True,
+            False,
+            False,
+            True,
+        ]
+        assert [c.requires_server for c in _MCP_IDENTITY_META_CHANNELS] == [
+            True,
+            False,
+            False,
+            False,
+        ]
         # A kiro-cli built-in (toolName, no server of either spelling) falls
         # through the KAS row to its own, unbounded.
         builtin = {"_meta": {"kiro": {"toolName": "t" * 600}}}
@@ -936,6 +860,11 @@ class TestKasMcpServedIdentity:
             "_meta": {"goose": {"toolCall": {"extensionName": "ext", "toolName": "ext__tool"}}}
         }
         assert _meta_identity(goose_ok) == ("ext", "tool")
+        antigravity = {"_meta": {"mcp": {"server": huge, "tool": huge}}}
+        assert _meta_identity(antigravity) == ("", "")
+        assert classify_tool_call(antigravity).identity_unreadable is True
+        antigravity_ok = {"_meta": {"mcp": {"server": "srv", "tool": "t" * 512}}}
+        assert _meta_identity(antigravity_ok) == ("srv", "t" * 512)
         codex = {
             "sessionUpdate": "tool_call",
             "toolCallId": "tc-cx",
@@ -1230,8 +1159,15 @@ class TestKasMcpServedIdentity:
             event = handle._build_permission_event(msg)
             assert event is not None and event.mcp_identity_unreadable is True
             assert await handle._refuse_unreadable_mcp_identity(event) is True, backend
-            assert sent == [(49, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
-            assert audits and audits[0][0][1:3] == ("mcp__unreadable", "mcp_identity_unreadable")
+            [(rid, body)] = sent
+            body = dict(body)
+            # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+            assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+            assert (rid, body) == (49, {"outcome": {"outcome": "selected", "optionId": "reject"}})
+            assert audits and audits[0][0][1:3] == (
+                "mcp__unreadable",
+                "mcp_identity_unreadable:tool_call_identity",
+            )
             # Readable: not refused by this.
             handle._handle_update(
                 JsonRpcMessage(

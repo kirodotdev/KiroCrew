@@ -258,6 +258,16 @@ describe('mc-sidebar-lane, with the legacy mc-sidebar-flat-view it replaces', ()
     expect(laneInView()).toBe('conductor')
   })
 
+  it('opens in the tree, rather than crashing, when storage refuses either lane read', () => {
+    for (const key of ['mc-sidebar-lane', 'mc-sidebar-flat-view']) {
+      const spy = throwOnGetItem(key)
+      const view = renderSidebar()
+      expect(laneInView()).toBe('tree')
+      view.unmount()
+      spy.mockRestore()
+    }
+  })
+
   it('writes the next lane AND mirrors the legacy boolean on every press of the toggle', () => {
     renderSidebar()
     const toggle = () => screen.getByTestId('flat-view-toggle')
@@ -328,7 +338,7 @@ describe('mc-sidebar-conductor-expanded, and the superseded mc-sidebar-conductor
 
 describe('mc-session-recent-window-ms', () => {
   /** The active Recent chip names the window it filters by. */
-  const recentChip = () => screen.getByRole('button', { name: 'Clear Recent filter' })
+  const recentChip = () => screen.getByTestId('filter-chip-recent')
 
   it('shows a valid stored window', () => {
     localStorage.setItem('mc-session-recent-only', '1')
@@ -525,6 +535,16 @@ describe('mc-session-{unread,running,pinned,recent}-only', () => {
       expect(localStorage.getItem(storageKey)).toBe('0')
     }
   })
+
+  it('renders with no chip, rather than crashing, when storage refuses a filter read', () => {
+    for (const { storageKey, label } of FILTERS) {
+      const spy = throwOnGetItem(storageKey)
+      const view = renderSidebar({ slots: ROWS, folders: [], unreadSlots: ['k-1'] })
+      expect(screen.queryByRole('button', { name: `Clear ${label} filter` })).toBeNull()
+      view.unmount()
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('mc-history-height', () => {
@@ -558,6 +578,13 @@ describe('mc-history-height', () => {
       view.unmount()
     }
   })
+
+  it('sizes the pane at the 240 default, rather than crashing, when storage refuses the read', () => {
+    throwOnGetItem('mc-history-height')
+    window.history.replaceState({}, '', '/chat?history=1')
+    renderSidebar({ slots: [], folders: [] })
+    expect(scroller()?.style.height).toBe('240px')
+  })
 })
 
 describe('mc-sidebar-width', () => {
@@ -585,6 +612,12 @@ describe('mc-sidebar-width', () => {
       expect(separator()).toHaveAttribute('aria-valuenow', expected)
       view.unmount()
     }
+  })
+
+  it('opens at the 260 default, rather than crashing, when storage refuses the read', () => {
+    throwOnGetItem('mc-sidebar-width')
+    renderSidebar({ slots: [], folders: [] })
+    expect(separator()).toHaveAttribute('aria-valuenow', '260')
   })
 
   it('keeps a width wider than 1400 as saved and paints it at 1400 in list view', () => {
@@ -622,6 +655,12 @@ describe('mc-sidebar-width', () => {
   })
 
   describe('the board auto-widen', () => {
+    /** The toggle seeds only from a loaded column list, so wait for the read to land. */
+    async function clickBoardViewOnceColumnsLoad() {
+      const item = await screen.findByText('Switch to board view')
+      await waitFor(() => expect(item.closest('[role="menuitem"]')).not.toHaveAttribute('data-disabled'))
+      fireEvent.click(item)
+    }
     let innerWidth: PropertyDescriptor | undefined
     beforeEach(() => {
       innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
@@ -647,7 +686,7 @@ describe('mc-sidebar-width', () => {
       const openHeaderMenu = () => fireEvent.keyDown(screen.getAllByLabelText('More options')[0], { key: 'Enter' })
 
       openHeaderMenu()
-      fireEvent.click(await screen.findByText('Switch to board view'))
+      await clickBoardViewOnceColumnsLoad()
       await waitFor(() => expect(localStorage.getItem('mc-sidebar-width')).toBe('920'))
       expect(localStorage.getItem('mc-sidebar-width-pre-board')).toBe('260')
       // The prior width is recorded BEFORE the widened one is persisted.
@@ -688,7 +727,7 @@ describe('mc-sidebar-width', () => {
       })
       renderSidebar({ slots: [{ key: 'k-a', title: 'A', messages: 1, running: false }], folders: [] })
       fireEvent.keyDown(screen.getAllByLabelText('More options')[0], { key: 'Enter' })
-      fireEvent.click(await screen.findByText('Switch to board view'))
+      await clickBoardViewOnceColumnsLoad()
       await waitFor(() => expect(seededReads).toBeGreaterThan(0))
       expect(localStorage.getItem('mc-sidebar-width')).toBe('2884')
       expect(localStorage.getItem('mc-sidebar-width-pre-board')).toBeNull()

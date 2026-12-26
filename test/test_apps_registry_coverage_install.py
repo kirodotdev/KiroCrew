@@ -5,6 +5,7 @@ the post-rejection un-poison routine, and every refusal that returns before a cl
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -16,6 +17,13 @@ from apps_registry_coverage_helpers import bundled_interpreter_fixture  # noqa: 
 from apps_registry_coverage_helpers import _DATA_IS_A_FILE, _asgi_backend, _fake_sandbox, _FakeProc
 
 from kiro_crew.apps import registry
+from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
+from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
+
+_CLONE_URL = "https://example.com/demo.git"
+#: The git ``fixed_git`` pins, and what every rollback command carries right after it.
+_GIT = "/fixed/git"
+_ROLLBACK_GIT = [_GIT, *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(_CLONE_URL)]
 
 
 class TestRefusalLineVerb:
@@ -72,6 +80,7 @@ class TestRefusalLineVerb:
             "https://example.com/demo.git",
             clone,
             log,
+            git_url=_CLONE_URL,
             created_this_run=True,
             verb=verb,
         )
@@ -86,6 +95,10 @@ class TestRefusalLineVerb:
 
 
 class TestUnpoisonRejectedCheckout:
+    @pytest.fixture
+    def fixed_git(self, monkeypatch):
+        monkeypatch.setattr(registry, "_trusted_git", lambda: _GIT)
+
     @pytest.mark.asyncio
     async def test_fresh_checkout_is_deleted_without_residue(self, tmp_path):
         pkg = tmp_path / "demo"
@@ -93,7 +106,7 @@ class TestUnpoisonRejectedCheckout:
         (pkg / "app.json").write_text("{}", encoding="utf-8")
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=False, pre_pull_commit=""
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=False, pre_pull_commit=""
         )
         assert not pkg.exists()
 
@@ -109,6 +122,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=False,
             pre_pull_commit="",
             restore_from=stale,
@@ -132,6 +146,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=False,
             pre_pull_commit="",
             restore_from=stale,
@@ -140,19 +155,29 @@ class TestUnpoisonRejectedCheckout:
 
     @pytest.mark.asyncio
     async def test_preexisting_checkout_is_rolled_back_to_its_pre_pull_commit(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, fixed_git
     ):
         pkg = tmp_path / "demo"
         pkg.mkdir()
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0), _FakeProc(returncode=0)])
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="b" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="b" * 40
         )
-        assert spawned[0] == ["git", "reset", "--keep", "b" * 40]
-        assert spawned[1] == ["git", "--literal-pathspecs", "checkout", "--", "app.json"]
+        assert spawned[0] == [*_ROLLBACK_GIT, "reset", "--keep", "b" * 40]
+        assert spawned[1] == [*_ROLLBACK_GIT, "--literal-pathspecs", "checkout", "--", "app.json"]
         assert pkg.is_dir()  # the workspace is preserved
         assert any("Rolled checkout back to pre-update commit" in line for line in log)
+
+    @pytest.mark.asyncio
+    async def test_rollback_runs_a_per_user_git_by_its_path(self, tmp_path, monkeypatch):
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0), _FakeProc(returncode=0)])
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        monkeypatch.setattr(registry, "per_user_git", lambda: "/own/git.exe")
+        await registry._unpoison_rejected_checkout(
+            "demo", tmp_path, [], git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="b"
+        )
+        assert [cmd[0] for cmd in spawned] == [os.path.abspath("/own/git.exe")] * 2
 
     @pytest.mark.asyncio
     async def test_failed_rollback_and_restore_both_warn(self, tmp_path, monkeypatch):
@@ -161,7 +186,7 @@ class TestUnpoisonRejectedCheckout:
         _fake_sandbox(monkeypatch, [_FakeProc(returncode=1), _FakeProc(returncode=1)])
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="c" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="c" * 40
         )
         assert any("could not roll the checkout back" in line for line in log)
         assert any("could not restore app.json" in line for line in log)
@@ -177,6 +202,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             log,
+            git_url=_CLONE_URL,
             checkout_preexisted=True,
             pre_pull_commit="",
             manifest_snapshot=b'{"name": "demo"}',
@@ -185,7 +211,9 @@ class TestUnpoisonRejectedCheckout:
         assert any("exact pre-update contents" in line for line in log)
 
     @pytest.mark.asyncio
-    async def test_a_sandbox_failure_never_masks_the_refusal(self, tmp_path, monkeypatch):
+    async def test_a_sandbox_failure_never_masks_the_refusal(
+        self, tmp_path, monkeypatch, fixed_git
+    ):
         pkg = tmp_path / "demo"
         pkg.mkdir()
 
@@ -198,13 +226,13 @@ class TestUnpoisonRejectedCheckout:
         monkeypatch.setattr(registry, "wrap_argv", _boom)
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
-            "demo", pkg, log, checkout_preexisted=True, pre_pull_commit="d" * 40
+            "demo", pkg, log, git_url=_CLONE_URL, checkout_preexisted=True, pre_pull_commit="d" * 40
         )
         # The failed reset does not skip the manifest restore: both git steps were
         # attempted, neither claimed success, and the workspace is left in place.
         assert wrapped == [
-            ["git", "reset", "--keep", "d" * 40],
-            ["git", "--literal-pathspecs", "checkout", "--", "app.json"],
+            [*_ROLLBACK_GIT, "reset", "--keep", "d" * 40],
+            [*_ROLLBACK_GIT, "--literal-pathspecs", "checkout", "--", "app.json"],
         ]
         assert log == []
         assert pkg.is_dir()
@@ -218,6 +246,7 @@ class TestUnpoisonRejectedCheckout:
             "demo",
             pkg,
             [],
+            git_url=_CLONE_URL,
             checkout_preexisted=True,
             pre_pull_commit="",
             manifest_relpath="sub/app.json",
@@ -461,11 +490,20 @@ class TestInstallFromRegistryRefusals:
         assert secret not in str(audit.log_api_access.call_args)
 
     @pytest.mark.asyncio
-    async def test_local_grant_over_local_install_names_the_reinstall_route(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize(
+        "resolved",
+        [
+            "https://example.test/owner/demo.git",
+            "https://deploy:s3cret-token@example.test/owner/demo.git",
+        ],
+    )
+    async def test_local_grant_over_local_install_carries_the_repository_to_trust(
+        self, tmp_path, monkeypatch, resolved
     ):
         """A re-grant here would record the local source again, so the refusal
-        must not carry the code that reopens the consent dialog."""
+        must not carry the code that reopens the consent dialog. It carries the
+        repository the update installs instead, normalized and credential-free,
+        as the consent proof the update route takes to switch the grant."""
         from kiro_crew.config.loader import _invalidate_config_cache
 
         home = tmp_path / "home"
@@ -484,7 +522,6 @@ class TestInstallFromRegistryRefusals:
             encoding="utf-8",
         )
         _invalidate_config_cache()
-        resolved = "https://example.test/owner/demo.git"
         monkeypatch.setattr(
             registry,
             "_resolve_install_entry",
@@ -507,9 +544,12 @@ class TestInstallFromRegistryRefusals:
 
         assert result["ok"] is False
         assert result["code"] == "app_trust_local_only"
-        assert "uninstall the app (its data is kept)" in result["error"]
-        assert "App Store" in result["error"]
-        assert resolved not in result["error"]
+        assert "Trust the repository to update the app from it" in result["error"]
+        assert result["trustRepository"] == "https://example.test/owner/demo.git"
+        # The coordinate travels in its own field, never in the audited prose,
+        # and clone credentials reach neither.
+        assert "example.test" not in result["error"]
+        assert "s3cret-token" not in json.dumps(result)
         audit.log_api_access.assert_called_once_with(
             caller="app_install_from_registry",
             operation="trust_repository_binding_required",

@@ -5,7 +5,8 @@
  *  bucket, so every aggregate skips the active key there. */
 import { createSelector, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
-import type { SubagentActivity, SubagentInfo } from '../../types'
+import type { CoordinatorApprovalTarget, SubagentActivity, SubagentInfo, SubagentToolCallRecord } from '../../types'
+import { sameApprovalTarget } from '../../types/approvalTarget'
 import { parseSubagentQueuedReason, type SubagentQueuedEvent } from '../../pages/chat/subagentQueuedReason'
 import { i18nT } from '../../i18n/t'
 import type { ChatState } from './state'
@@ -13,6 +14,10 @@ import { isUnsafeKey, safeKey } from './wire'
 import { jsonEqual } from '../../utils/structuralEqual'
 
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+/** A card's reasoning past this many characters keeps only its newest
+ *  `SUBAGENT_THINKING_KEEP`, behind the truncation marker. */
+export const SUBAGENT_THINKING_CAP = 20_000
+export const SUBAGENT_THINKING_KEEP = 16_000
 /** Per-slot subagent map, falling back to the global active mirror — the
  *  read-only selector twin of the internal `getSlotSubs`. Exists so the
  *  Activity panel can subscribe to this itself instead of having ChatPage hold
@@ -109,6 +114,16 @@ function upsertSlotSub(state: ChatState, slot: string, id: string): SubagentActi
   })
 }
 
+/** The cards `subagent:` slots other than *slot* hold under run *id*, with the
+ *  map each sits in. A nested run's spawn approval is raised on its parent's
+ *  key, which no tab is named (a tab key holds no `:`), so the client holds
+ *  that card as a second copy of the run there. */
+function otherSlotCopies(state: ChatState, slot: string, id: string): [Record<string, SubagentActivity>, SubagentActivity][] {
+  return Object.entries(state.slotActivity)
+    .filter(([key, sa]) => key !== slot && key.startsWith('subagent:') && sa.subagents[id])
+    .map(([, sa]) => [sa.subagents, sa.subagents[id]])
+}
+
 /** Most tool calls a card keeps in its timeline (#13628). Older calls fall off
  *  the front; the card states how many it is not listing, from `toolCount`. */
 export const SUBAGENT_TOOL_CALLS_CAP = 50
@@ -134,11 +149,35 @@ export const SUBAGENT_TOOL_CALLS_CAP = 50
  *  and the card reports the difference rather than implying a complete list.
  *  Reconnect replay runs this same rule on a copied timeline, while
  *  `clearSubagentsForSnapshot` keeps the running card's held timeline.
+ *
+ *  A `refinement` (a frame marked `is_update`: the harness renamed a call it
+ *  first announced with a generic title) renames the entry of its call wherever
+ *  that entry sits, because calls of parallel children interleave; one naming
+ *  no entry here is recorded by the rule above, before the newest entry when its
+ *  count does not move past the held one. Returns whether the entry it
+ *  wrote is the newest, which is when the caller's `lastTool` takes the title.
  *  Must run BEFORE the caller stores the frame's `tool_count`. */
-function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined) {
+function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined, refinement = false, kind?: string): boolean {
   const calls = (a.toolCalls ??= [])
+  // A refinement names no kind (and a coalesced one can carry an earlier call's),
+  // so only a call or permission frame sets the row's.
+  const callKind = !refinement && typeof kind === 'string' && kind ? kind : undefined
   const newest = calls[calls.length - 1]
   const id = callId || undefined
+  if (refinement && id) {
+    const row = calls.findLast(call => call.id === id)
+    if (row) {
+      row.tool = tool
+      return row === newest
+    }
+    // An unlisted call's refinement that moves no count is older than the newest
+    // call, so it is listed before it and leaves `lastTool` alone.
+    if (newest && typeof toolCount === 'number' && toolCount <= (a.toolCount ?? 0)) {
+      calls.splice(calls.length - 1, 0, { tool, id })
+      if (calls.length > SUBAGENT_TOOL_CALLS_CAP) calls.splice(0, calls.length - SUBAGENT_TOOL_CALLS_CAP)
+      return false
+    }
+  }
   let same: boolean
   if (id && newest?.id) same = newest.id === id
   // A replay from an older gateway can seed its one row without an id, so an
@@ -150,10 +189,32 @@ function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | u
   if (same && newest) {
     newest.tool = tool
     if (id) newest.id = id
-    return
+    if (callKind) newest.kind = callKind
+    return true
   }
-  calls.push(id ? { tool, id } : { tool })
+  calls.push({ tool, ...(id ? { id } : {}), ...(callKind ? { kind: callKind } : {}) })
   if (calls.length > SUBAGENT_TOOL_CALLS_CAP) calls.splice(0, calls.length - SUBAGENT_TOOL_CALLS_CAP)
+  return true
+}
+
+/** What a finished call's record says, in the card row's own field names; a
+ *  field the record leaves out stays out. */
+function callDetail(rec: SubagentToolCallRecord): Partial<NonNullable<SubagentActivity['toolCalls']>[number]> {
+  return {
+    ...(typeof rec.tool_kind === 'string' && rec.tool_kind ? { kind: rec.tool_kind } : {}),
+    ...(typeof rec.input === 'string' && rec.input ? { input: rec.input } : {}),
+    ...(typeof rec.output === 'string' && rec.output ? { output: rec.output } : {}),
+    ...(typeof rec.status === 'string' && rec.status ? { status: rec.status } : {}),
+    ...(typeof rec.duration_ms === 'number' && Number.isFinite(rec.duration_ms) ? { durationMs: rec.duration_ms } : {}),
+  }
+}
+
+/** Attach a finished call's record to the card row its id names, the newest
+ *  such row; a record naming no listed row changes nothing. */
+function attachCallDetail(a: SubagentActivity, rec: SubagentToolCallRecord) {
+  const id = rec.tool_call_id
+  const row = id ? a.toolCalls?.findLast(call => call.id === id) : undefined
+  if (row) Object.assign(row, callDetail(rec))
 }
 
 /** A replayed snapshot is older than the held card when it carries a lower
@@ -164,13 +225,17 @@ function isStaleSnapshot(a: SubagentActivity, toolCount: number | undefined) {
   return typeof toolCount === 'number' && typeof a.toolCount === 'number' && toolCount < a.toolCount
 }
 
+/** The fields the two spawn-approval tests below read, so a reader that holds
+ *  only part of a card (the side panel's Dashboard) can call them. */
+type SpawnApprovalFields = Pick<SubagentActivity, 'status' | 'approval_id' | 'approvalGone'>
+
 /**
  * The decision identified by this pending spawn is no longer actionable.
  * `approvalGone` describes the PENDING phase only: a real `subagent_spawn` or
  * tool frame moves the card to running/tool without clearing it, and a stale
  * marker must not keep a live agent classified as unresolved.
  */
-export const isSpawnApprovalGone = (a: SubagentActivity) =>
+export const isSpawnApprovalGone = (a: SpawnApprovalFields) =>
   a.status === 'pending' && !!a.approval_id && a.approvalGone === a.approval_id
 
 /** Reconciliation found no process for a gone approval and retired the card.
@@ -187,6 +252,33 @@ export const isSpawnApprovalRetired = (a: SubagentActivity) =>
  */
 export const isActiveSubagent = (a: SubagentActivity) =>
   a.status === 'running' || a.status === 'tool' || a.status === 'pending'
+
+/**
+ * A card the composer's wave chip lists: a run this chat started through Kiro
+ * Crew's own manager, or a sub-agent the KAS engine runs inside this chat's turn
+ * (`engine`). Any other `native:*` card is a harness's own child, which the chip
+ * leaves to the Subagents panel.
+ */
+export const isChipSubagent = (a: SubagentActivity) =>
+  a.engine === true || !a.id.startsWith('native:')
+
+/** A frame's `engine_turn` (the gateway's random per-turn key), or undefined for any
+ *  other value. */
+const engineTurnOf = (v: unknown): string | undefined =>
+  typeof v === 'string' && /^[0-9a-f]{1,32}$/.test(v) ? v : undefined
+
+/** A frame's `computer_use` stamp (epoch seconds) in ms, or undefined for any other value. */
+const computerUseOf = (v: unknown): SubagentActivity['computerUse'] => {
+  const { since, started, row, top } = (v && typeof v === 'object' ? v : {}) as { since?: unknown; started?: unknown; row?: { mid?: unknown; ts?: unknown }; top?: unknown }
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+  const text = (t: unknown) => (typeof t === 'string' ? t : '')
+  if (!ok(since) || !ok(started)) return undefined
+  return { since: since * 1000, started: started * 1000, ...(row ? { row: { mid: text(row.mid), ts: text(row.ts) } } : {}), ...(top ? { top: text(top) } : {}) }
+}
+
+/** The start (ms) a replayed engine card's done frame names, or undefined. */
+const engineStartOf = (p: { engine?: boolean; started?: unknown }): number | undefined =>
+  p.engine === true && typeof p.started === 'number' && Number.isFinite(p.started) && p.started > 0 ? p.started * 1000 : undefined
 
 /**
  * Live "sub-agents running" signal for a slot, derived from the
@@ -231,7 +323,7 @@ const countActiveSubagents = (m?: Record<string, SubagentActivity>) => {
  * launched the run, so liveness readers keep it conservative until the spawn
  * inventory reconciles it.
  */
-export const isAwaitingSpawnApproval = (a: SubagentActivity) =>
+export const isAwaitingSpawnApproval = (a: SpawnApprovalFields) =>
   a.status === 'pending' && !!a.approval_id && !isSpawnApprovalGone(a)
 
 /**
@@ -402,7 +494,39 @@ export const selectSidebarApprovalCounts = createSelector(
   },
 )
 
+/** Mark every active subagent in *slot* as parent-stopped, once that slot's
+ *  Stop card settles as stopped. The processes keep running (Stop all is a
+ *  separate verb), but the UI dims the cards so they match the [Stopped] card.
+ *  Agents live in slotActivity[slot].subagents when the slot is NOT active,
+ *  and in state.subagents (the flat map) when it IS active -- mark both. */
+export function markParentStopped(state: ChatState, slot: string) {
+  if (isUnsafeKey(slot)) return
+  const key = safeKey(slot)
+  for (const subs of [state.slotActivity[key]?.subagents, key === state.activeSlot ? state.subagents : undefined]) {
+    for (const a of Object.values(subs ?? {})) if (isActiveSubagent(a)) a.parentStopped = true
+  }
+}
+
+/** *a*'s card leaves *slot*'s list. The window it drove stays in the transcript, which is a
+ *  record, so what its card says there is kept: its names alone, as the list cuts them. */
+function keepDrivenRun(state: ChatState, slot: string | null, a: SubagentActivity) {
+  if (!a.computerUse || !slot || isUnsafeKey(slot) || isUnsafeKey(a.id)) return
+  const { id, label, agent, childSession, computerUse } = a
+  const all = (state.drivenRuns ??= {})
+  // A chat may have the name of an Object method, which `??=` would take for its record.
+  if (!Object.hasOwn(all, safeKey(slot))) all[safeKey(slot)] = {}
+  all[safeKey(slot)][safeKey(id)] = { id, label, agent, childSession, computerUse, task: a.task.slice(0, 81) }
+}
+
 export const subagentReducers = {
+  /** Dismissed runs whose card and picture are both gone (`useForgetGoneRuns`). */
+  forgetDrivenRuns(state: ChatState, action: PayloadAction<{ slot: string; ids: readonly string[] }>) {
+    const kept = state.drivenRuns?.[safeKey(action.payload.slot)]
+    if (!kept) return
+    for (const id of action.payload.ids) delete kept[safeKey(id)]
+    if (!Object.keys(kept).length) delete state.drivenRuns![safeKey(action.payload.slot)]
+  },
+
   /** Start reconciling the held subagent view against the replay the gateway
    *  sends after `subscribe_subagents`. Every card except a pending spawn
    *  approval is marked unconfirmed rather than dropped: the replay's snapshot
@@ -438,6 +562,8 @@ export const subagentReducers = {
     // only when non-empty, so an idle reconnect keeps both maps' identity.
     if (Object.keys(state.subagentQueued ?? {}).length) state.subagentQueued = {}
     if (Object.keys(state.subagentQueuedReason ?? {}).length) state.subagentQueuedReason = {}
+    // The replay this subscription starts says again what it cuts.
+    if (Object.keys(state.subagentReplayCut ?? {}).length) state.subagentReplayCut = {}
   },
   /** The gateway's `subagent_replay_done`: drop every card the replay did not
    *  name (see `clearSubagentsForSnapshot`). A marker with no replay in
@@ -446,13 +572,31 @@ export const subagentReducers = {
     const unconfirmed = state.subagentReplayUnconfirmed
     if (!unconfirmed) return
     state.subagentReplayUnconfirmed = null
-    const sweep = (subs: Record<string, SubagentActivity>) => {
+    const sweep = (slot: string | null, subs: Record<string, SubagentActivity>) => {
       for (const id of Object.keys(subs)) {
-        if (unconfirmed[id] && subs[id].status !== 'pending') delete subs[id]
+        if (!unconfirmed[id] || subs[id].status === 'pending') continue
+        keepDrivenRun(state, slot, subs[id])
+        delete subs[id]
       }
     }
-    sweep(state.subagents)
-    for (const activity of Object.values(state.slotActivity)) sweep(activity.subagents)
+    sweep(state.activeSlot, state.subagents)
+    for (const [slot, activity] of Object.entries(state.slotActivity)) sweep(slot, activity.subagents)
+  },
+  /** The gateway's `subagent_replay_truncated`: per slot, how many finished
+   *  runs the replay left out. Each slot named is SET from its own entry; a
+   *  slot the frame does not name keeps what it had. */
+  subagentReplayTruncated(state: ChatState, action: PayloadAction<{ slots?: unknown }>) {
+    const slots = action.payload?.slots
+    if (!slots || typeof slots !== 'object') return
+    state.subagentReplayCut ??= {}
+    for (const [slot, entry] of Object.entries(slots as Record<string, unknown>)) {
+      if (isUnsafeKey(slot) || !entry || typeof entry !== 'object') continue
+      const { n, at_least: atLeast } = entry as { n?: unknown; at_least?: unknown }
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) continue
+      const key = safeKey(slot)
+      if (n === 0 && atLeast !== true) delete state.subagentReplayCut[key]
+      else state.subagentReplayCut[key] = { n, atLeast: atLeast === true }
+    }
   },
   /** Aggregate "waiting to start" count for a slot. Agents queued behind the
    *  concurrency cap / stagger gate have no individual card; this count lets
@@ -485,9 +629,10 @@ export const subagentReducers = {
    *  misapplied `subagent_queued` frame left behind is corrected by the next
    *  push, for every slot it names and not only the one on screen. A row without
    *  the field (a metadata `slot_patch` row, an older gateway) leaves its count
-   *  alone. The wait label is kept while rows still wait: the
-   *  push carries the count, and the label stays the one the frames gave it. */
-  reconcileSubagentQueuedFromSlots(state: ChatState, action: PayloadAction<ReadonlyArray<{ key: string; subagents_queued?: unknown }>>) {
+   *  alone. The wait label is kept while rows still wait. A full-list row also
+   *  carries the label of the last frame (`subagents_queued_reason`), so a
+   *  reload, which saw no frame, still shows why the rows wait. */
+  reconcileSubagentQueuedFromSlots(state: ChatState, action: PayloadAction<ReadonlyArray<{ key: string; subagents_queued?: unknown; subagents_queued_reason?: unknown }>>) {
     state.subagentQueued ??= {}
     state.subagentQueuedReason ??= {}
     for (const row of action.payload) {
@@ -498,17 +643,27 @@ export const subagentReducers = {
       if (n === 0) {
         delete state.subagentQueued[key]
         delete state.subagentQueuedReason[key]
-      } else if (state.subagentQueued[key] !== n) {
-        state.subagentQueued[key] = n
+      } else {
+        if (state.subagentQueued[key] !== n) state.subagentQueued[key] = n
+        const label = row.subagents_queued_reason
+        const reason = label && typeof label === 'object'
+          ? parseSubagentQueuedReason({ ...label, slot: row.key, queued: n } as SubagentQueuedEvent)
+          : undefined
+        // Compared by value: an equal label must not wake every chip on each push.
+        if (reason && JSON.stringify(reason) !== JSON.stringify(state.subagentQueuedReason[key])) {
+          state.subagentQueuedReason[key] = reason
+        }
       }
     }
   },
-  sseSubagentPending(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; approval_id: string }>) {
+  sseSubagentPending(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; reason?: string; approval_id: string; approval_target?: CoordinatorApprovalTarget }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     const entry: SubagentActivity = {
       id: action.payload.id, task: action.payload.task, agent: '',
       status: 'pending', streaming: '', lastTool: '', startedAt: Date.now(), elapsed: 0,
       approval_id: action.payload.approval_id,
+      ...(action.payload.reason ? { approvalReason: action.payload.reason } : {}),
+      ...(action.payload.approval_target ? { approval_target: action.payload.approval_target } : {}),
     }
     if (action.payload.slot !== state.activeSlot) {
       const c = state.slotActivity[safeKey(action.payload.slot)] ??= { toolLog: [], subagents: {} }
@@ -516,6 +671,16 @@ export const subagentReducers = {
       return
     }
     state.subagents[safeKey(action.payload.id)] = entry
+  },
+  /** Bind a pending spawn card to the request it was raised for. The `approval`
+   *  frame dispatches it right after `sseSubagentPending`, so the card's decide
+   *  names its owner-bound target. */
+  setSubagentApprovalTarget(state: ChatState, action: PayloadAction<{ slot: string; id: string; approval_target: CoordinatorApprovalTarget }>) {
+    if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
+    const entry = action.payload.slot !== state.activeSlot
+      ? state.slotActivity[safeKey(action.payload.slot)]?.subagents[safeKey(action.payload.id)]
+      : state.subagents[safeKey(action.payload.id)]
+    if (entry) entry.approval_target = action.payload.approval_target
   },
   markSubagentApproving(state: ChatState, action: PayloadAction<{ id: string; approving: boolean }>) {
     if (isUnsafeKey(action.payload.id)) return
@@ -527,15 +692,19 @@ export const subagentReducers = {
     }
   },
   /** One owner for a terminal refusal, so the side panel and the composer
-   *  banner, which resolve the same id, both withdraw it (#11180). */
-  markSubagentApprovalGone(state: ChatState, action: PayloadAction<{ id: string; approval_id: string }>) {
+   *  banner, which resolve the same id, both withdraw it (#11180). A refusal
+   *  that names the request it was for (`target`) marks only a card still
+   *  raised for that request: a newer request that took over the id keeps its
+   *  card live. */
+  markSubagentApprovalGone(state: ChatState, action: PayloadAction<{ id: string; approval_id: string; target?: CoordinatorApprovalTarget | null }>) {
     if (isUnsafeKey(action.payload.id)) return
+    const { approval_id, target } = action.payload
     const mark = (a: SubagentActivity | undefined) => {
       if (!a) return false
       // Only the approval that was refused: a newer one on this card stays live.
-      if (a.approval_id === action.payload.approval_id) {
+      if (a.approval_id === approval_id && (!target || sameApprovalTarget(a.approval_target, target))) {
         a.approving = false
-        a.approvalGone = action.payload.approval_id
+        a.approvalGone = approval_id
       }
       return true
     }
@@ -604,12 +773,19 @@ export const subagentReducers = {
     current.approvalRetired = true
     current.elapsed = 0
   },
-  sseSubagentSpawn(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string }>) {
+  sseSubagentSpawn(state: ChatState, action: PayloadAction<{ slot: string; id: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; engine?: boolean; engine_turn?: string }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
+    // The run's own card replaces an approval card raised for it on another slot.
+    for (const [m, copy] of otherSlotCopies(state, action.payload.slot, action.payload.id)) {
+      if (copy.approval_id) delete m[action.payload.id]
+    }
     const subs = action.payload.slot !== state.activeSlot
       ? (state.slotActivity[safeKey(action.payload.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
     const existing = subs[action.payload.id]
+    // A harness names an agent's later work by the id of its first, so a spawn on an
+    // ended card is a new run: it takes over the card's names, not its time or text.
+    const sameRun = existing && isActiveSubagent(existing) ? existing : undefined
     if (existing?.status === 'pending') {
       existing.status = 'running'
       existing.agent = action.payload.agent || existing.agent || 'kirocrew'
@@ -636,23 +812,38 @@ export const subagentReducers = {
       requestedModel: action.payload.requested_model || existing?.requestedModel || undefined,
       childSession: action.payload.child_session || undefined,
       batchId: action.payload.batch_id || existing?.batchId || undefined,
-      status: 'running', streaming: existing?.streaming || '', lastTool: '', startedAt: existing?.startedAt || Date.now(), elapsed: 0,
+      engine: action.payload.engine === true || existing?.engine || undefined,
+      engineTurn: engineTurnOf(action.payload.engine_turn) || existing?.engineTurn,
+      computerUse: sameRun?.computerUse,
+      status: 'running', streaming: sameRun?.streaming || '', lastTool: '', startedAt: sameRun?.startedAt || Date.now(), elapsed: 0,
+      ...(sameRun?.thinking ? { thinking: sameRun.thinking } : {}),
       // Reusing an entry's start time inherits whether that time was ASSUMED.
       // Rebuilding the entry without this would silently promote an assumption
       // to an assertion, because a spawn frame carries no start time of its own
       // -- `Date.now()` is only genuine for an entry being created here.
-      startedAtAssumed: existing?.startedAt ? existing.startedAtAssumed : undefined,
+      startedAtAssumed: sameRun?.startedAt ? sameRun.startedAtAssumed : undefined,
       toolCount: 0, stalled: false,
     }
   },
-  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string }>) {
+  /** The run drives a window of this machine (`subagent_computer_use`): the gateway
+   *  names the chat, which draws that window's live view beside the run. */
+  sseSubagentComputerUse(state: ChatState, action: PayloadAction<{ slot: string; id: string; child_session?: string; computer_use?: unknown }>) {
+    const { slot, id, child_session } = action.payload
+    const computerUse = computerUseOf(action.payload.computer_use)
+    const a = computerUse && upsertSlotSub(state, slot, id)
+    if (!a || a.computerUse) return
+    a.computerUse = computerUse
+    if (child_session) a.childSession = child_session
+  },
+  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
     const { slot, id } = action.payload
     // Prototype-pollution guard is centralized in upsertSlotSub, which also
     // creates the entry when this is the first frame naming the agent.
     const a = upsertSlotSub(state, slot, id)
     if (a) {
-      if (action.payload.tool) recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id)
-      a.lastTool = action.payload.tool; a.status = 'tool'
+      const newest = !action.payload.tool || recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id, action.payload.is_update === true, action.payload.tool_kind)
+      if (newest) a.lastTool = action.payload.tool
+      a.status = 'tool'
       // A tool frame proves the run launched: a retired verdict must not
       // resurrect when the run later ends `stopped`.
       a.approvalRetired = undefined
@@ -662,6 +853,46 @@ export const subagentReducers = {
       a.stalledAt = undefined
       a.retrying = false
     }
+  },
+  /** A finished call's input, result, status and duration (`subagent_tool_result`).
+   *  It decorates a row, so a card or row it names that is not held takes nothing;
+   *  a held card's next status read adds that row (`fillSubagentToolCalls`). */
+  sseSubagentToolResult(state: ChatState, action: PayloadAction<SubagentToolCallRecord & { slot: string; id: string }>) {
+    const { slot, id } = action.payload
+    const held = getSlotSub(state, slot, id)
+    if (held) attachCallDetail(held, action.payload)
+    for (const [, copy] of otherSlotCopies(state, slot, id)) {
+      if (copy !== held) attachCallDetail(copy, action.payload)
+    }
+  },
+  /** The finished calls a run's status read returned (`tool_calls`), oldest
+   *  first: each fills the row its id names, and a titled call the card does not
+   *  list is added before the first row a later call names, else after the last
+   *  row a call names (first when none is), so a running row stays last. A row no
+   *  call names keeps its place; on a card with rows, a call with no id adds none. */
+  fillSubagentToolCalls(state: ChatState, action: PayloadAction<{ slot: string; id: string; calls: SubagentToolCallRecord[] }>) {
+    const { slot, id, calls } = action.payload
+    const a = getSlotSub(state, slot, id)
+    if (!a || !Array.isArray(calls)) return
+    const rows = a.toolCalls ?? []
+    for (const rec of calls) attachCallDetail(a, rec)
+    const listed = new Set(rows.map(c => c.id))
+    const adds = calls.flatMap((rec, i) => typeof rec.tool === 'string' && rec.tool && (rec.tool_call_id ? !listed.has(rec.tool_call_id) : !rows.length)
+      ? [{ i, row: { tool: rec.tool, ...(rec.tool_call_id ? { id: rec.tool_call_id } : {}), ...callDetail(rec) } }]
+      : [])
+    if (!adds.length) return
+    const at = new Map(calls.map((rec, i) => [rec.tool_call_id, i]))
+    const merged: typeof rows = []
+    let k = 0
+    let after = 0
+    for (const row of rows) {
+      const j = row.id ? at.get(row.id) : undefined
+      while (j !== undefined && k < adds.length && adds[k].i < j) merged.push(adds[k++].row)
+      merged.push(row)
+      if (j !== undefined) after = merged.length
+    }
+    merged.splice(after, 0, ...adds.slice(k).map(add => add.row))
+    a.toolCalls = merged.slice(-SUBAGENT_TOOL_CALLS_CAP)
   },
   sseSubagentRetrying(state: ChatState, action: PayloadAction<{ slot: string; id: string; attempt?: number }>) {
     // Fired for both transient-backend retries (subagent_retrying) and the
@@ -680,6 +911,9 @@ export const subagentReducers = {
     const a = upsertSlotSub(state, slot, id)
     if (!a) return
     a.stalled = action.payload.stalled
+    // A card shows one health state at a time: the retry writers clear the
+    // stall, so a stall clears the retry. An un-stall leaves retrying alone.
+    if (action.payload.stalled) a.retrying = false
     // Keep the idle span with the flag it justifies, and clear it on the
     // un-stall frame so a resumed agent cannot keep showing a stale
     // "no activity for Ns" from its previous quiet stretch.
@@ -692,17 +926,22 @@ export const subagentReducers = {
   /** One coalesced ~1s frame carrying the latest delta per agent (scale
    *  plumbing — replaces per-event tool/stalled/retrying frames when many
    *  agents run). Field presence decides what to apply; latest wins. */
-  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_count?: number; tool_call_id?: string; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
+  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_kind?: string; tool_count?: number; tool_call_id?: string; is_update?: boolean; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
     for (const u of action.payload.updates || []) {
       const a = upsertSlotSub(state, u.slot, u.id)
       if (!a) continue
       // Order matters: retrying (attempt) applies FIRST so a tool field in
       // the same merged entry — meaning work resumed — clears it last.
       if (typeof u.attempt === 'number') { a.retrying = true; a.stalled = false; a.idleSecs = undefined; a.stalledAt = undefined }
-      if (typeof u.tool === 'string' && u.tool) { recordToolCall(a, u.tool, u.tool_count, u.tool_call_id); a.lastTool = u.tool; if (a.status === 'running') a.status = 'tool'; a.retrying = false }
+      if (typeof u.tool === 'string' && u.tool) {
+        if (recordToolCall(a, u.tool, u.tool_count, u.tool_call_id, u.is_update === true, u.tool_kind)) a.lastTool = u.tool
+        if (a.status === 'running') a.status = 'tool'
+        a.retrying = false
+      }
       if (typeof u.tool_count === 'number') a.toolCount = u.tool_count
       if (typeof u.stalled === 'boolean') {
         a.stalled = u.stalled
+        if (u.stalled) a.retrying = false
         // Mirror the per-event frame: the idle span lives and dies with the
         // flag, so a coalesced un-stall cannot leave a stale idle figure.
         a.idleSecs = u.stalled ? u.idle_secs : undefined
@@ -710,12 +949,20 @@ export const subagentReducers = {
       }
     }
   },
-  /** One coalesced ~1s frame of concatenated streaming text per agent. */
-  sseSubagentBatchChunks(state: ChatState, action: PayloadAction<{ chunks: { id: string; slot: string; text: string }[] }>) {
+  /** One coalesced ~1s frame of concatenated streaming text per agent, and the
+   *  reasoning a `subagent_thinking` frame carried (`thinking`), kept apart from
+   *  the output. */
+  sseSubagentBatchChunks(state: ChatState, action: PayloadAction<{ chunks: { id: string; slot: string; text: string; thinking?: string }[] }>) {
     for (const c of action.payload.chunks || []) {
       const a = upsertSlotSub(state, c.slot, c.id)
       if (!a) continue
       a.retrying = false
+      if (c.thinking) {
+        const thinking = (a.thinking ?? '') + c.thinking
+        a.thinking = thinking.length > SUBAGENT_THINKING_CAP
+          ? i18nT('store.chatSlice.truncated') + '\n' + thinking.slice(-SUBAGENT_THINKING_KEEP)
+          : thinking
+      }
       a.streaming += c.text
       if (a.streaming.length > 50_000) {
         a.streaming = i18nT('store.chatSlice.truncated') + '\n' + a.streaming.slice(-40_000)
@@ -731,16 +978,21 @@ export const subagentReducers = {
   clearTerminalSubagents(state: ChatState, action: PayloadAction<{ slot: string }>) {
     const slot = action.payload.slot
     if (isUnsafeKey(slot)) return
+    // The note counts finished runs too. The older ones it did not dismiss come
+    // back as cards on the next reload, whose replay states its own cut.
+    if (state.subagentReplayCut?.[safeKey(slot)]) delete state.subagentReplayCut[safeKey(slot)]
     const subs = slot !== state.activeSlot
       ? state.slotActivity[safeKey(slot)]?.subagents
       : state.subagents
     if (!subs) return
     for (const id of Object.keys(subs)) {
       const st = subs[id]?.status
-      if (st === 'done' || st === 'error' || st === 'stopped') delete subs[id]
+      if (st !== 'done' && st !== 'error' && st !== 'stopped') continue
+      keepDrivenRun(state, slot, subs[id])
+      delete subs[id]
     }
   },
-  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string }>) {
+  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     confirmReplayed(state, action.payload.id)
     const subs = action.payload.slot !== state.activeSlot
@@ -748,17 +1000,22 @@ export const subagentReducers = {
       : state.subagents
     let a = subs[action.payload.id]
     if (!a) {
-      // Cross-slot fallback: the card may live under a different slot key.
+      // Cross-slot fallback: the card may live under a different slot key. Never
+      // a `subagent:` key's copy, which no tab shows: the run's card is drawn
+      // here, and the loop below ends that copy if it is still live.
       if (state.subagents[action.payload.id]) a = state.subagents[action.payload.id]
       else {
-        for (const sa of Object.values(state.slotActivity)) {
-          if (sa.subagents[action.payload.id]) { a = sa.subagents[action.payload.id]; break }
+        for (const [key, sa] of Object.entries(state.slotActivity)) {
+          if (!key.startsWith('subagent:') && sa.subagents[action.payload.id]) { a = sa.subagents[action.payload.id]; break }
         }
       }
     }
     const isNative = action.payload.id.startsWith('native:')
     const credits = typeof action.payload.credits === 'number' && Number.isFinite(action.payload.credits)
       ? Math.max(0, action.payload.credits)
+      : undefined
+    const costUsd = typeof action.payload.cost_usd === 'number' && Number.isFinite(action.payload.cost_usd)
+      ? Math.max(0, action.payload.cost_usd)
       : undefined
     const doneStatus = terminalStatus(action.payload)
     if (a) {
@@ -767,8 +1024,14 @@ export const subagentReducers = {
       // card must keep its object.
       a.status = doneStatus
       if (a.retrying !== false) a.retrying = false
+      // A finished run is no longer stalled; Activity ranks a stalled card
+      // above finished ones.
+      if (a.stalled) a.stalled = false
+      if (a.idleSecs !== undefined) a.idleSecs = undefined
+      if (a.stalledAt !== undefined) a.stalledAt = undefined
       a.elapsed = action.payload.elapsed
       if (credits !== undefined) a.credits = credits
+      if (costUsd !== undefined) a.costUsd = costUsd
       const error = doneStatus === 'stopped' ? undefined : action.payload.error
       // The wire sends no error as null; the card may hold it as undefined.
       if ((a.error ?? undefined) !== (error ?? undefined)) a.error = error
@@ -789,6 +1052,8 @@ export const subagentReducers = {
       if (action.payload.batch_id && !a.batchId) a.batchId = action.payload.batch_id
       if (action.payload.label && !a.label) a.label = action.payload.label
       if (isNative && action.payload.result !== undefined) a.result = action.payload.result
+      if (action.payload.engine === true && !a.engine) a.engine = true
+      if (!a.engineTurn && engineTurnOf(action.payload.engine_turn)) a.engineTurn = engineTurnOf(action.payload.engine_turn)
       // A done frame carries authoritative `elapsed`, which reconstructs the
       // real start for an entry whose start was only ASSUMED -- the same
       // reconstruction the no-entry branch below already performs. Without it
@@ -798,6 +1063,9 @@ export const subagentReducers = {
         a.startedAt = Date.now() - action.payload.elapsed * 1000
         a.startedAtAssumed = undefined
       }
+      // A replayed engine card's done frame names its real start (the gateway's clock).
+      const replayedStart = engineStartOf(action.payload)
+      if (replayedStart !== undefined) a.startedAt = replayedStart
     }
     else {
       subs[action.payload.id] = {
@@ -815,15 +1083,22 @@ export const subagentReducers = {
         retrying: false,
         streaming: '',
         lastTool: '',
-        startedAt: Date.now() - action.payload.elapsed * 1000,
+        startedAt: engineStartOf(action.payload) ?? Date.now() - action.payload.elapsed * 1000,
         elapsed: action.payload.elapsed,
         credits,
+        costUsd,
         error: doneStatus === 'stopped' ? undefined : action.payload.error,
         result: isNative ? action.payload.result : undefined,
+        engine: action.payload.engine === true || undefined,
+        engineTurn: engineTurnOf(action.payload.engine_turn),
       }
     }
+    // A copy of the run still live under another slot ends with it.
+    for (const [, copy] of otherSlotCopies(state, action.payload.slot, action.payload.id)) {
+      if (copy !== a && isActiveSubagent(copy)) copy.status = doneStatus
+    }
   },
-  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number }>) {
+  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string; computer_use?: unknown }>) {
     const d = action.payload
     // A snapshot without an owning slot is an orphan, not evidence that it
     // belongs to whichever chat this browser happens to show. Popout windows
@@ -832,14 +1107,30 @@ export const subagentReducers = {
     // unresolved-parent agents. Fail closed: ownerless runs remain available
     // through the global spawn inventory, but never appear inside a chat.
     if (!d.slot || isUnsafeKey(d.slot) || isUnsafeKey(d.id)) return
+    // Held from before this subscription, and named by nothing since.
+    const unconfirmed = state.subagentReplayUnconfirmed?.[d.id] === true
     confirmReplayed(state, d.id)
+    // One card per run, as in sseSubagentSpawn. The replay lists a run from
+    // admission, before its approval: while that is outstanding the approval
+    // card raised on another slot stays the run's card; after it, this one is.
+    for (const [m, copy] of otherSlotCopies(state, d.slot, d.id)) {
+      if (isAwaitingSpawnApproval(copy)) return
+      if (copy.approval_id) delete m[d.id]
+    }
     const subs = d.slot !== state.activeSlot
       ? (state.slotActivity[safeKey(d.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
+    const held = subs[d.id]
+    // An ended card from before the subscription is older than the replay that lists
+    // its id as running: the agent got new work while the socket was down.
+    if (unconfirmed && held && !isActiveSubagent(held) && !isSpawnApprovalRetired(held)) delete subs[d.id]
     const existing = subs[d.id]
     // Live events can interleave with replay because subscription starts before
     // snapshots are sent. Never let a stale running snapshot demote a terminal card.
+    // A card reconciliation retired for a gone approval is the one `stopped`
+    // card a replay may revive: the replay naming the run proves it launched.
     if (existing?.status === 'done' || existing?.status === 'error') return
+    if (existing?.status === 'stopped' && !isSpawnApprovalRetired(existing)) return
     // For the same reason, a snapshot collected before a live tool frame the
     // card already applied carries a lower tool count. Its tool and progress
     // fields are older than the card's, so it only fills the identity a live
@@ -853,6 +1144,9 @@ export const subagentReducers = {
         requestedModel: d.requested_model || existing.requestedModel,
         childSession: d.child_session || existing.childSession,
         batchId: d.batch_id || existing.batchId,
+        engine: d.engine === true || existing.engine || undefined,
+        engineTurn: engineTurnOf(d.engine_turn) || existing.engineTurn,
+        computerUse: existing.computerUse ?? computerUseOf(d.computer_use),
         startedAt: d.started * 1000, startedAtAssumed: undefined,
       }
       if (!jsonEqual(withoutUndefined(existing), withoutUndefined(hydrated))) subs[safeKey(d.id)] = hydrated
@@ -883,7 +1177,14 @@ export const subagentReducers = {
       requestedModel: d.requested_model || existing?.requestedModel || undefined,
       childSession: d.child_session || existing?.childSession || undefined,
       batchId: d.batch_id || existing?.batchId || undefined,
+      engine: d.engine === true || existing?.engine || undefined,
+      engineTurn: engineTurnOf(d.engine_turn) || existing?.engineTurn,
+      computerUse: existing?.computerUse ?? computerUseOf(d.computer_use),
+      // No replayed frame restores a Stop, so a reconnect keeps the mark it left.
+      parentStopped: existing?.parentStopped || undefined,
       status: d.last_tool ? 'tool' : 'running', streaming: d.streaming, lastTool: d.last_tool,
+      // Reasoning is client-only: no snapshot carries it, so a replay keeps it.
+      ...(existing?.thinking ? { thinking: existing.thinking } : {}),
       // Replay applies the live tool-frame rule to a copy of a held timeline.
       // A card the replay creates seeds its timeline from the latest tool.
       toolCalls: existing?.toolCalls?.length
@@ -907,9 +1208,10 @@ export const subagentReducers = {
       // until the next live frame. Carry it forward for the same reason the
       // model pill does above: a reconnect must not blank live-only state.
       // A snapshot never turns retrying ON (it has no attempt field); it only
-      // preserves what a live frame already set.
-      retrying: existing?.retrying,
-      approval_id: existing?.approval_id, approving: existing?.approving,
+      // preserves what a live frame already set, and a stalled snapshot drops
+      // it so the card never holds both health states.
+      retrying: existing?.retrying && !stalled,
+      approval_id: existing?.approval_id, approval_target: existing?.approval_target, approving: existing?.approving,
     }
     // A reconnect replays every running card. One that repeats what the card
     // holds keeps the held object, so its card and every whole-map reader

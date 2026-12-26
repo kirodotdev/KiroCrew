@@ -13,11 +13,14 @@ New refusal paths for a save belong here.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history import METADATA_LINE_CORRUPT, transcript_lock_stems
 
@@ -26,6 +29,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+    from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
@@ -325,7 +329,9 @@ def session_transcript_remains(state: DashboardState, slot: _ChatSlot) -> bool:
     That probe answers "may I republish this slot's content", and collapses three
     outcomes into ``True``: the file is GONE, the file belongs to a NEW
     incarnation, and existence is UNVERIFIABLE. Collapsing them is right there,
-    because all three refuse the copy.
+    because all three refuse the copy. :func:`session_delete_witness` keeps the
+    third apart for a caller that has already written and must know whether its
+    write went with the session.
 
     A caller that has already written a transcript and is now refusing needs the
     distinction, because it decides what it may TRUTHFULLY say. Only "gone" lets
@@ -464,6 +470,37 @@ def _session_delete_evidence(state: DashboardState, slot: _ChatSlot) -> SessionD
     return "present"
 
 
+class DeleteWitness(Enum):
+    """What :func:`session_delete_witness` can tell about a slot's transcript."""
+
+    PRESENT = "present"
+    DELETED = "deleted"
+    UNVERIFIABLE = "unverifiable"
+
+
+def session_delete_witness(state: DashboardState, slot: _ChatSlot) -> DeleteWitness:
+    """Whether this slot's session was permanently deleted out from under it.
+
+    :func:`_session_delete_evidence` as three answers, which
+    :func:`session_was_deleted` collapses for republishers. A caller that has
+    already WRITTEN into the transcript and is now deciding what to say needs
+    ``deleted`` and ``unverifiable`` apart, because only ``DELETED`` means its
+    write went with the session. Merge-back is that caller: its card is in the
+    parent's durable hold before it asks, and the hold writer never merges into a
+    metadata line whose identity is not the one its slot observed, so after a
+    committed write only a delete proven since says the card is lost. An
+    unverifiable read is no evidence of one, and answering "deleted" for it would
+    deny a merge that landed. ``present`` and ``unobserved`` are ``PRESENT``: a
+    slot that never observed its file cannot witness a delete.
+    """
+    evidence = _session_delete_evidence(state, slot)
+    if evidence == "deleted":
+        return DeleteWitness.DELETED
+    if evidence == "unverifiable":
+        return DeleteWitness.UNVERIFIABLE
+    return DeleteWitness.PRESENT
+
+
 def session_was_deleted(state: DashboardState, slot: _ChatSlot) -> bool:
     """True when this slot's session was permanently deleted out from under it.
 
@@ -475,14 +512,15 @@ def session_was_deleted(state: DashboardState, slot: _ChatSlot) -> bool:
     would copy from the in-memory window. This probe answers directly, however
     the flush ordering fell out.
 
-    The protective mapping of :func:`_session_delete_evidence`: ``deleted`` is
-    True, and so is ``unverifiable`` -- identity or existence that cannot be
+    The protective mapping of :func:`_session_delete_evidence`, read through
+    :func:`session_delete_witness`: ``deleted`` is True, and so is
+    ``unverifiable`` -- identity or existence that cannot be
     checked refuses the copy (fork 409 / transfer ``SnapshotUnstable``, both
     retryable) rather than republishing what may be a deleted conversation
     from the surviving in-memory window. ``present`` and ``unobserved`` are
     False.
     """
-    return _session_delete_evidence(state, slot) in ("deleted", "unverifiable")
+    return session_delete_witness(state, slot) is not DeleteWitness.PRESENT
 
 
 def session_deletion_confirmed(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -624,8 +662,115 @@ def paired_window_snapshot(
     return window, queue_snapshot, queue_candidates, disk_older
 
 
-def routing_snapshot(slot: _ChatSlot) -> tuple[str, str]:
-    """``(live_session, history_key)``, both taken from ONE observation of the routing."""
+def saved_rows_still_held(slot: _ChatSlot, window: list[dict]) -> int:
+    """How many rows of the saved *window* the slot's window still holds.
+
+    ``len(window)`` unless the window's front was folded into the frozen prefix
+    while the save wrote (``slot_transcript._fold_head``: the cap trim, or the
+    idle release). Those rows left the window, so counting them as its on-disk
+    part would let a later fold credit rows that were never saved. Rows are
+    matched by identity: the snapshot holds the very row objects the window does.
+    """
+    held = slot._messages
+    if not window or not held or held[0] is window[0]:
+        return len(window)
+    first = held[0]
+    for i, row in enumerate(window):
+        if row is first:
+            return len(window) - i
+    return len(window)
+
+
+def rotation_generation(meta: object) -> int:
+    """The ``rotation_generation`` of metadata line *meta*; 0 when it has none or no number."""
+    try:
+        return int(meta.get("rotation_generation", 0) or 0) if isinstance(meta, dict) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def may_have_rotated_unseen(conv_log, history_key: str) -> bool:
+    """Whether a transcript pinned at generation 0 rotated after the edit read it.
+
+    Every rotation advances the generation, a file with no metadata line included,
+    so the pin catches it; the edit's own probe refused archived rows, so any now
+    also mean a rotation landed.
+    """
+    from kiro_crew.dashboard.chat_rewind import _rotated
+
+    return _rotated(conv_log, history_key)
+
+
+def prefix_rows_after_rotation(
+    slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
+) -> int | None:
+    """How many rows a save keeps as its frozen prefix after a rotation, or ``None`` for none.
+
+    ``_disk_older_count`` counts the rows older than the window in the transcript
+    at ``rotation_generation`` *generation* (``slot._disk_older_generation``). A
+    size rotation by another writer (``ConversationLog.append``: a workflow or cron
+    result, a channel turn) keeps only the newest rows and advances that
+    generation, so the count can then name rows the window holds, and a save that
+    copies that many writes them twice. On another generation the prefix is the
+    rows above the last copy of the window's first row (an earlier one is an
+    older twin or an earlier save's duplicate), else above the first copy of any
+    other window row (the first row reads differently on disk, or the rotation
+    took it). With no copy it is 0 when the window had rows on disk, since the
+    rotation took the older rows with it, and every row when it had none.
+    ``None``, keep the count, on the same generation. The caller never raises
+    the count. Called under the lock; *existing_meta* is the line read there.
+    """
+    if not existing_meta or rotation_generation(existing_meta) == generation:
+        return None
+    from kiro_crew.history_projection import _split_transcript_head
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        lines, _undecodable = _split_transcript_head(data)
+    except UnicodeDecodeError:
+        # Rows that are not UTF-8 read as U+FFFD, as the full read gives them
+        # (the save repairs such a file before it writes): counting them here
+        # must not fail every save of the chat.
+        text = data.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    del data
+
+    def key(row: dict) -> object:
+        if mid := row_mid(row):
+            return mid
+        content = row.get("content")
+        return (row.get("ts"), row.get("role"), content) if isinstance(content, str) else None
+
+    keys = [key(row) for row in window if row.get("role") not in _TRANSIENT_ROLES]
+    first_key, held = (keys[0] if keys else None), set(keys) - {None}
+    found = other = None
+    for i, line in enumerate(lines[1:] if held else ()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or (row_key := key(row)) not in held:
+            continue
+        if row_key == first_key:
+            found = i
+        elif other is None:
+            other = i
+    if found is not None or other is not None:
+        return found if found is not None else other
+    if any(row.get("role") not in _TRANSIENT_ROLES for row in window[: slot._disk_window_len]):
+        return 0
+    return max(0, len(lines) - 1)
+
+
+def routing_snapshot(slot: _ChatSlot) -> tuple[str, str, TranscriptBinding]:
+    """``(live_session, history_key, binding)``, all from ONE observation of the routing.
+
+    *binding* is ``slot._binding`` as of that same observation (see
+    ``metadata_line.autocompact_fold``).
+    """
     # Authorization and the write target must come from ONE observation of the
     # routing. Both keys derive from ``slot.linked_session_key``, which the event
     # loop rebinds with no running gate, so reading it per row -- or again when
@@ -639,9 +784,10 @@ def routing_snapshot(slot: _ChatSlot) -> tuple[str, str]:
         routing = getattr(slot, "linked_session_key", "")
         live_session = effective_session_key(slot)
         history_key = slot_history_key(slot)
+        binding = slot._binding
         if getattr(slot, "linked_session_key", "") == routing:
             break
-    return live_session, history_key
+    return live_session, history_key, binding
 
 
 def drop_notes_authorized_elsewhere(
@@ -922,9 +1068,8 @@ def delete_won(
             return False
         # The observed file is gone or recreated: the write target drifted away
         # from a session the user permanently deleted. Log at WARNING so the
-        # refused merge into the drifted target is visible — the drift's cause
-        # (why ``linked_session_key`` lapses) is not yet understood, so this line
-        # is the only operator signal that it happened.
+        # refused merge into the drifted target is visible: this line is the
+        # only operator signal that it happened.
         logger.warning(
             "Skipping history save for %s (slot=%s): write target drifted from "
             "deleted session %s; refusing to merge its rows into the new target",

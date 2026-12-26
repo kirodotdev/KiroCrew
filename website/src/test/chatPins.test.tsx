@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
@@ -828,6 +828,45 @@ describe('PinnedMessagesPanel', () => {
     expect(defaultProps.onJumpToMessage).not.toHaveBeenCalled() // stopPropagation
   })
 
+  it('offers Put in composer on the user pin only, outside the hover row, without the entry jump', () => {
+    const onPutInComposer = vi.fn()
+    render(<PinnedMessagesPanel {...defaultProps} onPutInComposer={onPutInComposer} />)
+    const [assistantEntry, userEntry] = screen.getAllByTestId('pin-entry')
+    expect(within(assistantEntry).queryByRole('button', { name: 'put_in_composer' })).toBeNull()
+    const button = within(userEntry).getByRole('button', { name: 'put_in_composer' })
+    expect(within(userEntry).getByTestId('pin-actions')).not.toContainElement(button)
+    fireEvent.click(button)
+    expect(onPutInComposer).toHaveBeenCalledWith(mockUserPin.message_ts, mockUserPin.mid)
+    expect(defaultProps.onJumpToMessage).not.toHaveBeenCalled()
+  })
+
+  it('Put in composer says it took for two seconds, on the pressed pin only', () => {
+    vi.useFakeTimers()
+    try {
+      render(<PinnedMessagesPanel {...defaultProps} pins={[mockUserPin, { ...mockUserPin, id: 'pin-3', message_ts: 'other' }]} onPutInComposer={vi.fn(() => true)} />)
+      const [first, second] = screen.getAllByTestId('pin-entry')
+      fireEvent.click(within(first).getByRole('button', { name: 'put_in_composer' }))
+      expect(within(first).getByTestId('pin-put-done')).toHaveTextContent('put_in_composer_done')
+      expect(within(second).queryByTestId('pin-put-done')).toBeNull()
+      act(() => { vi.advanceTimersByTime(1999) })
+      expect(within(first).getByTestId('pin-put-done')).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(within(first).queryByTestId('pin-put-done')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Put in composer claims nothing while the pinned message is still paging in', () => {
+    // The host returns false when the fill is pending (an older page to load) or
+    // the message is gone: the composer is unchanged, so no "Added".
+    const onPutInComposer = vi.fn(() => false)
+    render(<PinnedMessagesPanel {...defaultProps} pins={[mockUserPin]} onPutInComposer={onPutInComposer} />)
+    fireEvent.click(screen.getByRole('button', { name: 'put_in_composer' }))
+    expect(onPutInComposer).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('pin-put-done')).toBeNull()
+  })
+
   it('renders no title row and no close button — the tab strip owns both', () => {
     // The panel is a side-panel TAB body. A header here would duplicate the tab
     // chip's label and add a second close affordance next to the chip's own, so
@@ -1054,10 +1093,11 @@ describe('PinnedMessagesPanel', () => {
     render(<PinnedMessagesPanel {...defaultProps} pins={[mockPin]} />)
     const copyBtn = screen.getByLabelText('copy_preview')
     fireEvent.click(copyBtn)
-    await Promise.resolve()
-    await Promise.resolve()
-    // No confirmation because the clipboard write reported failure.
-    expect(titleOf(copyBtn)).toBe('copy_preview')
+    // The refusal announcement is the settled outcome of the reported failure.
+    expect(await screen.findByRole('alert')).toHaveTextContent('copy_text_failed')
+    // No confirmation because the clipboard write reported failure: the button
+    // reports the failure instead of 'copied'.
+    expect(titleOf(copyBtn)).toBe('copy_failed')
   })
 })
 

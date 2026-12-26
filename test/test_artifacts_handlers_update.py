@@ -29,6 +29,7 @@ from artifacts_handlers_helpers import (  # noqa: F401 -- fixtures are requested
     patch_restricted_fixture,
 )
 from body_stream_helpers import attach_json_body
+from redaction_structured_cases import github_classic
 
 from kiro_crew import artifacts as art_mod
 from kiro_crew import mcp_core
@@ -641,13 +642,20 @@ class TestCurrentReadsOffTheLoop:
         del meta["content_token"]
         path.write_text(json.dumps(meta), encoding="utf-8")
         real_get = isolated_store.get
+        real_get_meta = isolated_store.get_meta
         threads: list[int] = []
 
         def _get(*args, **kwargs):
             threads.append(threading.get_ident())
             return real_get(*args, **kwargs)
 
+        # The delete reads the record alone before it removes the artifact.
+        def _get_meta(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return real_get_meta(*args, **kwargs)
+
         monkeypatch.setattr(isolated_store, "get", _get)
+        monkeypatch.setattr(isolated_store, "get_meta", _get_meta)
         resp = await handler(_request(match={"slug": "x"}))
         assert resp.status == 200
         assert threads and threading.get_ident() not in threads
@@ -937,18 +945,20 @@ class TestDashboardBindingTargets:
         # The refusal names the target so the author can see which binding was wrong,
         # and an agent can put anything in a bound_to slug. A credential-shaped one
         # must not come back verbatim in the 400 body.
-        resp = await api_artifact_update(_bound_request(bound, "crewmate:AKIAIOSFODNN7EXAMPLE"))
+        secret = github_classic(seed=20)
+        resp = await api_artifact_update(_bound_request(bound, f"crewmate:{secret}"))
         assert resp.status == 400
-        assert b"AKIAIOSFODNN7EXAMPLE" not in resp.body
+        assert secret.encode() not in resp.body
         assert b"REDACTED" in resp.body
 
     @pytest.mark.asyncio
     async def test_the_session_scope_refusal_is_redacted_too(self, isolated_store, bound) -> None:
         # Both scopes build their sentences through the same helper, so neither can
         # return one that was never redacted.
-        resp = await api_artifact_update(_bound_request(bound, "session:AKIAIOSFODNN7EXAMPLE"))
+        secret = github_classic(seed=21)
+        resp = await api_artifact_update(_bound_request(bound, f"session:{secret}"))
         assert resp.status == 400
-        assert b"AKIAIOSFODNN7EXAMPLE" not in resp.body
+        assert secret.encode() not in resp.body
         assert b"REDACTED" in resp.body
 
     @pytest.mark.asyncio

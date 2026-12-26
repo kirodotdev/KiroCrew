@@ -20,10 +20,13 @@ import yaml
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS_DIR = _REPO_ROOT / ".github" / "workflows"
 
-# The one `if:` a Fast Gate job carries: skip a push to main only while the
-# repository variable MERGE_QUEUE_ENABLED is 'true', when the merge group
-# already ran the gate on that exact tree.
-_FAST_GATE_PUSH_SKIP_CLAUSE = "github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true'"
+# The one `if:` a Fast Gate job carries: skip a push to main only when the merge
+# queue made it while the repository variable MERGE_QUEUE_ENABLED is 'true', when
+# the merge group already ran the gate on that exact tree.
+_FAST_GATE_PUSH_SKIP_CLAUSE = (
+    "github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' "
+    "|| github.actor != 'github-merge-queue[bot]'"
+)
 
 _ACTOR_PREDICATE = "contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id)"
 # A route the fleet did not admit falls back TWICE. In this repository it takes the
@@ -115,6 +118,58 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
     + _GROUP_THEN_HOSTED_TAIL
 )
 
+
+def _admitted(expression: str) -> str:
+    """The admission clause of a canonical route: everything before its label."""
+    return expression.removeprefix("${{ ").split(" && format(", 1)[0]
+
+
+_LINUX_ROUTE = "format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt)"
+_WINDOWS_LARGE_ROUTE = (
+    "format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', "
+    "github.run_id, github.run_attempt)"
+)
+_ADMITTED = _admitted(_CANONICAL_ROUTING_EXPR)
+_GROUP_OR_HOSTED = _GROUP_THEN_HOSTED_TAIL.removeprefix("|| ").removesuffix(" }}")
+# Each OS leg's destination off the fleet: its own platform's group label, hosted
+# in a fork, and `matrix.os` itself for the macOS leg.
+_OFF_FLEET_MATRIX = (
+    "matrix.os == 'ubuntu-latest' && "
+    "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
+    "|| 'ubuntu-latest') || matrix.os == 'windows-latest' && "
+    "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' "
+    "|| 'windows-latest') || matrix.os"
+)
+# The routes below share ci.yml's admission and put the fleet in front of the
+# destination the job had before, so a run the fleet does not admit lands where it
+# landed. Only that destination differs between them.
+_CANONICAL_OS_MATRIX_EXPR = (
+    f"${{{{ {_ADMITTED} && (matrix.os == 'ubuntu-latest' && {_LINUX_ROUTE} || "
+    f"matrix.os == 'windows-latest' && {_WINDOWS_LARGE_ROUTE}) || {_OFF_FLEET_MATRIX} }}}}"
+)
+_CANONICAL_HOSTED_TAIL_EXPR = f"${{{{ {_ADMITTED} && {_LINUX_ROUTE} || 'ubuntu-latest' }}}}"
+_CANONICAL_HOSTED_2204_EXPR = f"${{{{ {_ADMITTED} && {_LINUX_ROUTE} || 'ubuntu-22.04' }}}}"
+_CANONICAL_SLACK_RS_EXPR = (
+    f"${{{{ {_ADMITTED} && matrix.os == 'ubuntu-22.04' && {_LINUX_ROUTE} || matrix.os }}}}"
+)
+_CANONICAL_CLIENT_PY_EXPR = (
+    f"${{{{ {_admitted(_CANONICAL_MERGE_GROUP_ROUTING_EXPR)} && {_LINUX_ROUTE} || "
+    f"matrix.runner || ({_GROUP_OR_HOSTED}) }}}}"
+)
+# Jobs whose whole expression is not their workflow's default one.
+_INLINE_EXPRESSION_BY_JOB = {
+    ("denial-differential.yml", "denial-differential"): _CANONICAL_OS_MATRIX_EXPR,
+    ("security-scope-review.yml", "adjudicate"): _CANONICAL_OS_MATRIX_EXPR,
+    ("client-py.yml", "test"): _CANONICAL_CLIENT_PY_EXPR,
+    ("crew-sdk.yml", "typescript"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("crew-sdk.yml", "rust"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("crew-ui.yml", "typescript"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("codeql.yml", "docs-only"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("merged-readiness-audit.yml", "audit"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("channel-slack-rs.yml", "check"): _CANONICAL_SLACK_RS_EXPR,
+    ("channel-slack-rs.yml", "parity"): _CANONICAL_HOSTED_2204_EXPR,
+}
+
 # These lanes take no fleet route: untrusted-content model execution,
 # schedule/issue triggers, an isolation contract tied to hosted paths, or a
 # tag-triggered release job whose capacity must not depend on the tagger. The
@@ -124,7 +179,6 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
 # shared standard pool and the tagger rotates with the on-call.
 _PERMANENT_EXCEPTIONS = {
     ("security-scope-review.yml", "generate"),
-    ("security-scope-review.yml", "validate"),
     ("security-scope-review.yml", "publish"),
     ("issue-summary.yml", "summarize"),
     ("issue-triage.yml", "triage"),
@@ -133,8 +187,6 @@ _PERMANENT_EXCEPTIONS = {
     ("nightly.yml", "version"),
     ("connections-l0.yml", "probe"),
     ("memory-benchmark.yml", "accept"),
-    ("fix-loop-analysis.yml", "metrics"),
-    ("fix-loop-analysis.yml", "analyze"),
     ("deferred-findings-audit.yml", "audit"),
     ("add-contributor.yml", "add"),
     ("ship-report.yml", "report"),
@@ -160,6 +212,7 @@ _PERMANENT_EXCEPTIONS = {
     # work where a human waits to merge, so they run on the larger-runner group for
     # queue position. A runner may only be pinned for a job this set names.
     ("issue-gate.yml", "issue-gate"),
+    ("issue-gate-retrigger.yml", "retrigger"),
     ("pr-size-override.yml", "record"),
     ("sensitive-change-review-comment.yml", "rerun"),
     # Scheduled lanes whose schedule event carries no live collaborator actor for
@@ -178,10 +231,12 @@ _PERMANENT_EXCEPTIONS = {
     # Release and publish carve off the shared standard pool for latency, not
     # for an isolation contract: they are human-blocking and low-volume, and a
     # release cannot wait on a pool nobody here can expedite. Every one is
-    # workflow_call, a v* tag push, workflow_dispatch, or (publish-installer) a
-    # path-filtered push to main, so none adds pull-request volume to the group.
+    # workflow_call, a v* tag push, workflow_dispatch, a published release
+    # (publish-helm), or (publish-installer) a path-filtered push to main, so none
+    # adds pull-request volume to the group.
     ("publish-cli.yml", "publish-cli"),
     ("publish-docker.yml", "publish-docker"),
+    ("publish-helm.yml", "publish-helm"),
     ("publish-installer.yml", "publish-installer"),
     ("publish-linux.yml", "publish-linux"),
     ("publish-windows.yml", "publish-windows"),
@@ -221,10 +276,12 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
     ("ci-runner-watchdog.yml", "watchdog"): {"group": "kirocrew-runners"},
     ("merge-queue-ruleset.yml", "check"): {"group": "kirocrew-runners"},
     ("scheduled-failure-watch.yml", "surface"): _GROUP_LABEL_EXPR,
-    # The two nightly publish callees a fork can start take the LABEL spelling,
-    # for the fork-fallback reason given above; the rest are repository-only.
+    # The publish lanes a fork can start (two nightly callees, and the chart
+    # publish on a fork's own release or dispatch) take the LABEL spelling, for the
+    # fork-fallback reason given above; the rest are repository-only.
     ("publish-cli.yml", "publish-cli"): _GROUP_LABEL_EXPR,
     ("publish-docker.yml", "publish-docker"): _GROUP_LABEL_EXPR,
+    ("publish-helm.yml", "publish-helm"): _GROUP_LABEL_EXPR,
     ("publish-installer.yml", "publish-installer"): {"group": "kirocrew-runners"},
     ("publish-linux.yml", "publish-linux"): {"group": "kirocrew-runners"},
     ("publish-windows.yml", "publish-windows"): {"group": "kirocrew-runners"},
@@ -244,12 +301,6 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
     ("deferred-findings-audit.yml", "audit"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
-    ("fix-loop-analysis.yml", "metrics"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("fix-loop-analysis.yml", "analyze"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
     ("ship-report.yml", "report"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
@@ -261,6 +312,7 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
     ),
+    ("issue-gate-retrigger.yml", "retrigger"): _GROUP_LABEL_EXPR,
     ("pr-size-override.yml", "record"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
@@ -273,13 +325,10 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
     ),
-    # The same-repo scope lane's three non-matrix jobs: a group label is not a fleet
-    # route. The label form, not `group:`, because the workflow fires on `pull_request`
-    # and a contributor's fork cannot reach an org group.
+    # The same-repo scope lane's credentialed job and its commenting one: a group
+    # label is not a fleet route. The label form, not `group:`, because the workflow
+    # fires on `pull_request` and a contributor's fork cannot reach an org group.
     ("security-scope-review.yml", "generate"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("security-scope-review.yml", "validate"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("security-scope-review.yml", "publish"): (
@@ -302,18 +351,21 @@ _EXPECTED_ROUTED_JOBS = {
     ("main-ratchet-audit.yml", "report"),
     ("pages.yml", "build"),
     ("pages.yml", "deploy"),
-    # PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence:
-    # four read-only policies, one job, one fleet route. The licence gate keeps
+    # PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+    # Evidence: read-only policies, one job, one fleet route. The licence gate keeps
     # its own job because it needs a write token.
     ("pr-policy.yml", "pr-policy"),
     ("dependency-review.yml", "license-gate"),
     ("macos-on-demand.yml", "decide"),
     ("ci.yml", "changes"),
+    # Backend Lint needs no job, so it routes itself: the `changes` route at large
+    # compute (_INLINE_LARGE_JOBS), not `changes`' resolver output.
+    ("ci.yml", "backend-lint"),
     ("ci.yml", "await-fast-gate"),
     ("ci.yml", "cancel-superseded-run"),
     ("code-review.yml", "autosde-rules"),
     ("code-review.yml", "inclusive-language"),
-    ("code-review.yml", "pr-hygiene"),
+    ("pr-hygiene.yml", "pr-hygiene"),
     ("code-review.yml", "sast"),
     ("pr-merge-conflict-label.yml", "label"),
     ("build-wheel.yml", "build-wheel"),
@@ -324,6 +376,23 @@ _EXPECTED_ROUTED_JOBS = {
     # own, so this route is the whole lane's destination.
     ("internal-content-scan.yml", "scan"),
     ("codeql.yml", "analyze"),
+    ("codeql.yml", "docs-only"),
+    # The OS-matrix lanes: the Linux and Windows legs, never the macOS one.
+    ("denial-differential.yml", "denial-differential"),
+    ("security-scope-review.yml", "adjudicate"),
+    # The scope lane's two other jobs that hold a read-only token.
+    ("security-scope-review.yml", "diff"),
+    ("security-scope-review.yml", "validate"),
+    ("adoption-pin-verify.yml", "verify"),
+    ("client-py.yml", "test"),
+    ("python-next.yml", "sweep"),
+    ("python-next.yml", "tests"),
+    ("crew-sdk.yml", "typescript"),
+    ("crew-sdk.yml", "rust"),
+    ("crew-ui.yml", "typescript"),
+    ("channel-slack-rs.yml", "check"),
+    ("channel-slack-rs.yml", "parity"),
+    ("merged-readiness-audit.yml", "audit"),
 }
 _PUSH_ONLY_WORKFLOWS = {
     "release.yml",
@@ -337,7 +406,10 @@ _BASE_ONLY_PR_WORKFLOWS = {"sensitive-change-review.yml"}
 _READINESS_WORKFLOWS = {"pr-readiness.yml"}
 _DISPATCH_MERGE_GROUP_WORKFLOWS = {"main-ratchet-audit.yml"}
 # The fleet-routed workflows that declare a `merge_group` trigger.
-_MERGE_GROUP_WORKFLOWS = {"ci.yml", "fast-gate.yml", "build.yml"}
+_MERGE_GROUP_WORKFLOWS = {"ci.yml", "fast-gate.yml", "build.yml", "client-py.yml"}
+# Inline routes at LARGE compute in a workflow whose other inline routes are not:
+# the workflow's own expression with the size suffix and nothing else changed.
+_INLINE_LARGE_JOBS = {("ci.yml", "backend-lint"), ("python-next.yml", "tests")}
 # Fleet-routed `workflow_call` callees that take the merge-group expression: a callee's
 # `github.event_name` is its caller's. Kept apart because the trigger-parity check reads
 # declared triggers, and a callee declares none.
@@ -348,27 +420,69 @@ _MERGE_GROUP_CALLEE_WORKFLOWS = {"internal-content-scan.yml"}
 _MERGE_GROUP_HOSTED_WORKFLOWS = {
     "merge-queue-readiness.yml",
     "internal-content-scan-gate.yml",
-    "client-py.yml",
 }
+
 
 # Resolver consumers pin their complete expressions, including hosted fallbacks.
 # Backend shards, backend lint, frontend tests and bundle size use large Linux
 # compute; Windows and boot-matrix consumers pin their respective OS mappings.
-# A literal fleet label must never bypass the shared actor/event/fork admission.
-_CANONICAL_CONSUMER_EXPR = "${{ needs.changes.outputs.linux_runner || 'ubuntu-latest' }}"
-_CANONICAL_CONSUMER_EXPR_LARGE = (
-    "${{ needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}"
+# A literal fleet label must never bypass the shared actor/event/fork admission:
+# a consumer spells one only when the resolver's output says the run was admitted.
+# It spells it rather than reading the output because a one-job re-run is a new
+# attempt that does not re-run `changes`, whose output names an earlier attempt.
+def _fleet_or_resolved(output: str, label: str, hosted: str) -> str:
+    return (
+        f"startsWith({output}, 'codebuild-') && "
+        f"format('{label}', github.run_id, github.run_attempt) || {output} || '{hosted}'"
+    )
+
+
+_LINUX_LABEL = "codebuild-kirocrew-gha-linux-{0}-{1}"
+_LINUX_LARGE_LABEL = _LINUX_LABEL + " instance-size:large"
+_WINDOWS_LARGE_LABEL = "codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large"
+_LINUX_CONSUMER = _fleet_or_resolved(
+    "needs.changes.outputs.linux_runner", _LINUX_LABEL, "ubuntu-latest"
 )
-_CANONICAL_WINDOWS_CONSUMER_EXPR = "${{ needs.changes.outputs.windows_runner || 'windows-latest' }}"
+_LINUX_LARGE_CONSUMER = _fleet_or_resolved(
+    "needs.changes.outputs.linux_runner_large", _LINUX_LARGE_LABEL, "ubuntu-latest"
+)
+_WINDOWS_CONSUMER = _fleet_or_resolved(
+    "needs.changes.outputs.windows_runner", _WINDOWS_LARGE_LABEL, "windows-latest"
+)
+_CANONICAL_CONSUMER_EXPR = "${{ " + _LINUX_CONSUMER + " }}"
+_CANONICAL_CONSUMER_EXPR_LARGE = "${{ " + _LINUX_LARGE_CONSUMER + " }}"
+_CANONICAL_WINDOWS_CONSUMER_EXPR = "${{ " + _WINDOWS_CONSUMER + " }}"
 _CANONICAL_BOOT_MATRIX_EXPR = (
-    "${{ matrix.os == 'ubuntu-latest' && "
-    "(needs.changes.outputs.linux_runner_large || 'ubuntu-latest') || "
+    f"${{{{ matrix.os == 'ubuntu-latest' && ({_LINUX_LARGE_CONSUMER}) || "
+    f"matrix.os == 'windows-latest' && ({_WINDOWS_CONSUMER}) || matrix.os }}}}"
+)
+# New-test stability reads both resolvers. The file bound keeps a run the fleet's
+# 60-minute build timeout would cut on the group, so its off-fleet destination is
+# spelled out rather than read from an output that names the fleet.
+_CANONICAL_NEW_TEST_STABILITY_EXPR = (
+    "${{ github.event.pull_request.changed_files < 100 && ("
+    "matrix.os == 'ubuntu-latest' && "
+    "startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && "
+    f"format('{_LINUX_LARGE_LABEL}', github.run_id, github.run_attempt) || "
     "matrix.os == 'windows-latest' && "
-    "(needs.changes.outputs.windows_runner || 'windows-latest') || matrix.os }}"
+    "startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && "
+    f"format('{_WINDOWS_LARGE_LABEL}', github.run_id, github.run_attempt)) || "
+    f"{_OFF_FLEET_MATRIX} }}}}"
+)
+# The fleet when admitted, else the hosted image this job always had, not the group.
+_CANONICAL_HOSTED_ONLY_CONSUMER_EXPR = (
+    "${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && "
+    f"format('{_LINUX_LABEL}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}}}"
+)
+_CANONICAL_DESKTOP_X64_EXPR = (
+    "${{ matrix.os == 'ubuntu-22.04' && ("
+    + _fleet_or_resolved(
+        "needs.desktop-matrix.outputs.linux_x64_runner", _LINUX_LARGE_LABEL, "ubuntu-22.04"
+    )
+    + ") || matrix.os }}"
 )
 _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "lint-gate"): _CANONICAL_CONSUMER_EXPR,
-    ("ci.yml", "backend-lint"): _CANONICAL_CONSUMER_EXPR_LARGE,
     # Default Linux, not large: black is the only backend gate that needs the
     # large fleet for its process pool, and it runs in backend-lint.
     ("ci.yml", "backend-ratchets"): _CANONICAL_CONSUMER_EXPR,
@@ -382,6 +496,10 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "frontend-lint"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "lockfile-engines-floor"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "cfn-lint"): _CANONICAL_CONSUMER_EXPR,
+    # Large: the docs-only pull request's test lane can select over a thousand files.
+    ("ci.yml", "docs-contract-tests"): _CANONICAL_CONSUMER_EXPR_LARGE,
+    # Default Linux: a stdlib manifest diff, no install.
+    ("ci.yml", "metrics-schema-history"): _CANONICAL_CONSUMER_EXPR,
     # Needs the Rust toolchain step it carries: the fleet image has no `cargo`.
     ("ci.yml", "native-redaction-gate"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "electron-test"): _CANONICAL_CONSUMER_EXPR,
@@ -396,14 +514,26 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "real-adapter-contract"): _CANONICAL_CONSUMER_EXPR,
     # Default Linux: `pip download` only, so neither tier binds.
     ("ci.yml", "wheel-closure"): _CANONICAL_CONSUMER_EXPR,
+    ("ci.yml", "new-test-stability"): _CANONICAL_NEW_TEST_STABILITY_EXPR,
+    ("ci.yml", "wheel-engine-real-venv"): _CANONICAL_HOSTED_ONLY_CONSUMER_EXPR,
 }
+# Jobs that spell a fleet label behind a resolver's admission rather than carry
+# the inline policy; each one's whole expression is pinned where it is listed.
+_RESOLVER_CONSUMERS = set(_EXPECTED_RESOLVER_CONSUMER_JOBS) | {("build.yml", "build-desktop")}
 
 
 def _all_workflow_files() -> list[Path]:
     return sorted(_WORKFLOWS_DIR.glob("*.yml"))
 
 
-def _expected_inline_expression(workflow_name: str) -> str:
+def _expected_inline_expression(workflow_name: str, job_id: str = "") -> str:
+    if (workflow_name, job_id) in _INLINE_EXPRESSION_BY_JOB:
+        return _INLINE_EXPRESSION_BY_JOB[(workflow_name, job_id)]
+    if (workflow_name, job_id) in _INLINE_LARGE_JOBS:
+        return _expected_inline_expression(workflow_name).replace(
+            "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
+            "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large'",
+        )
     if workflow_name in _PUSH_ONLY_WORKFLOWS:
         return _CANONICAL_PUSH_EXPR
     if workflow_name in _BASE_ONLY_PR_WORKFLOWS:
@@ -479,10 +609,10 @@ def test_every_copy_of_the_routing_expression_matches_the_canonical_one() -> Non
             # Parse the value, not a line regex: folded YAML and label arrays
             # must not hide a fleet route from this check. Anchor on the fleet
             # prefix, never on the predicate whose correctness we are checking.
-            if "codebuild-" not in str(value):
+            if "codebuild-" not in str(value) or (path.name, job_id) in _RESOLVER_CONSUMERS:
                 continue
             found_any = True
-            if value != _expected_inline_expression(path.name):
+            if value != _expected_inline_expression(path.name, job_id):
                 drifted.append(f"{path.name}:{job_id}: {value}")
     assert found_any, "no fleet routes found; the inventory must not pass vacuously"
     assert not drifted, "fleet routing expression drift:\n" + "\n".join(drifted)
@@ -497,7 +627,7 @@ def test_every_job_using_the_routing_expression_is_accounted_for() -> None:
         for job_id, spec in workflow["jobs"].items():
             key = (path.name, job_id)
             runs_on = spec.get("runs-on")
-            if "codebuild-" in str(runs_on):
+            if "codebuild-" in str(runs_on) and key not in _RESOLVER_CONSUMERS:
                 routed.add(key)
             if key in _PERMANENT_EXCEPTIONS:
                 exception_runs_on[key] = runs_on
@@ -540,8 +670,8 @@ def test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal() -> No
 def test_all_fast_gates_skip_only_the_queued_push() -> None:
     """Every gate keeps the fleet route and carries exactly one condition.
 
-    The one `if:` a gate may carry is the push/variable clause: with the merge
-    queue on, a push to main already had every gate run on its merge group, so
+    The one `if:` a gate may carry is the push/variable clause: a push the merge
+    queue landed already had every gate run on its merge group, so
     the push run skips whole and holds no fleet job an orphan could sit on. Pinned
     by equality so an extra term cannot dodge a gate on a PR or a merge group.
     """
@@ -611,45 +741,31 @@ def test_build_desktop_routes_only_the_x64_leg_through_the_shared_policy() -> No
 
     desktop = workflow["jobs"]["build-desktop"]
     assert desktop["name"] == "Build Desktop (${{ matrix.os }})"
-    assert desktop["runs-on"] == (
-        "${{ matrix.os == 'ubuntu-22.04' && "
-        "(needs.desktop-matrix.outputs.linux_x64_runner || 'ubuntu-22.04') || matrix.os }}"
-    )
+    assert desktop["runs-on"] == _CANONICAL_DESKTOP_X64_EXPR
 
     # The release matrix (nightly/release) builds the shipped bytes on hosted.
     release = yaml.safe_load((_WORKFLOWS_DIR / "build-desktop.yml").read_text(encoding="utf-8"))
     assert release["jobs"]["build-desktop"]["runs-on"] == "${{ matrix.os }}"
 
 
-def test_both_ci_label_matrix_lanes_route_each_leg_to_its_own_group() -> None:
-    """`backend-test-ipv6` and `new-test-stability` share ONE routing string.
+def test_new_test_stability_routes_each_leg_to_its_own_group() -> None:
+    """Behind the fleet, each leg reaches its own larger-runner group by LABEL.
 
-    Both reach the larger-runner groups by LABEL inside a `github.repository`
-    conditional, so a fork degrades to hosted instead of queueing until the 24-hour
-    cancel. The trailing `|| matrix.os` makes a dropped arm quiet, and nothing else
-    reads `new-test-stability`'s line.
+    The label sits inside a `github.repository` conditional, so a fork degrades to
+    hosted instead of queueing until the 24-hour cancel. The trailing `|| matrix.os`
+    makes a dropped arm quiet.
     """
     workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
-    expected = (
-        "${{ matrix.os == 'ubuntu-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
-        "|| 'ubuntu-latest') || matrix.os == 'windows-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' "
-        "|| 'windows-latest') || matrix.os }}"
-    )
-    for job_name, rendered in (
-        ("backend-test-ipv6", "Backend Tests (IPv6, ${{ matrix.os }})"),
-        ("new-test-stability", "New-test stability (${{ matrix.os }})"),
-    ):
-        job = workflow["jobs"][job_name]
-        assert job["runs-on"] == expected, job_name
-        # `matrix.os` itself must stay the hosted image names: the rendered
-        # check name interpolates it, so changing a value renames the context
-        # branch protection and the readiness poll look for.
-        matrix = job["strategy"]["matrix"]
-        legs = matrix["os"] if "os" in matrix else [e["os"] for e in matrix["include"]]
-        assert legs == ["ubuntu-latest", "windows-latest"], job_name
-        assert job["name"] == rendered, job_name
+    job = workflow["jobs"]["new-test-stability"]
+    assert job["runs-on"] == _CANONICAL_NEW_TEST_STABILITY_EXPR
+    # `matrix.os` itself must stay the hosted image names: the rendered
+    # check name interpolates it, so changing a value renames the context
+    # branch protection and the readiness poll look for.
+    assert [leg["os"] for leg in job["strategy"]["matrix"]["include"]] == [
+        "ubuntu-latest",
+        "windows-latest",
+    ]
+    assert job["name"] == "New-test stability (${{ matrix.os }})"
 
 
 def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:
@@ -699,12 +815,18 @@ def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:
     def cap_minutes(spec: dict) -> int:
         # Like max-parallel, timeout-minutes may be a CodeBuild-routed
         # conditional; on the hosted/off-CodeBuild fallback it evaluates to the
-        # `|| N` value, which is the worst case the budget must cover.
+        # `|| N` value. A `matrix.<key> || N` cap is set per leg, so its worst
+        # case is the largest of N and every leg's own value.
         value = spec["timeout-minutes"]
         if isinstance(value, str):
             m = re.search(r"\|\|\s*(\d+)\s*\}\}", value)
             assert m, f"unparseable timeout-minutes expression: {value!r}"
-            return int(m.group(1))
+            caps = [int(m.group(1))]
+            key = re.search(r"matrix\.(\w+)\s*\|\|", value)
+            if key:
+                legs = ((spec.get("strategy") or {}).get("matrix") or {}).get("include") or []
+                caps += [int(leg[key.group(1)]) for leg in legs if key.group(1) in leg]
+            return max(caps)
         return int(value)
 
     def longest_path(job_id: str) -> int:
@@ -720,6 +842,38 @@ def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:
         f"of timeout-minutes is {critical_path} min; raise the budget with the cap"
     )
     assert int(job["timeout-minutes"]) > budget_minutes
+
+
+def test_new_test_stability_sets_each_legs_own_limit() -> None:
+    """Each leg of New-test stability fits three passes over a large test PR.
+
+    One Windows pass over about 400 files takes about 32 minutes, and one pass
+    on a slow Ubuntu runner takes 22-24 (about 15 of them collecting), so
+    neither leg may fall back to the shared 60-minute default.
+    """
+    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
+        "new-test-stability"
+    ]
+    assert job["timeout-minutes"] == "${{ matrix.timeout_minutes || 60 }}"
+    caps = {leg["os"]: leg.get("timeout_minutes") for leg in job["strategy"]["matrix"]["include"]}
+    assert caps == {"ubuntu-latest": 90, "windows-latest": 150}
+
+
+def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> None:
+    """Each pass names its files on argv and loads ``scripts.explicit_file_targets``.
+
+    pytest walks ``test/`` once per file argument, so a few hundred files spend
+    most of a pass collecting; the plugin skips that walk and keeps argv's node
+    ids and order.
+    """
+    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
+        "new-test-stability"
+    ]
+    run = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run test files"))
+    (call,) = [line.strip() for line in run.splitlines() if line.strip().startswith("pytest ")]
+    assert call.startswith("pytest -p scripts.explicit_file_targets -q -n auto ")
+    assert '${TARGETS[@]+"${TARGETS[@]}"}' in run
+    assert "--file-shard-targets" not in run
 
 
 def _readiness_job() -> dict:
@@ -753,7 +907,7 @@ def test_merge_queue_readiness_reads_runs_and_never_reruns_them() -> None:
     the job needs no write scope on Actions.
     """
     job = _readiness_job()
-    assert job["permissions"] == {"actions": "read", "contents": "read"}
+    assert job["permissions"] == {"actions": "read", "checks": "read", "contents": "read"}
     (step,) = job["steps"]
     assert "gh run rerun" not in step["run"], "the poll must not rerun a failed run"
 
@@ -792,12 +946,32 @@ if args[:2] == ["run", "rerun"]:
         log.write(" ".join(args) + "\n")
     sys.exit(0)
 
-listed = state.get("_listings", 0)
-state["_listings"] = listed + 1
-if listed < options.get("rate_limited_listings", 0):
-    save()
-    print("gh: API rate limit exceeded for installation. (HTTP 403)", file=sys.stderr)
-    sys.exit(1)
+if args[-1].startswith("repos/kirodotdev/KiroCrew/actions/runs/"):
+    # A run the commit's check-runs named; `unreadable_runs` fails that
+    # many of these reads first.
+    failed = state.get("_failed_run_reads", 0)
+    run = state.get("_named", {}).get(args[-1].rsplit("/", 1)[1])
+    if run is None or failed < options.get("unreadable_runs", 0):
+        state["_failed_run_reads"] = failed + 1
+        save()
+        print("gh: Server Error (HTTP 502)", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({**run, "event": "merge_group", "head_sha": "abc"}))
+    sys.exit(0)
+
+is_check_runs = "/check-runs?" in args[-1]
+if not is_check_runs:
+    listed = state.get("_listings", 0)
+    state["_listings"] = listed + 1
+    if listed < options.get("rate_limited_listings", 0):
+        save()
+        print("gh: API rate limit exceeded for installation. (HTTP 403)", file=sys.stderr)
+        sys.exit(1)
+    if options.get("empty_listing"):
+        # The filtered search answering no runs for a commit whose runs exist.
+        save()
+        print(json.dumps({"total_count": 0, "workflow_runs": []}))
+        sys.exit(0)
 runs = []
 for wf in scenario:
     st = wf_state(wf)
@@ -811,19 +985,33 @@ for wf in scenario:
         "conclusion": scenario[wf]["conclusion"] if status == "completed" else None,
         "html_url": f"https://example.invalid/runs/{ids[wf]}",
     })
+if is_check_runs:
+    # Each run named by one of its jobs, the way Actions links a job's
+    # check-run to its run; the run reads above answer from `_named`.
+    state["_named"] = {str(r["id"]): r for r in runs}
+    save()
+    base = "https://github.com/kirodotdev/KiroCrew/actions/runs"
+    rows = [{"details_url": f"{base}/{r['id']}/job/{r['id'] + 1}"} for r in runs]
+    print(json.dumps({"check_runs": rows}))
+    sys.exit(0)
 save()
 print(json.dumps({"workflow_runs": runs}))
 """
 
 
 def _run_readiness(
-    tmp_path: Path, scenario: dict[str, dict], options: dict | None = None
+    tmp_path: Path,
+    scenario: dict[str, dict],
+    options: dict | None = None,
+    appear_budget: int | None = None,
 ) -> tuple[int, str, list[str]]:
     """Run the real poll step against a fake `gh` that plays out `scenario`.
 
     Each workflow names the conclusion its one attempt reaches and how many
     listings it is shown in_progress first; `sleep` is a no-op so the ticks run
-    back to back.
+    back to back. The appear window is real seconds, which those ticks never
+    reach: `appear_budget` replaces it, so a run still absent fails the group
+    on the tick that reads it.
     """
     import json
     import subprocess
@@ -831,6 +1019,10 @@ def _run_readiness(
 
     job = _readiness_job()
     (step,) = job["steps"]
+    run = step["run"]
+    if appear_budget is not None:
+        assert "APPEAR_BUDGET=300\n" in run
+        run = run.replace("APPEAR_BUDGET=300\n", f"APPEAR_BUDGET={appear_budget}\n")
     workflows = step["env"]["WORKFLOWS"].split()
     full: dict = {wf: scenario.get(wf, {"conclusion": "success"}) for wf in workflows}
     full["_options"] = options or {}
@@ -857,7 +1049,7 @@ def _run_readiness(
         "WORKFLOWS": step["env"]["WORKFLOWS"],
     }
     proc = subprocess.run(
-        ["bash", "-c", step["run"]],
+        ["bash", "-c", run],
         env=env,
         cwd=tmp_path,
         capture_output=True,
@@ -975,3 +1167,29 @@ def test_a_rate_limited_listing_backs_off_until_the_reset(tmp_path: Path) -> Non
     sleeps = [int(x) for x in (tmp_path / "sleeps.log").read_text().split()]
     # Two backoffs to the reset plus at most 30 s of jitter; neither is a verdict.
     assert len(sleeps) == 2 and all(399 <= s <= 431 for s in sleeps), sleeps
+
+
+@_needs_bash_and_jq
+def test_an_empty_listing_is_read_through_the_commits_check_runs(tmp_path: Path) -> None:
+    """The listing answers no runs every tick while the commit's check-runs
+    name all six: the poll still reads each lane's run and clears the group."""
+    code, out, reruns = _run_readiness(
+        tmp_path,
+        {"ci.yml": {"conclusion": "success", "running_ticks": 1}},
+        {"empty_listing": True},
+        appear_budget=0,
+    )
+    assert code == 0, out
+    assert reruns == []
+    assert "Every polled workflow succeeded" in out
+
+
+@_needs_bash_and_jq
+def test_a_named_run_that_cannot_be_read_is_an_api_error_not_a_missing_run(
+    tmp_path: Path,
+) -> None:
+    code, out, _ = _run_readiness(
+        tmp_path, {}, {"empty_listing": True, "unreadable_runs": 1}, appear_budget=0
+    )
+    assert code == 0, out
+    assert "could not read its runs on abc" in out, out

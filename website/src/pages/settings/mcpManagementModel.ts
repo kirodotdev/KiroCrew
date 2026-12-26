@@ -4,7 +4,8 @@
  * the evidence verdict that flags a server shared against its assessment, plus the
  * wait the Share all action runs on the measurement pass. Tables and pure functions,
  * except `waitForMeasurePass`, which polls the pass and writes each reading into the
- * query cache; the page and its views import from here.
+ * query cache, and `shareMany`, which writes several shares and applies them once;
+ * the page and its views import from here.
  */
 import { type QueryClient } from '@tanstack/react-query'
 import {
@@ -13,8 +14,9 @@ import {
   type McpManagedServer,
 } from '../../api/client'
 
+/** The user guide section that explains this page in its own labels. */
 export const DOCS_URL =
-  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/design-notes/mcp-stub-decoupling.md'
+  'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/connections.md#sharing-mcp-servers-across-chats'
 
 export type GatewayStatus = {
   enabled: boolean
@@ -38,11 +40,17 @@ export type GatewayStatus = {
  * args as the gateway bounded them, env KEY names only.
  */
 export type LaunchRefusal = {
-  reason: 'added_outside_dashboard' | 'changed_needs_reapproval'
+  // `too_many_launches`: more launches than one approval covers, so it is never
+  // approvable; `launch_cap` is that limit.
+  reason: 'added_outside_dashboard' | 'changed_needs_reapproval' | 'too_many_launches'
+  launch_cap?: number
   commands?: string[][]
   envs?: string[][]
   approved_commands?: string[][]
   approved_envs?: string[][]
+  // Env keys set on both sides whose value changed, which the gateway reads
+  // from keyed digests of the real values: names only, never a value.
+  changed_env_keys?: string[]
   // False when the launch could not be read in full, which is also when
   // `expected_launch` is absent: a partial launch cannot be approved.
   complete?: boolean
@@ -72,6 +80,13 @@ export function launchIsApprovable(launch: { complete?: boolean; expected_launch
   return launch.complete !== false && !!launch.expected_launch
 }
 
+/** Why a refusal with no approvable identity cannot be approved here, as its key (`{{cap}}`: `launch_cap`). */
+export function notApprovableKey(refusal: LaunchRefusal): string {
+  return refusal.reason === 'too_many_launches'
+    ? 'pages.mcpManagement.approval_over_launch_cap'
+    : 'pages.mcpManagement.approval_not_approvable_here'
+}
+
 
 function errorCode(error: unknown): unknown {
   if (!(error instanceof ApiError)) return undefined
@@ -82,9 +97,62 @@ function errorCode(error: unknown): unknown {
   }
 }
 
+/**
+ * The launch a server resolves to now, which the gateway sent back when an
+ * approve pinned a refusal the launch had moved past, beside the stored
+ * refusal's `expected_launch` it stands in for.
+ */
+export type CurrentLaunch = { refused: string; launch: LaunchPreview }
+
+/**
+ * The launch a `launch_display_stale` refusal carries, else undefined.
+ *
+ * Only a gateway start rewrites a stored refusal, so the page cannot read the
+ * moved launch from the status route: it shows and pins this one instead.
+ */
+export function staleDisplayLaunch(error: unknown): LaunchPreview | undefined {
+  if (!(error instanceof ApiError)) return undefined
+  try {
+    const body = JSON.parse(error.body)
+    const launch = body?.code === 'launch_display_stale' ? body.launch : undefined
+    return launch && Array.isArray(launch.commands) && Array.isArray(launch.envs) ? (launch as LaunchPreview) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * *refusal* as the page shows and approves it: with the launch the gateway
+ * sent back in place of its own, while that launch still stands in for this
+ * refusal (a gateway start that rewrote the refusal makes it moot). Only an
+ * own entry of *currentLaunches* counts, so a server named after an
+ * `Object.prototype` member reads no inherited value.
+ */
+export function withCurrentLaunch(
+  refusal: LaunchRefusal,
+  currentLaunches: Readonly<Record<string, CurrentLaunch>>,
+  name: string,
+): LaunchRefusal {
+  const current = Object.hasOwn(currentLaunches, name) ? currentLaunches[name] : undefined
+  if (!current || current.refused !== refusal.expected_launch) return refusal
+  const { commands, envs, complete, expected_launch } = current.launch
+  // The refusal's changed keys describe the launch it refused, not this one.
+  const { changed_env_keys: _stale, ...rest } = refusal
+  return { ...rest, commands, envs, complete, expected_launch }
+}
+
+/** Whether a write was refused until the page shows the launch it would approve. */
+export function asksForLaunch(error: unknown): boolean {
+  return errorCode(error) === 'expected_launch_required'
+}
+
 export function stubErrorKey(error: unknown): string {
   const code = errorCode(error)
   if (code === 'launch_changed_since_display') return 'pages.mcpManagement.stub_error_launch_changed'
+  // The refusal shown is older than the launch now. With the launch it sent
+  // back the page says the next step instead; without one there is nothing
+  // newer to show, so it reads as a launch that changed.
+  if (code === 'launch_display_stale') return 'pages.mcpManagement.stub_error_launch_changed'
   // Sending stub=true without the identity of a launch that was read.
   if (code === 'expected_launch_required') return 'pages.mcpManagement.stub_error_expected_launch_required'
   if (code === 'launch_display_incomplete') return 'pages.mcpManagement.stub_error_launch_display_incomplete'
@@ -95,28 +163,90 @@ export function stubErrorKey(error: unknown): string {
   if (code === 'launch_unresolved') return 'pages.mcpManagement.stub_error_launch_unresolved'
   if (code === 'launch_over_cap') return 'pages.mcpManagement.stub_error_launch_over_cap'
   if (code === 'approval_write_failed') return 'pages.mcpManagement.stub_error_approval_write_failed'
+  if (code === 'cwd_unconfirmed') return 'pages.mcpManagement.stub_error_cwd_unanswered'
+  if (code === 'trust_needs_shared') return 'pages.mcpManagement.stub_error_trust_needs_shared'
+  if (code === 'trust_needs_approved_launch') return 'pages.mcpManagement.stub_error_trust_needs_approved_launch'
+  if (code === 'cwd_roots') return 'pages.mcpManagement.stub_error_cwd_roots'
   return 'pages.mcpManagement.stub_failed'
 }
 
 /**
- * What kind of change paused a shared server, as its hint key: its command
- * (which carries its version) or only its settings. Read from the refusal's own
- * before and after, which the row's Details also shows; with no recorded
- * before, the general line.
+ * What kind of change paused a shared server, as its hint key: a launch added
+ * beside the approved ones, its command (which carries its version) or only its
+ * settings. Read from the refusal's own before and after, which the row's
+ * Details also shows; with no recorded before, the general line.
  */
 const CHANGED_HINT_KEY = {
   any: 'pages.mcpManagement.command_changed_hint',
   command: 'pages.mcpManagement.command_changed_hint_command',
   settings: 'pages.mcpManagement.command_changed_hint_settings',
+  newLaunch: 'pages.mcpManagement.new_launch_hint',
 } as const
+
+/**
+ * True when a refusal's approved and new launches run the same SET of command
+ * lines. A redaction tag stands for any value, so lines carrying one never
+ * prove the program is the same. The hint and the Details layout both read it.
+ */
+export function commandSetUnchanged(refusal: LaunchRefusal): boolean {
+  const lines = (commands?: string[][]) => new Set((commands ?? []).map(c => JSON.stringify(c)))
+  const before = lines(refusal.approved_commands)
+  const after = lines(refusal.commands)
+  if (commandsRedacted(refusal)) return false
+  return before.size === after.size && [...before].every(line => after.has(line))
+}
+
+/** True when any command line on either side carries a gateway redaction tag. */
+function commandsRedacted(refusal: LaunchRefusal): boolean {
+  const lines = [...(refusal.approved_commands ?? []), ...(refusal.commands ?? [])].map(c => JSON.stringify(c))
+  return lines.some(line => line.includes('[REDACTED'))
+}
 
 export function changedHintKey(refusal?: LaunchRefusal): string {
   const keys = CHANGED_HINT_KEY
   const same = (a?: string[][], b?: string[][]) => JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
   if (refusal?.approved_commands === undefined) return keys.any
-  if (!same(refusal.commands, refusal.approved_commands)) return keys.command
-  if (!same(refusal.envs, refusal.approved_envs)) return keys.settings
+  if (refusalOnlyAddsLaunches(refusal)) return keys.newLaunch
+  // One command line is drawn per launch, and two launches of one program differ
+  // only in their env. So when the lists differ, the lines are compared as a set:
+  // the same program listed twice before and three times after is not a changed
+  // command. A redaction tag stands for any value, so lines carrying one never
+  // prove the program is the same: a differing list keeps the command wording,
+  // and an equal one gets the general line instead of the env line's claim.
+  const redacted = commandsRedacted(refusal)
+  const sameList = same(refusal.commands, refusal.approved_commands)
+  if (!sameList && !commandSetUnchanged(refusal)) return keys.command
+  if (!same(refusal.envs, refusal.approved_envs)) return redacted ? keys.any : keys.settings
   return keys.any
+}
+
+/**
+ * True when a changed-launch refusal only ADDED a launch: every approved
+ * command/env pair is still among the live ones, and at least one live pair is
+ * not approved, as when a second agent declares the same server its own way. A
+ * refusal whose approved launch changed keeps "command changed".
+ *
+ * Read from the refusal's own displays, which the gateway bounded and redacted
+ * (a hidden env value compares by its short hash). A refusal that is not
+ * complete, that lacks either side's pairs, or whose approved launch shows a
+ * redaction tag reads as a change: two different values read as the same tag.
+ * The doctor applies the same rule to the same record (`doctor_checks/mcp.py`).
+ */
+export function refusalOnlyAddsLaunches(refusal?: LaunchRefusal): boolean {
+  if (refusal?.reason !== 'changed_needs_reapproval' || !launchIsApprovable(refusal)) return false
+  const pairs = (commands?: string[][], envs?: string[][]) =>
+    commands && envs && commands.length > 0 && commands.length === envs.length
+      ? commands.map((command, i) => JSON.stringify([command, envs[i]]))
+      : null
+  const live = pairs(refusal.commands, refusal.envs)
+  const approved = pairs(refusal.approved_commands, refusal.approved_envs)
+  // `[REDACTED` heads every tag the gateway's display redaction writes in place of
+  // a value (a credential or an encoded credential). It is matched
+  // inside a pair's JSON, where the tag text needs no escaping.
+  if (!live || !approved || approved.some(pair => pair.includes('[REDACTED'))) return false
+  const liveSet = new Set(live)
+  const approvedSet = new Set(approved)
+  return approved.every(pair => liveSet.has(pair)) && live.some(pair => !approvedSet.has(pair))
 }
 
 /**
@@ -247,7 +377,9 @@ export function rowState(
 
 /**
  * The state chip's label. A refused launch has two causes, and the chip names
- * which one: a server never approved here is not a changed command.
+ * which one: a server never approved here is not a changed command. Under the
+ * second cause, a launch added beside approved ones that all still run is not a
+ * changed command either.
  */
 export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): string {
   // A refusal with no approvable identity has no way back to sharing here, so
@@ -258,14 +390,21 @@ export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): stri
   if (state === 'needs_reapproval' && refusal?.reason === 'added_outside_dashboard') {
     return 'pages.mcpManagement.state_not_approved_yet'
   }
+  if (state === 'needs_reapproval' && refusalOnlyAddsLaunches(refusal)) {
+    return 'pages.mcpManagement.state_new_launch'
+  }
   return STATE_LABEL_KEY[state]
 }
 
 /**
  * The one line a row's Details gives for WHY it is in its state. Read only from
  * what the gateway sent: the row's own flags and, for a paused row, its refusal.
- * `can_stub` is "stdio AND not denylisted", so a row that cannot share and is
- * not denylisted is one with no stdio pipe.
+ * A row that cannot share names its reason in this order: it opts into the
+ * session label, the edition keeps it per chat, it is denylisted, it asks for
+ * the chat's roots. A row with none of these has no stdio pipe. Roots come
+ * last because no folder answer changes the others, so a server that
+ * also asks for roots must not offer the roots answer that would change nothing
+ * (`offersRootsAnswer`).
  */
 export function detailsWhyKey(
   s: McpManagedServer,
@@ -274,7 +413,10 @@ export function detailsWhyKey(
 ): string {
   switch (state) {
     case 'no_stub':
-      return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
+      if (s.session_label === true) return 'pages.mcpManagement.why_session_label'
+      if (s.edition_per_chat === true) return 'pages.mcpManagement.why_edition_per_chat'
+      if (s.denylisted) return 'pages.mcpManagement.why_credentials'
+      return s.cwd_roots === true ? 'pages.mcpManagement.why_roots' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
       if (refusal?.reason === 'added_outside_dashboard') {
@@ -314,7 +456,39 @@ export function autoShareCandidates(
       !s.stub &&
       s.declined !== true &&
       s.pooling_blocked_by_env !== true &&
+      !needsCwdAnswer(s) &&
       !refused?.[s.name],
+  )
+}
+
+/**
+ * Whether sharing this server first needs the operator to say it can be shared
+ * across chats. A server a declared fact clears (`cwd_proven`: Kiro Crew's own,
+ * or one the edition lists) is never asked. A row from a
+ * gateway that sends no answer field at all reads as not needing one, since that
+ * gateway does not ask.
+ */
+export function needsCwdAnswer(s: McpManagedServer): boolean {
+  return s.cwd_proven !== true && s.cwd_use !== undefined && s.cwd_use !== 'not_used'
+}
+
+/**
+ * Whether a row kept per chat because the server asked for roots offers the
+ * owner's answer that it does not use the folder. That answer (`not_used`)
+ * disagrees with roots, so once it is saved the gateway reports the row as
+ * shareable again and the offer goes. A server that also opts into the session
+ * label, that the edition keeps per chat, or that hands out credentials
+ * (`denylisted`) is never offered it: each keeps it
+ * per chat whatever the folder answer says, so the offer would promise a share
+ * that cannot happen.
+ */
+export function offersRootsAnswer(s: McpManagedServer): boolean {
+  return (
+    s.cwd_roots === true &&
+    s.cwd_use !== 'not_used' &&
+    s.session_label !== true &&
+    s.edition_per_chat !== true &&
+    !s.denylisted
   )
 }
 
@@ -381,9 +555,15 @@ export function launchDiff(refusal: LaunchRefusal): {
   }
 }
 
-/** Bytes as GiB with one decimal, the number only: the unit is in the catalog. */
-export function gibNumber(bytes: number): number {
-  return Math.round((bytes / 1024 ** 3) * 10) / 10
+/**
+ * Bytes as whole MiB below 1 GiB, else GiB with one decimal, stepping by 1024 as
+ * the Services page does. A reading above zero never rounds down to 0. The
+ * number and unit only: the unit's text is in the catalog.
+ */
+export function memorySize(bytes: number): { value: number; unit: 'mb' | 'gb' } {
+  const mib = Math.round(bytes / 1024 ** 2)
+  if (mib < 1024) return { value: bytes > 0 ? Math.max(1, mib) : 0, unit: 'mb' }
+  return { value: Math.round((bytes / 1024 ** 3) * 10) / 10, unit: 'gb' }
 }
 
 /** One argv as a person would type it: an arg with a space or quote is quoted. */
@@ -409,8 +589,8 @@ export function envKeyNames(envs?: readonly (readonly string[])[]): string[] {
 /**
  * Split the names the stub writes skipped by whether they ended up stubbed anyway.
  * Kiro Crew's own servers follow `kirocrew-core`'s stub decision, so one whose own
- * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the latest
- * write's `stub_servers` (the set in effect after it); without one, every skip stands.
+ * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the apply's
+ * `stub_servers` (the set in effect after it); without one, every skip stands.
  */
 export function settleSkipped(
   skipped: readonly string[],
@@ -418,6 +598,49 @@ export function settleSkipped(
 ): { stubbed: string[]; skipped: string[] } {
   const set = new Set(inEffect ?? [])
   return { stubbed: skipped.filter(n => set.has(n)), skipped: skipped.filter(n => !set.has(n)) }
+}
+
+/** What one gesture that shares several servers did (`shareMany`). */
+export type ShareManyOutcome = {
+  shared: number
+  skipped: string[]
+  failed: string[]
+  restart: boolean
+  /** The apply's `stub_servers`, for `settleSkipped`; absent when nothing was applied. */
+  inEffect?: string[]
+  /** The last write's `sharing_on`, when one reported it. */
+  sharingOn?: boolean
+}
+
+/**
+ * Share each planned server, pinned to the launch read for it, then apply them
+ * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * and open chats reset once for the whole gesture, not once per server. A failed
+ * apply counts every server it would have applied as failed, as a failed write does.
+ */
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+  const written: string[] = []
+  const skipped: string[] = []
+  const failed: string[] = []
+  let sharingOn: boolean | undefined
+  for (const { name, expected } of plan) {
+    try {
+      const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
+      if (w.stubbed?.includes(name)) written.push(name)
+      else skipped.push(name)
+      if (typeof w.sharing_on === 'boolean') sharingOn = w.sharing_on
+    } catch {
+      failed.push(name)
+    }
+  }
+  if (written.length === 0) return { shared: 0, skipped, failed, restart: false, sharingOn }
+  try {
+    const a = await api.mcpGatewayApplyStubs()
+    const inEffect = Array.isArray(a.stub_servers) ? a.stub_servers : undefined
+    return { shared: written.length, skipped, failed, restart: a.restart_required === true, inEffect, sharingOn }
+  } catch {
+    return { shared: 0, skipped, failed: [...failed, ...written], restart: false, sharingOn }
+  }
 }
 
 /** Evidence tiers that argue AGAINST sharing, as opposed to merely not endorsing it. */

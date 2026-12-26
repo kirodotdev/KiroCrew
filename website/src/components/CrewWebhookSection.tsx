@@ -1,10 +1,10 @@
 /**
  * The webhook pane of the crew editor: which webhook tokens can wake this crew.
  *
- * Read-only by design. Minting and revoking stay on the Webhooks page, which
- * owns the one-time secret reveal and the kill switch; this pane answers the
- * crew-shaped question — "can an outside system wake THIS crew, and with what
- * credential" — and links out for management.
+ * Read-only by design. Settings > Webhooks makes, pauses and deletes a Bot's
+ * connections, owns the kill switch, and links on to the Advanced page for tokens
+ * that start isolated runs; this pane answers the crew-shaped question — "can an
+ * outside system wake THIS crew, and with what credential" — and links there.
  *
  * Honesty rule, same as CrewWakeSection's: absence of an answer and an answer
  * of "none" are different claims. And a third case is specific to webhooks —
@@ -19,7 +19,7 @@ import { api, type WebhookTokenEntry } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
-import { crewWebhooksQueryKey, webhookBoundToCrew, webhookCanCallIn } from './crew/wakesCrew'
+import { crewWebhooksQueryKey, webhookBoundToCrew, webhookCanCallIn, tokenHasExpired, type CrewBindingLike } from './crew/wakesCrew'
 
 import { i18nT } from '../i18n/t'
 
@@ -60,6 +60,11 @@ function TokenRow({ token, systemOff }: { token: WebhookTokenEntry; systemOff: b
               {i18nT('components.crewWebhookSection.off')}
             </Badge>
           )}
+          {token.enabled !== false && tokenHasExpired(token) && (
+            <Badge variant="warn" className="ml-auto shrink-0 sm:ml-0" data-testid="crew-webhook-row-expired">
+              {i18nT('pages.settings.webhooksPanel.expired')}
+            </Badge>
+          )}
           {token.require_signature && (
             <Badge variant="muted" className={`shrink-0 ${off ? '' : 'ml-auto sm:ml-0'}`} title={i18nT('pages.webhooksPage.request_signing')}>
               <ShieldCheck className="lucide-inline" aria-hidden="true" />
@@ -73,8 +78,10 @@ function TokenRow({ token, systemOff }: { token: WebhookTokenEntry; systemOff: b
 }
 
 export default function CrewWebhookSection({ crew, onNavigateAway }: {
-  crew: string
-  /** How to leave for the Webhooks page. Mounted inside an editor with other
+  /** The crew's saved record: which tokens can start its turns is decided by
+   *  the template it runs (see `webhookBoundToCrew`). */
+  crew: CrewBindingLike | undefined
+  /** How to leave for Settings > Webhooks. Mounted inside an editor with other
    *  unsaved panes, the host passes a guarded navigate so the jump asks before
    *  discarding them; a standalone mount omits it and navigates directly. */
   onNavigateAway?: (to: string) => void
@@ -87,13 +94,13 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
   })
   const tokens: WebhookTokenEntry[] = data?.tokens || []
   const killSwitchOff = !!data && data.switch_on === false
-  const bound = tokens.filter(t => webhookBoundToCrew(t, crew))
+  const bound = tokens.filter(t => webhookBoundToCrew(t, crew, data?.contexts))
   // Only tokens that can actually call in belong in the any-crew warning: a
   // silenced unbound token — its own switch or the global one — cannot in fact
   // wake anything, and warning about it two lines under "nothing can call in"
   // would have the pane contradicting itself about a security-relevant fact.
   const unbound = tokens.filter(
-    t => !t.agent && webhookCanCallIn(t, !killSwitchOff),
+    t => !t.agent && !t.target && webhookCanCallIn(t, !killSwitchOff),
   )
 
   const body = isLoading
@@ -102,7 +109,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
       ? (
         <div className="flex items-center gap-2">
           {/* Read failure; the section holds no draft of its own (tokens are
-              edited on the Webhooks page). Suppressed when hosted in the
+              edited in Settings > Webhooks). Suppressed when hosted in the
               in-place editor (`onNavigateAway` set): the /chat hand-off would
               unmount the host modal's unsaved panes, which this section cannot
               see — Retry still works there. */}
@@ -128,7 +135,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
     <section className="flex flex-col gap-3" data-testid="crew-webhook-section">
       <div className="flex items-center gap-2">
         <h3 className="text-[12px] font-semibold uppercase tracking-wider text-muted">{i18nT('components.crewWebhookSection.webhooks_that_wake_this_crew')}</h3>
-        <Btn className="ml-auto" onClick={() => leaveFor('/webhooks')}>
+        <Btn className="ml-auto" onClick={() => leaveFor('/settings/webhooks')}>
           <ExternalLink className="lucide-inline" aria-hidden="true" />
           {i18nT('components.crewWebhookSection.open_webhooks')}
         </Btn>
@@ -145,8 +152,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
         </p>
       )}
       {/* An unbound token may name ANY crew per request — this one included —
-          so its existence belongs in this pane's answer, not only on the
-          Webhooks page. */}
+          so its existence belongs in this pane's answer too. */}
       {!isLoading && !isError && unbound.length > 0 && (
         <p className="m-0 flex items-center gap-2 text-[11.5px] leading-relaxed text-muted" data-testid="crew-webhook-unbound-note">
           <TriangleAlert className="lucide-inline shrink-0" aria-hidden="true" />

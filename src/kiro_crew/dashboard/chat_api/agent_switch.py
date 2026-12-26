@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from aiohttp import web
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         LLMProvider,
         _app_cancel_denied,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _default_template_stamp,
@@ -33,6 +34,8 @@ if TYPE_CHECKING:
         _subagents_attached_response,
         _switch_target_busy,
         _workspace_name_for_dir,
+        app_agent_refusal,
+        audit_app_slot_denial,
         cached_project_agent_names,
         default_project_dir,
         default_template,
@@ -55,10 +58,12 @@ if TYPE_CHECKING:
         sel,
         session_agent_selection_name,
         session_switch_notice,
+        slot_history_key,
         slot_not_found,
         switch_announcement,
         warm_project_agent_names,
     )
+    from kiro_crew.history import ConversationLog
 
 
 async def _append_session_switch_notice(slot: _ChatSlot, switch: str, value: str) -> None:
@@ -154,6 +159,13 @@ class SlotAgentSwitchCaller(NamedTuple):
     #: Mode root onto the configured conductor. Its move turns nothing on, so it is
     #: not counted as Crew Mode turning on.
     crew_mode_migration: bool = False
+    #: The caller's own admission, re-checked at the commit (synchronous, in the
+    #: no-await section before the selection is published). A channel caller
+    #: whose gates can close during the awaits above (an operator turning the
+    #: channel off, archiving it, removing the user) passes it, so a closed gate
+    #: refuses the switch instead of committing it. None for the dashboard's
+    #: own doors, whose per-request checks already ran.
+    still_permitted: Callable[[], bool] | None = None
 
     @classmethod
     def for_request(cls, request: web.Request) -> SlotAgentSwitchCaller:
@@ -275,8 +287,44 @@ def _has_user_message(slot: _ChatSlot) -> bool:
     return any(isinstance(row, dict) and row.get("role") == "user" for row in slot.messages)
 
 
+def _transcript_has_user_message(log: ConversationLog, key: str) -> bool:
+    """Whether *key*'s chained transcript has a user row, its size-rotated archive included.
+
+    Blocking, so run off the loop. The live files are read first and the archive
+    only when they hold none: a rotation archives its rows before it rewrites the
+    live head, so one landing between the two reads is still seen. Also True when
+    archived rows are gone, cut or unreadable and the chat has rotated (a live file
+    whose ``rotation_generation`` is past 0) or still has archive segments: one of
+    them may be that row. And True for a file whose live transcript is missing while
+    its archive segments remain: those rows are not read without the live file. A
+    record of archived rows alone never locks a chat that has not rotated: the trash
+    leaves a chat's record behind, and a new chat that reuses the key reads it.
+    """
+    from kiro_crew.history_archive_tail import has_archive, newest_first
+
+    def has_user(rows: Iterable[dict]) -> bool:
+        return any(row.get("role") == "user" for row in rows)
+
+    if log.read_oldest_first(key, has_user, chained=True):
+        return True
+    found, whole = newest_first(log, key, has_user, chained=True, all_recorded=True)
+    if found:
+        return True
+    members = log._read_projection._chain_keys(key)
+    if not whole and any(
+        has_archive(log, member) or (log.has_log(member) and log.rotation_generation(member) > 0)
+        for member in members
+    ):
+        return True
+    return any(not log.has_log(member) and has_archive(log, member) for member in members)
+
+
 def _crew_mode_lock_refusal(
-    slot: _ChatSlot, agent_name: str, agent_kind: Any, caller: SlotAgentSwitchCaller
+    slot: _ChatSlot,
+    agent_name: str,
+    agent_kind: Any,
+    caller: SlotAgentSwitchCaller,
+    transcript_has_user: bool = False,
 ) -> web.Response | None:
     """409 ``crew_mode_locked`` when *slot* is a Crew Mode root and this switch moves it.
 
@@ -289,6 +337,9 @@ def _crew_mode_lock_refusal(
     (``agent.crew_mode_agent``) in the template namespace, whoever asks: the Crew
     Mode migration, or a person moving a root the migration never visited. Read under
     the slot lock, so a switch that turned Crew Mode on just before this one is seen.
+    *transcript_has_user* is the conversation's transcript, size-rotated archive
+    included, read off the loop: a tab can hold none of its rows (the result tab of
+    a closed chat).
     """
     from kiro_crew import crew_mode
 
@@ -307,6 +358,7 @@ def _crew_mode_lock_refusal(
     if (
         agent_kind in ("", "template")
         and not crew_mode.stamp_for_switch(agent_name, "template")
+        and not transcript_has_user
         and not _has_user_message(slot)
     ):
         return None
@@ -324,11 +376,11 @@ def _crew_mode_lock_refusal(
         outcome="denied",
         source=CREW_MODE_LOCKED,
         resources=f"slot={slot.key}",
-        error="an Ultra Mode chat stays on its own agent",
+        error="a conductor mode chat stays on its own agent",
     )
     return web.json_response(
         {
-            "error": "this chat is in Ultra Mode, which stays on its own agent",
+            "error": "this chat is in conductor mode, which stays on its own agent",
             "code": CREW_MODE_LOCKED,
         },
         status=409,
@@ -379,6 +431,28 @@ async def switch_slot_agent(
     in-turn ``/agent <name>`` command. Answers the route's own responses, so a
     non-HTTP caller reads ``status`` and the JSON ``error``/``code`` body.
     """
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.session_control_parts.caller_access import code_channel_binding_of
+    from kiro_crew.slack import conductor_thread
+
+    bound = code_channel_binding_of(state, slot)
+    if getattr(bound, "thread", False) is True and agent_name not in crew_mode.conductor_agents():
+        # A Conductor thread's session keeps a conductor for good: the dispatch
+        # exemption keys on the thread's binding, so a non-conductor would inherit
+        # it. Moving to another conductor (the Crew Mode migration after
+        # ``agent.crew_mode_agent`` changes) keeps the thread what it is.
+        sel().log_api_access(
+            caller=caller.remote,
+            operation="chat.slot_agent",
+            outcome="denied",
+            source="conductor_thread",
+            resources=f"slot={slot.key}",
+            error="conductor thread agent is locked",
+        )
+        return web.json_response(
+            {"error": conductor_thread.LOCKED_TEXT, "code": "conductor_thread_agent_locked"},
+            status=409,
+        )
     if slot.mode == members_mod.DM_SLOT_MODE and not members_mod.is_dispatchable_member_name(
         slot.agent
     ):
@@ -479,6 +553,26 @@ async def switch_slot_agent(
         # kept the old agent. Resolved INSIDE the lock: the binding can land
         # while this request waits on it.
         session_key = effective_session_key(slot)
+        # The transcript the agent metadata is written to. A channel-born slot's
+        # conversation lives in the channel transcript (``slot_history_key``),
+        # which the restore scan and the Slack thread hydration both read; the
+        # ``dashboard:`` spelling names a file neither reads. Every other slot
+        # keeps its own ``dashboard:`` transcript, linked cron/workflow tabs
+        # included. Resolved once, so a rollback restores the file it wrote.
+        transcript_key = slot_history_key(slot) if slot.channel_origin else _history_key_for(name)
+
+        def _forget_slack_thread_agent() -> None:
+            """After a refusal restored the channel transcript, have Slack re-read it.
+
+            Slack hydration reads ``transcript_key`` too: a thread message landing
+            between this switch's metadata write and its restore cached the refused
+            agent. Called once the restore write has returned.
+            """
+            if slot.channel_origin and session_key.startswith("slack:"):
+                from kiro_crew.slack.handler import adopt_dashboard_thread_agent
+
+                adopt_dashboard_thread_agent(session_key, None)
+
         # Now serialize against every OTHER alias slot on this same session.
         # slot._lock is created per _ChatSlot and so is DISJOINT across
         # aliases. Keyed on the value resolved just above -- the same one the
@@ -516,7 +610,23 @@ async def switch_slot_agent(
                 },
                 status=503,
             )
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        # A root's window may hold none of its conversation's rows (the result tab
+        # of a closed chat), so the transcript itself is read too, its size-rotated
+        # archive included. Unread, the lock answers from the window alone.
+        transcript_has_user = False
+        if crew_mode.slot_is_crew_mode_root(slot) and not _has_user_message(slot):
+            try:
+                log = state.conversation_log
+                transcript_has_user = log is not None and await asyncio.to_thread(
+                    _transcript_has_user_message, log, slot_history_key(slot)
+                )
+            except Exception:
+                logger.warning(
+                    "agent switch: transcript of %s unread, so the lock reads its window alone",
+                    slot.key,
+                    exc_info=True,
+                )
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         owner_request = caller.owner
@@ -546,6 +656,12 @@ async def switch_slot_agent(
                 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 
                 return _store_unavailable_response(slot.memory_store, exc)
+            named = not stamped_default  # the stamped default comes from defaults
+            if caller.app and (bot_reason := app_agent_refusal(choice_cfg, choice, named=named)):
+                # Owning a session is not being given a Bot (``app_names_bot``): an
+                # app's session switches among the app's own agents.
+                audit_app_slot_denial(caller.app, "chat.slot_agent", slot.key, bot_reason)
+                return slot_not_found()
             choice_store = choice_cfg.memory_stores.get(choice.memory_store_name)
             if choice_store is not None and choice_store.memory_version == 2:
                 denied = await caller.require_owner("chat.slot_agent")
@@ -601,6 +717,11 @@ async def switch_slot_agent(
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # A background job runs between turns, so the turn probe above reads idle,
+        # and the reset would stop it. The reset re-reads it in its lock hold.
+        jobs_409 = _background_jobs_response(busy_provider)
+        if jobs_409 is not None:
+            return jobs_409
         # Rollback baseline for the session_rebound path below. The commit is
         # otherwise deliberately not rolled back on a failing reset (see the
         # teardown_incomplete comment), so this is the ONE case that unwinds.
@@ -621,14 +742,7 @@ async def switch_slot_agent(
         pre_await_project = slot.project
         pre_await_memory_store = slot.memory_store
 
-        # Resolve workspace from agent bindings. The response value is seeded
-        # from the slot's CURRENT workspace, not a "default" literal: if
-        # resolution below fails, the response still names this value, and
-        # the acting tab writes it into its store — a fabricated
-        # "default" would pin the chip to a workspace the slot does not hold
-        # (the websocket rebroadcast corrects it only when the socket is up,
-        # which is exactly when the optimistic write is load-bearing).
-        workspace = slot.workspace or "default"
+        # Resolve workspace from agent bindings.
         assignment_resolved = False
         new_agent_kind = ""
         committed_agent: str | None = None
@@ -670,6 +784,25 @@ async def switch_slot_agent(
                     selection_kind=choice.selection_kind,
                     validate_memory_files=False,
                 )
+            from kiro_crew.config.loader_snapshots import rescan_before_refusal
+
+            if (
+                agent_kind != "member"
+                and not bindings.requested_resolved
+                and await rescan_before_refusal()
+            ):
+                # The snapshot may lack a template whose file is on disk (a
+                # member comes from the config just loaded). The rebind and
+                # compare-and-set checks below cover the extra await.
+                bindings = await asyncio.to_thread(
+                    resolve_agent_bindings,
+                    cfg,
+                    agent_name,
+                    pre_await_project or None,
+                    validate_memory_files=False,
+                    selection_kind=agent_kind,
+                )
+            if not owner_request:
                 selected_store = cfg.memory_stores.get(bindings.memory_store_name)
                 if selected_store is not None and selected_store.memory_version == 2:
                     # The member may have moved to V2 during resolution. No
@@ -681,7 +814,6 @@ async def switch_slot_agent(
             new_agent_kind = bindings.selection_kind if assignment_resolved else ""
             ws_name = _workspace_name_for_dir(cfg, bindings.workspace_dir)
             new_workspace = ws_name
-            workspace = ws_name
             new_memory_store = bindings.memory_store_name
             # A project-scope agent exists only inside slot.project: kiro-cli
             # resolves --agent against $PWD/.kiro/agents, so resetting the
@@ -779,7 +911,7 @@ async def switch_slot_agent(
                     # Either way the agent expressed no workspace preference,
                     # and retargeting on a fallback discards the directory the
                     # user chose and runs the next turn's tools elsewhere.
-                    new_project = default_project_dir(workspace)
+                    new_project = default_project_dir(ws_name)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -837,7 +969,7 @@ async def switch_slot_agent(
         # above ran before agent resolution, and a send that lands while resolution
         # awaits (a slash command completes without either switch lock) gives an
         # empty root its first user message, which is what locks it.
-        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)
+        locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
         # The channel pin, read again in this no-await window with the resolved
@@ -845,6 +977,12 @@ async def switch_slot_agent(
         pinned = _channel_pin_refusal(slot, agent_name, new_agent_kind)
         if pinned is not None:
             return pinned
+        # The caller's own gates, at the commit: nothing above re-checks them.
+        if caller.still_permitted is not None and not caller.still_permitted():
+            return web.json_response(
+                {"error": "the caller is no longer permitted", "code": "caller_not_permitted"},
+                status=403,
+            )
         slot.agent = _CommitToken(agent_name)
         slot.agent_kind = _CommitToken(new_agent_kind)
         committed_agent = slot.agent
@@ -1027,6 +1165,13 @@ async def switch_slot_agent(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        def _runs_jobs() -> bool:
+            # Read in the reset's pop lock hold: a job recorded after every check
+            # above, while the reset waited for that lock, still declines it.
+            return provider_running_jobs(state.sessions.get_provider(session_key)) > 0
+
         reset_ok = True
         # The switch is COMMITTED already (slot.agent above), so a POST-POP
         # teardown raise is answered as a success with a degraded-teardown
@@ -1044,7 +1189,7 @@ async def switch_slot_agent(
         # reads.
         try:
             reset_verdict = await _reset_slot_session_or_warn(
-                state, slot, session_key, switch_kind="agent"
+                state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
             )
         except BaseException:
             # The identity probe proved the pop never happened: the old
@@ -1072,6 +1217,11 @@ async def switch_slot_agent(
             # there was nothing to tear down — the next message cold-starts
             # under the new binding, which is what the reset would arrange.
             busy_provider = state.sessions.get_provider(session_key)
+            jobs_409 = _background_jobs_response(busy_provider)
+            if jobs_409 is not None:
+                # The reset declined on a job recorded after the check above.
+                _rollback_switch()
+                return jobs_409
             if isinstance(busy_provider, LLMProvider):
                 if busy_provider.has_active_turn():
                     _rollback_switch()
@@ -1086,7 +1236,7 @@ async def switch_slot_agent(
                 # the first-attempt guard prevents.
                 try:
                     reset_verdict = await _reset_slot_session_or_warn(
-                        state, slot, session_key, switch_kind="agent"
+                        state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
                     )
                 except BaseException:
                     _rollback_switch()
@@ -1096,6 +1246,11 @@ async def switch_slot_agent(
                     teardown_incomplete = True
                 else:
                     reset_ok = reset_verdict
+                if not reset_ok and not teardown_incomplete:
+                    jobs_409 = _background_jobs_response(state.sessions.get_provider(session_key))
+                    if jobs_409 is not None:
+                        _rollback_switch()
+                        return jobs_409
                 if (
                     not reset_ok
                     and not teardown_incomplete
@@ -1127,7 +1282,7 @@ async def switch_slot_agent(
         # agent after a gateway restart. INSIDE the lock: two racing switches
         # otherwise interleave their metadata writes, and a stalled earlier
         # write finishing last would restore the older agent on restart.
-        # Deliberately ``_history_key_for``, NOT ``session_key``: this names
+        # Deliberately ``transcript_key``, NOT ``session_key``: this names
         # the slot's TRANSCRIPT (the .jsonl the restart scan reads), not the
         # live session the reset above addressed — the same history-vs-session
         # split ``_cancel_target`` documents.
@@ -1139,7 +1294,7 @@ async def switch_slot_agent(
                 try:
                     await drained_to_thread(
                         conversation_log.update_metadata,  # type: ignore[union-attr]
-                        _history_key_for(name),
+                        transcript_key,
                         {
                             "agent": str(slot.agent),
                             "agent_kind": slot.agent_kind,
@@ -1155,6 +1310,7 @@ async def switch_slot_agent(
                         "Failed to restore agent metadata for slot %s", name, exc_info=True
                     )
                 finally:
+                    _forget_slack_thread_agent()
                     state.push_slots_update()
 
             try:
@@ -1164,7 +1320,7 @@ async def switch_slot_agent(
                 # chat/WS/heartbeat).
                 await drained_to_thread(
                     conversation_log.update_metadata,
-                    _history_key_for(name),
+                    transcript_key,
                     {
                         "agent": agent_name,
                         "agent_kind": new_agent_kind,
@@ -1191,6 +1347,15 @@ async def switch_slot_agent(
                     status=503,
                 )
 
+        # The object that holds this switch's choice. An unlocked writer
+        # (openai_compat) can store the same name as a new object; that is still
+        # this choice. One identity for every re-check below: the selection
+        # guards, the owner pick and the member grant all compare against it.
+        held_agent = (
+            slot.agent
+            if slot.agent == committed_agent and slot.agent_kind == committed_agent_kind
+            else committed_agent
+        )
         if effective_session_key(slot) != session_key:
             # A binding can land during the metadata await too — the rebound
             # guard above ran BEFORE that await, so it must be re-validated
@@ -1208,7 +1373,7 @@ async def switch_slot_agent(
                 try:
                     await drained_to_thread(
                         state.conversation_log.update_metadata,
-                        _history_key_for(name),
+                        transcript_key,
                         {
                             "agent": str(slot.agent),
                             "agent_kind": slot.agent_kind,
@@ -1223,14 +1388,130 @@ async def switch_slot_agent(
                     logger.warning(
                         "Failed to restore agent metadata for slot %s", name, exc_info=True
                     )
+            _forget_slack_thread_agent()
             return web.json_response(
                 {"error": "slot session was rebound during the switch", "code": "session_rebound"},
                 status=409,
             )
 
+        async def _guarded_selection(
+            held: Any, held_name: str, held_bindings: Any, *, raced: bool
+        ) -> Any:
+            """Run the member guards, then record the selection for ``held``.
+
+            One guard sequence for the owner's choice and for a different agent
+            that won the race: nothing durable is written unless every guard
+            passes, and each await is followed by the slot/session re-check
+            against the same ``held`` identity.
+            """
+            from kiro_crew.execution_context import read_session_execution
+
+            def _still_held() -> bool:
+                return (
+                    state._slots.get(slot.key) is slot
+                    and slot.agent is held
+                    and effective_session_key(slot) == session_key
+                )
+
+            # Validate the old conversation BEFORE publishing its new
+            # canonical identity; otherwise that publication would conceal
+            # template history from the member-selection guard.
+            selected_memory = cfg.memory_stores.get(held_bindings.memory_store_name)
+            initial_execution = await asyncio.to_thread(read_session_execution, session_key)
+            if raced and initial_execution is not None and initial_execution.member_id is not None:
+                # The conversation belongs to its member: another agent's win
+                # does not move it (the owner's pick is refused up front).
+                raise _MemberMemoryRequiresNewConversation(
+                    "This conversation belongs to its original member."
+                )
+            changed_member = initial_execution is None or initial_execution.member_id != getattr(
+                selected_memory, "owner_member_id", None
+            )
+            if (
+                selected_memory is not None
+                and selected_memory.memory_version == 2
+                and changed_member
+            ):
+                if raced and await caller.require_owner("chat.slot_agent") is not None:
+                    raise PermissionError("member memory needs the owner")
+                if slot.messages:
+                    raise _MemberMemoryRequiresNewConversation(
+                        "Open a new conversation to use this bot's memory."
+                    )
+                await release_prewarmed_session(state, session_key, held_name, cfg)
+                await pin_private_agent_store(
+                    state,
+                    session_key,
+                    held_name,
+                    cfg,
+                    memory_mode=slot.memory_mode,
+                    validate_only=True,
+                )
+                if not _still_held() or slot.messages:
+                    raise ValueError("The conversation changed during member selection.")
+            return await _record_explicit_agent_selection(
+                session_key,
+                held_name,
+                held_bindings,
+                config=cfg,
+                memory_mode=slot.memory_mode,
+                app=slot._app or "",
+            )
+
+        # The durable selection this switch committed, with the agent object it
+        # was recorded for: what a Slack thread hydrating from the transcript
+        # would run, so the live thread entry below is published from it.
+        thread_selection: tuple[Any, Any] | None = None
+        if slot.agent is not held_agent:
+            # A different agent won the race and keeps its write; this answer
+            # stays 200. Its durable selection is recorded only when the same
+            # guards the owner's choice runs all pass, and names the agent the
+            # slot holds now, so the record never names an agent the slot is not
+            # running. A refusal writes nothing durable.
+            raced_agent = slot.agent
+            raced_name = str(raced_agent or "")
+            raced_change = None
+            try:
+                raced_bindings = await asyncio.to_thread(
+                    resolve_agent_bindings,
+                    cfg,
+                    raced_name,
+                    slot.project or None,
+                    validate_memory_files=False,
+                    selection_kind=str(slot.agent_kind or ""),
+                )
+                if raced_bindings.requested_resolved:
+                    raced_change = await _guarded_selection(
+                        raced_agent, raced_name, raced_bindings, raced=True
+                    )
+                    if (
+                        state._slots.get(slot.key) is not slot
+                        or slot.agent is not raced_agent
+                        or effective_session_key(slot) != session_key
+                    ):
+                        await drained_to_thread(restore_agent_selection, session_key, raced_change)
+                    else:
+                        thread_selection = (raced_agent, raced_change)
+                        if state.conversation_log and not slot.is_restricted:
+                            await drained_to_thread(
+                                state.conversation_log.update_metadata,
+                                transcript_key,
+                                {"agent": raced_name, "agent_kind": str(slot.agent_kind or "")},
+                            )
+            except asyncio.CancelledError:
+                if raced_change is not None:
+                    await drained_to_thread(restore_agent_selection, session_key, raced_change)
+                raise
+            except Exception:
+                logger.warning(
+                    "Left the agent selection of slot %s unrecorded for %r",
+                    name,
+                    raced_name,
+                    exc_info=True,
+                )
         # Every authorized choice must update both durable records. Only an
         # owner choice can also admit an unbound restored member.
-        if slot.agent is committed_agent and assignment_resolved:
+        elif assignment_resolved:
             selection_change = None
             selection_error = None
 
@@ -1241,66 +1522,27 @@ async def switch_slot_agent(
                 finally:
                     # The protected drain may re-raise cancellation. History
                     # must still settle before the slot/session locks release.
-                    if state.conversation_log and not slot.is_restricted:
-                        await drained_to_thread(
-                            state.conversation_log.update_metadata,
-                            _history_key_for(name),
-                            {
-                                "agent": str(slot.agent),
-                                "agent_kind": slot.agent_kind,
-                                **(
-                                    {"crew_mode_agent": str(slot.crew_mode_agent or "")}
-                                    if crew_stamp_moves
-                                    else {}
-                                ),
-                            },
-                        )
+                    try:
+                        if state.conversation_log and not slot.is_restricted:
+                            await drained_to_thread(
+                                state.conversation_log.update_metadata,
+                                transcript_key,
+                                {
+                                    "agent": str(slot.agent),
+                                    "agent_kind": slot.agent_kind,
+                                    **(
+                                        {"crew_mode_agent": str(slot.crew_mode_agent or "")}
+                                        if crew_stamp_moves
+                                        else {}
+                                    ),
+                                },
+                            )
+                    finally:
+                        _forget_slack_thread_agent()
 
             try:
-                # Validate the old conversation BEFORE publishing its new
-                # canonical identity; otherwise that publication would conceal
-                # template history from the member-selection guard.
-                selected_memory = cfg.memory_stores.get(bindings.memory_store_name)
-                from kiro_crew.execution_context import read_session_execution
-
-                initial_execution = await asyncio.to_thread(read_session_execution, session_key)
-                changed_member = (
-                    initial_execution is None
-                    or initial_execution.member_id
-                    != getattr(selected_memory, "owner_member_id", None)
-                )
-                if (
-                    selected_memory is not None
-                    and selected_memory.memory_version == 2
-                    and changed_member
-                ):
-                    if slot.messages:
-                        raise _MemberMemoryRequiresNewConversation(
-                            "Open a new conversation to choose member memory."
-                        )
-                    await release_prewarmed_session(state, session_key, agent_name, cfg)
-                    await pin_private_agent_store(
-                        state,
-                        session_key,
-                        agent_name,
-                        cfg,
-                        memory_mode=slot.memory_mode,
-                        validate_only=True,
-                    )
-                    if (
-                        state._slots.get(slot.key) is not slot
-                        or slot.agent is not committed_agent
-                        or effective_session_key(slot) != session_key
-                        or slot.messages
-                    ):
-                        raise ValueError("The conversation changed during member selection.")
-                selection_change = await _record_explicit_agent_selection(
-                    session_key,
-                    agent_name,
-                    bindings,
-                    config=cfg,
-                    memory_mode=slot.memory_mode,
-                    app=slot._app or "",
+                selection_change = await _guarded_selection(
+                    held_agent, agent_name, bindings, raced=False
                 )
             except asyncio.CancelledError:
                 await _rollback_owner_selection()
@@ -1309,7 +1551,7 @@ async def switch_slot_agent(
                 selection_error = exc
             if selection_error is not None or (
                 state._slots.get(slot.key) is not slot
-                or slot.agent is not committed_agent
+                or slot.agent is not held_agent
                 or effective_session_key(slot) != session_key
             ):
                 await _rollback_owner_selection()
@@ -1337,8 +1579,9 @@ async def switch_slot_agent(
                 )
             # A non-owner choice preserves the recorded session assignment.
             slot._memory_assignment_from_history = not owner_request
+            thread_selection = (held_agent, selection_change)
 
-        owner_pick = slot.agent is committed_agent and assignment_resolved and caller.owner
+        owner_pick = slot.agent is held_agent and assignment_resolved and caller.owner
         if owner_pick:
             slot._memory_assignment_from_history = False
 
@@ -1371,7 +1614,7 @@ async def switch_slot_agent(
 
             if (
                 state._slots.get(slot.key) is slot
-                and slot.agent is committed_agent
+                and slot.agent is held_agent
                 and effective_session_key(slot) == pin_key
                 and not slot.messages
             ):
@@ -1388,7 +1631,7 @@ async def switch_slot_agent(
                     await release_prewarmed_session(state, pin_key, agent_name, pin_cfg)
                     if (
                         state._slots.get(slot.key) is not slot
-                        or slot.agent is not committed_agent
+                        or slot.agent is not held_agent
                         or effective_session_key(slot) != pin_key
                         or slot.messages
                     ):
@@ -1410,7 +1653,7 @@ async def switch_slot_agent(
                     return _store_unavailable_response(slot.memory_store, exc)
                 # Agent committed: a raced message uses the new agent and confirms its grant.
                 if assigned_store and (
-                    state._slots.get(slot.key) is not slot or slot.agent is not committed_agent
+                    state._slots.get(slot.key) is not slot or slot.agent is not held_agent
                 ):
                     # No unwind: the owner's grant on this slot's own key is valid and immutable.
                     return web.json_response(
@@ -1423,12 +1666,34 @@ async def switch_slot_agent(
                 if assigned_store and slot.memory_store != assigned_store:
                     slot.memory_store = assigned_store
 
-        # Snapshot the response's workspace LAST, immediately before leaving
-        # the lock: the metadata await above yields the event loop, so a
-        # concurrent /workspace pick can land after the commit — the response
-        # (which the acting tab writes into its store) must name the slot's
-        # newest reality, not a pre-await snapshot.
-        workspace = slot.workspace or "default"
+        # A channel-born Slack tab's next Slack message starts the session the
+        # reset tore down, on the agent Slack keeps for the thread, not on
+        # ``slot.agent``. Hand Slack the agent the slot holds now (a raced
+        # writer's win included), with no await since the last re-check. The
+        # name is the one hydration reads back from the transcript: the
+        # committed execution record's template (a crewmate alias is not an
+        # agent the runtime can launch), else the bare name when no record
+        # was written for the agent the slot holds.
+        if (
+            slot.channel_origin
+            and session_key.startswith("slack:")
+            and state._slots.get(slot.key) is slot
+            and effective_session_key(slot) == session_key
+        ):
+            from kiro_crew.execution_context import EXECUTION_CONTEXT_KEY
+            from kiro_crew.messaging.session_resume import session_agent_from_metadata
+            from kiro_crew.slack.handler import adopt_dashboard_thread_agent
+
+            thread_agent = str(slot.agent or "")
+            if thread_selection is not None and thread_selection[0] is slot.agent:
+                change = thread_selection[1]
+                if change is not None:
+                    # The record as the metadata line carries it, so the name is
+                    # the one hydration's own reader returns.
+                    recorded = {EXECUTION_CONTEXT_KEY: change.published}
+                    thread_agent = session_agent_from_metadata(recorded) or thread_agent
+            adopt_dashboard_thread_agent(session_key, thread_agent)
+
         # The switch is committed and the session reset: mark the boundary in
         # the transcript, still inside both locks. A re-pick of the bound agent
         # changes nothing the row could name, so it appends none.
@@ -1452,14 +1717,41 @@ async def switch_slot_agent(
         await adopt_crew_mode_board_on_switch(slot, agent_name, state)
     # The reset destroyed any eagerly created session; picking an agent is
     # itself a strong first-message intent signal (it also resets the
-    # project), so re-arm the speculative spawn for the new bindings.
-    schedule_eager_spawn(state, slot, start_priority=person_priority(caller.owner))
+    # project), so re-arm the speculative spawn for the new bindings. The reset
+    # keeps the resume sid of a chat with history, so that spawn opts into the
+    # resume prefetch; it would otherwise be refused and the next message would
+    # wait on the session/load. Only for a sid the map still resumes (the same
+    # on-loop lookup get_or_create makes): an unused prewarm's sid is dropped by
+    # the reset, and a new chat has none, so both keep the fresh spawn a resume
+    # prefetch would refuse. Not after an incomplete teardown, whose old process
+    # may still hold the conversation.
+    retained = not teardown_incomplete and bool(state.sessions.resumable_sid(session_key))
+    schedule_eager_spawn(
+        state,
+        slot,
+        allow_resume=retained,
+        start_priority=person_priority(caller.owner),
+    )
+    # On a chat with no row the welcome page shows the new agent's greeting, and
+    # the pick writes none there (the boundary notice above is withheld).
+    from kiro_crew.dashboard.agent_welcome import refresh_welcome_preview
+
+    await refresh_welcome_preview(state, slot)
     state.push_slots_update()
+    # The acting tab writes this answer into its store, even after a slots frame
+    # from a newer switch that committed while this one awaited (the greeting read
+    # above runs after both locks are released). So the answer is read from the
+    # slot here, after the last await and with none between the reads: the agent,
+    # namespace and workspace the slot holds now, as one binding. A slot replaced
+    # under this name meanwhile answers the 404 a missing one gets, so the tab
+    # never writes this binding over the new slot's row.
+    if state._slots.get(name) is not slot:
+        return slot_not_found()
     resp_body: dict = {
         "ok": True,
-        "agent": agent_name,
+        "agent": slot.agent or "",
         "agent_kind": slot.agent_kind,
-        "workspace": workspace,
+        "workspace": slot.workspace or "default",
     }
     if teardown_incomplete:
         # Advisory only — the switch itself succeeded and the response

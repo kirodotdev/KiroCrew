@@ -19,12 +19,14 @@ import { api } from '../api/client'
 import { Badge, Btn, IconButton, SendBtn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
-import { fmtRelative } from '../i18n/format'
+import { fmtNextRunIn } from './NextRunIn'
 import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
 import JobForm from './JobForm'
+import TruncatedText from './TruncatedText'
 import { SaveCreateLabel } from '../utils/cronUtils'
+import { isPausedOneShot } from '../utils/cronOneShot'
 
 import { i18nT } from '../i18n/t'
 
@@ -32,16 +34,22 @@ import { i18nT } from '../i18n/t'
 function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job: CronJob; onChanged: () => void; dense?: boolean; hideKindBadge?: boolean }) {
   const { running, runNow, toggleEnabled, actionError } = useCronActions(onChanged)
   const isRunning = running.has(job.id) || !!job.is_running
+  // A cron that matches no calendar date (Feb 31) saves but never runs; the
+  // gateway says so in `never_runs`, and the Schedule page's own badge and hint
+  // take the place of "active". Paused stays paused: that is what the reader did.
+  const neverRuns = !isRunning && job.enabled && !!job.never_runs
 
   const last = job.last_run_ts ? timeAgo(job.last_run_ts) : null
-  const next = job.enabled && job.next_run_ts ? fmtRelative(job.next_run_ts) : null
+  const next = job.enabled && job.next_run_ts ? fmtNextRunIn(job.next_run_ts, Date.now()) : null
   const pauseLabel = job.enabled
     ? i18nT('components.crewWakeSection.pause_named', { name: job.name })
     : i18nT('components.crewWakeSection.resume_named', { name: job.name })
   const runLabel = i18nT('components.crewWakeSection.run_named_now', { name: job.name })
-  // A paused job cannot be run, matching the Schedule page. Its own copy says
-  // why, so the disabled control is not silent about the reason.
-  const runTitle = job.enabled ? runLabel : i18nT('pages.schedulePage.resume_to_run')
+  // A paused job cannot be run, matching the Schedule page, except a paused
+  // one-shot, which has no next run to resume. Its own copy says why, so the
+  // disabled control is not silent about the reason.
+  const runnable = job.enabled || isPausedOneShot(job)
+  const runTitle = runnable ? runLabel : i18nT('pages.schedulePage.resume_to_run')
   const rowError = actionError?.id === job.id ? actionError.msg : ''
 
   return (
@@ -68,26 +76,41 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12.5px] text-text-strong">{job.name}</div>
             {!job.member_id && <span className="text-[11px] text-muted">{i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1')}</span>}
-            {(last || next) && (
+            {(last || next || neverRuns) && (
               <div className="text-[10.5px] text-muted">
                 {[last, next].filter(Boolean).join(' · ')}
+                {/* Where the next run would read: the Schedule page's own note, so
+                    the reason is in the row text, not only in the badge's tooltip. */}
+                {neverRuns && (
+                  <span className="text-warn" data-testid="wake-never-runs-note">
+                    {last ? ' · ' : ''}{i18nT('pages.schedulePage.never_runs_note')}
+                  </span>
+                )}
               </div>
             )}
           </div>
         </div>
         <div className={dense ? 'flex w-full items-center gap-2' : 'flex w-full items-center gap-2 sm:contents'}>
-          <span
-            className={`min-w-0 flex-1 truncate font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
-            title={job.schedule}
+          <TruncatedText
+            full={job.schedule}
+            className={`min-w-0 flex-1 font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
+          />
+          <Badge
+            variant={isRunning ? 'aim' : neverRuns ? 'warn' : job.enabled ? 'ok' : 'muted'}
+            // The never-runs label wraps, as it does on the Schedule page: some
+            // translations are three words, and a nowrap badge would squeeze the
+            // schedule text beside it in the narrow layout.
+            className={neverRuns ? 'shrink-0 whitespace-normal max-w-full rounded-lg leading-tight' : 'shrink-0'}
+            title={neverRuns ? i18nT('pages.schedulePage.never_runs_hint') : undefined}
+            data-testid={neverRuns ? 'wake-never-runs-badge' : undefined}
           >
-            {job.schedule}
-          </span>
-          <Badge variant={isRunning ? 'aim' : job.enabled ? 'ok' : 'muted'} className="shrink-0">
             {isRunning
               ? i18nT('components.crewWakeSection.running')
-              : job.enabled
-                ? i18nT('components.crewWakeSection.active')
-                : i18nT('components.crewWakeSection.paused')}
+              : neverRuns
+                ? i18nT('pages.schedulePage.never_runs')
+                : job.enabled
+                  ? i18nT('components.crewWakeSection.active')
+                  : i18nT('components.crewWakeSection.paused')}
           </Badge>
           <div className="flex shrink-0 gap-1">
             <IconButton
@@ -102,7 +125,7 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
             <IconButton
               aria-label={runLabel}
               title={runTitle}
-              disabled={!job.enabled || isRunning}
+              disabled={!runnable || isRunning}
               onClick={() => runNow(job.id)}
             >
               <Zap className="lucide-inline" aria-hidden="true" />
@@ -142,7 +165,7 @@ type WakeScope =
   | { ownedOnly: true; isDefaultCrew?: never }
   | { ownedOnly?: false; isDefaultCrew: boolean }
 
-export default function CrewWakeSection({ crew, memberId, agentTemplate, isDefaultCrew, ownedOnly = false, dense = false, initialAdding = false, chromeless = false, hideKindBadge = false, heading, blurb, emptyLine, pinnedHint, onDraftChange, onSavingChange, onRequestCancel, onNavigateAway }: WakeScope & {
+export default function CrewWakeSection({ crew, memberId, memberStore, agentTemplate, isDefaultCrew, ownedOnly = false, dense = false, initialAdding = false, chromeless = false, hideKindBadge = false, heading, blurb, emptyLine, pinnedHint, onDraftChange, onSavingChange, onRequestCancel, onNavigateAway }: WakeScope & {
   crew: string
   /** The crew's IMMUTABLE id (its slug), which is what a private schedule's
    *  `member_id` holds and what a new one is bound to. Separate from `crew`, the
@@ -150,6 +173,8 @@ export default function CrewWakeSection({ crew, memberId, agentTemplate, isDefau
    *  already its own slug — and conflating them made every such crewmate read as
    *  having no schedules. See `wakesCrew`. */
   memberId: string
+  /** The crew's memory store, so a new schedule can be filed in its home folder. */
+  memberStore?: string
   agentTemplate?: string
   /** Pin the rows' stacked layout on, for a host that is narrow on a wide screen
    *  (the Crewmates panel column). See `WakeRow`'s own note on `dense`. Also collapses the two
@@ -428,6 +453,7 @@ export default function CrewWakeSection({ crew, memberId, agentTemplate, isDefau
                the roster row's own identity and cannot collide that way. Unconditional:
                JobForm applies the default-crew rule itself. */
             memberId={crew}
+            memberStore={memberStore}
             lockedAgentHint={pinnedHint}
             providerAgent={agentTemplate}
             onSaved={onCreated}

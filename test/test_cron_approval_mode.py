@@ -11,6 +11,8 @@ Persistence tests live in test_cron.py. This file covers:
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.llm_helpers import ToolApprovalPolicy
+from kiro_crew.sel import SecurityEventLog
 from kiro_crew.subagent_persistence import create_agent_folder
 
 
@@ -69,7 +72,8 @@ class TestCronApprovalModeGateway:
         gw.sessions.cancel_current = AsyncMock()
         gw.ctx_builder.build_message = MagicMock(return_value=("msg", None))
         gw.ctx_builder.hooks = MagicMock()
-        gw._interactive_approval = MagicMock(return_value="interactive_cb")
+        # The prompt nobody answers: a call that reaches it is declined.
+        gw._interactive_approval = MagicMock(return_value=AsyncMock(return_value=False))
 
         captured = {}
 
@@ -87,15 +91,18 @@ class TestCronApprovalModeGateway:
 
         captured_cb = None
 
-        with patch("kiro_crew.slack.gateway.stream_and_collect", fake_stream), patch(
-            "kiro_crew.slack.gateway.CronService"
-        ) as mock_cron_cls:
+        with (
+            patch("kiro_crew.slack.gateway.stream_and_collect", fake_stream),
+            patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
+        ):
 
             def capture_cron(on_job=None, **kw):
                 nonlocal captured_cb
                 captured_cb = on_job
                 svc = MagicMock()
                 svc.start = AsyncMock()
+                # The scheduler's snapshot holds the fired job.
+                svc.get_job = {job.id: job}.get
                 return svc
 
             mock_cron_cls.create = AsyncMock(side_effect=capture_cron)
@@ -109,15 +116,33 @@ class TestCronApprovalModeGateway:
 
         return captured
 
-    def test_auto_mode_passes_auto_approve_and_no_callback(self) -> None:
+    def test_auto_mode_passes_auto_approve_and_a_live_auto_check(self) -> None:
         captured = self._run_cron_callback("auto")
         assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
-        assert captured["on_tool_approval"] is None
+        # The callback approves while ``auto`` holds; a mid-turn policy deny asks
+        # instead (RFC LTS edition D9).
+        approve = captured["on_tool_approval"]
+        assert asyncio.run(approve(MagicMock())) is True
 
     def test_empty_mode_passes_hook_based_and_callback(self) -> None:
         captured = self._run_cron_callback("")
         assert captured["approval_policy"] == ToolApprovalPolicy.HOOK_BASED
         assert captured["on_tool_approval"] is not None
+
+    def test_a_bots_grant_runs_the_turn_auto_and_rechecks_each_call(self) -> None:
+        """A job whose Bot grant holds (``owner_grant``) runs as an ``auto`` job does."""
+        holds = {"now": True}
+        with patch(
+            "kiro_crew.cron_service.owner_grant.owner_grant_holds",
+            lambda job, execution, config: holds["now"],
+        ):
+            captured = self._run_cron_callback("")
+            assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
+            approve = captured["on_tool_approval"]
+            assert asyncio.run(approve(MagicMock())) is True
+            # The Bot's Profile is lowered mid-turn: the next call goes to the prompt.
+            holds["now"] = False
+            assert asyncio.run(approve(MagicMock())) is False
 
 
 class TestCronApprovalModeExtraEnv:
@@ -170,9 +195,10 @@ class TestCronApprovalModeExtraEnv:
 
         captured_cb = None
 
-        with patch("kiro_crew.slack.gateway.stream_and_collect", AsyncMock(return_value="done")), patch(
-            "kiro_crew.slack.gateway.CronService"
-        ) as mock_cron_cls:
+        with (
+            patch("kiro_crew.slack.gateway.stream_and_collect", AsyncMock(return_value="done")),
+            patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
+        ):
 
             def capture_cron(on_job=None, **kw):
                 nonlocal captured_cb
@@ -198,6 +224,13 @@ class TestCronApprovalModeExtraEnv:
 
     def test_empty_mode_does_not_inject_env_var(self) -> None:
         captured = self._run_cron_callback_capture_get_or_create("")
+        assert captured["extra_env"] is None
+
+    def test_a_bots_grant_stays_off_the_session_and_its_spawns(self) -> None:
+        """Only the turn's own calls carry it: no child gets a grant a Profile change misses."""
+        with patch("kiro_crew.cron_service.owner_grant.owner_grant_holds", lambda *a: True):
+            captured = self._run_cron_callback_capture_get_or_create("")
+        assert captured["approval_policy"] == ""
         assert captured["extra_env"] is None
 
     def test_auto_mode_preserves_existing_job_env(self) -> None:
@@ -261,7 +294,9 @@ class TestCronApprovalModeValidation:
             )
         # 'auto' is the owner's switch (Schedule page): a tool call is refused
         # before anything is written.
-        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        assert result.startswith(
+            "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned on"
+        )
         mock_svc.return_value.add_job.assert_not_called()
 
     def test_valid_empty(self) -> None:
@@ -320,7 +355,9 @@ class TestSessionApprovalPolicy:
 class TestSubagentInheritsPolicy:
     """Subagent _run_inner passes parent's approval_policy to get_or_create."""
 
-    def _run_inner_and_capture(self, parent_policy: str, parent_session_key: str = "parent-key") -> dict:
+    def _run_inner_and_capture(
+        self, parent_policy: str, parent_session_key: str = "parent-key"
+    ) -> dict:
         """Invoke the real _run_inner and capture get_or_create kwargs."""
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
         from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -377,8 +414,14 @@ class TestSubagentInheritsPolicy:
             captured = self._run_inner_and_capture("", parent_session_key="")
         assert captured["approval_policy"] == "auto"
 
-    def _run_inner_with_tool_event(self, parent_policy: str, on_tool_approval=None, parent_session_key: str = "parent-key") -> MagicMock:
-        """Invoke _run_inner with a PERMISSION_REQUEST event and return the mock client."""
+    def _run_inner_with_tool_event(
+        self, parent_policy: str, on_tool_approval=None, parent_session_key: str = "parent-key"
+    ) -> tuple[MagicMock, list[dict]]:
+        """Invoke _run_inner with a PERMISSION_REQUEST event.
+
+        Returns the mock client and the ``tool_invocation`` rows a real, synchronous
+        security event log recorded, so a test reads the audited decision itself.
+        """
         from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
         from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -423,14 +466,24 @@ class TestSubagentInheritsPolicy:
         )
 
         create_agent_folder(info.id, task=info.task, execution_context=info.execution_context)
-        with patch("kiro_crew.subagent.sel"):
-            asyncio.run(runner._run_inner(info, "subagent:sub1"))
-        return mock_client
+        # The log is a process singleton: clear it around the construction so this
+        # test gets its own log, and no other caller is handed it.
+        with tempfile.TemporaryDirectory() as sel_dir:
+            with (
+                patch.object(SecurityEventLog, "_instance", None),
+                patch.object(SecurityEventLog, "_initialized", False),
+            ):
+                audit = SecurityEventLog(base_dir=Path(sel_dir), sync=True)
+            with patch("kiro_crew.subagent.sel", return_value=audit):
+                asyncio.run(runner._run_inner(info, "subagent:sub1"))
+            rows = [e for e in audit.recent() if e["event_type"] == "tool_invocation"]
+        return mock_client, rows
 
     def test_auto_policy_approves_tool(self) -> None:
-        client = self._run_inner_with_tool_event("auto")
+        client, rows = self._run_inner_with_tool_event("auto")
         client.approve_tool.assert_called_once_with("req-1")
         client.reject_tool.assert_not_called()
+        assert [(r["operation"], r["outcome"]) for r in rows] == [("some_tool", "auto_approved")]
 
     def test_deny_by_default_rejects_tool(self) -> None:
         # With interactive approval_mode, empty parent policy stays empty
@@ -439,9 +492,15 @@ class TestSubagentInheritsPolicy:
             "kiro_crew.subagent.KiroCrewConfig.load",
             return_value=MagicMock(agent=MagicMock(approval_mode="interactive")),
         ):
-            client = self._run_inner_with_tool_event("", on_tool_approval=None, parent_session_key="")
+            client, rows = self._run_inner_with_tool_event(
+                "", on_tool_approval=None, parent_session_key=""
+            )
         client.reject_tool.assert_called_once_with("req-1")
         client.approve_tool.assert_not_called()
+        # The audit names the headless rung: no policy, no approver, refused by default.
+        assert [(r["operation"], r["outcome"], r["metadata"].get("reason")) for r in rows] == [
+            ("some_tool", "rejected", "no_policy_deny_default")
+        ]
 
     def test_empty_policy_with_parent_stays_empty(self) -> None:
         """When a real parent exists but returns empty policy, config fallback must NOT activate."""
@@ -458,11 +517,15 @@ class TestSubagentInheritsPolicy:
             "kiro_crew.subagent.KiroCrewConfig.load",
             return_value=MagicMock(agent=MagicMock(approval_mode="auto")),
         ):
-            client = self._run_inner_with_tool_event(
+            client, rows = self._run_inner_with_tool_event(
                 "", on_tool_approval=None, parent_session_key="parent-key"
             )
         client.reject_tool.assert_called_once_with("req-1")
         client.approve_tool.assert_not_called()
+        # The config's ``auto`` must not lift a real parent's empty policy.
+        assert [(r["operation"], r["outcome"], r["metadata"].get("reason")) for r in rows] == [
+            ("some_tool", "rejected", "no_policy_deny_default")
+        ]
 
 
 class TestCronSubagentInjection:
@@ -484,7 +547,8 @@ class TestCronSubagentInjection:
         gw._cron_runs_holding = set()
         gw._cfg = MagicMock()
         gw._cfg.agent.max_subagents = 5
-        gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
+        # The cron run's live session: a completion continues it (``is_new`` False).
+        gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), False, False))
         gw.sessions.release = MagicMock()
         gw.sessions.reset = AsyncMock()
         gw.sessions.cancel_current = AsyncMock()
@@ -554,6 +618,31 @@ class TestCronSubagentInjection:
         )
         assert gw._cron_injecting == {}
 
+    @pytest.mark.parametrize("own", [True, False], ids=["the_jobs_run", "a_slack_reply"])
+    def test_the_report_turn_is_the_jobs_own_when_its_run_started_the_sub_agent(self, own) -> None:
+        """So the job's Trust answers it, after the run that started the sub-agent ended. A
+        Slack reply under the job's post starts sub-agents on the job's session too."""
+        from kiro_crew.cron_service import run_mode
+        from kiro_crew.subagent import SubagentInfo
+
+        key = "cron:daily-prep"
+        gw = self._build_gw()
+        done_cb = self._init_and_get_done_cb(gw)
+        info = SubagentInfo(id="s1", task="t", result="found 3", parent_session_key=key)
+        info._deny_follows_chat_mode = own
+        during: list[bool] = []
+
+        async def _turn(*_args, **_kwargs) -> str:
+            during.append(run_mode.own_turn(key))
+            return "ok"
+
+        p1, p2, p3 = self._patches()
+        with p1 as stream, p2, p3:
+            stream.side_effect = _turn
+            asyncio.run(done_cb(info))
+
+        assert during == [own] and run_mode.own_turn(key) is False
+
     def test_cron_injection_defers_reset_when_others_running(self) -> None:
         """Session is NOT reset when other subagents are still running."""
         from kiro_crew.subagent import SubagentInfo
@@ -605,10 +694,14 @@ class TestCronSubagentInjection:
                 return_value=("", False),
             ),
         )
-        with patch(
-            "kiro_crew.slack.gateway.stream_and_collect",
-            AsyncMock(side_effect=RuntimeError("boom")),
-        ), p2, p3:
+        with (
+            patch(
+                "kiro_crew.slack.gateway.stream_and_collect",
+                AsyncMock(side_effect=RuntimeError("boom")),
+            ),
+            p2,
+            p3,
+        ):
             asyncio.run(done_cb(info))
 
         assert gw._cron_injecting == {}
@@ -714,10 +807,13 @@ class TestNoCronsFlag:
 
     def test_default_starts_crons_after_app_reconcile(self) -> None:
         gw = self._make_gateway(no_crons=False)
-        with patch("kiro_crew.slack.gateway.CronService") as mock_cls, patch(
-            "kiro_crew.apps.bridges.reconcile_app_crons_for_execution",
-            new_callable=AsyncMock,
-        ) as reconcile:
+        with (
+            patch("kiro_crew.slack.gateway.CronService") as mock_cls,
+            patch(
+                "kiro_crew.apps.bridges.reconcile_app_crons_for_execution",
+                new_callable=AsyncMock,
+            ) as reconcile,
+        ):
             svc = MagicMock()
             svc.start = AsyncMock()
             mock_cls.return_value = svc
@@ -729,10 +825,13 @@ class TestNoCronsFlag:
 
     def test_reconcile_failure_leaves_cron_scheduler_stopped(self) -> None:
         gw = self._make_gateway(no_crons=False)
-        with patch("kiro_crew.slack.gateway.CronService") as mock_cls, patch(
-            "kiro_crew.apps.bridges.reconcile_app_crons_for_execution",
-            new_callable=AsyncMock,
-            side_effect=OSError("cron store unavailable"),
+        with (
+            patch("kiro_crew.slack.gateway.CronService") as mock_cls,
+            patch(
+                "kiro_crew.apps.bridges.reconcile_app_crons_for_execution",
+                new_callable=AsyncMock,
+                side_effect=OSError("cron store unavailable"),
+            ),
         ):
             svc = MagicMock()
             svc.start = AsyncMock()
@@ -787,6 +886,7 @@ class TestNoCronsFlag:
             mock_cls.assert_called_once_with(
                 cfg,
                 no_dashboard=False,
+                headless=False,
                 no_crons=True,
                 no_open=False,
                 port_override=None,
@@ -800,22 +900,25 @@ class TestNoCronsFlag:
         """CLI _gateway function forwards no_crons to run_gateway."""
         from kiro_crew import cli_server
         from kiro_crew.cli_server import _gateway
+        from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 
         # ``_gateway`` runs the gateway-boot toolchain probes before it reaches
         # ``run_gateway``: ``activate_mise`` merges the host's mise environment
         # INTO ``os.environ`` (a PATH leak past the test) and ``_node_ok`` resolves
         # and spawns the host's real ``node``. Neither is what this test is about,
         # so both seams are pinned, as are the dist-symlink and launchd reconcile
-        # steps that would otherwise touch the install tree.
+        # steps that would otherwise touch the install tree, and the developer
+        # usage fake's switch, whose install nothing undoes.
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
-        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda: True)
+        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: True)
+        monkeypatch.delenv(ENV_FAKE_USAGE_FILE, raising=False)
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: tmp_path / "dist")
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: False)
-        with patch("kiro_crew.cli_server.config_path") as mock_cp, patch(
-            "kiro_crew.cli_server.KiroCrewConfig"
-        ) as mock_cfg_cls, patch(
-            "kiro_crew.cli_server.run_gateway", new_callable=AsyncMock
-        ) as mock_run:
+        with (
+            patch("kiro_crew.cli_server.config_path") as mock_cp,
+            patch("kiro_crew.cli_server.KiroCrewConfig") as mock_cfg_cls,
+            patch("kiro_crew.cli_server.run_gateway", new_callable=AsyncMock) as mock_run,
+        ):
             mock_cp.return_value.exists.return_value = True
             mock_cfg_cls.load.return_value = MagicMock()
             asyncio.run(_gateway(no_crons=True))
@@ -829,9 +932,10 @@ class TestNoCronsFlag:
         with patch.object(sys, "argv", ["kirocrew", "gateway", "--no-crons"]):
             from kiro_crew.cli import main
 
-            with patch("kiro_crew.cli_server._gateway", new_callable=AsyncMock) as mock_gw, patch(
-                "kiro_crew.cli.asyncio"
-            ) as mock_asyncio:
+            with (
+                patch("kiro_crew.cli_server._gateway", new_callable=AsyncMock) as mock_gw,
+                patch("kiro_crew.cli.asyncio") as mock_asyncio,
+            ):
                 mock_asyncio.run = MagicMock()
                 main()
                 mock_gw.assert_called_once()

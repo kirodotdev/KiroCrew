@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from app_token_records import mark_apps_live
 from body_stream_helpers import attach_body
 
 from kiro_crew import lesson_events
@@ -63,6 +64,7 @@ class TestSignal:
             ("inserted", False, "added"),
             ("inserted", True, "added"),
             ("enriched", False, "updated"),
+            ("replaced", False, "updated"),
             ("unchanged", False, None),
             ("deduped", False, None),
             ("refused", False, None),
@@ -75,16 +77,21 @@ class TestSignal:
 
     def test_no_observer_and_a_failing_observer_are_both_silent(self):
         lesson_events.set_lessons_changed_hook(None)
-        lesson_events.emit_lessons_changed("added", "user_explicit")
+        assert lesson_events.emit_lessons_changed("added", "user_explicit") is None
 
-        def boom(_payload: dict) -> None:
+        reached: list[dict] = []
+
+        def boom(payload: dict) -> None:
+            reached.append(payload)
             raise RuntimeError("observer down")
 
         lesson_events.set_lessons_changed_hook(boom)
         try:
-            lesson_events.emit_lessons_changed("removed", "user_explicit")
+            # The observer's failure stays inside the emit: the caller gets None.
+            assert lesson_events.emit_lessons_changed("removed", "user_explicit") is None
         finally:
             lesson_events.set_lessons_changed_hook(None)
+        assert reached == [{"action": "removed", "source": "user_explicit", "count": 1}]
 
 
 @pytest.mark.asyncio
@@ -197,6 +204,15 @@ class TestRoutes:
         assert frames == []
 
 
+class _FullAfterOneLesson(LessonStore):
+    """A JSONL lesson store whose disk is full once it holds one lesson."""
+
+    def save(self, lesson, *, new_lesson: bool = True) -> str:
+        if self.load_all():
+            raise RuntimeError("database or disk is full")
+        return super().save(lesson, new_lesson=new_lesson)
+
+
 class TestConsolidation:
     def _consolidator(self, vector_store=None, lesson_store=None) -> HistoryConsolidator:
         return HistoryConsolidator(
@@ -245,6 +261,22 @@ class TestConsolidation:
         self._consolidator(lesson_store=own)._save_lessons([{"rule": "a rule"}], None, silo)
         assert len(silo.load_all()) == 1
         assert frames == []
+
+    @pytest.mark.parametrize("tier", ["vector", "jsonl"])
+    def test_lessons_saved_before_a_write_fails_are_announced(self, frames, tmp_path, tier):
+        if tier == "vector":
+            vs = MagicMock()
+            vs.write_lesson.side_effect = [
+                LessonWriteResult(LessonWriteOutcome.INSERTED),
+                RuntimeError("database or disk is full"),
+            ]
+            c, stores = self._consolidator(vector_store=vs), (vs, None)
+        else:
+            store = _FullAfterOneLesson(base_dir=tmp_path)
+            c, stores = self._consolidator(lesson_store=store), (None, store)
+        with pytest.raises(RuntimeError):
+            c._save_lessons([{"rule": "check return codes"}, {"rule": "read the logs"}], *stores)
+        assert frames == [{"action": "added", "source": "consolidation", "count": 1}]
 
     @staticmethod
     def _store_with_finding(path) -> tuple[VectorMemoryStore, str]:
@@ -371,6 +403,7 @@ class TestAppTokenReachesTheLessonAndSkillReads:
         )
         app.router.add_get("/api/lessons", reached)
         app.router.add_get("/api/skills", reached)
+        mark_apps_live(monkeypatch, {self.APP})
         credential = token_auth.generate_token(self.APP, app=self.APP)
         async with TestClient(TestServer(app)) as client:
             resp = await client.get(path, params={"token": credential})

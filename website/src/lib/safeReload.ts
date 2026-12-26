@@ -20,6 +20,8 @@
  * survives into the load that actually renders.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 export const SAFE_RELOAD_PARAM = 'safe'
 
 let safeReload = false
@@ -66,3 +68,4 @@ export function reloadKeepingSafe(win: Pick<Window, 'location'> = window): void 
 export function _resetSafeReloadForTests(): void {
   safeReload = false
 }
+registerModuleStateReset(_resetSafeReloadForTests)

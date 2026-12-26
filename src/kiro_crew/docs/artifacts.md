@@ -29,6 +29,14 @@ can list the versions, read an older one, or revert the live state to any of the
 A revert is itself recorded as a new version tagged as a rollback, so the timeline
 shows what happened rather than quietly rewinding.
 
+To see what changed between two versions, open the artifact and pick **Compare with**
+next to the version picker. The older state sits on the left, the newer on the right
+(Live counts as the newest), each column is named, and the changed lines are marked. On a
+narrow screen, or when the diff layout in Display settings is set to unified, the two states
+are drawn in one column instead. Choose **Stop comparing**
+to go back to the document. Comparison works for text artifacts and is not offered for
+images, web apps or while you are editing.
+
 ## Organizing
 
 Artifacts can be filed into folders, which nest. Moving an artifact or renaming a
@@ -44,10 +52,31 @@ The agent can post, reply, and mark a thread as **awaiting your review** once it
 believes it has addressed the point — but it cannot resolve a thread. Resolving is
 yours.
 
+When the agent reads the comments, each anchored one shows the passage you
+selected and the text around it:
+
+```
+• you: Rename this [on: "alpha page", chars 75:85, before "aWidenCopy MarkdownCopy CSV\nThe ", after " is linked from the header."] [open]
+```
+
+- **before / after** is the text just around the passage on the page, so it
+  can include button labels. It usually tells two copies of the same words
+  apart, so the agent changes the one you meant. It cannot when the copies and
+  everything around them are identical.
+- **chars a:b** is where the passage sits in the page's displayed text, buttons
+  included, not in the source (for a comment on a code block it counts the
+  source). HTML comments have none. Treat before / after as the surer guide.
+
 The agent may delete a comment thread only where it demonstrably carried out an
 unambiguous instruction ("fix this typo") and did so. For anything that is a
 judgement call it marks the thread for review instead, so you get to check.
 Comments synced from an external provider cannot be deleted by the agent at all.
+
+## Saving a copy as a Word file
+
+On a markdown or text artifact, **More** > **Download as .docx** saves the version on
+screen: headings styled, every other line one paragraph as typed. Text over 20,000 lines
+or 1,000,000 characters is not written.
 
 ## Publishing one
 

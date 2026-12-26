@@ -1,8 +1,9 @@
 """Who a process is.
 
 Its parent, image and command line, its start identity and start time (this
-process's own too), the user that owns it, its Linux namespaces and cgroups, its
-macOS sandbox, and whether its argv matches an expected one.
+process's own too), the user that owns it, the user at the other end of a unix
+socket, its Linux namespaces and cgroups, its macOS sandbox, and whether its argv
+matches an expected one.
 
 One of the owners ``kiro_crew.platform_compat`` is split into: every name here stays
 readable and patchable as ``kiro_crew.platform_compat.<name>``.
@@ -12,24 +13,28 @@ from __future__ import annotations
 
 import ctypes.util
 import enum
+import errno
 import hashlib
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from kiro_crew.platform_compat_native import (
     _SUBPROCESS_NO_WINDOW,
+    IS_LINUX,
     IS_POSIX,
     IS_WINDOWS,
     _close_process_handle,
     _open_process_query_handle,
     _ProcessEntry32,
+    _windows_last_error,
 )
 from kiro_crew.platform_compat_proctable import (
     ProcessStartIdentity,
@@ -44,7 +49,7 @@ from kiro_crew.platform_compat_proctable import (
     read_proc_stat,
     read_proc_status_int,
 )
-from kiro_crew.platform_compat_trust import trusted_system_bin
+from kiro_crew.platform_compat_trust import trusted_system_bin, windows_powershell_env
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 
@@ -164,9 +169,82 @@ def process_executable_path(pid: int) -> str | None:
     return None
 
 
+#: ``QueryFullProcessImageNameW`` buffer sizes in characters: the first read, and the one
+#: retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+_WINDOWS_IMAGE_PATH_CHARS = (1024, 32768)
+_ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def windows_process_image_path(pid: int, start_id: str) -> str | None:
+    """The program file Windows process *pid* runs, while it is the process *start_id* names.
+
+    The path is the kernel's record of the image the process was created from
+    (``QueryFullProcessImageNameW``), which the process cannot change afterwards.
+    It is read through one query-only handle, and the creation time read through
+    that same handle must equal *start_id* (:func:`get_process_start_id`). An
+    open handle keeps the pid from being reused, so the path belongs to that
+    process and no other. None off Windows, on any failure, on a cut-off path,
+    and when *pid* now names another process.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 0 or not start_id:
+        return None
+    handle = _open_process_query_handle(pid)
+    if handle is None:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        path = ""
+        for chars in _WINDOWS_IMAGE_PATH_CHARS:
+            buf = ctypes.create_unicode_buffer(chars)
+            size = wintypes.DWORD(chars)
+            if kernel32.QueryFullProcessImageNameW(
+                wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)
+            ):
+                path = buf.value if 0 < size.value < chars else ""
+                break
+            if _windows_last_error() != _ERROR_INSUFFICIENT_BUFFER:
+                return None
+        identity = _windows_process_handle_identity(handle, await_exit_time=False)
+    except Exception:
+        return None
+    finally:
+        _close_process_handle(handle)
+    if not path or identity is None or identity[0] != pid or str(identity[1]) != start_id:
+        return None
+    return path
+
+
 def _is_python_interpreter_path(path: str) -> bool:
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     return _PYTHON_INTERPRETER_NAME.fullmatch(name) is not None
+
+
+# The file a musl loader name resolves to: ``libc.so``, ``libc.musl-x86_64.so.1``.
+_MUSL_LIBC_NAME = re.compile(r"libc(?:\.musl-[\w-]+)?\.so(?:\.\d+)*")
+
+
+def _is_dynamic_loader_path(path: str) -> bool:
+    """Whether *path* is a Linux dynamic loader's file.
+
+    A program run through the loader (``ld-linux-x86-64.so.2 /path/python3 ...``)
+    reports the loader as its image, so the image says nothing about what the
+    process runs.
+    """
+    # Imported here, as session_pid_harness does: platform_compat loads at
+    # startup and does not pull in the process-spawn module.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    # musl's loader IS its libc, so the image can read as the libc file the
+    # loader name links to (Debian: ld-musl-x86_64.so.1 -> .../libc.so).
+    return is_dynamic_loader_name(name) or _MUSL_LIBC_NAME.fullmatch(name) is not None
 
 
 def is_exec_supervisor_of_this_process(pid: int) -> bool:
@@ -184,21 +262,45 @@ def is_exec_supervisor_of_this_process(pid: int) -> bool:
     still running one is treated as a gateway. The same holds for every process
     BETWEEN this one and *pid*: a live Python process there may be the gateway
     *pid* supervises, which started this one, so the walk refuses as soon as it
-    passes one -- or one whose image it cannot read. False also for pid <= 1
-    (init is every process's ancestor), for an executable the host will not
+    passes one -- or one whose image it cannot read, or whose image is the
+    dynamic loader a program was run through, which may be running Python.
+    False also for pid <= 1 (init is every process's ancestor), for an
+    executable the host will not
     report (Windows, an unreadable process), and when the parent walk fails --
     each keeps the caller's pre-existing verdict.
     """
-    current = os.getppid()
+    return _exec_supervisor_walk(pid, os.getppid())
+
+
+def is_exec_supervisor_of(pid: int, descendant: int) -> bool:
+    """:func:`is_exec_supervisor_of_this_process`, asked about *descendant*.
+
+    For a process that is not itself the restarted gateway but has to tell
+    whether a live gateway *descendant* is the successor of the gateway that was
+    *pid* (the MCP gateway daemon, whose ``--owner-pid`` still names the
+    supervisor after an in-app restart). Same rules: every process from
+    *descendant*'s parent up to and including *pid* must be a readable,
+    non-Python image. False for *descendant* <= 1 and when its parent cannot be
+    read.
+    """
+    if type(descendant) is not int or descendant <= 1:
+        return False
+    # A failed read (-1) ends the walk at its first step, like the parent walk.
+    return _exec_supervisor_walk(pid, get_ppid(descendant))
+
+
+def _exec_supervisor_walk(pid: int, current: int) -> bool:
     seen: set[int] = set()
     for _ in range(_ANCESTRY_MAX_DEPTH):
         # Checked before the match, so pid 1 (and lower) is never accepted.
         if current <= 1 or current in seen:
             return False
         exe = process_executable_path(current)
-        if exe is None or _is_python_interpreter_path(exe):
+        if exe is None or _is_python_interpreter_path(exe) or _is_dynamic_loader_path(exe):
             # *pid* itself must be a non-Python image, and so must everything
-            # between: a Python process in between may be a live gateway.
+            # between: a Python process in between may be a live gateway. A
+            # process run through the dynamic loader may be running Python, so
+            # its image cannot tell, and an image that cannot tell refuses.
             return False
         if current == pid:
             return True
@@ -279,14 +381,10 @@ def get_process_start_id(pid: int) -> str | None:
     return None
 
 
-def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
-    """Compare live Linux user AND mount namespaces; unknown is never a match.
-
-    These kernel identities survive reparenting and cannot be replaced by a
-    descendant with identities from its parent's user namespace. Comparing both
-    prevents a new mount view in the same user namespace from borrowing host
-    authority. Process incarnation checks bracket the reads to reject PID reuse.
-    """
+def _bracketed_namespace_identities(
+    pid: int, reference_pid: int, namespaces: tuple[str, ...]
+) -> bool | None:
+    """Compare *namespaces* of two live Linux processes inside a start-id bracket."""
     if sys.platform != "linux" or any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 1
         for value in (pid, reference_pid)
@@ -299,7 +397,7 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         identities = []
         for value in (pid, reference_pid):
             identity = []
-            for namespace in ("user", "mnt"):
+            for namespace in namespaces:
                 info = Path(f"/proc/{value}/ns/{namespace}").stat()
                 identity.append((info.st_dev, info.st_ino))
             identities.append(identity)
@@ -308,6 +406,305 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         return identities[0] == identities[1]
     except (OSError, ValueError):
         return None
+
+
+def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
+    """Compare live Linux user AND mount namespaces; unknown is never a match.
+
+    These kernel identities survive reparenting and cannot be replaced by a
+    descendant with identities from its parent's user namespace. Comparing both
+    prevents a new mount view in the same user namespace from borrowing host
+    authority. Process incarnation checks bracket the reads to reject PID reuse.
+    """
+    return _bracketed_namespace_identities(pid, reference_pid, ("user", "mnt"))
+
+
+def process_mount_namespaces_match_without_user_namespaces(
+    pid: int, reference_pid: int
+) -> bool | None:
+    """Compare mount namespaces, only on a Linux kernel built without user namespaces.
+
+    ``/proc/self/ns/user`` is absent exactly when the kernel lacks
+    ``CONFIG_USER_NS``, a kernel-wide fact, so no process can hold a private user
+    namespace there. Anywhere else, and on any doubt, the answer is ``None``.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        Path("/proc/self/ns/user").stat()
+    except FileNotFoundError:
+        return _bracketed_namespace_identities(pid, reference_pid, ("mnt",))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+class UserNamespaceRelation(enum.Enum):
+    """Where a process's user namespace sits against the calling process's own."""
+
+    #: The very namespace this process runs in.
+    SAME = "same"
+    #: Nested below this process's namespace, at any depth.
+    DESCENDANT = "descendant"
+    #: Neither: an ancestor of this process's namespace, or one on another branch.
+    OUTSIDE = "outside"
+    #: Not opened, and its uid map reads byte for byte as this process's own: this
+    #: namespace, for a process the kernel does not let this one read. Another reads so
+    #: too where this namespace maps one id to itself and it maps that id the same way,
+    #: or where a writer holding ``CAP_SETUID`` over this namespace copied its map.
+    SAME_MAP = "same-map"
+
+
+# Named by the path callers import it from, as ProcessIdentitySource is.
+UserNamespaceRelation.__module__ = "kiro_crew.platform_compat"
+
+
+#: ``NS_GET_PARENT``, ``_IO(0xb7, 0x2)``: the ioctl that opens a namespace's parent.
+_NS_GET_PARENT = 0xB702
+#: User namespaces walked up from a process's own at most. The kernel nests 32.
+USER_NAMESPACE_WALK_LIMIT = 32
+#: Bytes of a uid map read at most. The kernel writes at most 340 lines of 33.
+_UID_MAP_READ_LIMIT = 16384
+#: The count of the one extent the initial user namespace maps: every uid there is.
+_EVERY_UID = 4294967295
+
+
+def _pin_process(pid: int) -> tuple[int, str] | None:
+    """A pidfd for *pid* (``-1`` where the kernel has no ``pidfd_open``) and its start id.
+
+    ``None`` when *pid* is no live process, or its pidfd or start id cannot be read.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    try:
+        fd = _process_group_supervisor._pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            return None
+        fd = -1
+    start = get_process_start_id(pid)
+    if start is None:
+        if fd >= 0:
+            os.close(fd)
+        return None
+    return fd, start
+
+
+def _pin_by_pidfd(pid: int, pidfd: int) -> tuple[int, str] | None:
+    """A pin of *pid* through *pidfd*, a pidfd already taken of the process to read.
+
+    The pin holds its own copy of *pidfd*, which :func:`_still_pinned` closes. ``None``
+    when the copy or the start id cannot be had.
+    """
+    try:
+        fd = os.dup(pidfd)
+    except OSError:
+        return None
+    start = get_process_start_id(pid)
+    if start is None:
+        os.close(fd)
+        return None
+    return fd, start
+
+
+def _still_pinned(pid: int, pin: tuple[int, str]) -> bool:
+    """Whether *pid* is still the process *pin* was taken of. Closes the pidfd."""
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    fd, start = pin
+    try:
+        if fd >= 0:
+            _process_group_supervisor._pidfd_send_signal(fd, 0)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return get_process_start_id(pid) == start
+
+
+def _own_user_namespace() -> tuple[int, int]:
+    """The identity of this process's own user namespace: its device and inode.
+
+    ``FileNotFoundError`` on a kernel built without user namespaces.
+    """
+    info = os.stat("/proc/self/ns/user")
+    return info.st_dev, info.st_ino
+
+
+def _open_user_namespace(pid: int) -> int:
+    """A descriptor for the user namespace of *pid*; ``OSError`` when it cannot be opened."""
+    return os.open(f"/proc/{pid}/ns/user", os.O_RDONLY | os.O_CLOEXEC)
+
+
+def _namespace_id(fd: int) -> tuple[int, int]:
+    """The identity of the namespace open at *fd*: its device and inode."""
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
+def _namespace_parent(fd: int) -> int:
+    """A new descriptor for the parent of the user namespace open at *fd*.
+
+    Raises ``PermissionError`` at the root, and where the parent lies outside the
+    calling process's own namespace and the ones below it.
+    """
+    import fcntl  # Linux only: the one caller has checked the platform.
+
+    return int(fcntl.ioctl(fd, _NS_GET_PARENT))
+
+
+def _walk_user_namespaces(fd: int, own: tuple[int, int]) -> UserNamespaceRelation | None:
+    """Where the user namespace open at *fd* sits against *own*, walking up its parents."""
+    if _namespace_id(fd) == own:
+        return UserNamespaceRelation.SAME
+    opened: list[int] = []
+    try:
+        current = fd
+        for _level in range(USER_NAMESPACE_WALK_LIMIT):
+            try:
+                current = _namespace_parent(current)
+            except PermissionError:
+                return UserNamespaceRelation.OUTSIDE
+            opened.append(current)
+            if _namespace_id(current) == own:
+                return UserNamespaceRelation.DESCENDANT
+        return None
+    finally:
+        for parent in opened:
+            os.close(parent)
+
+
+def _read_uid_map(which: str) -> bytes | None:
+    """``/proc/<which>/uid_map`` as this process reads it, or ``None`` when unreadable.
+
+    The kernel opens it with no ptrace check of its own and shows the map of that
+    process's credentials' namespace, with each lower id as this process's namespace
+    numbers it, or as its parent does when the map is of this process's own namespace
+    and that namespace has a parent (so below the initial namespace
+    ``/proc/self/uid_map`` reads in the parent's numbering). A ``/proc`` mounted with
+    ``hidepid=`` puts every entry of a process this one may not ptrace out of reach of a
+    reader outside the mount's ``gid=`` group, and there the map reads as ``None``.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew.bounded_read import bounded_read
+
+    try:
+        with open(f"/proc/{which}/uid_map", "rb") as fh:
+            data = bounded_read(fh, _UID_MAP_READ_LIMIT + 1)
+    except OSError:
+        return None
+    return data if len(data) <= _UID_MAP_READ_LIMIT else None
+
+
+def _maps_every_uid(data: bytes) -> bool:
+    """Whether uid map *data* is exactly one extent counting every uid."""
+    fields = data.split()
+    return (
+        data.count(b"\n") == 1
+        and data.endswith(b"\n")
+        and len(fields) == 3
+        and all(field.isdigit() for field in fields)
+        and int(fields[2]) == _EVERY_UID
+    )
+
+
+def _unopened_relation(pid: int) -> UserNamespaceRelation | None:
+    """Where *pid*'s user namespace sits when the kernel refused to open it for us.
+
+    A refusal alone proves nothing: a process whose namespace is below ours is
+    refused too once its memory belongs to a namespace above it, as an exec of a
+    binary it cannot read leaves it. So only its uid map decides, in two shapes. One
+    byte for byte as ours is :attr:`UserNamespaceRelation.SAME_MAP`: our namespace,
+    for a process that is not dumpable or holds capabilities we lack. One extent of
+    every uid is :attr:`UserNamespaceRelation.OUTSIDE`: the initial namespace, as a
+    process inside a container sees it. A namespace below ours shows neither unless
+    ours maps one uid to itself, or a writer holding ``CAP_SETUID`` over ours gave it,
+    or one between it and ours, more than one of our uids: without that capability a
+    map is one uid with count 1, which is all the sandbox writes. Any other map, or
+    none, is ``None``.
+    """
+    theirs = _read_uid_map(str(pid))
+    if not theirs:
+        return None
+    if theirs == _read_uid_map("self"):
+        return UserNamespaceRelation.SAME_MAP
+    if _maps_every_uid(theirs):
+        return UserNamespaceRelation.OUTSIDE
+    return None
+
+
+def user_namespace_relation(
+    pid: int,
+    *,
+    pidfd: int | None = None,
+    proof: Callable[[int], bool] | None = None,
+) -> UserNamespaceRelation | None:
+    """Where live Linux process *pid*'s user namespace sits against this process's own.
+
+    The walk follows ``NS_GET_PARENT`` up from *pid*'s namespace, at most
+    :data:`USER_NAMESPACE_WALK_LIMIT` levels. The kernel refuses the step past the
+    root and out of this process's own namespace and the ones below it, so a refused
+    step ends the walk as :attr:`UserNamespaceRelation.OUTSIDE`: from inside a
+    namespace, its own parent is never reachable. On a kernel built without user
+    namespaces (no ``/proc/self/ns/user``) every process shares one, so a live *pid*
+    is :attr:`UserNamespaceRelation.SAME`.
+
+    *pid* is pinned for the reads: by a pidfd where the kernel has ``pidfd_open``, and
+    by its start id read before and after either way, so a process that ends or a pid
+    reused meanwhile reads as unknown. A caller that already holds a pidfd of the
+    process it means passes it as *pidfd* (it stays the caller's to close), and the
+    pin is that pidfd: the number *pid* then reads as that process or as unknown, never
+    as another that took the number. *proof*, when given, is asked inside the pin
+    whether the process at *pid* is the one the caller means; ``False`` is unknown.
+    ``None`` is unknown: off Linux, for a pid that is no live process, for any read
+    that fails, for a kernel without ``NS_GET_PARENT``, and for a walk past the limit.
+    A caller that gates on the answer decides what unknown means.
+
+    The kernel opens another process's namespace only for a caller allowed to ptrace
+    it: an unprivileged process can open a dumpable process of its own uid in its own
+    namespace, one holding no capabilities beyond its own, and any of its uid's whose
+    memory belongs to a namespace its uid made below its own.
+    When the open fails with ``EACCES`` or ``EPERM``, *pid*'s uid map is read inside
+    the same pin instead (:func:`_unopened_relation`): a map as ours is
+    :attr:`UserNamespaceRelation.SAME_MAP`, the initial namespace's is ``OUTSIDE``, and
+    every other map is unknown. Any other failure of the open is unknown.
+    """
+    if not IS_LINUX or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    pin = _pin_process(pid) if pidfd is None else _pin_by_pidfd(pid, pidfd)
+    if pin is None:
+        return None
+    relation: UserNamespaceRelation | None = None
+    try:
+        if proof is not None and not proof(pid):
+            relation = None
+        else:
+            try:
+                own = _own_user_namespace()
+            except FileNotFoundError:
+                relation = UserNamespaceRelation.SAME
+            else:
+                try:
+                    fd = _open_user_namespace(pid)
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EPERM):
+                        raise
+                    relation = _unopened_relation(pid)
+                else:
+                    try:
+                        relation = _walk_user_namespaces(fd, own)
+                    finally:
+                        os.close(fd)
+    except OSError:
+        relation = None
+    finally:
+        pinned = _still_pinned(pid, pin)
+    return relation if pinned else None
 
 
 def process_is_sandboxed(pid: int) -> bool | None:
@@ -797,43 +1194,94 @@ def process_command_line(pid: int) -> str:
             )
             return out.strip()
         if IS_WINDOWS:
+            # Every ``""`` below writes one line saying why. Imported here, not at the
+            # top: the facade exports every top-level binding of this owner, and
+            # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
+            # module binding fails it.
+            from kiro_crew import process_command_line_log
+
+            started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.
             powershell_bin = trusted_system_bin("powershell")
             if powershell_bin is None:
+                process_command_line_log.log_unread(pid, "no_powershell", started)
                 return ""
             # A command line is arbitrary user text (an install path under a
-            # non-ASCII account name is the common case), and PowerShell is one
-            # of the console-encoding children ``subprocess_utf8`` says NOT to
-            # decode as UTF-8: it writes stdout in ``[Console]::OutputEncoding``,
-            # so pinning UTF-8 on this end alone raises UnicodeDecodeError on a
-            # legacy code page. Set the child's output encoding instead, which
-            # makes the encoding KNOWN and so brings the site inside that
-            # module's own precondition. UTF8Encoding(false) rather than
-            # ``[Text.Encoding]::UTF8`` so no host can prepend a BOM to the
-            # first field. Without this the code page silently best-fits an
-            # unrepresentable character away (cp950 turns "é" into "e"), and the
-            # callers below compare the result to decide whether a listening PID
-            # is our own gateway -- a corrupted string fails that check quietly.
-            out = subprocess.check_output(
-                [
-                    powershell_bin,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
-                    ".CommandLine",
-                ],
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                creationflags=_SUBPROCESS_NO_WINDOW,
-                **UTF8_TEXT,
-            )
-            return out.strip()
+            # non-ASCII account name is the common case), and PowerShell writes
+            # stdout in the console code page, which silently best-fits or drops
+            # what it cannot represent. The callers compare the result to decide
+            # whether a listening PID is our own gateway, so a corrupted string
+            # fails that check quietly. PowerShell therefore writes the UTF-16
+            # code units as decimal numbers, which read the same in every code
+            # page, using only casts to core types and an operator, which
+            # Constrained Language Mode allows. That mode refuses to set
+            # ``[Console]::OutputEncoding``, so changing the code page cannot work.
+            try:
+                out = subprocess.check_output(
+                    [
+                        powershell_bin,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "[int[]][char[]](Get-CimInstance Win32_Process"
+                        f" -Filter 'ProcessId={int(pid)}').CommandLine -join ' '",
+                    ],
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    creationflags=_SUBPROCESS_NO_WINDOW,
+                    env=windows_powershell_env(os.environ),
+                    **UTF8_TEXT,
+                )
+                text = "".join(chr(int(unit)) for unit in out.split())
+                # A surrogate pair becomes one character; a lone one becomes U+FFFD.
+                result = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                reason = process_command_line_log.unread_reason(exc)
+                process_command_line_log.log_unread(pid, reason, started, exc)
+                return ""
+            result = result.strip()
+            if not result:
+                # A process that has gone, or one this account may not read.
+                process_command_line_log.log_unread(pid, "empty_output", started)
+            return result
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
     return ""
+
+
+def process_argv(pid: int) -> list[str] | None:
+    """Return *pid*'s arguments as a list, or ``None`` when they cannot be read.
+
+    :func:`process_command_line` answers ``""`` both when the read failed and when
+    there is nothing to read; this keeps the two apart. Linux: the NUL-separated
+    ``/proc/<pid>/cmdline``, exact. macOS: ``KERN_PROCARGS2`` through
+    :func:`darwin_process_argv`, exact, for the same user or root. Windows: a
+    process has only one command-line string, so it is :func:`process_command_line`
+    split the way ``cli_server_stop`` splits it (``shlex``, non-POSIX): a quoted
+    argument keeps its quotes, so a caller that must know where a value with a
+    space ends treats a token with a quote as unreadable. An empty argv (a zombie)
+    is ``None`` too.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        if sys.platform == "linux":
+            parts = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if parts and parts[-1] == b"":
+                parts.pop()  # trailing NUL terminator
+            argv = [p.decode(errors="surrogateescape") for p in parts]
+        elif sys.platform == "darwin":
+            argv = darwin_process_argv(pid) or []
+        elif IS_WINDOWS:
+            import shlex
+
+            argv = shlex.split(process_command_line(pid), posix=False)
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    return argv or None
 
 
 def process_owner_uid(pid: int) -> int | None:
@@ -882,6 +1330,110 @@ def effective_uid() -> int | None:
     if not IS_POSIX:
         return None
     return os.geteuid()
+
+
+#: Where systemd keeps this host's id.
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def machine_id() -> str:
+    """This host's systemd machine id, or ``""`` where there is none or it cannot be read."""
+    if sys.platform != "linux":
+        return ""
+    try:
+        with open(MACHINE_ID_PATH, encoding="ascii") as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+#: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
+_UCRED_FORMAT = "=iII"
+
+
+def unix_socket_peer_credentials(sock: socket.socket) -> tuple[int, int] | None:
+    """``(pid, uid)`` of the process at the other end of a connected unix socket.
+
+    Linux only: ``SO_PEERCRED`` reports the credentials the kernel recorded when the
+    peer connected or started listening, which the peer cannot change. The pid is the
+    one that process had then, as this process's pid namespace numbers it (``0`` when
+    it has no number here), and it can have ended since. ``None`` where the OS does
+    not say: another platform (OpenBSD's ``SO_PEERCRED`` has another layout), or a
+    read that failed or came back short. A caller that gates on the credentials
+    decides what ``None`` means.
+    """
+    option = getattr(socket, "SO_PEERCRED", None)
+    if not IS_LINUX or option is None:
+        return None
+    size = struct.calcsize(_UCRED_FORMAT)
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, option, size)
+    except OSError:
+        return None
+    if len(raw) != size:
+        return None
+    pid, uid, _gid = struct.unpack(_UCRED_FORMAT, raw)
+    return int(pid), int(uid)
+
+
+#: ``SO_PEERPIDFD`` (Linux 6.5) where the option has its generic number; the
+#: architectures that number socket options their own way are left out.
+_SO_PEERPIDFD = 77
+_SO_PEERPIDFD_OTHER_NUMBERING = frozenset({"parisc", "parisc64", "sparc", "sparc64"})
+
+
+def unix_socket_peer_pidfd(sock: socket.socket) -> int | None:
+    """A pidfd for the process that listened on the unix socket *sock* is connected to.
+
+    Linux only: ``SO_PEERPIDFD`` opens the process the kernel recorded when the peer
+    connected or started listening, so the descriptor names that process even after
+    its pid number is taken by another, and the caller closes it. ``-1`` where the
+    kernel has no such option (before Linux 6.5) or the architecture numbers it
+    another way. ``None`` where it cannot be had: that process has ended, any other
+    failed read, and every other platform.
+    """
+    if not IS_LINUX:
+        return None
+    if os.uname().machine in _SO_PEERPIDFD_OTHER_NUMBERING:
+        return -1
+    size = struct.calcsize("=i")
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERPIDFD, size)
+    except OSError as exc:
+        return -1 if exc.errno == errno.ENOPROTOOPT else None
+    if len(raw) != size:
+        return None
+    (fd,) = struct.unpack("=i", raw)
+    return int(fd) if fd >= 0 else None
+
+
+def pidfd_is_running(pidfd: int, pid: int) -> bool:
+    """Whether the process *pidfd* names still runs, numbered *pid* here. Linux only.
+
+    ``False`` once it has exited, reaped or not, and when it cannot be read. *pidfd*
+    stays the caller's to close.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    import select
+
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}", encoding="ascii") as handle:
+            numbers = [line.split()[1] for line in handle if line.startswith("Pid:")]
+        poller = select.poll()
+        poller.register(pidfd, select.POLLIN)
+        # A pidfd turns readable when its process exits.
+        return numbers == [str(pid)] and not poller.poll(0)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def unix_socket_peer_uid(sock: socket.socket) -> int | None:
+    """The effective uid of the process at the other end of a connected unix socket.
+
+    The uid of :func:`unix_socket_peer_credentials`, ``None`` where that is.
+    """
+    credentials = unix_socket_peer_credentials(sock)
+    return None if credentials is None else credentials[1]
 
 
 #: Seconds before the ``ps`` start-time probe is abandoned. Only the BSD leg

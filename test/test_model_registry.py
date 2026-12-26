@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 import pytest
+from model_registry_row_helpers import (
+    CLAUDE_ONLY_ALIAS,
+    CLAUDE_ONLY_ID,
+    CLAUDE_ONLY_KEY,
+    add_claude_only_row,
+)
 from named_cases_helpers import named_cases
 
 from kiro_crew import model_registry as mr
@@ -48,6 +55,49 @@ class TestModelRegistry:
             == "us.anthropic.claude-opus-4-8[1m]"
         )
         assert mr.to_provider_id("nonexistent-model", "claude_code") == "nonexistent-model"
+
+    def test_to_provider_id_logs_each_unregistered_pass_through_once(self, caplog):
+        # Every config load translates the same configured ids again, so the
+        # DEBUG line names each (value, provider) pair once, not once per call.
+        with caplog.at_level(logging.DEBUG, logger=mr.__name__):
+            for _ in range(3):
+                assert mr.to_provider_id("nonexistent-model", "acp") == "nonexistent-model"
+            mr.to_provider_id("nonexistent-model", "claude_code")
+            mr.to_provider_id("another-nonexistent-model", "acp")
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == mr.__name__ and "not in registry" in r.getMessage()
+        ] == [
+            "Model 'nonexistent-model' not in registry for provider acp; passing through",
+            "Model 'nonexistent-model' not in registry for provider claude_code; passing through",
+            "Model 'another-nonexistent-model' not in registry for provider acp; passing through",
+        ]
+
+    def test_the_pass_through_log_memory_is_bounded(self, monkeypatch, caplog):
+        # Request handlers pass arbitrary ids, so neither the number of remembered
+        # pairs nor the size of one can grow with the input.
+        monkeypatch.setattr(mr, "_PASSTHROUGH_LOGGED_MAX", 2, raising=False)
+        with caplog.at_level(logging.DEBUG, logger=mr.__name__):
+            for i in range(5):
+                mr.to_provider_id(f"nonexistent-model-{i}", "acp")
+            mr.to_provider_id("x" * 100_000, "acp")
+        assert 0 < len(mr._passthrough_logged) <= 2
+        assert all(len(repr(entry)) < 200 for entry in mr._passthrough_logged)
+
+    def test_a_pass_through_while_debug_is_off_is_still_logged_once_it_is_on(self, caplog):
+        # A gateway loads its config before it raises the log level, so a call the
+        # level filtered out must not count as logged.
+        with caplog.at_level(logging.WARNING, logger=mr.__name__):
+            mr.to_provider_id("nonexistent-model", "acp")
+        with caplog.at_level(logging.DEBUG, logger=mr.__name__):
+            mr.to_provider_id("nonexistent-model", "acp")
+            mr.to_provider_id("nonexistent-model", "acp")
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == mr.__name__ and "not in registry" in r.getMessage()
+        ] == ["Model 'nonexistent-model' not in registry for provider acp; passing through"]
 
     def test_corrupt_registry_default_translates_to_valid_provider_id(self, monkeypatch):
         # If model_registry.json is corrupt/missing, _REGISTRY is empty and the
@@ -210,6 +260,19 @@ class TestModelRegistry:
         assert mr.supports_effort("auto") is None
         # unknown -> None
         assert mr.supports_effort("nonexistent") is None
+
+    def test_ergo_is_text_only_and_has_a_1m_window(self):
+        # The model card lists text input only, and the kiro catalog gives a 1M
+        # window. KAS's model select carries no window, so this row is what the
+        # KAS picker and context meter read.
+        assert mr.supports_image("amazon-ergo") is False
+        assert mr.supports_image("claude-opus-4.7") is None
+        assert mr.supports_image("nonexistent") is None
+        assert mr.supports_effort("amazon-ergo") is True
+        assert mr.model_window("amazon-ergo") == 1_000_000
+        assert mr.window_source("amazon-ergo") == "registry"
+        assert mr.has_known_window("amazon-ergo") is True
+        assert mr.to_acp_id("amazon-ergo") == "amazon-ergo"
 
     def test_released_at_resolves_ids_and_is_none_when_undated(self):
         assert mr.released_at("opus-4.8-1m") == "2026-05-28"
@@ -384,6 +447,19 @@ class TestModelRegistry:
         assert {"model_name", "display_name", "description"} <= set(rows[0])
         # default first
         assert rows[0]["model_name"] == "opus-4.8-1m"
+
+    def test_no_two_picker_rows_share_a_description(self):
+        # The Claude Code picker prints each row's description under its name,
+        # so a line copied from another row gives the reader nothing to choose
+        # by. An empty description is not a copied line, so it is left out.
+        rows = mr.display_list("claude_code")
+        assert rows
+        keys_by_text: dict[str, list[str]] = {}
+        for row in rows:
+            if row["description"]:
+                keys_by_text.setdefault(row["description"], []).append(row["model_name"])
+        shared = {text: keys for text, keys in keys_by_text.items() if len(keys) > 1}
+        assert not shared, shared
 
 
 class TestAcpProviderIds:
@@ -618,6 +694,33 @@ class TestAdvertisedModelCache:
         assert mr.refresh_advertised_models("claude_code", []) is False
         assert mr.advertised_models("claude_code") == ["a"]
 
+    def test_full_read_between_shrinks_cancels_the_held_shrink(self, monkeypatch):
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"claude_code": ["opus", "haiku"]})
+        mr.refresh_advertised_models("claude_code", ["haiku"], confirm_shrink=True)
+        mr.refresh_advertised_models("claude_code", ["opus", "haiku"], confirm_shrink=True)
+        assert mr.refresh_advertised_models("claude_code", ["haiku"], confirm_shrink=True) is False
+        assert mr.advertised_models("claude_code") == ["opus", "haiku"]
+
+    def test_held_shrink_keeps_cached_labels_and_takes_the_reads_new_ids(self, monkeypatch):
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"claude_code": ["opus", "haiku"]})
+        monkeypatch.setattr(mr, "_ADVERTISED_META", {"claude_code": {"opus": {"name": "Opus"}}})
+        rows = [{"modelId": "haiku", "name": "Haiku"}, {"modelId": "fable", "name": "Fable"}]
+        changed = mr.refresh_advertised_models(
+            "claude_code", ["haiku", "fable"], rows=rows, confirm_shrink=True
+        )
+        assert changed is True
+        assert mr.advertised_models("claude_code") == ["opus", "haiku", "fable"]
+        names = {
+            r["model_name"]: r["display_name"] for r in mr.advertised_model_rows("claude_code")
+        }
+        assert names == {"opus": "Opus", "haiku": "Haiku", "fable": "Fable"}
+
+    def test_unfiltered_catalog_refresh_still_replaces_on_shrink(self, monkeypatch):
+        # The kiro --list-models catalog is unfiltered: a row it drops is gone.
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"acp": ["a", "b"]})
+        assert mr.refresh_advertised_models("acp", ["a"]) is True
+        assert mr.advertised_models("acp") == ["a"]
+
     def test_refresh_refuses_an_over_long_id_and_says_so_once(self, monkeypatch, caplog):
         # The id is REFUSED, not truncated: a truncated id names a different
         # model, or none. The rest of the list is retained, and the overflow is
@@ -644,7 +747,7 @@ class TestAdvertisedModelCache:
         with caplog.at_level("WARNING", logger=mr.logger.name):
             assert mr.refresh_advertised_models("acp", ids[:5] + ids[:5]) is True
         assert mr.advertised_models("acp") == ids[:5]
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mr.logger.name]
 
     def test_a_refused_id_is_not_readmitted_from_the_sidecar(self, monkeypatch, tmp_path, caplog):
         # The persisted copy is the same population: an oversized or over-long
@@ -934,8 +1037,8 @@ class TestImportDoesNotCreateTheDataHome:
 
 
 _CLAUDE_5X_ROWS = [
-    # (key, its other spellings, claude_code id, acp id ('' where kiro-cli serves none), what
-    # claude-agent-acp 0.94.0 advertises)
+    # (key, its other spellings, claude_code id, acp id, what claude-agent-acp 0.94.0
+    # advertises)
     (
         "opus-5.5-1m",
         ("claude-opus-5.5", "claude-opus-5-5", "claude-opus-5-5[1m]"),
@@ -954,7 +1057,7 @@ _CLAUDE_5X_ROWS = [
         "fable-5.1-1m",
         ("claude-fable-5.1", "claude-fable-5-1", "claude-fable-5-1[1m]"),
         "global.anthropic.claude-fable-5-1[1m]",
-        "",
+        "claude-fable-5.1",
         "claude-fable-5-1[1m]",
     ),
 ]
@@ -984,23 +1087,100 @@ class TestClaude55Rows:
         assert mr.from_provider_id("claude-fable-5-1[1m]", "claude_code") == "fable-5.1-1m"
 
     @pytest.mark.parametrize("key, aliases, pid, acp_id, wire", _CLAUDE_5X_ROWS, ids=_CLAUDE_5X_IDS)
-    def test_to_acp_id_gives_the_kiro_dotted_id_or_none(self, key, aliases, pid, acp_id, wire):
+    def test_to_acp_id_gives_the_kiro_dotted_id(self, key, aliases, pid, acp_id, wire):
         assert mr.to_acp_id(key) == acp_id
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id, wire", _CLAUDE_5X_ROWS, ids=_CLAUDE_5X_IDS)
+    def test_the_kiro_advertised_id_folds_onto_its_row(self, key, aliases, pid, acp_id, wire):
+        assert mr.from_provider_id(acp_id, "acp") == key
 
     @pytest.mark.parametrize(
         "pin",
         [
-            "claude-fable-5.1",
-            "claude-fable-5-1",
-            "claude-fable-5-1[1m]",
-            "global.anthropic.claude-fable-5-1[1m]",
+            # kiro-cli advertises claude-fable-5.1, so a kiro pin of it must not be refused.
+            *(
+                pytest.param(pin, id=f"no_fable_5_1_spelling_lacks_an_acp_id-{pin}")
+                for pin in (
+                    "claude-fable-5.1",
+                    "claude-fable-5-1",
+                    "claude-fable-5-1[1m]",
+                    "global.anthropic.claude-fable-5-1[1m]",
+                )
+            ),
+            *(
+                pytest.param(
+                    pin, id=f"a_kiro_served_row_auto_or_an_unknown_id_does_not_lack_one-{pin}"
+                )
+                for pin in (
+                    "claude-opus-4.8",
+                    "claude-opus-5-5",
+                    "auto",
+                    "",
+                    "not-a-registered-model",
+                )
+            ),
         ],
     )
-    def test_every_fable_5_1_spelling_lacks_an_acp_id(self, pin):
+    def test_a_pin_kiro_can_serve_does_not_lack_an_acp_id(self, pin):
+        assert mr.lacks_acp_id(pin) is False
+
+    @pytest.mark.parametrize("pin", [CLAUDE_ONLY_ALIAS, CLAUDE_ONLY_ID, CLAUDE_ONLY_KEY])
+    def test_every_spelling_of_a_row_with_no_acp_id_lacks_one(self, monkeypatch, pin):
+        add_claude_only_row(monkeypatch)
         assert mr.lacks_acp_id(pin) is True
 
-    @pytest.mark.parametrize(
-        "pin", ["claude-opus-4.8", "claude-opus-5-5", "auto", "", "not-a-registered-model"]
-    )
-    def test_a_kiro_served_row_auto_or_an_unknown_id_does_not_lack_one(self, pin):
-        assert mr.lacks_acp_id(pin) is False
+
+_CLAUDE_56_ROWS = [
+    # (key, its other spellings, claude_code id, kiro-cli id)
+    (
+        "opus-5.6-1m",
+        ("claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6[1m]"),
+        "global.anthropic.claude-opus-5-6[1m]",
+        "claude-opus-5.6",
+    ),
+    (
+        "sonnet-5.6-1m",
+        ("claude-sonnet-5.6", "claude-sonnet-5-6", "claude-sonnet-5-6[1m]"),
+        "global.anthropic.claude-sonnet-5-6[1m]",
+        "claude-sonnet-5.6",
+    ),
+]
+_CLAUDE_56_IDS = [row[0] for row in _CLAUDE_56_ROWS]
+
+
+class TestClaude56Rows:
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_every_spelling_resolves_to_its_own_1m_row(self, key, aliases, pid, acp_id):
+        for pin in (key, *aliases, pid):
+            assert mr.to_provider_id(pin, "claude_code") == pid, pin
+            assert mr.registered_model_key(pin) == key, pin
+            assert mr.supports_effort(pin) is True, pin
+            assert mr.model_window(pin) == 1_000_000, pin
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_the_prefixed_and_bare_claude_code_ids_fold_onto_the_row(
+        self, key, aliases, pid, acp_id
+    ):
+        bare = pid.removeprefix("global.anthropic.")
+        assert mr.from_provider_id(pid, "claude_code") == key
+        assert mr.from_provider_id(bare, "claude_code") == key
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_every_spelling_names_the_rows_kiro_id(self, key, aliases, pid, acp_id):
+        assert mr.to_acp_id(key) == acp_id
+        assert mr.from_provider_id(acp_id, "acp") == key
+        for pin in (key, *aliases, pid):
+            assert mr.lacks_acp_id(pin) is False, pin
+            assert mr.acp_id_correction(pin) == (None if pin == acp_id else acp_id), pin
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_the_row_takes_no_bare_family_alias(self, key, aliases, pid, acp_id):
+        # Which older row owns a bare "opus" or "sonnet" is decided elsewhere; a
+        # new row must not take it over.
+        family = key.split("-", 1)[0]
+        entry = mr._REGISTRY[key]
+        assert family not in entry.get("aliases", [])
+        assert family not in entry.get("claude_code_aliases", [])
+        assert mr.registered_model_key(family) not in (None, key)
+        for provider in ("claude_code", "acp"):
+            assert mr.from_provider_id(family, provider) != key, provider

@@ -24,7 +24,7 @@ from kiro_crew.messaging import (
     TransportCapabilities,
     chunk_text,
 )
-from kiro_crew.messaging.renderer import TOOL_RESULT
+from kiro_crew.messaging.renderer import TOOL_RESULT, TOOL_TITLE
 
 
 class TestTransportCapabilities:
@@ -182,15 +182,20 @@ class _RecordingRenderer(Renderer):
 
 class TestRendererDispatch:
     def test_kinds_registered(self):
+        from kiro_crew.messaging.renderer import REFUSAL_HOP, REFUSAL_KEPT
+
         assert OUTPUT_KINDS == {
             TEXT_CHUNK,
             THINKING,
             TOOL_CALL,
             TOOL_RESULT,
+            TOOL_TITLE,
             PROMPT_CHOICE,
             COMPACTION,
             DONE,
             STEER_CONSUMED,
+            REFUSAL_HOP,
+            REFUSAL_KEPT,
         }
 
     def test_routes_each_kind(self):

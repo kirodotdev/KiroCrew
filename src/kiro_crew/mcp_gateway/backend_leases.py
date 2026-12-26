@@ -19,11 +19,11 @@ Instance fields read: ``_gone_replay_uris``, ``stdin``, ``supports_caller_identi
 
 from __future__ import annotations
 
-import logging
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
     BackendGone,
@@ -34,9 +34,6 @@ from kiro_crew.mcp_gateway.backend_wire import (
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Upper bound on the number of distinct URIs one stub may hold resource
@@ -63,7 +60,7 @@ _ORPHANED_LEASES_MAX = 1024
 # URIs retain gigabytes of dictionary keys. Real resource URIs are short;
 # 8 KiB is far beyond any legitimate identifier. Overlong URIs are refused
 # locally before any table stores them.
-_RESOURCE_URI_MAX_LEN = 8192
+RESOURCE_URI_MAX_LEN = 8192
 
 
 # MCP resource-subscription wire methods and the notification they scope.
@@ -105,8 +102,8 @@ async def evict_stub_subscriptions(self: Backend, stub_uuid: str) -> int:
     Ownership of caller-binding lives at the gatewayd connection layer;
     this is the backend-side clearance it invokes at the moment of the
     rekey. Identity-capable grants are released AS the grant-time caller
-    (shared-caller guard applies: the last sharer's eviction releases);
-    identity-less routing drops the stub with a last-subscriber release.
+    unless ``_hold_identity_release`` holds it; identity-less routing
+    drops the stub with a last-subscriber release.
     Returns the number of URIs evicted. In-flight and parked subscribe
     transitions are RETRACTED (each id answered with a cancellation
     error, pendings scoped so a late grant releases instead of routing):
@@ -205,9 +202,10 @@ async def evict_stub_subscriptions(self: Backend, stub_uuid: str) -> int:
         # the eviction on the records alone would leave that entry
         # routed — the new owner would keep receiving the old owner's
         # URIs. Mirror of ``detach_stub``: known-caller grants release
-        # as their principal; unknown-caller grants are knowingly
-        # RETAINED and orphan-marked (a bare release would be
-        # adjudicated as the wrong principal).
+        # as their principal unless ``_hold_identity_release`` holds it;
+        # a held release, or an unknown-caller grant (knowingly RETAINED:
+        # a bare release would be adjudicated as the wrong principal),
+        # is orphan-marked.
         id_emptied: list[str] = []
         for uri, subscribers in self._resource_subscriptions.items():
             if stub_uuid in subscribers:
@@ -218,11 +216,7 @@ async def evict_stub_subscriptions(self: Backend, stub_uuid: str) -> int:
         departed_keys = [key for key in self._grant_callers if key[1] == stub_uuid]
         for uri, _stub in departed_keys:
             grant_caller = self._grant_callers.pop((uri, stub_uuid))
-            shared = any(
-                other != stub_uuid and self._grant_callers.get((uri, other)) == grant_caller
-                for other in self._resource_subscriptions.get(uri, set())
-            )
-            if not shared:
+            if not self._hold_identity_release(uri, grant_caller):
                 releases.append((uri, grant_caller))
         for uri in id_emptied:
             del self._resource_subscriptions[uri]
@@ -290,7 +284,7 @@ async def _handle_resource_subscription(
     if not isinstance(uri, str) or not uri:
         return False
     original_id = msg.get("id")
-    if len(uri) > _RESOURCE_URI_MAX_LEN:
+    if len(uri) > RESOURCE_URI_MAX_LEN:
         # The per-stub cap bounds subscription COUNT, not bytes: 1024
         # accepted near-frame-limit URIs would retain gigabytes of
         # dictionary keys. Refuse locally before any table stores the

@@ -11,10 +11,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from session_once_helpers import without_once_fields
 
 from kiro_crew import mcp_session_crew as tools
 from kiro_crew import remote_dispatch
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
+from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response
 
 
 class _Client:
@@ -30,8 +32,12 @@ class _Client:
             raise DashboardError(self.refuse)
         return self.reply
 
-    def post(self, path: str, body: dict, *, session_key: str = "") -> dict[str, Any]:
-        self.calls.append(("POST", path, body))
+    def post(
+        self, path: str, body: dict, *, session_key: str = "", timeout: float | None = None
+    ) -> dict[str, Any]:
+        # Create and send post once per call; the rest of their body is pinned here.
+        once = "request_id" in body
+        self.calls.append(("POST", path, without_once_fields(body) if once else body))
         return self._answer()
 
     def get(self, path: str, *, session_key: str = "") -> dict[str, Any]:
@@ -73,6 +79,38 @@ def test_create_sends_only_the_crew_fields_and_renders_the_key():
     assert "`chat-77`" in out and "crew `lab`" in out and "`worker`" in out
 
 
+def test_create_names_the_model_the_crew_stored_and_only_then():
+    stored = {"target": "chat-77", "crew_name": "lab", "model": "claude-sonnet-4.5"}
+    out = tools.run_crew_create({"crew": "lab", "model": "sonnet"}, _ctx(_Client(stored)))
+    assert "crew `lab` on model `claude-sonnet-4.5`. It is empty" in out
+    unpinned = {"target": "chat-77", "crew_name": "lab", "model": ""}
+    assert "on model" not in tools.run_crew_create({"crew": "lab"}, _ctx(_Client(unpinned)))
+
+
+def _bound_create(**reply: Any) -> str:
+    resp = {"target": "chat-77", "work_item_id": "it_0000abcd", **reply}
+    return tools.run_crew_create({"crew": "lab", "work_item": "it_0000abcd"}, _ctx(_Client(resp)))
+
+
+def test_a_bound_create_ends_with_the_patrol_outcome():
+    """M4: a bound worker's reports are pulled on the patrol tick, so the reply says
+    whether one runs, and how to arm one when none does."""
+    armed = _bound_create(patrol="armed", patrol_reason="no-loop")
+    assert armed.endswith(" patrol=armed (no-loop)")
+    refused = _bound_create(patrol="refused", patrol_reason="user-stopped", patrol_note="Arm one.")
+    assert refused.endswith(" patrol=refused (user-stopped). Arm one.")
+    silent = _bound_create()
+    assert (
+        'patrol=unknown. No patrol runs on your session. Arm one yourself with monitor_start watch="work-ledger"'
+        in silent
+    )
+
+
+def test_a_plain_crew_create_says_nothing_about_a_patrol():
+    out = tools.run_crew_create({"crew": "lab"}, _ctx(_Client({"target": "chat-77"})))
+    assert "patrol=" not in out
+
+
 def test_create_reports_a_failed_rename():
     client = _Client({"target": "chat-77", "crew": "inst", "title_error": "rename failed"})
     out = tools.run_crew_create({"crew": "inst"}, _ctx(client))
@@ -84,6 +122,13 @@ def test_create_refuses_a_local_only_field_before_sending():
     out = tools.run_crew_create({"crew": "lab", "folder": "f"}, _ctx(client))
     assert out.startswith("Error:") and "folder" in out
     assert client.calls == []
+
+
+def test_create_forwards_agent_kind_for_the_gateway_to_judge():
+    client = _Client({"target": "chat-77", "crew": "inst"})
+    args = {"crew": "lab", "agent": "kirocrew-worker", "agent_kind": "template"}
+    tools.run_crew_create(args, _ctx(client))
+    assert client.calls == [("POST", "/api/session-control/create", args)]
 
 
 def test_create_renders_a_refusal():
@@ -146,10 +191,71 @@ def test_read_renders_an_empty_transcript():
     assert "idle" in out and "No messages yet." in out
 
 
-def test_read_refuses_since_before_sending():
-    client = _Client()
-    out = tools.run_crew_read({"crew": "lab", "target": "t", "since": 3}, _ctx(client))
-    assert out.startswith("Error:") and client.calls == []
+def test_read_passes_since_through_and_renders_the_cursor():
+    client = _Client(
+        {
+            "target": "chat-77",
+            "crew_name": "lab",
+            "total": 5,
+            "next_since": 5,
+            "messages": [{"index": 4, "role": "assistant", "content": "hi"}],
+        }
+    )
+    out = tools.run_crew_read({"crew": "lab", "target": "chat-77", "since": 3}, _ctx(client))
+    assert client.calls == [
+        ("GET", "/api/session-control/read?target=chat-77&crew=lab&limit=20&since=3", None)
+    ]
+    assert "[4] [assistant] hi" in out and "total=5" in out
+    assert "Pass since=5 on your next read" in out
+
+
+def test_read_says_why_a_running_tail_has_no_cursor():
+    client = _Client({"target": "chat-77", "running": True, "total": 3, "messages": []})
+    out = tools.run_crew_read({"crew": "lab", "target": "chat-77"}, _ctx(client))
+    assert "No cursor while it is still working" in out and "Pass since" not in out
+
+
+def _page(first: int, count: int, row_chars: int, fill: str = "x", **resp: Any) -> dict[str, Any]:
+    rows = [
+        {"index": i, "role": "assistant", "content": f"r{i} " + fill * row_chars}
+        for i in range(first, first + count)
+    ]
+    return {"target": "chat-2", "crew": "c1", "title": "w", "messages": rows, **resp}
+
+
+@pytest.mark.parametrize("limit,row_chars", [(20, 4000), (25, 4000), (50, 3000), (100, 2000)])
+def test_a_tail_read_past_the_cut_keeps_its_newest_row_and_cursor(limit, row_chars):
+    resp = _page(0, limit, row_chars, running=False, total=limit, next_since=limit)
+    out = tools.run_crew_read(
+        {"crew": "c1", "target": "chat-2", "limit": limit}, _ctx(_Client(resp))
+    )
+    sent = sanitize_response(out)
+    assert sent == out
+    assert f"[{limit - 1}] [assistant] r{limit - 1} " + "x" * row_chars + "\n" in sent
+    assert sent.endswith(f"Pass since={limit} on your next read to see only what is new.")
+    assert ("[0] [assistant] r0 " in sent) is (limit == 20)
+
+
+def test_a_since_read_past_the_cut_resumes_at_the_first_row_it_leaves_out():
+    resp = _page(10, 50, 3000, running=True, total=60, next_since=60)
+    out = tools.run_crew_read(
+        {"crew": "c1", "target": "chat-2", "limit": 50, "since": 10}, _ctx(_Client(resp))
+    )
+    assert sanitize_response(out) == out
+    kept = [line for line in out.splitlines() if line.startswith("[")]
+    assert kept[0].startswith("[10] ") and len(kept) < 50
+    assert out.endswith(f"Pass since={10 + len(kept)} on your next read to see only what is new.")
+
+
+# U+0344 is one character in the row and two once the reply is NFC-normalized.
+@pytest.mark.parametrize("fill", ["x", "\u0344"], ids=["ascii", "nfc-lengthened"])
+def test_one_row_past_the_cut_alone_is_cut_short_and_keeps_the_reply_cursor(fill):
+    resp = _page(0, 1, MAX_RESPONSE_LEN, fill, running=True, total=1)
+    out = tools.run_crew_read({"crew": "c1", "target": "chat-2"}, _ctx(_Client(resp)))
+    sent = sanitize_response(out)
+    assert sent.startswith("\U0001f4d6 `chat-2`") and "\n[0] [assistant] r0 " in sent
+    assert " …[truncated]\n" in sent
+    assert sent.endswith("No cursor while it is still working: read again without since.")
 
 
 def test_read_renders_a_refusal():

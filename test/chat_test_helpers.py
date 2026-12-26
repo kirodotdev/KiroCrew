@@ -6,10 +6,16 @@ import asyncio
 import itertools
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
@@ -36,7 +42,9 @@ def pin_harness_choice(**choices: str) -> None:
     from kiro_crew.acp_backends import backend_to_stored
     from kiro_crew.config.loader import _invalidate_config_cache, config_path
 
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     agent = data.setdefault("agent", {})
     for key, backend in choices.items():
@@ -74,7 +82,11 @@ def close_before_resume(log: ConversationLog, key: str) -> None:
 
     A resume clears ``closed`` only when ``closed_at`` is strictly earlier; a tie answers
     ``resume_conflict``. ``time.time()`` ticks every ~15.6 ms on Windows, so it ties there.
+    The write's rename gets no Windows retry on the event loop, so a coroutine awaits
+    ``asyncio.to_thread(close_before_resume, log, key)``.
     """
+    if on_event_loop():
+        raise RuntimeError("close_before_resume called on the event loop: use asyncio.to_thread")
     meta = log.get_metadata(key)
     assert meta.get("closed"), f"{key} is not closed"
     assert meta.get("closed_at") is not None, f"{key} is closed but carries no closed_at stamp"
@@ -183,6 +195,9 @@ def _make_state(tmp_path, **kwargs):
     # awaited for the second. Tests that want a live provider set it explicitly.
     sessions.get_provider = MagicMock(return_value=None)
     sessions.destroy = AsyncMock()
+    # A free turn lease: a live effort or model push takes it without waiting and
+    # awaits the take. Tests of a held lease answer False.
+    sessions.try_acquire = AsyncMock(return_value=True)
     # Real in-memory Slack-link store rather than bare MagicMocks. The unlink
     # path unpacks get_slack_link into (thread_ts, channel_id) and branches on
     # whether a link is PRESENT, and a MagicMock satisfies neither: it iterates
@@ -202,7 +217,7 @@ def _make_state(tmp_path, **kwargs):
     def _mint_nonce():
         return f"nonce-{next(_nonce_counter):04d}"
 
-    def _set_slack_link(key, thread_ts, channel_id):
+    def _set_slack_link(key, thread_ts, channel_id, *, owner_dm_mark=""):
         if thread_ts or channel_id:
             if _slack_links.get(key) != (thread_ts, channel_id) or key not in _slack_nonces:
                 _slack_nonces[key] = _mint_nonce()
@@ -355,7 +370,9 @@ def _make_app(state: DashboardState) -> web.Application:
         api_chat_slot_color,
         api_chat_slot_delete,
         api_chat_slot_detail,
+        api_chat_slot_discard,
         api_chat_slot_fork,
+        api_chat_slot_promote,
         api_chat_slot_regenerate,
         api_chat_slot_rename,
         api_chat_slot_resume,
@@ -401,11 +418,13 @@ def _make_app(state: DashboardState) -> web.Application:
     app.router.add_post("/api/chat/slots/{slot}/approve", api_chat_slot_approve)
     app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
+    app.router.add_post("/api/chat/slots/{slot}/discard", api_chat_slot_discard)
     app.router.add_post("/api/chat/slots/{slot}/resume", api_chat_slot_resume)
     app.router.add_patch("/api/chat/slots/{slot}/title", api_chat_slot_rename)
     app.router.add_patch("/api/chat/slots/{slot}/color", api_chat_slot_color)
     app.router.add_post("/api/chat/slots/{slot}/regenerate", api_chat_slot_regenerate)
     app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
+    app.router.add_post("/api/chat/slots/{slot}/promote", api_chat_slot_promote)
     app.router.add_post("/api/chat/slots/{slot}/rewind", api_chat_slot_rewind)
     app.router.add_post("/api/chat/slots/{slot}/switch-variant", api_chat_slot_switch_variant)
     app.router.add_post("/api/chat/mode", api_chat_mode)
@@ -543,3 +562,29 @@ class AsyncIterator:
         item = self._items[self._index]
         self._index += 1
         return item
+
+
+@contextmanager
+def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
+    """``os.scandir`` of the session store fails, as a transient read or permission
+    error does; yields each refused call, so a test shows the listing was tried."""
+    store = os.path.normcase(os.fspath(log._dir))
+    real = os.scandir
+    refused: list[str] = []
+
+    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+        # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
+        if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
+            refused.append(store)
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", _scandir)
+        yield refused
+
+
+def shown_session(row: dict[str, Any]) -> str:
+    """The session a row of the desktop agent's tools names, where a test's entry has its
+    slot as its identity."""
+    return row["target"].removeprefix("session:")

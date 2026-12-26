@@ -11,11 +11,13 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from kiro_crew import aws_consent
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.fixture()
@@ -70,6 +72,28 @@ def _grant(service=aws_consent.SERVICE_POLLY, *, profile="", region="us-east-1",
         arn=f"arn:aws:iam::{account}:user/x",
         granted_at="2026-08-21T00:00:00+00:00",
     )
+
+
+def _record_lockdown_sizes(monkeypatch) -> list[int]:
+    """Record each ``restrict_to_owner`` target's size at the moment it is locked down.
+
+    Only calls made on the test's own thread are recorded. The patched name is a
+    process global, and the SEL writer thread re-locks its non-empty audit log on
+    every append, so its flush landing mid-grant would read as the store's lockdown.
+    """
+    from kiro_crew import platform_compat
+
+    sizes: list[int] = []
+    test_thread = threading.get_ident()
+    real_restrict = platform_compat.restrict_to_owner
+
+    def _measuring_restrict(target):
+        if threading.get_ident() == test_thread:
+            sizes.append(os.stat(target).st_size)
+        return real_restrict(target)
+
+    monkeypatch.setattr(platform_compat, "restrict_to_owner", _measuring_restrict)
+    return sizes
 
 
 def _kb_source_row(profile: str, region: str, name: str = "Team KB") -> dict:
@@ -170,16 +194,7 @@ class TestGrantIsOnTheKeystoneFloor:
         On Windows the DACL from ``restrict_to_owner`` is the only protection. The file
         size at lockdown must be zero; a post-write stat passes on either order.
         """
-        from kiro_crew import platform_compat
-
-        sizes: list[int] = []
-        real_restrict = platform_compat.restrict_to_owner
-
-        def _measuring_restrict(target):
-            sizes.append(os.stat(target).st_size)
-            return real_restrict(target)
-
-        monkeypatch.setattr(platform_compat, "restrict_to_owner", _measuring_restrict)
+        sizes = _record_lockdown_sizes(monkeypatch)
 
         _grant()
 
@@ -191,18 +206,10 @@ class TestGrantIsOnTheKeystoneFloor:
     def test_sidecar_preservation_lockdown_precedes_content(self, home, monkeypatch):
         """The corrupt-store sidecar carries whatever the old store held, so its
         write gets the same lockdown-before-content ordering."""
-        from kiro_crew import platform_compat
         from kiro_crew.config.loader import aws_consent_path
 
         aws_consent_path().write_text("not json{", encoding="utf-8")
-        sizes: list[int] = []
-        real_restrict = platform_compat.restrict_to_owner
-
-        def _measuring_restrict(target):
-            sizes.append(os.stat(target).st_size)
-            return real_restrict(target)
-
-        monkeypatch.setattr(platform_compat, "restrict_to_owner", _measuring_restrict)
+        sizes = _record_lockdown_sizes(monkeypatch)
 
         _grant()
 
@@ -267,6 +274,7 @@ class TestGrantIsOnTheKeystoneFloor:
         propagates and the previous store survives byte-identical."""
         import tempfile
 
+        from kiro_crew import atomic_write
         from kiro_crew.config.loader import aws_consent_path
 
         _grant()  # a healthy, locked-down store exists
@@ -276,6 +284,8 @@ class TestGrantIsOnTheKeystoneFloor:
             raise OSError("no space left on device")
 
         monkeypatch.setattr(tempfile, "mkstemp", _no_space)
+        # Windows stages through this instead of mkstemp.
+        monkeypatch.setattr(atomic_write, "_mkstemp_by_name", _no_space)
 
         with pytest.raises(OSError):
             _grant(aws_consent.SERVICE_TRANSCRIBE)
@@ -899,6 +909,28 @@ class TestConsentEndpointReads:
         assert body["granted"] is False
         assert body["grant"] is None
 
+    @pytest.mark.parametrize("service", ["s3", "ce"])
+    @pytest.mark.parametrize("target, revoked", [("", False), ("kit", True)])
+    def test_only_the_grants_own_key_can_show_that_its_account_changed(
+        self, home, service, target, revoked
+    ):
+        """With its app away the service has no key to name, and the default credentials
+        that are probed then can be another account's."""
+        from kiro_crew.dashboard.handlers import aws_consent as handler
+
+        _grant(service, profile="kit", region="us-east-1", account="111122223333")
+        other = aws_consent.Identity(ok=True, account="999988887777", arn="arn:aws:iam::9:u/x")
+        with (
+            patch.object(handler.aws_consent, "probe_identity", AsyncMock(return_value=other)),
+            patch.object(
+                handler, "_effective_target", AsyncMock(return_value=(target, "us-east-1"))
+            ),
+        ):
+            resp = asyncio.run(handler.api_aws_consent_get(self._req({"service": service})))
+        body = json.loads(resp.text)
+        assert body["revokedOnAccountChange"] is revoked and body["granted"] is False
+        assert (aws_consent.read_grant(service) is None) is revoked
+
     def test_an_unresolved_identity_is_reported_not_fatal(self, home):
         from kiro_crew.dashboard.handlers import aws_consent as handler
 
@@ -1065,6 +1097,7 @@ class TestConsentDecisionsAreAudited:
             aws_consent.audit_decision("polly", outcome="denied", detail="x")
         logged = [r for r in caplog.records if r.name == aws_consent.logger.name]
         assert [r.getMessage() for r in logged] == ["could not write the AWS consent audit event"]
+        assert logged[0].levelno == logging.WARNING  # a dropped consent row must show
         assert str(logged[0].exc_info[1]) == "sel down"
 
 
@@ -1183,6 +1216,16 @@ class TestIdentityProbeInputs:
 
     def test_flag_shaped_region_is_refused(self):
         assert aws_consent._inputs_are_safe("", "--endpoint-url=http://x") is False
+
+    def test_trailing_newline_region_is_refused(self, home):
+        assert aws_consent.target_is_well_formed("voice", "us-east-1\n") is False
+        assert aws_consent._inputs_are_safe("voice", "us-east-1\n") is False
+        with patch.object(aws_consent, "_run_aws") as run:
+            identity = asyncio.run(
+                aws_consent.probe_identity("voice", "us-east-1\n", use_cache=False)
+            )
+        assert identity.ok is False
+        assert run.call_count == 0
 
     def test_ordinary_values_pass(self):
         assert aws_consent._inputs_are_safe("voice", "us-east-1") is True
@@ -1444,7 +1487,7 @@ class TestAuditDecisionRedactsBeforeTruncate:
     emits the bare ``service`` with no ``": "``.
     """
 
-    SECRET = "AKIAIOSFODNN7EXAMPLE"  # 20-char AWS access key ID
+    SECRET = github_classic(seed=114)  # synthetic 40-char GitHub token
 
     @staticmethod
     def _capture(monkeypatch):
@@ -1470,7 +1513,7 @@ class TestAuditDecisionRedactsBeforeTruncate:
 
         assert len(calls) == 1
         resources = calls[0]["resources"]
-        assert "AKIA" not in resources, resources
+        assert self.SECRET[:4] not in resources, resources
         assert resources.startswith("polly: ")
         # Redaction ran over the full text; only the redacted text was clipped.
         assert len(resources) <= len("polly: ") + 200

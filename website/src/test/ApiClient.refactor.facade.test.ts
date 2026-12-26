@@ -21,7 +21,7 @@ vi.mock('../api/apiTransport', async (importOriginal) => {
 const members = Object.keys(api) as (keyof typeof api)[]
 const NESTED: Record<string, string[]> = {
   teams: ['list', 'create', 'update', 'remove'],
-  memberGoals: ['get', 'setGoal', 'removeGoal', 'restoreGoal', 'setKeyResults', 'removeKeyResult', 'restoreKeyResult', 'setSchedules'],
+  memberGoals: ['get', 'setGoal', 'removeGoal', 'restoreGoal', 'setKeyResults', 'removeKeyResult', 'restoreKeyResult', 'setSchedules', 'usage'],
   appearances: ['list', 'detail', 'importBundle', 'remove'],
 }
 
@@ -73,11 +73,11 @@ describe('api singleton shape', () => {
 })
 
 describe('the blessed transport', () => {
-  it('is installed once, at load, with exactly the seven helpers', () => {
+  it('is installed once, at load, with exactly the eight helpers', () => {
     const install = vi.mocked(installApiTransport)
     expect(install).toHaveBeenCalledTimes(1)
     const [installed] = install.mock.calls[0]
-    expect(Object.keys(installed)).toEqual(['get', 'post', 'put', 'del', 'patch', 'j', 'jNullable'])
+    expect(Object.keys(installed)).toEqual(['get', 'getWithSignal', 'post', 'put', 'del', 'patch', 'j', 'jNullable', 'request'])
     for (const helper of Object.values(installed)) expect(typeof helper).toBe('function')
   })
 })

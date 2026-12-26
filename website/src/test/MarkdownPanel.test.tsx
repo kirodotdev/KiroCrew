@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { join } from 'node:path'
 import { readSource } from './readSource'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { store } from '../store'
@@ -9,6 +9,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { OverflowMenu, breadcrumbSegments, FileHeaderBreadcrumb } from '../components/MarkdownPanel'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -112,6 +113,38 @@ describe('MarkdownPanel OverflowMenu', () => {
     expect(screen.getByText('Copy content')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Copy content'))
     expect(screen.queryByText('Copy content')).not.toBeInTheDocument()
+  })
+
+  // #46780: the menu is portalled out of the panel so the panel's bounds
+  // cannot clip it, and a press on one of its rows is not an outside press.
+  it('renders the menu outside the panel and keeps it open on a press inside it', () => {
+    const { container } = render(<OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" />, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    const menu = screen.getByRole('menu')
+    expect(container.contains(menu)).toBe(false)
+    expect(menu).toHaveClass('fixed')
+    fireEvent.mouseDown(screen.getByText('Copy path'))
+    fireEvent.mouseUp(screen.getByText('Copy path'))
+    fireEvent.click(screen.getByText('Copy path'))
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('/tmp/hello.txt')
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    fireEvent.mouseDown(document.body)
+    fireEvent.mouseUp(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('keeps the full-screen copy of the menu inside its own tree', () => {
+    const { container } = render(<OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" portal={false} />, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    expect(container.contains(screen.getByRole('menu'))).toBe(true)
+  })
+
+  it('closes the portalled menu once its trigger is hidden with the panel', async () => {
+    const { container } = render(<div data-testid="panel"><OverflowMenu onError={overflowError} filePath="/tmp/hello.txt" content="x" /></div>, { wrapper })
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    ;(within(container).getByTestId('panel') as HTMLElement).style.display = 'none'
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
   })
 
   it('Copy content copies an empty string for an empty file without throwing', () => {
@@ -286,6 +319,7 @@ describe('OverflowMenu inventory (regression guard for #1083)', () => {
         onRefresh={vi.fn()}
         onFullscreen={vi.fn()}
         onSnapshot={vi.fn()}
+        onPrint={vi.fn()}
       />,
       { wrapper },
     )
@@ -302,6 +336,7 @@ describe('OverflowMenu inventory (regression guard for #1083)', () => {
       'Copy path',
       'Copy content',
       'Download',
+      'Print or save as PDF…',
     ])
   })
 
@@ -573,6 +608,7 @@ describe('FileHeaderBreadcrumb right-click menu: the in-app folder row', () => {
     expect(screen.queryByRole('menuitem', { name: i18nT('components.filePathMenu.open_in_side_panel') })).toBeNull()
     fireEvent.click(row)
     expect(onFolderOpen).toHaveBeenCalledWith('/repo/alpha/src')
+    await waitForMenuFocusRestore()
   })
 
   it('keeps the header menu native-only when the host passes no folder handler', async () => {
@@ -581,6 +617,34 @@ describe('FileHeaderBreadcrumb right-click menu: the in-app folder row', () => {
     fireEvent.contextMenu(screen.getByRole('group'))
     await screen.findByRole('menuitem', { name: i18nT('components.filePathMenu.copy_path') })
     expect(screen.queryByRole('menuitem', { name: i18nT('components.filePathMenu.show_folder_in_side_panel') })).toBeNull()
+  })
+})
+
+describe('FileHeaderBreadcrumb folder segments open their folder', () => {
+  const path = '/repo/alpha/src/index.ts'
+
+  it('opens each shown folder at its absolute path on click, Enter or Space; the file segment stays text', () => {
+    const onFolderOpen = vi.fn()
+    render(<FileHeaderBreadcrumb filePath={path} onFolderOpen={onFolderOpen} />, { wrapper })
+    const group = screen.getByRole('group')
+    expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(['alpha', 'src'])
+    fireEvent.click(within(group).getByRole('button', { name: 'src' }))
+    expect(onFolderOpen).toHaveBeenLastCalledWith('/repo/alpha/src')
+    // The first shown segment opens its absolute path, not one relative to the shown crumbs.
+    fireEvent.keyDown(within(group).getByRole('button', { name: 'alpha' }), { key: 'Enter' })
+    expect(onFolderOpen).toHaveBeenLastCalledWith('/repo/alpha')
+    fireEvent.keyDown(within(group).getByRole('button', { name: 'src' }), { key: ' ' })
+    expect(onFolderOpen).toHaveBeenLastCalledWith('/repo/alpha/src')
+    fireEvent.click(within(group).getByText('index.ts'))
+    expect(onFolderOpen).toHaveBeenCalledTimes(3)
+    // A focused segment still shows the full-path readout for a keyboard user.
+    fireEvent.focus(within(group).getByRole('button', { name: 'alpha' }))
+    expect(screen.getByTestId('file-header-full-path')).toHaveTextContent(path)
+  })
+
+  it('keeps every segment plain text when the host passes no folder handler', () => {
+    render(<FileHeaderBreadcrumb filePath={path} />, { wrapper })
+    expect(within(screen.getByRole('group')).queryAllByRole('button')).toEqual([])
   })
 })
 
@@ -756,16 +820,26 @@ describe('OverflowMenu — app-contributed rows (contributes.fileMenuItems)', ()
  * which opens the file in its own tabbed tree via the `?path=` deep link.
  */
 describe('OverflowMenu — Open in Files', () => {
-  /** The Files builtin as `GET /api/apps` reports it: natively routed, no `ui.entry`. */
+  /**
+   * The Files app as `GET /api/apps` reports it once the gateway adopted it from its
+   * former built-in: its own bundle, the pin's legacy route, and the path parameter
+   * its first page declares.
+   */
   const FILES_APP = {
     name: 'file-explorer',
     displayName: 'Files',
     enabled: true,
-    origin: 'builtin',
-    manifest: { ui: { pages: [{ route: '/file-explorer', label: 'Files', icon: 'FolderTree' }] } },
+    origin: 'registry',
+    adoption: { state: 'adopted', legacyNav: { route: '/file-explorer', icon: 'FolderTree' } },
+    manifest: {
+      ui: {
+        entry: 'dist/index.mjs',
+        pages: [{ route: '/apps/file-explorer', label: 'Files', opensPathParam: 'path' }],
+      },
+    },
   }
   const seedApps = (apps: unknown[]) => queryClient.setQueryData(['apps'], apps)
-  const rowName = i18nT('components.markdownPanel.open_in_app', { app: i18nT('apps.fileExplorer.manifest.page_label') })
+  const rowName = i18nT('components.markdownPanel.open_in_app', { app: 'Files' })
 
   function UrlProbe() {
     const loc = useLocation()
@@ -794,8 +868,8 @@ describe('OverflowMenu — Open in Files', () => {
     expect(screen.queryByRole('menuitem', { name: rowName })).not.toBeInTheDocument()
   })
 
-  it('is absent for an AppHost-routed build of the app, since only the native page reads ?path=', () => {
-    seedApps([{ ...FILES_APP, manifest: { ui: { ...FILES_APP.manifest.ui, entry: 'ui/index.js' } } }])
+  it('is absent when the page declares no path parameter, since nothing would read ?path=', () => {
+    seedApps([{ ...FILES_APP, manifest: { ui: { ...FILES_APP.manifest.ui, pages: [{ route: '/apps/file-explorer', label: 'Files' }] } } }])
     openWith()
     expect(screen.queryByRole('menuitem', { name: rowName })).not.toBeInTheDocument()
   })

@@ -21,6 +21,7 @@ import { compareText } from '../../i18n/format'
 import type { EditorialArtwork } from '../../components/appstore/useEditorialArt'
 import type { SourceRow } from '../../components/appstore/CategoryRail'
 import { orderByReview } from '../../components/appstore/registryOrder'
+import type { RegistryFetchFailure } from '../../components/appstore/registryRefreshMessage'
 import { categoryCounts, mergeCategoryOrder, type Category } from '../../components/appstore/categories'
 import { hasHeroArt } from '../../components/appstore/useHeroArt'
 import {
@@ -88,6 +89,8 @@ export type LibraryApp = InstalledApp & {
 const MIN_COLLECTION_APPS = 2
 /** The schema's collection ceiling, re-applied at the fetch boundary. */
 const MAX_SECTION_APPS = 6
+/** One empty list, so a listing that has not landed hands out a stable value. */
+const NO_FETCH_FAILURES: RegistryFetchFailure[] = []
 
 /**
  * An artwork URL safe to hand an `<img src>`, or undefined.
@@ -189,6 +192,23 @@ export type AppsData = {
    * consent gate shows the not-vetted box rather than read the listing as vetted.
    */
   registriesUnknown: boolean
+  /**
+   * True when the listing is the server's offline fallback because the official
+   * catalog could not be read: the shelf shows the bundled seed rows only.
+   */
+  catalogUnavailable: boolean
+  /**
+   * True when that offline listing is the operator's choice (the gateway holds
+   * the store off the network), not a failed read.
+   */
+  catalogFetchSkipped: boolean
+  /**
+   * The registries whose latest index fetch failed, as the listing reported
+   * them: their apps are missing from the shelf, or shown as last synced.
+   */
+  registryFetchFailures: RegistryFetchFailure[]
+  /** Published usage score per app name for the Recommended order; empty when none. */
+  usageScores: Readonly<Record<string, number>>
   /** The Library list: installed apps with update state attached. */
   installedApps: LibraryApp[]
   /** Library apps Update All would touch (gateway-lifecycle with a pending update). */
@@ -200,7 +220,7 @@ export type AppsData = {
 // ---- Pending-update derivation ------------------------------------------
 // Shared by this hook's `updatables` and the rail's Discover badge
 // (shell/nav/railBadges.ts) —
-// the sidebar count must equal the Updates sub-tab count, and one shared
+// the sidebar count is the enabled rows of the Updates list, and one shared
 // derivation is the only arrangement two surfaces cannot drift under.
 
 /** The registry-row fields the update derivation reads. */
@@ -301,8 +321,9 @@ export function buildUpdateMap(
  * Whether Update All / the Updates sub-page would touch this Library row: a
  * pending update AND a gateway-managed lifecycle (`app`- and `locked`-
  * lifecycle apps manage their own updates, so the store cannot update them).
+ * The sidebar row's update mark and Update item use the same rule.
  */
-function isUpdatable(
+export function isUpdatable(
   app: Pick<InstalledApp, 'name' | 'lifecycle'>,
   updateMap: ReadonlyMap<string, string>,
 ): boolean {
@@ -310,10 +331,11 @@ function isUpdatable(
 }
 
 /**
- * The updates count every badge surface shows (sidebar Discover row, Discover
- * Updates sub-tab) — the length of the same list `useAppsData.updatables`
- * builds, computed from the same two payloads. Tolerates absent inputs so a
- * cold cache (store pages never visited yet) reads as "no known updates".
+ * The rail's Discover badge count: the ENABLED rows of the list
+ * `useAppsData.updatables` builds, from the same two payloads (a disabled app
+ * stays on that list but does not run). An enabled app always passes
+ * `keepInLibrary`. Tolerates absent inputs so a cold cache (store pages never
+ * visited yet) reads as "no known updates".
  */
 export function countUpdatables(
   registry: readonly UpdatableRegistryRow[] | undefined,
@@ -322,11 +344,32 @@ export function countUpdatables(
   if (!registry?.length || !installed?.length) return 0
   const updateMap = buildUpdateMap(registry)
   if (updateMap.size === 0) return 0
-  return installed.filter(a => keepInLibrary(a) && isUpdatable(a, updateMap)).length
+  return installed.filter(a => a.enabled && isUpdatable(a, updateMap)).length
 }
 
 /** How long a ['registry'] answer serves a page switch before it is fetched again. */
 export const REGISTRY_STALE_MS = 5 * 60_000
+
+/**
+ * The registries whose latest index fetch failed, from the listing's
+ * `registryStatus`. Each entry arrives over HTTP like any other payload, so one
+ * without a string `name`, or not reporting a failure, is dropped here.
+ */
+function normalizeRegistryFetchFailures(value: unknown): RegistryFetchFailure[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return []
+    const s = raw as Record<string, unknown>
+    if (typeof s.name !== 'string' || !s.name || s.ok !== false) return []
+    return [{
+      name: s.name,
+      cause: typeof s.cause === 'string' ? s.cause : undefined,
+      host: typeof s.host === 'string' && s.host ? s.host : undefined,
+      repo: typeof s.repo === 'string' && s.repo ? s.repo : undefined,
+      cached: s.cached === true,
+    }]
+  })
+}
 
 /**
  * The single fetch boundary for the ['registry'] cache, shared by every
@@ -340,11 +383,33 @@ export const REGISTRY_STALE_MS = 5 * 60_000
  * not see normalization's fallbacks (`AppDetailPage` hands a built-in row to
  * the row-first `mergeBuiltinRow`). Every other reader uses `apps`.
  */
+/** Stable empty answer, so a listing without scores does not re-run the sort memo. */
+const NO_USAGE_SCORES: Readonly<Record<string, number>> = Object.freeze({})
+
+/**
+ * The published usage scores, screened at the fetch boundary like the other
+ * presentation fields: only a finite number in [0, 1] under a string key is
+ * kept, and anything else -- a missing field, an array, a NaN -- reads as no
+ * score for that app.
+ */
+export function normalizeUsageScores(raw: unknown): Readonly<Record<string, number>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return NO_USAGE_SCORES
+  const out: Record<string, number> = {}
+  for (const [name, score] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1) out[name] = score
+  }
+  return out
+}
+
 export async function registryQueryFn(): Promise<{
   apps: RegistryApp[]
   rawApps: unknown[]
+  catalogUnavailable: boolean
+  catalogFetchSkipped: boolean
+  registryFetchFailures: RegistryFetchFailure[]
   categoryOrder: string[]
   editorialSections: EditorialBlock[]
+  usageScores: Readonly<Record<string, number>>
 }> {
     const res = await api.listRegistry()
     // Normalize at the single fetch boundary: registry_pipeline/manifests.py
@@ -420,8 +485,15 @@ export async function registryQueryFn(): Promise<{
     return {
       apps: (rawApps as RegistryApp[]).map(normalizeRegistryApp),
       rawApps,
+      // True when the server could not read the official catalog and answered
+      // with its offline listing; the store's listing notice and its refresh
+      // report it.
+      catalogUnavailable: res.catalogUnavailable === true,
+      catalogFetchSkipped: res.catalogFetchSkipped === true,
+      registryFetchFailures: normalizeRegistryFetchFailures(res.registryStatus),
       categoryOrder: publishedOrder,
       editorialSections: publishedSections,
+      usageScores: normalizeUsageScores(res.usageScores),
     }
 }
 
@@ -442,8 +514,12 @@ export default function useAppsData(): AppsData {
 
   const { data: registryData, isLoading: registryLoading, error: registryError } = useQuery<{
     apps: RegistryApp[]
+    catalogUnavailable: boolean
+    catalogFetchSkipped: boolean
+    registryFetchFailures: RegistryFetchFailure[]
     categoryOrder: string[]
     editorialSections: EditorialBlock[]
+    usageScores: Readonly<Record<string, number>>
   }>({
     queryKey: ['registry'],
     // Shared fetch boundary — see registryQueryFn's contract comment.
@@ -661,14 +737,16 @@ export default function useAppsData(): AppsData {
       libraryView(apps, libraryViewRef.current)
         .map(a => ({
           ...a,
-          updateAvailable: updateMap.has(a.name),
+          // Same gate as Update All: a locked or app-managed app has no store
+          // update, so its tile offers none (the update route refuses it).
+          updateAvailable: isUpdatable(a, updateMap),
           _newVersion: updateMap.get(a.name),
         })),
     [apps, updateMap],
   )
   const updatables = useMemo(
     // Keep this live-filtered rather than visit-held: `countUpdatables` powers
-    // the shell badge from the same raw cache and must equal the Updates list.
+    // the shell badge from the same raw cache and counts this list's enabled rows.
     () => apps
       .filter(keepInLibrary)
       .map(a => ({ ...a, updateAvailable: updateMap.has(a.name), _newVersion: updateMap.get(a.name) }))
@@ -688,6 +766,10 @@ export default function useAppsData(): AppsData {
     categories,
     sources,
     registriesUnknown: registriesData === undefined,
+    catalogUnavailable: registryData?.catalogUnavailable === true,
+    catalogFetchSkipped: registryData?.catalogFetchSkipped === true,
+    registryFetchFailures: registryData?.registryFetchFailures ?? NO_FETCH_FAILURES,
+    usageScores: registryData?.usageScores ?? NO_USAGE_SCORES,
     installedApps,
     updatables,
     announceAppsChanged,

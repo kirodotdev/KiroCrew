@@ -29,6 +29,13 @@ import { api } from '../api/client'
 import { sseSlots, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import type { Artifact, ArtifactComment, ChatSlot } from '../types'
 import { MORE_ACTIONS } from './artifactMoreMenu'
+import { IS_MAC } from '../hooks/useKeyboardShortcuts'
+import { elementOnScreen } from '../hooks/paneVisibility'
+
+// happy-dom has no layout, so the submit chord's hit test of its list is
+// stubbed: on screen, unless a test draws something over the list.
+vi.mock('../hooks/paneVisibility', async importOriginal => ({ ...(await importOriginal<typeof import('../hooks/paneVisibility')>()), elementOnScreen: vi.fn(() => true) }))
+beforeEach(() => { vi.mocked(elementOnScreen).mockReturnValue(true) })
 
 vi.mock('../api/client')
 vi.mock('../pages/ChatPage', () => ({
@@ -70,14 +77,15 @@ const SENT_KEY = 'mc-cmt-sent:cr-queue'
 
 function renderPage(
   comments: ArtifactComment[],
-  opts: { bound?: boolean; connected?: boolean; sentIds?: string[] } = {},
+  opts: { bound?: boolean; connected?: boolean | 'first-socket'; sentIds?: string[] } = {},
 ) {
   vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments })
   // Seeded BEFORE the render: the sent-id set is read on first render.
   if (opts.sentIds) localStorage.setItem(SENT_KEY, JSON.stringify(opts.sentIds))
   const store = createTestStore()
   act(() => {
-    store.dispatch(opts.connected === false ? sseDisconnected() : sseConnected())
+    // 'first-socket' dispatches neither: the store's own start, the page's first socket still opening.
+    if (opts.connected !== 'first-socket') store.dispatch(opts.connected === false ? sseDisconnected() : sseConnected())
     store.dispatch(sseSlots(opts.bound === false ? [] : [BOUND]))
   })
   return renderWithProviders(
@@ -111,6 +119,8 @@ describe('ArtifactDetailPage comment submit bar', () => {
     vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'slot-new', title: 'Artifact: CR Queue' })
     vi.mocked(api).chatSlotContext = vi.fn().mockResolvedValue({ ok: true })
     vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([BOUND])
+    // The companion panel shows the chat once the bound session has opened.
+    vi.mocked(api).chatSlotDetail = vi.fn().mockResolvedValue({ messages: [], has_more: false, total: 0 })
     vi.mocked(api).sendChat = vi.fn().mockResolvedValue(accepted())
   })
 
@@ -196,6 +206,30 @@ describe('ArtifactDetailPage comment submit bar', () => {
     expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
   })
 
+  it('sends the batch on the submit chord, from outside the sidebar', async () => {
+    renderPage([mkComment('h1'), mkComment('h2')])
+    await bar()
+    fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) })
+    await waitFor(() => expect(vi.mocked(api).sendChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api).sendChat.mock.calls[0][0]).toContain('note h1')
+  })
+
+  it('sends nothing on the submit chord while something is drawn over the bar', async () => {
+    renderPage([mkComment('h1'), mkComment('h2')])
+    await bar()
+    const chord = { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) }
+    vi.mocked(elementOnScreen).mockReturnValue(false)
+    try {
+      fireEvent.keyDown(document.body, chord)
+      await act(async () => { await Promise.resolve() })
+      expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(elementOnScreen).mockReturnValue(true)
+    }
+    fireEvent.keyDown(document.body, chord)
+    await waitFor(() => expect(vi.mocked(api).sendChat).toHaveBeenCalledTimes(1))
+  })
+
   it('marks the batch sent, so a second press cannot re-send it', async () => {
     renderPage([mkComment('h1')])
     await bar()
@@ -262,7 +296,7 @@ describe('ArtifactDetailPage comment submit bar', () => {
     renderPage([mkComment('h1')])
     await bar()
     const draft = screen.getByRole('button', { name: /Draft a prompt in chat/ })
-    expect(draft).toHaveAttribute('title', expect.stringMatching(/Nothing is sent until you send it yourself/))
+    expect(draft).toHaveAttribute('title', expect.stringMatching(/^Opens the chat with a prompt about these comments in its box\.$/))
     // Styled as a quiet link: no border or accent fill a reader could take for a second Submit.
     expect(draft.className).toMatch(/\bborder-none\b/)
     expect(draft.className).not.toMatch(/\b(text-accent|bg-accent|border-accent)/)
@@ -311,6 +345,16 @@ describe('ArtifactDetailPage comment submit bar', () => {
     await bar()
     const btn = screen.getByLabelText('Submit disabled — gateway offline')
     expect(btn).toBeDisabled()
+    fireEvent.click(btn)
+    expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
+  })
+
+  it('while the first socket opens, Submit says what the top bar says and stays refused (#53269)', async () => {
+    renderPage([mkComment('h1')], { connected: 'first-socket' })
+    await bar()
+    const btn = submit()
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
     fireEvent.click(btn)
     expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
   })

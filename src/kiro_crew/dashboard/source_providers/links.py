@@ -8,12 +8,15 @@ grammars run first, the operator allowlists next, and registered providers last.
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Iterator
 from pathlib import PurePosixPath
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qsl, urlparse, urlunparse
 
+from kiro_crew.config.sections_dashboard_hosts import gitlab_url_root_segments
 from kiro_crew.dashboard.source_providers import contract, hosts, plugins
 from kiro_crew.dashboard.source_providers.contract import RepoRef, SourceRef
+from kiro_crew.url_token_end import ends_url_at
 
 # Path markers that identify a GitLab object, paired with the SourceRef kind
 # they produce. Plain string literals matched with rfind -- deliberately not a
@@ -32,7 +35,16 @@ _GITHUB_SEGMENT_KINDS = {"pull": "change", "issues": "issue"}
 
 # Characters that terminate a raw ``https://`` token inside message text. Shared
 # by every transcript scanner so the token boundary cannot drift between them.
+# A non-ASCII character ends the token where :func:`ends_url_at` says so: a
+# fullwidth mark such as 。 or （ does, an ellipsis (… ‥) does not.
 _SOURCE_URL_STOP_CHARS = frozenset(" \t\n<>()[]{}\"'")
+
+
+def _ends_source_url(char: str, stop_chars: frozenset[str]) -> bool:
+    """Does *char* end a raw source-URL token?"""
+    if char.isascii():
+        return char in stop_chars
+    return ends_url_at(char)
 
 
 def iter_source_url_candidates(
@@ -80,7 +92,7 @@ def iter_source_url_candidates(
         nxt = content.find("https://", idx + len("https://"))
         token_limit = n if nxt == -1 else nxt
         end = idx
-        while end < token_limit and content[end] not in stop_chars:
+        while end < token_limit and not _ends_source_url(content[end], stop_chars):
             end += 1
         search = idx + len("https://")
         candidate = content[idx:end].rstrip(".,!?;:*_~`")
@@ -151,9 +163,20 @@ def _github_ref(host: str, path: str) -> SourceRef:
     )
 
 
-def _gitlab_ref(host: str, path: str) -> SourceRef:
-    """Build a GitLab ``SourceRef`` for an already-authorized host."""
-    project, number, kind = _parse_gitlab_path(path)
+def _gitlab_ref(host: str, path: str, url_root: str = "") -> SourceRef:
+    """Build a GitLab ``SourceRef`` for an already-authorized host.
+
+    ``url_root`` is the instance's relative URL root from its
+    ``dashboard.gitlab_hosts`` entry (``/gitlab``). It is stripped before the
+    project path is split, since glab already serves the API under it, and kept
+    in the canonical URL. A path outside the root is not on that instance.
+    """
+    project_path = path
+    if url_root:
+        if not path.startswith(f"{url_root}/"):
+            raise ValueError(f"Expected a GitLab URL under {url_root} on {host}.")
+        project_path = path[len(url_root) :]
+    project, number, kind = _parse_gitlab_path(project_path)
     normalized = urlunparse(("https", host, path, "", "", ""))
     repo = project.rsplit("/", 1)[-1]
     owner = project.rsplit("/", 1)[0] if "/" in project else ""
@@ -192,6 +215,144 @@ def _jira_ref(host: str, path: str) -> SourceRef:
     prefix = path[:browse_idx]
     normalized = urlunparse(("https", host, f"{prefix}{marker}{key}", "", "", ""))
     return SourceRef("jira", normalized, host, "", project_key, int(number_text), kind="issue")
+
+
+# Linear is one hosted service: an issue lives at
+# ``https://linear.app/<workspace>/issue/<TEAM>-<number>``, optionally followed by
+# a title slug. The workspace is the organization's url key, the team key starts
+# with a letter, and the number has no leading zero, so each spelling of one
+# issue normalizes to one URL.
+LINEAR_HOST = "linear.app"
+_LINEAR_HOSTS = frozenset({LINEAR_HOST, "www.linear.app"})
+_LINEAR_WORKSPACE_CHARS = frozenset(string.ascii_lowercase + string.digits + "-")
+_LINEAR_WORKSPACE_MAX_CHARS = 64
+_LINEAR_TEAM_FIRST = frozenset(string.ascii_uppercase)
+_LINEAR_TEAM_REST = frozenset(string.ascii_uppercase + string.digits)
+_LINEAR_TEAM_MAX_CHARS = 10
+_LINEAR_NUMBER_MAX_DIGITS = 9
+_LINEAR_URL_HINT = "Expected a Linear URL like https://linear.app/<workspace>/issue/ENG-123."
+
+
+def is_linear_team_key(value: str) -> bool:
+    """*value* is an upper-case Linear team key such as ``ENG``."""
+    return (
+        0 < len(value) <= _LINEAR_TEAM_MAX_CHARS
+        and value[0] in _LINEAR_TEAM_FIRST
+        and set(value[1:]) <= _LINEAR_TEAM_REST
+    )
+
+
+def is_linear_workspace(value: str) -> bool:
+    """*value* is a lower-case Linear workspace url key such as ``acme``."""
+    return (
+        0 < len(value) <= _LINEAR_WORKSPACE_MAX_CHARS
+        and set(value) <= _LINEAR_WORKSPACE_CHARS
+        and value[0] != "-"
+    )
+
+
+def linear_issue_key(text: str) -> tuple[str, int] | None:
+    """``("ENG", 77)`` for ``ENG-77`` in any letter case, else None."""
+    team, dash, number = text.upper().rpartition("-")
+    if (
+        not dash
+        or not is_linear_team_key(team)
+        or not 0 < len(number) <= _LINEAR_NUMBER_MAX_DIGITS
+        or not number.isascii()
+        or not number.isdigit()
+        or number[0] == "0"
+    ):
+        return None
+    return team, int(number)
+
+
+def linear_issue_url(workspace: str, team: str, number: int) -> str:
+    """The canonical URL of one Linear issue."""
+    return f"https://{LINEAR_HOST}/{workspace}/issue/{team}-{number}"
+
+
+def _linear_ref(path: str) -> SourceRef:
+    """Build a Linear ``SourceRef``: ``owner`` is the workspace, ``repo`` the team."""
+    parts = PurePosixPath(path).parts
+    # "/", workspace, "issue", key, then an optional title slug. A path that
+    # PurePosixPath would normalize (an empty or "." segment) is refused.
+    if (
+        str(PurePosixPath(path)) != path
+        or len(parts) not in (4, 5)
+        or parts[0] != "/"
+        or parts[2] != "issue"
+    ):
+        raise ValueError(_LINEAR_URL_HINT)
+    workspace = parts[1].lower()
+    key = linear_issue_key(parts[3])
+    if not is_linear_workspace(workspace) or key is None:
+        raise ValueError(_LINEAR_URL_HINT)
+    team, number = key
+    url = linear_issue_url(workspace, team, number)
+    return SourceRef("linear", url, LINEAR_HOST, workspace, team, number, kind="issue")
+
+
+# ServiceNow: one instance is ``<name>.service-now.com``, and a record's classic
+# form is ``https://<instance>/<table>.do?sys_id=<sys_id>``. Only the tables
+# below are read, and a record is named by its 32-hex sys_id, so each spelling
+# of one record normalizes to one URL.
+SERVICENOW_HOST_SUFFIX = ".service-now.com"
+#: The tables a ServiceNow read may name. Every one extends ``task``, so
+#: ``active``, ``number``, ``assigned_to`` and ``opened_by`` mean the same on each.
+SERVICENOW_TABLES = ("incident", "problem", "change_request", "sc_req_item", "sc_task")
+_SERVICENOW_LABEL_CHARS = frozenset(string.ascii_lowercase + string.digits + "-")
+_SERVICENOW_LABEL_MAX_CHARS = 63
+_SERVICENOW_SYS_ID_CHARS = frozenset(string.hexdigits.lower())
+_SERVICENOW_SYS_ID_LENGTH = 32
+_SERVICENOW_URL_HINT = (
+    "Expected a ServiceNow record URL like "
+    "https://<instance>.service-now.com/incident.do?sys_id=<sys_id>."
+)
+
+
+def is_servicenow_host(host: str) -> bool:
+    """``<name>.service-now.com``: one lower-case DNS label, no port or userinfo."""
+    label = host.removesuffix(SERVICENOW_HOST_SUFFIX)
+    return (
+        label != host
+        and 0 < len(label) <= _SERVICENOW_LABEL_MAX_CHARS
+        and set(label) <= _SERVICENOW_LABEL_CHARS
+        and not label.startswith("-")
+        and not label.endswith("-")
+    )
+
+
+def is_servicenow_sys_id(value: str) -> bool:
+    """A lower-case 32-hex ServiceNow ``sys_id``."""
+    return len(value) == _SERVICENOW_SYS_ID_LENGTH and set(value) <= _SERVICENOW_SYS_ID_CHARS
+
+
+def servicenow_record_url(host: str, table: str, sys_id: str) -> str:
+    """The canonical URL of one record, from a validated host, table and sys_id."""
+    return f"https://{host}/{table}.do?sys_id={sys_id}"
+
+
+def _servicenow_ref(host: str, path: str, query: str) -> SourceRef:
+    """Build a ServiceNow ``SourceRef``: ``owner`` is the table, ``repo`` the sys_id.
+
+    ``number`` is 0: the URL names the record by sys_id, not by its number.
+    """
+    table = path.removeprefix("/").removesuffix(".do")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        raise ValueError(_SERVICENOW_URL_HINT) from None
+    if (
+        path != f"/{table}.do"
+        or table not in SERVICENOW_TABLES
+        or len(pairs) != 1
+        or pairs[0][0] != "sys_id"
+        or not is_servicenow_sys_id(pairs[0][1].lower())
+    ):
+        raise ValueError(_SERVICENOW_URL_HINT)
+    sys_id = pairs[0][1].lower()
+    url = servicenow_record_url(host, table, sys_id)
+    return SourceRef("servicenow", url, host, table, sys_id, 0, kind="issue")
 
 
 # Bitbucket Server keeps a pull request at
@@ -376,6 +537,10 @@ def parse_source_url(raw_url: str) -> SourceRef:
     if host in {"gitlab.com", "www.gitlab.com"}:
         return _gitlab_ref("gitlab.com", path)
 
+    # A URL on any port other than the default is not Linear's.
+    if host in _LINEAR_HOSTS and parsed.port in (None, 443):
+        return _linear_ref(path)
+
     # A self-managed instance may listen on a non-default port, so the allowlist
     # is matched against host and host:port -- an entry without a port does not
     # authorize an arbitrary port on the same host. An explicit :443 is treated
@@ -388,7 +553,7 @@ def parse_source_url(raw_url: str) -> SourceRef:
     if host and candidate in hosts._allowed_github_hosts():
         return _github_ref(candidate, path)
     if host and candidate in hosts._allowed_gitlab_hosts():
-        return _gitlab_ref(candidate, path)
+        return _gitlab_ref(candidate, path, hosts._gitlab_url_root(candidate))
     # Bitbucket Server has no public default host, so it is recognized only
     # through its allowlist. Config load refuses a host listed under two
     # providers, so placing it after GitHub Enterprise and GitLab is a backstop.
@@ -408,6 +573,12 @@ def parse_source_url(raw_url: str) -> SourceRef:
     if host and (is_cloud_jira or candidate in hosts._allowed_jira_hosts()):
         return _jira_ref(candidate, path)
 
+    # ServiceNow: the suffix is ServiceNow-operated, so it names the product the
+    # way ``*.atlassian.net`` does. Which instance a read may reach is decided
+    # by the stored credential's own instance (``servicenow``), not here.
+    if is_servicenow_host(host) and parsed.port in (None, 443):
+        return _servicenow_ref(host, path, parsed.query)
+
     # Registered providers are consulted LAST, so no edition plugin can reinterpret
     # a built-in host or an operator-allowlisted one, and the three built-in
     # grammars keep exactly the precedence they had. The scheme/userinfo/length
@@ -422,8 +593,9 @@ def parse_source_url(raw_url: str) -> SourceRef:
         "issues, merge requests or issues on a GitLab host listed in "
         "dashboard.gitlab_hosts, pull requests on a Bitbucket Server host listed "
         "in dashboard.bitbucket_server_hosts, changes on a Gerrit host listed in "
-        "dashboard.gerrit_hosts, and Jira issues on *.atlassian.net or a host "
-        "listed in dashboard.jira_hosts are supported."
+        "dashboard.gerrit_hosts, Jira issues on *.atlassian.net or a host "
+        "listed in dashboard.jira_hosts, Linear issues on linear.app, and ServiceNow "
+        "records on *.service-now.com are supported."
     )
 
 
@@ -500,6 +672,16 @@ def parse_repo_url(raw_url: str) -> RepoRef:
                 "Expected a GitLab repository URL like https://gitlab.com/group/project."
             )
         gitlab_host = "gitlab.com" if is_public_gitlab else candidate
+        # A relative URL root (``/gitlab``) is not part of the project path.
+        root_segments = list(gitlab_url_root_segments(hosts._gitlab_url_root(gitlab_host)))
+        if root_segments:
+            if segments[: len(root_segments)] != root_segments:
+                raise ValueError("Expected a GitLab repository URL under its URL root.")
+            segments = segments[len(root_segments) :]
+            if len(segments) < 2:
+                raise ValueError(
+                    "Expected a GitLab repository URL like https://gitlab.com/group/project."
+                )
         owner = "/".join(segments[:-1])
         return RepoRef("gitlab", gitlab_host, owner, _strip_git_suffix(segments[-1]))
 

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Files, Diff, Search, X, RefreshCw, FileText, Folder, Eye, EyeOff } from 'lucide-react'
 import { api } from '../../api/client'
+import { asFrontRead } from '../../api/readGate'
 import { SHOW_HIDDEN_FILES_KEY } from '../../api/client/files'
 import { fileGrep, type FileGrepHit } from '../../api/fileGrep'
 import ChatDropOverlay, { useChatFileDrop } from '../../components/ChatDropOverlay'
@@ -26,6 +27,7 @@ import {
 } from '../../lib/searchErrorCause'
 import { cn } from '../../lib/utils'
 import { useColumnResize } from '../../hooks/useColumnResize'
+import { safeGetItem } from '../../utils/safeStorage'
 import { PierreWorkspaceTree, type TreeReveal } from '../../pierre/tree'
 import { mergeTreeMatches } from '../../lib/treeSearchMatches'
 import { treeIsPartial } from '../../pierre/treeFolderListings'
@@ -34,6 +36,7 @@ import { errMessage } from '../../utils/thunkError'
 import { pathBasename, relativeToRoot, stripTrailingSeparators } from '../../utils/pathBasename'
 import { useDirectoryUpload } from './useDirectoryUpload'
 import NewFileDialog from './NewFileDialog'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Rail width bounds; the grip clamps between them. */
 const RAIL_MIN_W = 300
@@ -81,6 +84,13 @@ const NAME_SEARCH_LIMIT = 50
  *  reload would hide the tree with no visible reason): in-place tab
  *  navigation remounts the rail and the typed filter must survive that. */
 const sessionQuery = new Map<string, string>()
+/** Test seam: a fresh page load's All files, filename search and empty filters. */
+function __resetRailSessionForTests(): void {
+  sessionChangedMode = false
+  sessionSearchMode = 'name'
+  sessionQuery.clear()
+}
+registerModuleStateReset(__resetRailSessionForTests)
 
 /** Cap on remembered project entries, mirroring the expansion memory's dir
  *  cap: delete-then-set keeps insertion order least-recently-written-first,
@@ -118,7 +128,11 @@ export type TreeState = 'no-dir' | 'error' | 'recoverable' | 'ready'
 export function useTreeQuery(projectDir: string | null | undefined, active = true) {
   return useQuery({
     queryKey: ['project-tree', projectDir ?? ''],
-    queryFn: () => api.projectTree(projectDir ?? ''),
+    // Fronted until a tree is drawn, as the tree's own query does (`PierreWorkspaceTreeImpl`).
+    queryFn: ({ client, queryKey }) => {
+      const read = () => api.projectTree(projectDir ?? '')
+      return client.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
+    },
     // Off while hidden, or a window focus would re-walk the project for a tab
     // nobody is looking at: any one enabled observer of the key refetches it.
     enabled: !!projectDir && active,
@@ -227,7 +241,7 @@ function ContentResults({ query, projectDir, active, onOpen }: {
     // key itself is shared with two other surfaces and registered as a plural, so
     // the unit is named here instead of relabelled there.
     if (results.length > 0) notes.push(t('pages.chat.fileBrowserRail.content_one_row_per_file'))
-    if (data.truncated) notes.push(t('pages.chat.fileBrowserRail.content_capped'))
+    // A partial list is said once, by the sentence under this row.
     if (data.skipped_docs > 0) {
       notes.push(t('pages.chat.fileBrowserRail.content_docs_skipped', { count: data.skipped_docs }))
     }
@@ -611,7 +625,7 @@ export default function FileBrowserRail({ projectDir, onFileOpen, onAddToContext
   const rail = useColumnResize(
     RAIL_W_KEY,
     () => {
-      const v = parseInt(localStorage.getItem(RAIL_W_KEY) || '', 10)
+      const v = parseInt(safeGetItem(RAIL_W_KEY) || '', 10)
       return Number.isFinite(v) ? Math.min(RAIL_MAX_W, Math.max(RAIL_MIN_W, v)) : RAIL_MIN_W
     },
     RAIL_MIN_W,

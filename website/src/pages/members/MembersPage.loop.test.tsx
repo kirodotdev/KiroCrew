@@ -6,6 +6,8 @@ import { renderWithProviders } from '../../test/helpers'
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })) },
     memberThread: vi.fn((slug: string) =>
       Promise.resolve({ slot_key: 'member-' + slug, slug, member: slug, created: true }),
@@ -64,7 +66,10 @@ const boardItem = (id: string, terminal = false) => ({
 
 async function renderPage(route = '/members') {
   ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: [row('alpha'), row('beta')] })
-  const utils = renderWithProviders(<MembersPage />, { route })
+  // The board query's own retry repeats a non-404 failure once (through retryPolicy).
+  // React Query's default backoff for that retry is 1 s, the same as findBy's timeout,
+  // so the error notice would race it.
+  const utils = renderWithProviders(<MembersPage />, { route, queryDefaults: { retryDelay: 0 } })
   await within(await screen.findByTestId('member-roster')).findByText('alpha')
   return utils
 }
@@ -141,7 +146,7 @@ describe('MembersPage — on-watch loop indicator', () => {
     await waitFor(() => expect(within(card).queryByTestId('crew-profile-loop-indicator')).toBeNull())
     expect(within(card).queryByTestId('crew-patrol-row')).toBeNull()
     // Silence here would read as "nothing wakes this mate": the failure is said instead.
-    expect(await within(card).findByTestId('crew-patrol-read-error')).toHaveTextContent('Could not read what wakes this Bot on its own.')
+    expect(await within(card).findByTestId('crew-patrol-read-error')).toHaveTextContent('Could not read what wakes this bot on its own.')
     expect(within(card).getByTestId('crew-schedule-heading-self')).toBeInTheDocument()
   })
 
@@ -154,9 +159,12 @@ describe('MembersPage — on-watch loop indicator', () => {
     fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
     const row = await within(card).findByTestId('crew-patrol-row')
     expect(await within(card).findByTestId('crew-patrol-count-error')).toHaveTextContent('Could not count its open tasks.')
+    // The notice follows the first read and its one retry.
+    expect(api.crewBoard).toHaveBeenCalledTimes(2)
     expect(within(row).getByTestId('crew-patrol-facts')).not.toHaveTextContent('tasks open')
 
     cleanup()
+    vi.mocked(api.crewBoard).mockClear()
     vi.mocked(api.crewBoard).mockRejectedValue(Object.assign(new Error('no ledger'), { status: 404 }))
     const second = await renderPage('/members?member=alpha')
     act(() => { second.store.dispatch(sseAutomation(normalizeAutomationRecord(ledgerLoop('member-alpha'))!)) })
@@ -164,7 +172,7 @@ describe('MembersPage — on-watch loop indicator', () => {
     const card2 = await screen.findByTestId('crew-profile-panel')
     fireEvent.click(within(card2).getByRole('tab', { name: 'Schedules' }))
     await within(card2).findByTestId('crew-patrol-row')
-    await waitFor(() => expect(api.crewBoard).toHaveBeenCalled())
+    await waitFor(() => expect(api.crewBoard).toHaveBeenCalledTimes(1))
     expect(within(card2).queryByTestId('crew-patrol-count-error')).toBeNull()
   })
 
@@ -194,7 +202,7 @@ describe('MembersPage — on-watch loop indicator', () => {
     fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
     const row = await within(card).findByTestId('crew-patrol-row')
     expect(row).toHaveAttribute('data-state', 'running')
-    expect(within(card).getByTestId('crew-schedule-heading-self')).toHaveTextContent('On its own')
+    expect(within(card).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
     expect(within(card).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
     // The board count arrives from the masked crew-board read.
     await waitFor(() => expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent('2 tasks open'))
@@ -252,12 +260,24 @@ describe('MembersPage — on-watch loop indicator', () => {
   })
 })
 
-describe('MembersPage — a mate session breadcrumb lands on Sessions', () => {
+describe('MembersPage — an opener asks for a mate Profile card', () => {
   it('opens the named crewmate\'s Profile on Sessions, once', async () => {
     await renderPage({ pathname: '/members', search: '?member=beta', state: { openMateSessions: true } } as never)
     const card = await screen.findByTestId('crew-profile-panel')
     expect(card).toHaveAttribute('data-tab', 'sessions')
     expect(within(card).getByTestId('crew-profile-name')).toHaveTextContent('beta')
+  })
+
+  it('opens on the tab the opener names (the sidebar bot row menu asks for Profile)', async () => {
+    await renderPage({ pathname: '/members', search: '?member=beta', state: { openMateSessions: true, tab: 'profile', leaveGranted: true } } as never)
+    const card = await screen.findByTestId('crew-profile-panel')
+    expect(card).toHaveAttribute('data-tab', 'profile')
+    expect(within(card).getByTestId('crew-profile-name')).toHaveTextContent('beta')
+  })
+
+  it('falls back to Sessions for a tab the card does not have', async () => {
+    await renderPage({ pathname: '/members', search: '?member=beta', state: { openMateSessions: true, tab: 'nope' } } as never)
+    expect(await screen.findByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'sessions')
   })
 
   it('a plain member link leaves the Profile closed', async () => {

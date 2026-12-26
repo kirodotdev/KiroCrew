@@ -13,15 +13,16 @@ announced per app, and only a DIFFERENT version announces again.
 A first observation adopts instead of announcing. With no ledger yet, every
 pending update looks new, and a user who installed this with five updates
 waiting would get five notes about versions that have been out for weeks. The
-badge already states that standing backlog; the bell is for what changes from
-here. Same choice ``issue_radar``'s watcher makes for a repository's
+Discover Updates list already shows that standing backlog; the bell is for what
+changes from here. Same choice ``issue_radar``'s watcher makes for a repository's
 pre-existing issue backlog, for the same reason.
 
 Persist before you publish. The ledger is written BEFORE any note is built for
 delivery, and a ledger that cannot be written produces no note at all: the
 next listing would read the same stale ledger and announce again, on every
 dashboard load, for as long as the write keeps failing. One missed note is the
-cost of the other ordering, and the note is redundant with the badge anyway.
+cost of the other ordering, and the note is redundant with the Updates list
+anyway.
 
 Split in two halves because they run in different places. ``prepare`` reads and
 writes the ledger, so the route runs it off the loop. ``deliver`` calls
@@ -39,6 +40,13 @@ read as well as the write is what makes "announce only what is not recorded" a
 decision against the ledger as it actually stands. A lock that cannot be taken
 fails closed into the total contract below: no note, nothing written.
 
+A note is retired by the same listing that raised it. Once a row says the
+installed version has reached the one a note announced, that note is marked
+read: it has nothing left to ask. The listing is where every update shows up,
+whichever surface ran it (the store, ``kirocrew app update``, an agent), so
+this needs no hook in each one. Marked read, never deleted, as a resolved skill
+review is.
+
 Adds no network call and no timer. It reads rows the listing already built, and
 runs where that listing is already served.
 """
@@ -48,11 +56,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from kiro_crew.apps.auto_update import effective_mode, eligible_names
 from kiro_crew.apps.registry_pipeline.catalog import _version_newer
 from kiro_crew.apps.update_status import publishable_version
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import config_dir
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 
@@ -86,17 +95,23 @@ def _read_ledger() -> dict[str, str] | None:
     difference: nothing recorded yet adopts the current backlog silently, while
     an empty ledger is a real record that nothing is outstanding.
 
-    An unreadable or malformed file reads as ``{}`` rather than ``None``. Both
-    answers are wrong in some way, and this is the direction that fails toward
-    one duplicate note instead of toward silence: treating a corrupt ledger as
+    A malformed file reads as ``{}`` rather than ``None``. Both answers are
+    wrong in some way, and this is the direction that fails toward one
+    duplicate note instead of toward silence: treating a corrupt ledger as
     "first run" would adopt whatever is pending and never mention it.
+
+    The read is retried through a Windows sharing violation. Any other read
+    error raises ``OSError``: a file another program holds is not an empty
+    ledger, and reading it as one would announce every pending update again and
+    drop the entries of apps absent from the listing.
     """
-    path = _ledger_path()
     try:
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = read_bytes_with_retry(_ledger_path())
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
         logger.warning("could not read the announced-app-updates ledger", exc_info=True)
         return {}
     if not isinstance(data, dict):
@@ -119,31 +134,53 @@ def _write_ledger(versions: dict[str, str]) -> bool:
 
 
 def _updatable(row: dict[str, Any]) -> bool:
-    """Whether the store could actually update this listing row.
+    """Whether this listing row's update is one to ring the bell for.
 
-    The same three conditions the Discover badge counts (``countUpdatables`` in
-    ``useAppsData.ts``), so the note and the badge can never disagree about what
-    is pending. ``lifecycle`` matters most: an ``app``- or ``locked``-lifecycle
-    app updates itself, so announcing one would point the user at an Update
-    button the store cannot press.
+    The Discover badge's rule (``shell/nav/railBadges.ts``): the three
+    conditions the Updates list applies (``useAppsData.ts``), plus ``enabled``.
+    A disabled app does not run, so its update needs nothing from the person
+    until they turn it back on, and the Updates list still shows it. Left out
+    here, it is neither announced nor recorded, so enabling it later announces
+    its pending version once.
+    ``lifecycle`` matters too: an ``app``- or ``locked``-lifecycle app updates
+    itself, so announcing one would point the user at an Update button the
+    store cannot press.
     """
     return bool(
-        row.get("installed") and row.get("updateAvailable") and row.get("lifecycle") == "gateway"
+        row.get("installed")
+        and row.get("enabled")
+        and row.get("updateAvailable")
+        and row.get("lifecycle") == "gateway"
     )
 
 
-def _pending(rows: list[Any]) -> dict[str, tuple[str, str]]:
+def _pending(rows: list[Any], config: Any = None) -> dict[str, tuple[str, str]]:
     """``name -> (published version, installed version)`` for updatable rows.
+
+    An app whose effective update mode (:func:`auto_update.effective_mode`) is
+    ``on`` AND that the automatic updater can update (``auto_update.eligible_names``,
+    a ``registry:`` source) is left out: the updater installs it and posts its own
+    note for the outcome, so announcing it here as well would say the same
+    release twice. An ``on`` app the updater cannot touch, such as one installed
+    from a local folder, is still announced here. ``never`` is announced like ``off``: the pin stops the install, not
+    the news that a newer version exists.
 
     Both versions go through ``publishable_version``: they end up in a note the
     gateway speaks, and the published one is text a registry author controls. A
     row whose published version fails the check is not announced at all.
     """
     pending: dict[str, tuple[str, str]] = {}
+    automatic: set[str] | None = None
     for row in rows:
         if not isinstance(row, dict) or not _updatable(row):
             continue
         name = row.get("name")
+        if config is not None and isinstance(name, str) and effective_mode(config, name) == "on":
+            # Read lazily: most listings have no ``on`` app and pay nothing.
+            if automatic is None:
+                automatic = eligible_names()
+            if name in automatic:
+                continue
         published = publishable_version(row.get("version"))
         if not isinstance(name, str) or not name or not published:
             continue
@@ -203,7 +240,7 @@ def _note(name: str, published: str, installed: str) -> dict[str, Any]:
     }
 
 
-def prepare_app_update_notes(rows: list[Any]) -> list[dict[str, Any]]:
+def prepare_app_update_notes(rows: list[Any], config: Any = None) -> list[dict[str, Any]]:
     """Update the ledger from *rows* and return the notes that are now due.
 
     Blocking (ledger I/O): run off the loop. Hand the result to
@@ -217,11 +254,24 @@ def prepare_app_update_notes(rows: list[Any]) -> list[dict[str, Any]]:
     not be worked out is a worse outcome than a missing note.
     """
     try:
-        pending = _pending(rows)
+        if config is None:
+            from kiro_crew.config import KiroCrewConfig
+
+            config = KiroCrewConfig.load()
+        pending = _pending(rows, config)
         lock_path = _ledger_lock_path()
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with open_lock_file(lock_path) as fd, file_lock(fd, exclusive=True, required=True):
-            known = _read_ledger()
+            try:
+                known = _read_ledger()
+            except OSError:
+                logger.warning(
+                    "could not read %s, so announced no app update and left it as it is. "
+                    "If this repeats, repair or remove that file.",
+                    LEDGER_FILENAME,
+                    exc_info=True,
+                )
+                return []
             if known is None:
                 _write_ledger({name: published for name, (published, _) in pending.items()})
                 return []
@@ -262,3 +312,63 @@ def deliver_app_update_notes(state: Any, notes: list[dict[str, Any]]) -> list[st
             continue
         delivered.append(app)
     return delivered
+
+
+def _installed_versions(rows: list[Any]) -> dict[str, str]:
+    """``name -> installed version`` for each installed row with a whole version.
+
+    Through ``publishable_version`` for the same reason as :func:`_pending`, and
+    so an externally detected app (``installedVersion`` ``"unknown"``) is no
+    evidence that anything caught up.
+    """
+    installed: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("installed"):
+            continue
+        name = row.get("name")
+        version = publishable_version(row.get("installedVersion"))
+        if isinstance(name, str) and name and version:
+            installed[name] = version
+    return installed
+
+
+def _caught_up(installed: dict[str, str]) -> Callable[[dict[str, Any]], bool]:
+    """Whether a stored note announced a version its app now has installed.
+
+    Only this module's own notes: the gateway's channel, ``source`` ``system``,
+    and a ``latestVersion`` (the bus merges ``meta`` into the stored note). The
+    "setup script failed" note on the same channel carries no version and is
+    never matched, because an update does not fix it. Nor is the automatic
+    "updated to" note, which names the version it installed under no
+    ``latestVersion`` so that installing it does not mark it read.
+
+    Caught up means the same version or one positively newer. Two pre-releases
+    of one release are not ordered (``_version_newer`` is False both ways), so
+    ``2.0.0-beta.1`` installed leaves a ``2.0.0-beta.2`` note unread.
+    """
+
+    def matches(note: dict[str, Any]) -> bool:
+        if note.get("channel") != NOTE_CHANNEL or note.get("source") != "system":
+            return False
+        app = note.get("app")
+        announced = publishable_version(note.get("latestVersion"))
+        have = installed.get(app, "") if isinstance(app, str) else ""
+        return bool(have and announced) and (have == announced or _version_newer(have, announced))
+
+    return matches
+
+
+async def resolve_app_update_notes(state: Any, rows: list[Any]) -> int:
+    """Mark read each note whose announced version *rows* show installed. ON the loop.
+
+    Returns the count marked read. Total, like the other two halves: the store
+    response this rides on must not fail on it.
+    """
+    try:
+        installed = _installed_versions(rows)
+        if not installed:
+            return 0
+        return int(await state.acknowledge_notifications_where(_caught_up(installed)))
+    except Exception:
+        logger.warning("could not mark the installed app updates' notes read", exc_info=True)
+        return 0

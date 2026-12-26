@@ -9,13 +9,23 @@ import type { McpSessionReport } from '../types'
  * absent is the same class of false authority this whole view exists to remove
  * — it would just move the wrong answer from one surface to another.
  */
-export type McpSessionServerState = 'started' | 'failed' | 'awaiting_auth' | 'no_report'
+export type McpSessionServerState =
+  | 'started'
+  | 'failed'
+  | 'awaiting_auth'
+  | 'disabled'
+  | 'registry_dropped'
+  | 'no_report'
 
 /**
  * What ``name`` reported in this session.
  *
  * Returns `no_report` when there is no report at all, which is what a slot with
- * no live session looks like.
+ * no live session looks like. A server the report's `states` names `disabled`
+ * (switched off by its owner or the host) is in no bucket, so it is read there.
+ * One that also waits for a sign-in stays `awaiting_auth`, so its Sign in shows.
+ * A server `states.registry_dropped` names was left out by policy and is read
+ * there too, so the view says why it never started.
  */
 export function mcpSessionServerState(
   name: string,
@@ -23,8 +33,12 @@ export function mcpSessionServerState(
 ): McpSessionServerState {
   if (!report) return 'no_report'
   if (report.ready?.includes(name)) return 'started'
-  if (report.failed?.includes(name)) return 'failed'
   if (report.awaiting_auth?.includes(name)) return 'awaiting_auth'
+  if (report.states?.disabled?.includes(name)) return 'disabled'
+  // Failed before left-out: only `failed` shows its reason inline, so a server
+  // named in both keeps its error in view.
+  if (report.failed?.includes(name)) return 'failed'
+  if (report.states?.registry_dropped?.includes(name)) return 'registry_dropped'
   return 'no_report'
 }
 
@@ -38,10 +52,14 @@ export function mcpSessionFailureReason(
 
 /**
  * True when ``name`` failed for want of a credential, so restarting the session
- * once the credential exists loads it.
+ * once the credential exists loads it. A server listed only because a config
+ * write changed it (``reload_pending``) is not a credential failure; the chat's
+ * own notice row already says to start a new chat for it.
  */
 export function mcpSessionNeedsRestart(name: string, report?: McpSessionReport | null): boolean {
-  return Boolean(report?.restart_to_load?.includes(name))
+  return Boolean(
+    report?.restart_to_load?.includes(name) && !report.reload_pending?.includes(name),
+  )
 }
 
 /**
@@ -110,4 +128,72 @@ export function mcpSessionExtraServers(
  */
 export function mcpSessionHasReport(report?: McpSessionReport | null): boolean {
   return Boolean(report)
+}
+
+/**
+ * One server's state: `connected`, or one of the keys of the report's `states`.
+ * The words are read off the report and never worked out here, so the chat
+ * cannot call a server "connecting" that the gateway reported as failed.
+ */
+export type McpSessionLoadState =
+  | 'connecting'
+  | 'needs_sign_in'
+  | 'failed'
+  | 'disabled'
+  | 'registry_dropped'
+  | 'connected'
+
+/** The not-ready states, in the order a name is matched against them. */
+const NOT_READY_ORDER: readonly Exclude<McpSessionLoadState, 'connected'>[] = [
+  'connecting',
+  'needs_sign_in',
+  'failed',
+  'disabled',
+  'registry_dropped',
+]
+
+interface McpSessionLoadRow {
+  name: string
+  state: McpSessionLoadState
+}
+
+export interface McpSessionLoading {
+  /** Servers still connecting. Empty means nothing is loading. */
+  connecting: string[]
+  /** Servers that connected. */
+  ready: string[]
+}
+
+/** Wire data: keep the strings of a list, each once, in order. */
+function names(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.filter((n): n is string => typeof n === 'string' && n !== ''))]
+}
+
+/**
+ * Which of this session's servers are still connecting, and which are ready.
+ *
+ * Read from `states` only. A report without it (a gateway or an agent backend
+ * that does not say which servers are still connecting) yields no `connecting`
+ * entry, so nothing is ever drawn as loading on a guess: a server missing from
+ * every bucket is *unreported*, which is not the same claim.
+ *
+ * A server is in exactly one row. A not-ready state wins over `ready`, so a
+ * server that reconnects is not also counted as ready.
+ */
+export function mcpSessionLoading(report?: McpSessionReport | null): McpSessionLoading {
+  const states = report?.states
+  const seen = new Set<string>()
+  const take = (state: McpSessionLoadState, list: unknown): McpSessionLoadRow[] => {
+    const fresh = names(list).filter(n => !seen.has(n))
+    for (const name of fresh) seen.add(name)
+    return fresh.map(name => ({ name, state }))
+  }
+  const notReady = NOT_READY_ORDER.flatMap(state =>
+    states && typeof states === 'object' ? take(state, states[state]) : [],
+  )
+  return {
+    connecting: notReady.filter(row => row.state === 'connecting').map(row => row.name),
+    ready: take('connected', report?.ready).map(row => row.name),
+  }
 }

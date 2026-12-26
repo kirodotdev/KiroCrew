@@ -22,11 +22,9 @@ if TYPE_CHECKING:
         _ALLOWED_AUDIO_EXT,
         _ALLOWED_DOC_EXT,
         _ALLOWED_IMAGE_EXT,
-        _ALLOWED_TEXT_EXT,
         _ALLOWED_VIDEO_EXT,
         _CONTROL_CHARS_RE,
         _DEFAULT_NAME_MAX,
-        _HEIC_HINT_EXT,
         _HEIF_BRANDS,
         _MAGIC_PREFIXES,
         _MAX_STORED_NAME_BYTES,
@@ -39,13 +37,15 @@ if TYPE_CHECKING:
         _STORED_NAME_PREFIX_BYTES,
         _STORED_NAME_TEMP_BYTES,
         _UPLOAD_DIR,
-        _VIDEO_HINT_EXT,
         _ZIP_CONTAINER_EXTS,
         OWNER_ONLY_FILE_MODE,
+        PATH_MARKS,
         SNIFF_BYTES,
         WINDOWS_DEVICE_STEMS,
+        _is_path_too_long_error,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
@@ -85,17 +85,12 @@ def _fit_stored_name(safe_name: str, name_max: int | None = None) -> str:
 
 
 def _safe_upload_name(name: str) -> str:
-    """*name* with every character outside letters, digits, ``_``, ``.`` and ``-``
-    replaced by ``_``, after composing it to NFC.
-
-    A macOS browser sends ``é`` as ``e`` plus a combining accent, and ``\\w`` does not
-    match the accent, so without NFC the name was stored as ``cafe_``. Composed, it is
-    one letter. A mark with no composed form (an Indic vowel sign, say) is still
-    replaced: the image-path grammar in ``image_refs`` reads ``\\w`` too, and a stored
-    path it cannot match would stop an uploaded picture from reaching the model.
+    """*name* composed to NFC, with every character other than a letter, digit,
+    ``_``, ``.``, ``-`` or a mark in ``image_refs.PATH_MARKS`` replaced by ``_``:
+    what the image-path grammar reads, so a stored picture still reaches the model.
     """
     name = unicodedata.normalize("NFC", name)
-    return "".join(ch if ch in "_.-" or ch.isalnum() else "_" for ch in name)
+    return "".join(ch if ch in "_.-" or ch.isalnum() or ch in PATH_MARKS else "_" for ch in name)
 
 
 def _upload_dir() -> Path:
@@ -117,6 +112,11 @@ def _name_max(directory: Path) -> int:
     except (OSError, ValueError):
         return _DEFAULT_NAME_MAX
     return value if isinstance(value, int) and value > 0 else _DEFAULT_NAME_MAX
+
+
+def _inside_upload_dir(dest: Path, root: Path) -> bool:
+    """Whether *dest* still resolves inside *root* once symlinks are followed."""
+    return dest.resolve().is_relative_to(root.resolve())
 
 
 def _write_file_restricted(path: Path, data: bytes) -> None:
@@ -153,11 +153,7 @@ def _log_upload_diagnostic(dest: Path, data: bytearray, ext: str, safe_name: str
                 disk_hash.update(chunk)
                 disk_size += len(chunk)
         disk_sha = disk_hash.hexdigest()
-        is_zip = (
-            zipfile.is_zipfile(str(dest))
-            if ext in {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".zip"}
-            else None
-        )
+        is_zip = zipfile.is_zipfile(str(dest)) if ext in _ZIP_CONTAINER_EXTS else None
         logger.info(
             "upload.file diagnostic: name=%s ext=%s sent_size=%d disk_size=%d "
             "sent_sha256=%s disk_sha256=%s match=%s magic=%s is_zipfile=%s",
@@ -180,9 +176,8 @@ def _content_matches_ext(ext: str, data: bytes) -> bool:
 
     Returns False only when the signature is KNOWN and does not match, so an
     attacker can't store arbitrary bytes (e.g. an HTML/script payload) under an
-    allowed binary extension (CWE-434). Unknown / text extensions (and ``.svg``)
-    return True — there is no reliable signature — and stay gated by the
-    extension allowlist alone.
+    known binary extension (CWE-434). Unknown / text extensions (and ``.svg``)
+    return True: there is no reliable signature, and they are stored as sent.
     """
     if ext in _ZIP_CONTAINER_EXTS:
         # OOXML / ODF / zip all begin with a local-file-header, empty-archive,
@@ -299,7 +294,13 @@ async def api_upload_file(request: web.Request) -> web.Response:
     Saves files to the data home's uploads/ and returns server-side paths
     that ACP's _send_prompt() can detect for image inlining.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
+    # The files land in the owner's data home and the answer names host paths,
+    # so only the owner or a teammate uploads here.
+    denied = await require_owner_for_dashboard_caller(request, "upload.file")
+    if denied is not None:
+        return denied
     upload_dir = _upload_dir()
     ensure_directory(upload_dir)  # 0700 in the data home: uploads are user files
     # Read once per request, off the loop: a config load stats and may parse
@@ -307,19 +308,12 @@ async def api_upload_file(request: web.Request) -> web.Response:
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)
     name_max = await asyncio.to_thread(_name_max, upload_dir)
     max_upload_mb = max_upload_bytes // 1024 // 1024
-    from kiro_crew.dashboard.handlers._shared import open_multipart
+    from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
 
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
     paths: list[str] = []
-    allowed = (
-        _ALLOWED_IMAGE_EXT
-        | _ALLOWED_TEXT_EXT
-        | _ALLOWED_DOC_EXT
-        | _ALLOWED_VIDEO_EXT
-        | _ALLOWED_AUDIO_EXT
-    )
     caller = request.get("user", "dashboard")
 
     async def _cleanup(*also: Path) -> None:
@@ -333,18 +327,76 @@ async def api_upload_file(request: web.Request) -> web.Response:
         whole gateway. It also absorbs the destination itself via *also*, so no
         site pairs a bare ``dest.unlink()`` with a cleanup call and none can
         drift back to unlinking on the loop.
+
+        A cancel stops the await on the diagnostic, not its thread, so on Windows
+        the file can still be open here: the delete waits for that reader for
+        about three seconds. A path that stays is logged and never raised, so
+        the caller's audit record and its own answer or exception still happen.
         """
         targets = [*paths, *(str(p) for p in also)]
 
         def _rm() -> None:
             for p in targets:
-                Path(p).unlink(missing_ok=True)
+                try:
+                    platform_compat.remove_with_retry(
+                        p,
+                        retry_hint="Delete it by hand once nothing has it open.",
+                        file_only=True,
+                    )
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    logger.warning("upload.file cleanup left %s behind: %s", p, exc)
 
         await asyncio.to_thread(_rm)
 
+    async def _refuse_path_too_long(
+        exc: BaseException, fname: str, dest: Path
+    ) -> web.Response | None:
+        """The coded 400 when this host refused the write for its path's LENGTH, else None.
+
+        The name cap cannot see the folder, so a host without long-path support can
+        still refuse the joined path; the prompt and skill creates read that refusal
+        the same way. On Windows ``os.open`` is the CRT ``_wopen``, which reports a
+        too-long path as a bare ``ENOENT`` with no ``winerror``; the uploads folder
+        was just made, so while it still exists a missing folder is not the cause.
+        Only that case awaits (a stat), and every refusal is of the open itself, so
+        nothing exists at *dest*: only this request's earlier files are removed.
+        """
+        if not isinstance(exc, OSError):
+            return None
+        if not _is_path_too_long_error(exc) and not (
+            platform_compat.IS_WINDOWS
+            and isinstance(exc, FileNotFoundError)
+            and getattr(exc, "winerror", None) is None
+            and await asyncio.to_thread(os.path.isdir, dest.parent)
+        ):
+            return None
+        await _cleanup()
+        # The path the filesystem refused: *dest*, or a streamed part's temp beside it.
+        length = len(os.fsdecode(exc.filename) if exc.filename else str(dest))
+        _sel().log_api_access(
+            caller=caller,
+            operation="upload.file",
+            outcome="rejected",
+            source="dashboard",
+            resources=f"file:{fname} reason:name_too_long:{length}",
+        )
+        return web.json_response(
+            {
+                "error": (
+                    f"File name too long: storing {Path(fname).name} needs a path "
+                    f"{length} characters long, more than this computer accepts. "
+                    "Rename it to something shorter and attach it again."
+                ),
+                "code": "name_too_long",
+            },
+            status=400,
+        )
+
     try:
         while True:
-            part = await reader.next()
+            part = await next_part(reader)
             if part is None:
                 break
             if not isinstance(part, BodyPartReader):
@@ -368,40 +420,19 @@ async def api_upload_file(request: web.Request) -> web.Response:
             # Sanitize: strip path components to prevent traversal
             safe_name = _safe_upload_name(Path(fname).name)
             ext = Path(safe_name).suffix.lower()
-            # A browser sends any length; past the file-system limit the open
-            # below raises "File name too long" and the upload answers 500.
+            # A browser sends any length; past the file-system's name limit the
+            # open below would refuse it with "File name too long".
             safe_name = _fit_stored_name(safe_name, name_max)
-            if ext not in allowed:
-                await _cleanup()
-                _sel().log_api_access(
-                    caller=caller,
-                    operation="upload.file",
-                    outcome="rejected",
-                    source="dashboard",
-                    resources=f"file:{fname} reason:unsupported_type:{ext}",
-                )
-                detail = f"Unsupported file type: {ext}"
-                if ext in _VIDEO_HINT_EXT:
-                    # Name the way out. A browser plays several containers this
-                    # boundary refuses, so the bare refusal reads as "no video
-                    # support" when the remedy is a re-encode.
-                    accepted = ", ".join(sorted(_ALLOWED_VIDEO_EXT))
-                    detail = f"{detail} — accepted video containers: {accepted}"
-                elif ext in _HEIC_HINT_EXT:
-                    detail = (
-                        f"{detail}. The dashboard converts HEIC photos to JPEG "
-                        "before uploading them: reload the page and attach the "
-                        "photo again, or export it as a JPEG."
-                    )
-                return web.json_response(
-                    {"error": detail, "code": "unsupported_file_type"},
-                    status=400,
-                )
+            # Any file type is accepted. Nothing here runs or renders an upload:
+            # it is stored 0o600 with no exec bit, file-read serves text/plain,
+            # file-download is attachment + nosniff, and file-raw content-sniffs.
+            # A KNOWN binary extension still has its signature checked below, so
+            # a .png that is really HTML is refused.
             # UUID prefix guarantees uniqueness even within a single request.
             # Resolved before any byte is read because media streams straight
             # to this destination rather than buffering the part first.
             dest = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
-            if not dest.resolve().is_relative_to(upload_dir.resolve()):
+            if not await asyncio.to_thread(_inside_upload_dir, dest, upload_dir):
                 await _cleanup()
                 _sel().log_api_access(
                     caller=caller,
@@ -428,10 +459,12 @@ async def api_upload_file(request: web.Request) -> web.Response:
                         accepted_exts=accepted_exts,
                         media_name=media_name,
                     )
-                except (Exception, asyncio.CancelledError):
+                except (Exception, asyncio.CancelledError) as exc:
                     # CancelledError derives from BaseException. Name it so a
                     # disconnect or shutdown cannot leave a partial media file
                     # or an earlier sibling from this request behind.
+                    if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
+                        return refused
                     await _cleanup(dest)
                     raise
                 if refusal is not None:
@@ -544,7 +577,9 @@ async def api_upload_file(request: web.Request) -> web.Response:
                 )
             try:
                 await asyncio.to_thread(_write_file_restricted, dest, bytes(data))
-            except Exception:
+            except Exception as exc:
+                if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
+                    return refused
                 await _cleanup(dest)
                 raise
             # Register the stored file for cleanup BEFORE the next await: a
@@ -618,15 +653,15 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     multipart read, so a non-owner holding a channel-created dashboard session
     cannot use it to plant files into the workspace.
 
-    Reuses the existing admission gates rather than inventing new ones: the
-    SAME extension allowlist and the SAME magic-byte content-signature check
-    (``_content_matches_ext``)
-    ``api_upload_file`` applies to a chat attachment. The per-file size cap
-    here is ``dashboard.upload_max_mb`` (``upload_max_bytes``) for EVERY admitted file, video
+    Reuses the existing admission gates rather than inventing new ones: any
+    file type is accepted, as for a chat attachment, and a known binary type
+    gets the SAME magic-byte content-signature check (``_content_matches_ext``)
+    ``api_upload_file`` applies. The per-file size cap
+    here is ``dashboard.upload_max_mb`` (``upload_max_bytes``) for EVERY file, video
     containers included: unlike ``api_upload_file``, which streams a video
     against the larger ``_MAX_VIDEO_UPLOAD_BYTES`` (512 MB), this endpoint
-    applies no media-specific cap, so a video or audio file the shared
-    allowlist admits is still refused past that limit (``file_too_large``). There is no
+    applies no media-specific cap, so a video or audio file is still refused
+    past that limit (``file_too_large``). There is no
     credential/secret content scan here, deliberately matching
     ``api_upload_file``'s own boundary rather than the OUTBOUND ``file_send``
     gate's (``_gate_upload_file``'s credential scan): that scan protects
@@ -798,8 +833,18 @@ async def api_directory_upload(request: web.Request) -> web.Response:
         refusal surfaces as a 503 rather than a silent stall.
         """
         validated = _validate_dashboard_path(raw)
-        if not validated or not os.path.isdir(validated):
+        if not validated:
+            _refuse_if_unverified(raw)
             return ""
+        if not os.path.isdir(validated):
+            return ""
+        return validated
+
+    def _validate_destination(dest: str) -> str | None:
+        """``_validate_dashboard_path`` on *dest*, a stall raised as busy, off the loop."""
+        validated = _validate_dashboard_path(dest)
+        if not validated:
+            _refuse_if_unverified(dest)
         return validated
 
     try:
@@ -813,8 +858,12 @@ async def api_directory_upload(request: web.Request) -> web.Response:
             "invalid_directory", "invalid or forbidden directory", 400, resources=raw_dir
         )
 
-    reader = await request.multipart()
-    part = await reader.next()
+    from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
+
+    reader, not_multipart = await open_multipart(request)
+    if reader is None:
+        return not_multipart  # type: ignore[return-value]
+    part = await next_part(reader)
     if part is None or not isinstance(part, BodyPartReader) or part.name != "file":
         return _denied("missing_required_fields", "file is required", 400)
 
@@ -856,7 +905,7 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     # above -- never the shared default executor.
     candidate_dest = os.path.join(target_dir, safe_name)
     try:
-        dest_ok = await _run_path_probe(_validate_dashboard_path, candidate_dest)
+        dest_ok = await _run_path_probe(_validate_destination, candidate_dest)
     except _PathProbeBusy:
         return _probe_busy_response(
             resource=candidate_dest,
@@ -872,20 +921,11 @@ async def api_directory_upload(request: web.Request) -> web.Response:
             resources=candidate_dest,
         )
 
+    # Any file type, extensionless ones (Makefile, .gitignore) included: the
+    # destination gate above, the O_EXCL create below and the absent exec bit
+    # are what keep an upload from replacing or running anything. A KNOWN
+    # binary extension still has its signature checked after the read.
     ext = Path(safe_name).suffix.lower()
-    allowed = (
-        _ALLOWED_IMAGE_EXT
-        | _ALLOWED_TEXT_EXT
-        | _ALLOWED_DOC_EXT
-        | _ALLOWED_VIDEO_EXT
-        | _ALLOWED_AUDIO_EXT
-    )
-    if ext not in allowed:
-        detail = f"Unsupported file type: {ext}"
-        if ext in _VIDEO_HINT_EXT:
-            accepted = ", ".join(sorted(_ALLOWED_VIDEO_EXT))
-            detail = f"{detail} — accepted video containers: {accepted}"
-        return _denied("unsupported_file_type", detail, 400, resources=filename)
 
     # ``dashboard.upload_max_mb``, read off the loop like api_upload_file.
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)

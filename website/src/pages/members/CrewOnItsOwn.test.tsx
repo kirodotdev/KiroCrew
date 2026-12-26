@@ -1,8 +1,10 @@
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, within } from '@testing-library/react'
+// `/all` for the Japanese catalog: `../../i18n` registers English only.
+import { i18next } from '../../i18n/all'
 import type { LegacyGoalLoop, StructuredMonitor } from '../../monitoring/automation'
 import CrewOnItsOwn, { patrolLoopOf } from './CrewOnItsOwn'
 
-/* The Schedules tab's "On its own" row: the patrol a crewmate runs over the
+/* The Schedules tab's patrol row, in its "Proactive" section: the patrol a crewmate runs over the
  * tasks it handed out, in the schedule row's grammar, with Pause / Resume as its
  * one control. What is pinned:
  *
@@ -72,14 +74,41 @@ describe('CrewOnItsOwn', () => {
     expect(row).toHaveAttribute('data-state', 'running')
     expect(within(row).getByTestId('crew-patrol-state')).toHaveTextContent('Running')
     expect(row).toHaveTextContent('Watching its tasks')
-    expect(row).toHaveTextContent('Wakes when a task reports back, or every 15m')
+    expect(row).toHaveTextContent('Wakes when a task reports back, or every 15 min')
     const facts = within(row).getByTestId('crew-patrol-facts')
-    expect(facts).toHaveTextContent('Last check 2m ago · Next in 13m · 3 tasks open')
+    expect(facts).toHaveTextContent('Last check 2m ago · Next in 13 min · 3 tasks open')
     const toggle = within(row).getByTestId('crew-patrol-toggle')
     expect(toggle).toHaveTextContent('Pause')
     fireEvent.click(toggle)
     expect(onPause).toHaveBeenCalledOnce()
     expect(onResume).not.toHaveBeenCalled()
+  })
+
+  it('says the interval in unit words inside the Japanese sentence, never the narrow 15m (#33514)', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('ja')
+    const { row } = setup()
+    expect(row).toHaveTextContent('タスクから報告があったとき、または15 分ごとに起動します')
+  })
+
+  it('says the next check and the time limit in unit words inside the Japanese sentence (#35442)', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('ja')
+    const { row } = setup()
+    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent('次回は13 分後')
+    cleanup()
+    const stopped = setup({ loop: { ...LOOP, active: false, stoppedReason: 'runtime_budget', nextDueAt: 0 } }).row
+    expect(within(stopped).getByTestId('crew-patrol-facts')).toHaveTextContent('7 日の時間制限に達しました')
+  })
+
+  it.each([
+    [86400, 'Hit its time limit of 1 day'],
+    [2 * 86400 + 3 * 3600, 'Hit its time limit of 2 days 3 hr'],
+    [3600, 'Hit its time limit of 1 hr'],
+    [4 * 3600, 'Hit its time limit of 4 hr'],
+  ])('a %ss time limit reads as the amount after the noun (#36711)', (maxRuntimeSecs, phrase) => {
+    const { row } = setup({ loop: { ...LOOP, active: false, stoppedReason: 'runtime_budget', nextDueAt: 0, maxRuntimeSecs } })
+    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent(`${phrase} · 3 tasks still open`)
   })
 
   it('shows none of the budget bookkeeping the Profile readout used to, and leaks no prompt or path', () => {
@@ -100,11 +129,11 @@ describe('CrewOnItsOwn', () => {
 
   it('an unknown open count and a patrol that never checked read as such', () => {
     const { row } = setup({ loop: { ...LOOP, lastFireAt: 0 }, openTasks: null })
-    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent(/^Has not checked yet · Next in 13m$/)
+    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent(/^Has not checked yet · Next in 13 min$/)
   })
 
   it.each([
-    ['runtime_budget', 'Hit its 7d time limit'],
+    ['runtime_budget', 'Hit its time limit of 7 days'],
     ['cycle_cap', 'Hit its check limit'],
     ['manual', 'You paused it'],
     ['user_stop', 'You paused it'],
@@ -132,6 +161,7 @@ describe('CrewOnItsOwn', () => {
     ['sentinel_dropped', 'It could not keep watching the way it was set up. Resume to try again.'],
     ['verdict_stall', 'It could not keep watching the way it was set up. Resume to try again.'],
     ['invalid_monitor_record', 'It could not keep watching the way it was set up. Resume to try again.'],
+    ['unverified_row', 'Its saved record was changed outside the gateway. Check it, then Resume.'],
   ])('a patrol that stopped because it FAILED (%s) says so as an error with its next step, not as "Stopped"', (stoppedReason, message) => {
     const { row } = setup({ loop: { ...LOOP, active: false, stoppedReason, nextDueAt: 0 } })
     expect(within(row).getByTestId('crew-patrol-state')).toHaveTextContent('Paused')
@@ -144,7 +174,7 @@ describe('CrewOnItsOwn', () => {
   it('a failed open-task count is said under the row, and the facts carry no count', () => {
     const { row } = setup({ openTasks: null, countFailed: true })
     expect(screen.getByTestId('crew-patrol-count-error')).toHaveTextContent('Could not count its open tasks.')
-    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent(/^Last check 2m ago · Next in 13m$/)
+    expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent(/^Last check 2m ago · Next in 13 min$/)
   })
 
   it('a write in flight disables the control; a refused write shows as an error notice', () => {

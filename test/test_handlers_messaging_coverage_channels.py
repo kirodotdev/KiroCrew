@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -87,10 +88,12 @@ class TestNotificationRoutes:
                 }
             ],
             unack_notification=AsyncMock(return_value=True),
+            _rewrite_notifications_async=AsyncMock(return_value=True),
         )
         state.crons.unack_job_async = AsyncMock()
         assert _payload(_run(mod.api_notification_unack, _Req(state, {"ts": "1"})))["ok"] is True
         state.crons.unack_job_async.assert_awaited_once_with("j1", "a1")
+        state._rewrite_notifications_async.assert_awaited_once()
 
     def test_unack_survives_a_busy_cron_store(self) -> None:
         from kiro_crew.cron import CronStoreBusy
@@ -136,13 +139,10 @@ class TestNotificationRoutes:
         )
         assert _payload(_run(mod.api_notification_unack, _Req(state, {"ts": "1"})))["ok"] is True
 
-    def test_ack_all_marks_every_entry_and_rewrites(self) -> None:
-        log: list[dict[str, Any]] = [{"ts": "1", "acked": False}, {"ts": "2"}]
-        state = _state(_notification_log=log, _rewrite_notifications_async=AsyncMock())
+    def test_ack_all_reads_the_whole_feed(self) -> None:
+        state = _state(acknowledge_visible_notifications=AsyncMock(return_value=["1", "2"]))
         assert _payload(_run(mod.api_notifications_ack_all, _Req(state))) == {"ok": True}
-        assert all(n["acked"] for n in log)
-        state._rewrite_notifications_async.assert_awaited_once()
-        assert state.broadcast_ws.call_args.args == ("notification_ack", {"ts": "*"})
+        state.acknowledge_visible_notifications.assert_awaited_once_with(None)
 
 
 class TestNotificationChannels:
@@ -805,11 +805,14 @@ class TestWriteEnvUpdates:
         SecretVault(tmp_path).set_sync("SLACK_BOT_TOKEN", "placeholder-old")
 
         events: list[str] = []
+        test_thread = threading.get_ident()
         real_restrict = platform_compat.restrict_to_owner
         real_os_write = _os.write
 
         def _spy(path: Any) -> None:
-            events.append("restrict")
+            # This thread only: the SEL writer thread re-locks its non-empty log per append.
+            if threading.get_ident() == test_thread:
+                events.append("restrict")
             return real_restrict(path)
 
         def _tracking_write(fd: int, data: Any) -> int:
@@ -919,8 +922,13 @@ class TestTokenValidators:
         assert asyncio.run(mod._validate_telegram_token("tok")) == "Unauthorized"
 
     def test_telegram_falls_back_to_rejected(self, monkeypatch) -> None:
-        _fake_http(monkeypatch, _FakeResponse(200, ["not", "a", "dict"]))
+        _fake_http(monkeypatch, _FakeResponse(200, {"ok": False}))
         assert asyncio.run(mod._validate_telegram_token("tok")) == "rejected"
+
+    def test_telegram_non_bot_api_body_is_unverifiable(self, monkeypatch) -> None:
+        _fake_http(monkeypatch, _FakeResponse(200, ["not", "a", "dict"]))
+        with pytest.raises(ConnectionError):
+            asyncio.run(mod._validate_telegram_token("tok"))
 
     def test_webex_accepts_a_2xx(self, monkeypatch) -> None:
         _fake_http(monkeypatch, _FakeResponse(200))

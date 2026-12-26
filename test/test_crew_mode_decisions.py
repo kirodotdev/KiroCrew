@@ -6,6 +6,7 @@ Every case names the rule it guards and fails when that rule is removed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -104,19 +105,19 @@ def test_the_lock_lets_any_caller_move_a_root_onto_the_configured_conductor(_sel
     # A root on another conductor (reopened after the migration finished, or stamped
     # with a conductor an update retired) is still Crew Mode; the one move the lock
     # allows is onto the conductor the config names, whoever asks.
-    root = _slot("r", "kirocrew-conductor")
-    assert _refusal(root, "kirocrew-team-lead") is None
-    assert _refusal(root, "kirocrew-team-lead", migration=True) is None
+    root = _slot("r", "kirocrew-team-lead")
+    assert _refusal(root, "kirocrew-conductor") is None
+    assert _refusal(root, "kirocrew-conductor", migration=True) is None
     # Not onto another conductor, not into the member namespace, not as a name-only
     # pick (a crewmate of the same name would resolve first), and the migration moves
     # only onto the configured conductor.
     assert _refusal(root, "kirocrew-security-conductor").status == 409
-    assert _refusal(root, "kirocrew-team-lead", kind="member").status == 409
-    assert _refusal(root, "kirocrew-team-lead", kind="").status == 409
+    assert _refusal(root, "kirocrew-conductor", kind="member").status == 409
+    assert _refusal(root, "kirocrew-conductor", kind="").status == 409
     assert _refusal(root, "kirocrew", migration=True).status == 409
     # A name-only re-pick of the agent the root is on is not a re-pick either: the
     # name resolves to a crewmate of the same name first.
-    assert _refusal(_slot("r", "kirocrew-team-lead"), "kirocrew-team-lead", kind="").status == 409
+    assert _refusal(_slot("r", "kirocrew-conductor"), "kirocrew-conductor", kind="").status == 409
 
 
 def test_a_reopened_worker_on_a_conductor_template_is_not_a_root(monkeypatch):
@@ -154,8 +155,61 @@ def test_the_switch_loads_a_restored_window_off_the_loop_before_the_lock_reads_i
     source = open(agent_switch.__file__, encoding="utf-8").read()
     body = source.split("async def switch_slot_agent(", 1)[1]
     assert body.index("await load_window_off_loop(slot)") < body.index(
-        "_crew_mode_lock_refusal(slot, agent_name, agent_kind, caller)"
+        "_crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotated", [False, True], ids=["live", "size-rotated"])
+async def test_a_result_tab_of_a_closed_chat_is_locked_by_the_chats_transcript(
+    tmp_path, monkeypatch, _sel, rotated
+):
+    """A workflow result tab minted for a closed Crew Mode chat holds only the result
+    row; the chat's first user message is in its transcript (or, once the transcript
+    outgrew its size budget, in its rotated archive), so the switch is refused."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+    from kiro_crew.history import transcript_stem
+
+    closed, conductor = "dashboard:closed-chat", crew_mode.DEFAULT_CREW_MODE_AGENT
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    await asyncio.to_thread(state.conversation_log.append, closed, "user", "Plan the release.")
+    if rotated:
+        monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 400)
+        monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 3)
+        for i in range(8):
+            await asyncio.to_thread(
+                state.conversation_log.append, closed, "assistant", f"step {i:02d} " + "x" * 80
+            )
+        segments = await asyncio.to_thread(
+            lambda: list((tmp_path / "archive").glob(f"{transcript_stem(closed)}__*.jsonl"))
+        )
+        live = await asyncio.to_thread(state.conversation_log.read_messages_chained, closed)
+        assert segments and "user" not in [row.get("role") for row in live]
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, closed, {"crew_mode_agent": conductor}
+    )
+    record = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", conductor, selection_name=conductor
+    ).to_record()
+    snapshot = {"session_key": closed, "status": "finished", "execution_context": record}
+    assert await inject_bound_workflow_result(state, "r1", {**snapshot, "run_id": "r1"})
+    tab = state.get_slot("workflow-r1")
+    assert crew_mode.slot_is_crew_mode_root(tab)
+    assert [row.get("role") for row in tab.messages] == ["assistant"]
+    assert not chat_handlers._has_user_message(tab)
+
+    caller = chat_handlers.SlotAgentSwitchCaller(app="", remote="t", owner=True)
+    resp = await chat_handlers.switch_slot_agent(
+        state, tab, tab.key, "kirocrew", "template", caller
+    )
+
+    assert resp.status == 409 and json.loads(resp.text)["code"] == "crew_mode_locked"
+    assert tab.agent == conductor
 
 
 @pytest.mark.asyncio
@@ -194,7 +248,7 @@ async def test_the_provider_side_switch_is_vetoed_on_a_crew_mode_root(monkeypatc
     assert await chat_runner._on_agent_switched(turn, event) is _Flow.BREAK
     assert root.agent == "kirocrew-conductor"
     assert turn.needs_session_reset and turn._produced_visible_output
-    assert notices and notices[0][0] == "notice" and "Ultra Mode" in notices[0][1]
+    assert notices and notices[0][0] == "notice" and "conductor mode" in notices[0][1]
     assert audit.log_api_access.call_args.kwargs["source"] == "crew_mode_locked"
 
 
@@ -292,6 +346,49 @@ async def test_an_update_shipping_a_new_default_moves_the_roots(_switch):
     state = _State(root)
     await _switch.mig.reconcile(state)
     assert root.agent == crew_mode.DEFAULT_CREW_MODE_AGENT
+
+
+def _live_key(monkeypatch, value: str) -> None:
+    """The live config snapshot with ``agent.crew_mode_agent`` spelled *value* ("" = unset)."""
+    cfg = SimpleNamespace(agent=SimpleNamespace(crew_mode_agent=value))
+    monkeypatch.setattr(crew_mode, "_live_cfg", lambda: cfg)
+
+
+@pytest.mark.asyncio
+async def test_the_team_lead_default_moves_back_to_the_conductor_at_each_idle_point(
+    _switch, monkeypatch
+):
+    """An update that ships the conductor as the default again: a chat with the key
+    unset moves off the team lead, an idle root now and a busy one at its next idle
+    point; the worker tree and its workers stay as they are."""
+    _switch.mig.write_applied("kirocrew-team-lead")
+    _live_key(monkeypatch, "")
+    idle = _slot("r1", "kirocrew-team-lead", crew_mode_agent="kirocrew-team-lead")
+    busy = _slot(
+        "r2", "kirocrew-team-lead", crew_mode_agent="kirocrew-team-lead", turn_running=True
+    )
+    worker = _slot("w", "kirocrew-worker", _created_by="r1")
+    state = _State(idle, busy, worker)
+    out = await _switch.mig.reconcile(state)
+    assert out == {"moved": ["r1"], "pending": ["r2"]}
+    assert idle.agent == "kirocrew-conductor" and busy.agent == "kirocrew-team-lead"
+    assert worker.agent == "kirocrew-worker"
+    assert _switch.mig.read_applied() == "kirocrew-team-lead"
+    busy.turn_running = False
+    out = await _switch.mig.migrate(state)
+    assert out == {"moved": ["r2"], "pending": []}
+    assert busy.agent == "kirocrew-conductor"
+    assert _switch.mig.read_applied() == "kirocrew-conductor"
+
+
+@pytest.mark.asyncio
+async def test_a_set_team_lead_key_keeps_its_chats_on_the_team_lead(_switch, monkeypatch):
+    _switch.mig.write_applied("kirocrew-team-lead")
+    _live_key(monkeypatch, "kirocrew-team-lead")
+    root = _slot("r", "kirocrew-team-lead", crew_mode_agent="kirocrew-team-lead")
+    state = _State(root)
+    assert await _switch.mig.reconcile(state) is None
+    assert root.agent == "kirocrew-team-lead" and _switch.calls == []
 
 
 @pytest.mark.asyncio

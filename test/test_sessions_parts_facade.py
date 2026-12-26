@@ -9,11 +9,11 @@ the mirror writes it into every module holding the name.
 ``test/test_facade_mirror_guards.py`` holds every mirror facade to the shared contract.
 These tests pin what is particular to this one: every name the test trees patch through it
 reaches every module holding it; the owners are exactly the ``sessions_parts`` modules, each
-importing only the owners before it; the family logs through one logger named for the
-facade; an exception class an owner defines still reports the facade's module; every
-``api_session*`` route is wrapped as an owner surface exactly once, apart from the three
-that scope their own caller; and every project name the mirror serves from an owner's
-import is named for type checkers in the facade.
+importing only the owners before it, and no module outside the family imports one; the
+family logs through one logger named for the facade; an exception class an owner defines
+still reports the facade's module; every ``api_session*`` route is wrapped as an owner
+surface exactly once, apart from the three that scope their own caller; and every project
+name the mirror serves from an owner's import is named for type checkers in the facade.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -43,11 +44,12 @@ FACADE = "kiro_crew.dashboard.handlers.sessions"
 PARTS = "kiro_crew.dashboard.handlers.sessions_parts"
 
 #: Names the test trees are known to patch through the facade, one per kind of seam: a
-#: function the facade and an owner both bind, a project import only the facade binds, a
-#: project import only owners bind, a stdlib module several members bind, a global the
-#: facade rebinds, an owner's mutable state, a helper several owners read, and owner
-#: functions and constants patched by dotted string. The scan must find all of them, so a
-#: scanner that stops matching goes red instead of passing over nothing.
+#: function one owner defines and another imports, a project import one owner binds under
+#: a name of its own, a project import several owners bind, a stdlib module several owners
+#: bind, a global an owner rebinds, an owner's mutable state, a helper several owners read,
+#: and owner functions and constants patched by dotted string. The facade binds and rebinds
+#: none of them: it keeps no code of its own. The scan must find all of them, so a scanner
+#: that stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS = frozenset(
     {
         "_fetch_whoami",
@@ -90,6 +92,7 @@ def _test_tree_files() -> list[Path]:
     root = source_corpus.repo_root()
     test_root = root / "test"
     builtins_root = root / "src" / "kiro_crew" / "apps" / "builtins"
+    crew_image_root = root / "src" / "kiro_crew" / "crew_image"
     found = []
     for path in source_corpus.repo_files_named(".py"):
         if path == root / "conftest.py" or path.is_relative_to(test_root):
@@ -100,9 +103,14 @@ def _test_tree_files() -> list[Path]:
             or path.name == "conftest.py"
         ):
             found.append(path)
+        elif path.is_relative_to(crew_image_root) and (
+            path.name.startswith("test_") or path.name == "conftest.py"
+        ):
+            found.append(path)
     return found
 
 
+@source_corpus.untraced()
 def _corpus_patched_names() -> set[str]:
     spellings = {FACADE: FACADE}
     names: set[str] = set()
@@ -159,6 +167,24 @@ def test_the_owners_are_the_sessions_parts_modules_in_layer_order() -> None:
         if later:
             late[module.__name__] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "dashboard/handlers/sessions_parts/delete_routes.py" in importers
+    assert importers - family == set()
 
 
 def test_the_facade_keeps_the_default_read_path_and_forwards_no_table() -> None:

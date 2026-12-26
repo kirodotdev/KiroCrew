@@ -7,6 +7,7 @@ import json
 
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
 from kiro_crew.monitoring import models
+from kiro_crew.monitoring.also_wake import also_wake_waiting
 
 # A skip that made no API call is not evidence about the target: the counters
 # refuse to charge it, and the retirement PREDICTION here must refuse to spend it.
@@ -57,6 +58,23 @@ _SETTLED_STATUSES = frozenset(
         MonitorObservationStatus.BLOCKED,
     }
 )
+
+#: The two terminal pull-request transitions the opt-in ``wake_on_terminal`` wakes
+#: on: a merge (SUCCESS, ``pull_request_merged``) and a close-unmerged (BLOCKED,
+#: ``pull_request_closed``). These are the only reason codes a terminal PR state
+#: classifies to, so gating on them leaves a plain ``review_ready`` success and
+#: every non-terminal blocker on the ordinary stop paths. The strings are
+#: ``classify_pull_request_facts``'s own, kept here as a literal to avoid a
+#: provider-module import cycle; a provider test pins them to the classifier.
+_TERMINAL_WAKE_REASON_CODES = frozenset({"pull_request_merged", "pull_request_closed"})
+
+#: The one non-terminal SUCCESS a pull-request watch otherwise stops at. An
+#: opted-in watch holds this open so it survives to the merge, so the hold is
+#: keyed on this exact reason code, not on the SUCCESS status: another kind's
+#: terminal success (a workflow run's ``run_succeeded``) must still stop on its
+#: first tick. ``classify_pull_request_facts``'s own string; the same pin test
+#: that guards the terminal codes guards this one.
+_REVIEW_READY_REASON_CODE = "review_ready"
 
 
 def decide_monitor(
@@ -185,7 +203,12 @@ def _fold_stall_streak(
     :func:`monitor_stall_reason` relies on. A subject whose checks flap never
     builds a streak and is retired by its runtime budget, with an honest reason.
     """
-    if decision is not _STALL_COUNTED_DECISION or not _verdict_is_settled(entries):
+    # An extra still open, or owing its wake, means the watch is still waiting.
+    if (
+        decision is not _STALL_COUNTED_DECISION
+        or not _verdict_is_settled(entries)
+        or also_wake_waiting(state)
+    ):
         state.stall_digest = ""
         state.stall_streak = 0
         state.stall_started_at = 0.0
@@ -238,10 +261,63 @@ def _decide_effect(
         return _coalesce_actionable(state, observation, now=now)
     # Any non-actionable outcome settles the subject, so no window stays open.
     _close_window(state, now=now)
+    if (
+        observation.status is MonitorObservationStatus.PENDING
+        and observation.conditions
+        and (
+            observation.supplemental_provider_error is None
+            or observation.supplemental_provider_error in _RETRYABLE_PROVIDER_ERRORS
+        )
+    ):
+        # A pending subject names a condition only on the one tick an edge happened
+        # (the provider derives it from the previous reading), so the next tick no
+        # longer carries it: holding it for the floor or a supplemental retry would
+        # lose it, and it needs no mask because it does not repeat. Only presence
+        # is read here, not a condition's fields. The window stays closed, so a
+        # failure on the next tick still wakes at once. A permanent supplemental
+        # failure still stops the watch below.
+        return MonitorDecision.WAKE_ACTIONABLE
     if observation.supplemental_provider_error is not None:
         return _supplemental_provider_error_decision(
             state, state.budgets, observation.supplemental_provider_error
         )
+    # Opt-in terminal wake. The subject an agent arms a watch for is usually the
+    # merge, but the ordinary flow stops the watch at review_ready (a SUCCESS
+    # below) long before the merge, and a merge or close that is reached spends
+    # no turn. wake_on_terminal keeps the watch alive to the terminal transition
+    # and delivers it through the SAME actionable-wake path once:
+    #
+    #   * review_ready is not terminal, so instead of STOP_SUCCESS it is held
+    #     (RECORD_ONLY) -- the watch keeps probing until the PR actually merges
+    #     or closes. Without this the watch would retire at readiness and never
+    #     see the merge, which is the event the opt-in exists to announce.
+    #   * the first merged/closed tick wakes once (WAKE_ACTIONABLE).
+    #   * a merged/closed tick that already woke stops on its own terminal
+    #     verdict (STOP_SUCCESS / STOP_BLOCKED), taken HERE before the
+    #     fingerprint dedupe below so a closed (BLOCKED) subject does not fall
+    #     through to NO_CHANGE and sit polling until the stall detector retires
+    #     it under the wrong reason.
+    #
+    # The one-shot pivot is last_wake_reason_code, stamped by the driver on
+    # WAKE_ACTIONABLE. Scoped to the two terminal reason codes; default False
+    # leaves every existing watch on the ordinary paths below.
+    if state.wake_on_terminal:
+        if observation.reason_code in _TERMINAL_WAKE_REASON_CODES:
+            if observation.reason_code != state.last_wake_reason_code:
+                return MonitorDecision.WAKE_ACTIONABLE
+            return (
+                MonitorDecision.STOP_SUCCESS
+                if observation.status is MonitorObservationStatus.SUCCESS
+                else MonitorDecision.STOP_BLOCKED
+            )
+        if observation.reason_code == _REVIEW_READY_REASON_CODE and not observation.head_changed:
+            # review_ready is the one non-terminal SUCCESS a PR watch stops at:
+            # hold it open so the watch survives to the merge rather than
+            # retiring at readiness. Keyed on the reason code, not the SUCCESS
+            # status, so another kind's terminal success (a workflow run's
+            # run_succeeded) is NOT held here -- it falls through to the ordinary
+            # STOP_SUCCESS below and stops on its first tick as before.
+            return MonitorDecision.RECORD_ONLY
     if observation.status is MonitorObservationStatus.SUCCESS:
         if observation.head_changed:
             return MonitorDecision.WAKE_ACTIONABLE
@@ -450,6 +526,28 @@ def terminal_decision_for_outcome(outcome: MonitorOutcome | None) -> MonitorDeci
     return None
 
 
+def _spend_bounds(state: MonitorState, *, now: float) -> tuple[tuple[str, int, int], ...]:
+    """Each spend bound a watch is stopped by, as ``(stop reason, used, bound)``.
+
+    The stop rule and the budget line both read this, so they cannot disagree. The
+    order is the stop rule's. Unlimited turns (``max_agent_turns`` of zero) have no
+    entry. The runtime used is whole seconds: the bound is a whole number and
+    ``created_ts`` is finite and non-negative, so truncating changes no comparison.
+    """
+    budgets = state.budgets
+    bounds = [
+        (
+            MONITOR_STOP_RUNTIME_BUDGET,
+            max(0, int(now - state.created_ts)),
+            budgets.max_runtime_secs,
+        )
+    ]
+    if budgets.max_agent_turns > 0:
+        bounds.append((MONITOR_STOP_AGENT_TURN_BUDGET, state.agent_turns, budgets.max_agent_turns))
+    bounds.append((MONITOR_STOP_TOKEN_BUDGET, state.total_tokens, budgets.max_tokens))
+    return tuple(bounds)
+
+
 def monitor_budget_reason(state: MonitorState, *, now: float) -> str:
     """Return the first exhausted hard bound in stable policy order.
 
@@ -457,16 +555,43 @@ def monitor_budget_reason(state: MonitorState, *, now: float) -> str:
     skipped rather than compared. Comparing it would make the bound true of a
     monitor that has run no turns at all, retiring every watch on its first wake.
     """
-    budgets = state.budgets
-    if now - state.created_ts >= budgets.max_runtime_secs:
-        return MONITOR_STOP_RUNTIME_BUDGET
-    if budgets.max_agent_turns > 0 and state.agent_turns >= budgets.max_agent_turns:
-        return MONITOR_STOP_AGENT_TURN_BUDGET
-    if state.total_tokens >= budgets.max_tokens:
-        return MONITOR_STOP_TOKEN_BUDGET
-    if state.provider_error_count >= budgets.max_provider_errors:
+    for reason, used, bound in _spend_bounds(state, now=now):
+        if used >= bound:
+            return reason
+    if state.provider_error_count >= state.budgets.max_provider_errors:
         return MONITOR_STOP_PROVIDER_ERROR_BUDGET
     return ""
+
+
+def monitor_budget_note(state: MonitorState, *, now: float, pct: int) -> str:
+    """One line naming a watch's used budget once a bound reaches *pct* percent.
+
+    The line states facts and asks for nothing. It reads the bounds the stop rule
+    compares: the agent turns only when they are bounded, the tokens always (``at
+    least`` when a turn's usage went unreported, because the stop rule compares the
+    same reported count, and ``not reported`` when no turn reported any), and the
+    runtime always. It is empty when *pct* is not a whole number from 1 to 99 or
+    when no bound has reached the share, so a wake with the setting off is the one
+    main sends. Every comparison is whole-number arithmetic.
+    """
+    if type(pct) is not int or not 1 <= pct <= 99:
+        return ""
+    bounds = _spend_bounds(state, now=now)
+    if not any(used * 100 >= pct * bound for _, used, bound in bounds):
+        return ""
+    parts: list[str] = []
+    # The line reads turns, tokens, runtime; the stop rule's order starts with runtime.
+    for reason, used, bound in bounds[1:] + bounds[:1]:
+        if reason == MONITOR_STOP_RUNTIME_BUDGET:
+            parts.append(f"{max(0, bound - used)}s of {bound}s runtime left")
+        elif reason == MONITOR_STOP_AGENT_TURN_BUDGET:
+            parts.append(f"{used} of {bound} agent turns used")
+        elif not state.token_usage_known and used == 0:
+            parts.append("tokens not reported")
+        else:
+            floor = "" if state.token_usage_known else "at least "
+            parts.append(f"{floor}{used} of {bound} tokens used")
+    return f"Budget: {', '.join(parts)}; {pct}% or more used."
 
 
 def monitor_stall_reason(state: MonitorState, *, now: float) -> str:
@@ -502,13 +627,31 @@ def monitor_stall_reason(state: MonitorState, *, now: float) -> str:
     Reorder the fold, let a non-counted tick leave the streak standing, count a
     decision other than ``NO_CHANGE``, or unfence that rollback, and the reason
     composition in both callers needs a decision guard it does not have.
-    ``test_monitor_controller_realert_stall`` pins the invariant, so breaking
-    one of the three reddens a test that names this docstring.
+    ``test_monitor_controller_realert_stall`` pins the second and third, and
+    ``test/test_monitor_decision.py`` the first, so breaking one of the three reddens
+    a test that names this docstring.
 
     ``now`` is passed in, as everywhere in this module, so the reason cannot
     disagree with the fold that decided the stop on the same tick.
     """
     return MONITOR_STOP_VERDICT_STALL if _stall_tripped(state, now=now) else ""
+
+
+def monitor_supplemental_stop_reason(observation: MonitorObservation) -> str:
+    """The reason a stop on a failed checks or review-thread read is filed under.
+
+    A readable subject keeps its own classification (``checks_incomplete``, say)
+    in ``reason_code`` when only a supplemental read failed, and
+    :func:`_supplemental_provider_error_decision` is what stops it. Filed under
+    that classification, the stop would name a normal pending state; it is filed
+    as ``provider_<kind>``, the code a failed primary read of the same kind gets.
+    Empty for an observation with no supplemental failure. Callers ask it after
+    :func:`monitor_stall_reason`; a budget stop never asks it, because both
+    callers file that stop under :func:`monitor_budget_reason` before probing or
+    in an arm of its own.
+    """
+    error = observation.supplemental_provider_error
+    return f"provider_{error.value}" if error is not None else ""
 
 
 def _provider_error_decision(

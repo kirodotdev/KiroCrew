@@ -19,6 +19,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import acp_pi_backend_helpers
 import pytest
@@ -108,6 +109,14 @@ class TestPiResolutionLadder:
         monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: str(tmp_path / "never"))
         resolved, _searched = _resolve_pi_bin()
         assert resolved == (acp_client._normalize_exe_casing(str(binary)) or str(binary))
+
+    def test_a_relative_override_resolves_to_an_absolute_path(self, monkeypatch, tmp_path):
+        (tmp_path / "my-pi").write_text("#!/bin/sh\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: True)
+        monkeypatch.setenv(_ENV_PI_COMMAND, "my-pi")
+        resolved, _searched = _resolve_pi_bin()
+        assert Path(resolved).is_absolute() and Path(resolved).samefile(tmp_path / "my-pi")
 
     def test_a_bare_override_name_is_looked_up_on_path(self, monkeypatch, tmp_path):
         """The adapter accepts a bare command name there, so this resolver does too."""
@@ -248,6 +257,47 @@ class TestATooOldPiIsRefusedByName:
         assert acp_client._pi_installed_version(str(wrapper)) is None
         assert acp_client._pi_version_issue(str(wrapper)) == ""
 
+    def _shim_with_manifest(self, tmp_path, manifest):
+        """A ``pi.cmd`` beside ``node_modules`` holding pi's package with *manifest*."""
+        package_dir = tmp_path / "node_modules" / "@earendil-works" / "pi-coding-agent"
+        package_dir.mkdir(parents=True)
+        (package_dir / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        shim = tmp_path / "pi.cmd"
+        shim.write_text("@echo off\r\n", encoding="utf-8")
+        return str(shim)
+
+    def test_a_release_reads_as_its_three_numbers(self, tmp_path):
+        pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "0.70.2")
+        assert acp_client._pi_installed_version(pi_bin) == ((0, 70, 2), acp_client.PI_NPM_PKG)
+
+    def test_a_manifest_without_a_version_is_let_through(self, tmp_path):
+        pi_bin = self._shim_with_manifest(tmp_path, {"name": acp_client.PI_NPM_PKG})
+        assert acp_client._pi_installed_version(pi_bin) is None
+        assert acp_client._pi_version_issue(pi_bin) == ""
+
+    def test_a_part_of_nine_digits_still_reads(self, tmp_path):
+        pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "999999999.0.1")
+        assert acp_client._pi_installed_version(pi_bin) == (
+            (999999999, 0, 1),
+            acp_client.PI_NPM_PKG,
+        )
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            pytest.param("9" * 5000 + ".1.1", id="first-part-5000-digits"),
+            pytest.param("0.80." + "9" * 5000, id="last-part-5000-digits"),
+            pytest.param("1234567890.0.1", id="first-part-10-digits"),
+            pytest.param("0.1234567890.1", id="middle-part-10-digits"),
+        ],
+    )
+    def test_an_overlong_part_reads_as_an_unreadable_version(self, tmp_path, version):
+        pi_bin = self._shim_with_manifest(
+            tmp_path, {"name": acp_client.PI_NPM_PKG, "version": version}
+        )
+        assert acp_client._pi_installed_version(pi_bin) is None
+        assert acp_client._pi_version_issue(pi_bin) == ""
+
     def test_the_floor_itself_passes(self, tmp_path):
         floor = ".".join(str(part) for part in acp_client.PI_MIN_VERSION)
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, floor)
@@ -283,13 +333,23 @@ class TestATooOldPiIsRefusedByName:
         pi_bin = self._linked_bin(tmp_path, acp_client.PI_NPM_PKG, "0.80.5")
         _inject_pi_resolvers(monkeypatch, pi_bin)
 
-        async def no_child(*_a, **_kw):
+        # The sandbox floor runs first and passes; the version refusal must still
+        # come before the first child this spawn prepares (the Node probe).
+        floor_calls: list[str] = []
+
+        async def floor_passes(_preflight, backend, _mode):
+            floor_calls.append(backend)
+            return ()
+
+        def no_child(*_a, **_kw):
             raise AssertionError("a child was prepared for a pi the adapter cannot drive")
 
-        monkeypatch.setattr(launch_mod, "_run_preflight_bounded", no_child)
+        monkeypatch.setattr(launch_mod, "_run_preflight_bounded", floor_passes)
+        monkeypatch.setattr(pi_mod, "_pi_node_choice", no_child)
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_PI)
         with pytest.raises(acp_client.AcpError, match="too old"):
             asyncio.run(client._spawn())
+        assert floor_calls == [ACP_BACKEND_PI]
 
     def test_a_current_pi_reaches_the_rest_of_the_spawn(
         self, tmp_path, monkeypatch, fresh_pi_resolution
@@ -300,10 +360,13 @@ class TestATooOldPiIsRefusedByName:
         class Reached(Exception):
             pass
 
-        async def reached(*_a, **_kw):
+        def reached(*_a, **_kw):
             raise Reached
 
-        monkeypatch.setattr(launch_mod, "_run_preflight_bounded", reached)
+        # The marker is the first step after the version gate, so reaching it proves
+        # the gate let a current pi through.
+        monkeypatch.setattr(launch_mod, "_run_preflight_bounded", AsyncMock(return_value=()))
+        monkeypatch.setattr(pi_mod, "_pi_node_choice", reached)
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_PI)
         with pytest.raises(Reached):
             asyncio.run(client._spawn())
@@ -336,6 +399,19 @@ class TestGateLauncher:
         assert body.startswith("@echo off")
         assert "%*" in body
         assert '"C:\\tools\\pi.cmd"' in body and '"C:\\site\\gate.ts"' in body
+
+    def test_the_windows_body_keeps_a_percent_in_either_path_literal(self, monkeypatch):
+        """cmd.exe expands ``%OS%`` even inside quotes, so pi would not be found."""
+        monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
+        body = _pi_gate_launcher_body(r"C:\a%OS%b\pi.cmd", r"C:\x%y\g.ts")
+        assert body == (
+            "@echo off\r\n"
+            'if defined KIROCREW_PI_LAUNCH_DIR cd /d "%KIROCREW_PI_LAUNCH_DIR%"\r\n'
+            '"C:\\a%%OS%%b\\pi.cmd" %* --extension "C:\\x%%y\\g.ts"\r\n'
+        )
+        quoted = 'C:\\q"\\pi.cmd'
+        with pytest.raises(AcpError, match=re.escape(repr(quoted))):
+            _pi_gate_launcher_body(quoted, r"C:\x\g.ts")
 
     def test_the_launcher_is_written_once_and_lives_in_the_run_dir(self, monkeypatch, tmp_path):
         run_dir = tmp_path / "run"
@@ -379,7 +455,7 @@ class TestGateLauncher:
         assert data == _pi_gate_launcher_body(pi_bin, gate).encode("cp437")
         assert "José".encode("cp437") in data
         assert "José".encode("utf-8") not in data
-        assert data.count(b"\r\n") == 2, "line endings must be written exactly"
+        assert data.count(b"\r\n") == 3, "line endings must be written exactly"
 
     def test_the_windows_launcher_refuses_a_path_the_code_page_cannot_spell(
         self, monkeypatch, tmp_path
@@ -620,9 +696,9 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_a_release_is_named_once_per_process(self, tmp_path, caplog):
         """A gateway on a newer adapter is told once, not on every session."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
-            self._client(tmp_path, "0.0.35")._note_pi_adapter_version()
-            self._client(tmp_path, "0.0.35")._note_pi_adapter_version()
             self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.37")._note_pi_adapter_version()
         hits = [r for r in caplog.records if "gate extension contract" in r.getMessage()]
         assert len(hits) == 2
 
@@ -631,7 +707,7 @@ class TestAdapterVersionIsNamedAtHandshake:
             self._client(tmp_path, acp_client.PI_ACP_VERIFIED_VERSION)._note_pi_adapter_version()
         assert not [r for r in caplog.records if "gate extension contract" in r.getMessage()]
 
-    @pytest.mark.parametrize("version", ["0.0.35", ""])
+    @pytest.mark.parametrize("version", ["0.0.36", ""])
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):
@@ -647,7 +723,7 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_other_harnesses_are_untouched(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, "9.9.9", ACP_BACKEND_OPENCODE)._note_pi_adapter_version()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
     def test_it_runs_at_the_handshake(self):
         source = inspect.getsource(AcpClient._initialize_session)

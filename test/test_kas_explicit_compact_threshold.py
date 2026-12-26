@@ -29,6 +29,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import KiroCrewAgentConfig
 from kiro_crew.session import SessionManager
+from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
 from kiro_crew.testing.wait import await_until, finished
 
 KEY = "dashboard:kas-explicit-threshold"
@@ -299,6 +300,29 @@ class TestFailedCompactionKeepsTheSession:
             assert callback.await_args.kwargs["success"] is False
             assert KEY not in mgr._compacting
             assert not session.semaphore.locked()
+            # A reported status means KAS is done with this ``/compact``.
+            assert mgr.consume_needs_reinjection(KEY) is False
+            assert mgr._session_map.get_flag(mgr._fold_key(KEY), COMPACTED_FLAG) is not True
+
+    @pytest.mark.asyncio
+    async def test_timed_out_wait_rearms_the_startup_context(self, cfg) -> None:
+        """The wait for a status times out, so KAS can still finish the ``/compact``
+        after the next prompt is built: that prompt carries the startup context."""
+        kas = _Kas(21.0)
+        kas.statuses = []
+        async with _managed(cfg, kas) as mgr:
+            provider = await _live(mgr)
+            provider.wait_for_compaction.return_value = {"type": "timeout"}
+            session = mgr._sessions[KEY]
+            mgr.set_autocompact_pct(KEY, 20.0)
+
+            assert await mgr.compact_if_needed(KEY) == "failed"
+
+            assert mgr._sessions.get(KEY) is session, "not recycled"
+            # On disk before the failure is reported, so a restart still owes it.
+            assert SessionMap().get_flag(mgr._fold_key(KEY), COMPACTED_FLAG) is True
+            session.needs_context_reinjection = False  # what a restart leaves
+            assert mgr.consume_needs_reinjection(KEY) is True
 
     @pytest.mark.asyncio
     async def test_threshold_cleared_mid_compaction_still_keeps_the_session(self, cfg) -> None:

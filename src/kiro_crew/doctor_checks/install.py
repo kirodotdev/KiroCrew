@@ -35,23 +35,102 @@ def _legacy_venv_entries(home: Path) -> list[str]:
         return []
 
 
+def _all_owned_by_this_account(paths: tuple[str, ...]) -> bool:
+    """Whether every path in *paths* lstats and belongs to this process's effective uid.
+
+    The same ``lstat().st_uid`` lookup ``data_home_owner`` uses. An owner that
+    cannot be read, or a platform without uids, answers False.
+    """
+    from kiro_crew.platform_compat import effective_uid
+
+    uid = effective_uid()
+    if uid is None or not paths:
+        return False
+    for path in paths:
+        try:
+            if Path(path).lstat().st_uid != uid:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _doctor_data_home_open(issues: list[str]) -> None:
+    """The owner row where no uid is compared (Windows): can this account open the files.
+
+    ``check_data_home`` answers "nothing wrong" off POSIX, so its pass would claim an
+    ownership nobody checked. This row opens the same entries instead and fails on
+    the ones it cannot open. It names no owner and no root run, since neither is read.
+    A warning line under it names the trust-root files of a relocated home that
+    another account owns (``foreign_trust_roots``), as the gateway log does.
+    """
+    from kiro_crew.data_home_owner import (
+        FOREIGN_OWNER_REMEDY,
+        foreign_trust_roots,
+        unopenable_entries,
+    )
+
+    home = Path(cli_doctor.config_dir())
+    bad = unopenable_entries(home)
+    if not bad:
+        print("  owner:       ✅ this account can open its files")
+    else:
+        print("  owner:       ❌ this account can't open some Kiro Crew files:")
+        for path in bad:
+            print(f"               {path}")
+        print("               Give your account read access to them, then run this again.")
+        issues.append(f"data home files this account can't open: {', '.join(bad)}")
+    foreign = foreign_trust_roots(home)
+    if foreign:
+        print("  owner:       ⚠️  Kiro Crew reads these files as your own settings, but:")
+        for path, reason in foreign:
+            print(f"               {path}: {reason}")
+        render._print_wrapped(FOREIGN_OWNER_REMEDY)
+
+
 def _doctor_data_home_owner(issues: list[str]) -> None:
-    """Report data-home entries another account owns, with the line that fixes them.
+    """Report data-home entries another account owns, and where the docs explain them.
 
     Joins ``issues``: a home this account cannot read fails every config read and
-    every Bot create, which is exactly what the doctor exists to catch.
+    every Bot create, which is exactly what the doctor exists to catch. Entries
+    this account owns but cannot use, seen from a confined shell (an agent's
+    shell is one), are the sandbox's read-only or hidden mounts, so that row is a
+    skip and not an issue; files another account owns, or whose owner cannot be
+    read, still fail there.
     """
-    from kiro_crew.data_home_owner import check_data_home
+    from kiro_crew import platform_compat
+    from kiro_crew.data_home_owner import HELP_URL, check_data_home
+    from kiro_crew.doctor_checks import confinement
 
+    if not platform_compat.IS_POSIX:
+        _doctor_data_home_open(issues)
+        return
     access = check_data_home(Path(cli_doctor.config_dir()))
     if access.ok:
         print("  owner:       ✅ this account owns its files")
         return
-    print("  owner:       ❌ some files belong to another user, so Kiro Crew can't read them:")
+    if _all_owned_by_this_account(access.foreign):
+        try:
+            confined = confinement._doctor_vantage_confined()
+        except Exception:  # noqa: BLE001 — a broken probe keeps the stricter verdict
+            confined = False
+        if confined:
+            shown = ", ".join(render._safe_display(p) for p in access.foreign)
+            print(f"  owner:       ⏭  skipped — {shown} is not readable from this shell")
+            render._print_wrapped(
+                "This shell runs inside a sandbox (an agent's shell is one), which "
+                "limits part of the Kiro Crew data home. Run `kirocrew doctor` from "
+                "your own terminal to check this row."
+            )
+            return
+    whose = f"belong to {access.owner}" if access.owner else "can't be used by this account"
+    print(f"  owner:       ❌ some files {whose}, so Kiro Crew can't read them:")
     for path in access.foreign:
         print(f"               {path}")
-    print(f"               fix: {access.fix_command}")
-    issues.append(f"data home files belong to another user; run: {access.fix_command}")
+    print("               Kiro Crew was probably started as root once (for example with sudo).")
+    print("               Stop running it as root, then give the files back to your account:")
+    print(f"               {HELP_URL}")
+    issues.append(f"data home files {whose}; see {HELP_URL}")
 
 
 def _doctor_data_home() -> None:
@@ -260,14 +339,38 @@ def _doctor_skill_currency(issues: list[str]) -> None:
 _TOOLBOX_DISPATCHER = "toolbox-exec"
 
 
-def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
-    """Whether *on_path* is the Toolbox dispatcher and runs this install's version.
+def _is_toolbox_launcher(on_path: str) -> bool:
+    """Whether *on_path* is a Toolbox launcher rather than an install's own binary.
 
-    A path comparison cannot answer this for Toolbox: ``on_path`` resolves to the
-    one dispatcher every tool shares, never to this install's own binary. So when
-    THIS install is Toolbox-managed and ``on_path`` resolves to that dispatcher,
-    ask it: ``--version`` run through the PATH spelling (the dispatcher reads its
-    argv[0]) must print exactly this install's version line. Any other answer --
+    On POSIX every Toolbox tool name links to the shared ``toolbox-exec``
+    dispatcher. On Windows Toolbox puts a ``<tool>.exe`` launcher per tool in its
+    bin directory (``env._windows_toolbox_bin_dir``), so there it is the directory
+    the PATH entry sits in that identifies it.
+    """
+    from kiro_crew import env, platform_compat
+
+    if os.path.basename(os.path.realpath(on_path)) == _TOOLBOX_DISPATCHER:
+        return True
+    if not platform_compat.IS_WINDOWS:
+        return False
+    bin_dir = env._windows_toolbox_bin_dir(os.path.expanduser("~"), None)
+    if bin_dir is None:
+        return False
+
+    def canonical(path: str) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    return canonical(os.path.dirname(os.path.abspath(on_path))) == canonical(bin_dir)
+
+
+def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
+    """Whether *on_path* is a Toolbox launcher and runs this install's version.
+
+    A path comparison cannot answer this for Toolbox: ``on_path`` resolves to a
+    launcher Toolbox owns (:func:`_is_toolbox_launcher`), never to this install's
+    own binary. So when THIS install is Toolbox-managed and ``on_path`` is such a
+    launcher, ask it: ``--version`` run through the PATH spelling (the POSIX
+    dispatcher reads its argv[0]) must print exactly this install's version line. Any other answer --
     another version, a failed or timed-out run, unreadable output, a host that
     cannot build the sandbox -- is False, so the caller keeps its warning.
 
@@ -281,7 +384,7 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
 
     from kiro_crew import env, version_line
 
-    if os.path.basename(os.path.realpath(on_path)) != _TOOLBOX_DISPATCHER:
+    if not _is_toolbox_launcher(on_path):
         return False
     if not env.is_toolbox_install():
         return False
@@ -310,6 +413,32 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == version_line()
 
 
+def _print_not_on_path() -> None:
+    """Print the ``kirocrew CLI`` row for a ``kirocrew`` that PATH does not find.
+
+    ``kirocrew setup`` links a launcher only on POSIX. On Windows pip's
+    ``Scripts\\kirocrew.exe`` is the launcher, so the row names the folder holding
+    this interpreter's copy. The desktop bundle's ``.exe`` names the build
+    machine's interpreter, so a bundle gets no folder.
+    """
+    from kiro_crew import env, platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        return
+    scripts = env._INTERPRETER_SCRIPTS_DIR
+    if (
+        scripts
+        and not platform_compat.is_bundled_interpreter()
+        and os.path.isfile(os.path.join(scripts, "kirocrew.exe"))
+    ):
+        print("  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)")
+        # Unwrapped on its own line, so the folder pastes whole.
+        print(f"{render._INDENT}{scripts}")
+    else:
+        print("  kirocrew CLI: ⏹ not on PATH")
+
+
 def _doctor_path_launcher() -> None:
     """Report which install the ``kirocrew`` command on PATH actually belongs to.
 
@@ -321,33 +450,53 @@ def _doctor_path_launcher() -> None:
     Read-only: it resolves and compares paths, and never writes or relinks.
     """
     from kiro_crew.agent import _resolve_kirocrew_bin
+    from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
 
-    on_path = shutil.which("kirocrew")
-    if not on_path:
+    found = shutil.which("kirocrew")
+    if not found:
         # Not an error on its own: the desktop app runs its bundled backend
         # directly, and a user who never wanted a terminal command is fine.
-        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        _print_not_on_path()
         return
-    running = _resolve_kirocrew_bin()
+    # An agent shell on Windows finds the crew home's entry first: a launcher
+    # running an interpreter, compared with this one, or a forwarder to a launcher,
+    # which is also what that launcher runs when one sits beside it.
+    on_path = exe_interpreter(found)
+    beside = os.path.splitext(found)[0] + ".cmd"
+    if on_path is not None and os.path.isfile(beside):
+        found, on_path = beside, None
+    if on_path is not None:
+        running = sys.executable
+    else:
+        on_path = forwarder_target(found) or found
+        running = _resolve_kirocrew_bin()
     if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
-        return
-    if _toolbox_launcher_runs_this_version(on_path):
-        # The realpath is Toolbox's shared dispatcher, so the PATH spelling is the
-        # one that names the tool.
+    elif _toolbox_launcher_runs_this_version(on_path):
+        # The realpath can be Toolbox's shared dispatcher, so the PATH spelling is
+        # the one that names the tool.
         print(f"  kirocrew CLI: ✅ {on_path} (Toolbox launcher, same version)")
-        return
-    print("  ⚠ kirocrew CLI on PATH belongs to a different install than this one.")
-    # Paths are printed UNWRAPPED, one per line: a wrapped path cannot be copied
-    # or pasted into a command, which is the first thing someone does with it.
-    print(f"{render._INDENT}on PATH:      {os.path.realpath(on_path)}")
-    print(f"{render._INDENT}this install: {os.path.realpath(running)}")
-    render._print_wrapped(
-        "Both can coexist — the wheel keeps its own updates — but `kirocrew` in a "
-        "terminal runs the one on PATH, which may be a different version or "
-        "channel. Run `kirocrew setup` from the install you want to own the name."
-    )
+    else:
+        print("  ⚠ kirocrew CLI on PATH belongs to a different install than this one.")
+        # Paths are printed UNWRAPPED, one per line: a wrapped path cannot be copied
+        # or pasted into a command, which is the first thing someone does with it.
+        print(f"{render._INDENT}on PATH:      {os.path.realpath(on_path)}")
+        print(f"{render._INDENT}this install: {os.path.realpath(running)}")
+        render._print_wrapped(
+            "Both can coexist — the wheel keeps its own updates — but `kirocrew` in a "
+            "terminal runs the one on PATH, which may be a different version or "
+            "channel. Run `kirocrew setup` from the install you want to own the name."
+        )
+    if found.lower().endswith((".cmd", ".bat")):
+        # cmd.exe parses a batch launcher's arguments before Python sees them, so
+        # a value is cut or rewritten with exit code 0 and nothing else says so.
+        print(f"{render._INDENT}launcher kind: batch file ({os.path.basename(found)})")
+        render._print_wrapped(
+            "cmd.exe reads its arguments first: an unquoted &, | or ^ splits or "
+            "drops one, and %NAME% expands even inside quotes. Pass such a value "
+            "in a file or on standard input."
+        )
 
 
 #: The prefix an earlier version's browser CLI installer wrote under the data
@@ -383,10 +532,17 @@ def _doctor_service_launch() -> None:
         print(f"  service runs: ⚠️  could not read the program the service starts ({unit})")
         return
     real = os.path.realpath(program)
+    # A managed-update launcher resolves to one dispatcher every tool shares, so
+    # its realpath names no install: show the launcher as the definition spells it.
+    if os.path.basename(real) == _TOOLBOX_DISPATCHER:
+        real = program
     checkout = _kirocrew_checkout_of(Path(real))
     # A link target is whatever its writer chose, so a path that carries a
     # control character is shown escaped; an ordinary one stays copyable.
     shown = real if real.isprintable() else render._safe_display(real)
+    if not os.path.exists(real):
+        print(f"  service runs: ⚠  {shown} (not found)")
+        return
     if checkout is None:
         print(f"  service runs: ✅ {shown}")
         return
@@ -521,10 +677,16 @@ def _doctor_source_checkout(repo: Path) -> None:
         print("  branch:      ⚠️  could not check (git failed)")
         return
 
-    # Default branch as recorded at clone time (refs/remotes/origin/HEAD).
+    # Default branch as recorded at clone time (refs/remotes/origin/HEAD), read in full:
+    # beside a local branch named `origin/main`, git shortens it to `remotes/origin/main`.
     # `git remote show` would be authoritative but hits the network.
-    default_ref = cli_doctor._git_line(repo, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    default_branch = default_ref.split("/", 1)[1] if default_ref and "/" in default_ref else None
+    remote_prefix = "refs/remotes/origin/"
+    default_ref = cli_doctor._git_line(repo, "symbolic-ref", "--quiet", remote_prefix + "HEAD")
+    default_branch = (
+        default_ref[len(remote_prefix) :]
+        if default_ref and default_ref.startswith(remote_prefix)
+        else None
+    )
 
     if default_branch is None:
         # Fresh clones always have origin/HEAD; only manual remote surgery
@@ -533,7 +695,9 @@ def _doctor_source_checkout(repo: Path) -> None:
         print(f"  branch:      ⚠️  {branch} (could not determine default branch)")
         return
 
-    behind = cli_doctor._git_line(repo, "rev-list", "--count", f"HEAD..origin/{default_branch}")
+    behind = cli_doctor._git_line(
+        repo, "rev-list", "--count", f"HEAD..refs/remotes/origin/{default_branch}"
+    )
 
     if branch == default_branch:
         if behind is None or not behind.isdigit():
@@ -621,12 +785,23 @@ def _doctor_project(issues: list[str]) -> str:
     if not proj:
         saved_proj = cli_doctor.config_dir() / "project_dir"
         if saved_proj.is_file():
-            saved = saved_proj.read_text(encoding="utf-8").strip()
+            try:
+                saved = saved_proj.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError) as exc:
+                # A file left root-owned by one ``sudo kirocrew setup``, or not
+                # UTF-8: report it as this row, so the sections after it still
+                # print (Data Home's owner row is the one that explains it).
+                print(f"  source dir:  ❌ {saved_proj} is unreadable ({type(exc).__name__})")
+                print(
+                    f"               Fix: rm {shlex.quote(str(saved_proj))}, then run kirocrew setup"
+                )
+                issues.append("unreadable project_dir")
+                return ""
             if saved and Path(saved).is_dir():
                 proj = saved
             else:
                 print(f"  source dir:  ❌ stale — points to deleted {saved}")
-                print(f"               Fix: rm {cli_doctor.config_dir() / 'project_dir'}")
+                print(f"               Fix: rm {shlex.quote(str(saved_proj))}")
                 issues.append("stale project_dir")
                 stale_project = True
     if proj and Path(proj).is_dir():
@@ -666,7 +841,7 @@ def _doctor_sqlite_fts5(issues: list[str]) -> None:
     build without FTS5 breaks memory init.
     """
     try:
-        from kiro_crew._sqlite_compat import fts5_available
+        from kiro_crew._sqlite_compat import PYSQLITE3_REQUIREMENT, fts5_available
 
         if fts5_available():
             print("  sqlite fts5: ✅ available")
@@ -677,7 +852,7 @@ def _doctor_sqlite_fts5(issues: list[str]) -> None:
             # exactly the case the gate hides the command.
             if cli_doctor.pip_install_channel_available():
                 print(
-                    f"{render._INDENT}Fix: {cli_doctor.pip_install_command_for('pysqlite3-binary')}"
+                    f"{render._INDENT}Fix: {cli_doctor.pip_install_command_for(PYSQLITE3_REQUIREMENT)}"
                 )
             print("               Or use a Python whose SQLite was built with FTS5.")
             issues.append("sqlite fts5")
@@ -745,7 +920,8 @@ def _doctor_tz_data(issues: list[str]) -> None:
         issues.append("timezone data missing")
         return
     if offset == _TZ_PROBE_OFFSET:
-        print("  tz data:     ✅ current (America/Vancouver stays UTC-7 in winter)")
+        print("  tz data:     ✅ current (IANA tzdb 2026b or later)")
+        print("               Sample check on America/Vancouver, not your configured zone.")
         return
     print("  tz data:     ⚠️  out of date (older than IANA tzdb 2026b)")
     print("               It still moves America/Vancouver back to UTC-8 on")

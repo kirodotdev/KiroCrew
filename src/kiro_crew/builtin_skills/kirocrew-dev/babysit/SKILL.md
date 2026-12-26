@@ -25,14 +25,17 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll |
+| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
+| One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
 | A required final turn, or acting on silence | Finite `monitor_start`, `gate=false` |
+| Periodic check of a project, query or command | Script cron: `Skip()` until output changes, `Report(diff)` on change; no model per tick |
 | Act on a schedule, multiple subjects, unsupported ticket or deployment | Finite `monitor_start` |
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |
-| External system calls back | `register_hook` |
+| A script, job or program on this computer should wake this chat | `webhook_connection` |
+| External system calls back into a separate session | `register_hook` |
 
 Never use an agent cron or `HEARTBEAT.md` to fix and push review findings. Cron
 has no owning chat slot's trust and can time out at tool approval while still
@@ -49,19 +52,14 @@ A gated `monitor_start` hands its whole pull-request reading, comment and review
 bodies included, to the wake judge, so `wake_when` may name prose. No
 judge lane: only an unchanged subject is free.
 
-An installation can set how firmly this table's facts-decided row points at the
-structured path. With `monitoring.prefer_structured_arming` on, `monitor_watch` is
-this gateway's default for a supported pull request and the prompt loop is the
-exception; off (the default) the table reads as written. The setting changes what
-the two tool descriptions say and refuses neither tool, so the row that matters
-never moves: evidence the typed provider cannot see -- generic comments, advisory
-findings, a required final report -- stays on `monitor_start` in either
-position. Read the descriptions you were given rather than assuming a position.
+An installation setting can make `monitor_watch` the default for a supported
+pull request; evidence the typed provider cannot see stays on `monitor_start`.
+See [references/arming-preference.md](references/arming-preference.md).
 
 ### In-turn wait and poll
 
-For a user who is waiting and work that fits in about 30 minutes, stay in this
-turn rather than arming a loop:
+For a user who is waiting and work that fits in about 30 minutes, poll it yourself
+rather than arming a loop:
 
 1. Make the change and publish it (push the revision, submit the review).
 2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
@@ -70,6 +68,13 @@ turn rather than arming a loop:
 4. Stop with an open-findings report when three settled polls read the same
    progress key with no push between them (the stall tripwire below), or the
    30 minutes run out.
+
+Where your rules name `start_in_background: true` and a command can read the state
+you wait for, poll with that command instead of step 2's `wait`: start the one
+watch-loop job your rules give for an outside system, in the form they give for
+your platform, with a check that succeeds on any final state, failed included.
+Then go on, or end your turn. The job's end brings you its result, and that is step 3. Never `wait` on
+that job: `wait` holds the turn and only delays the result.
 
 ### Structured pull-request watch
 
@@ -96,13 +101,15 @@ monitor_watch(kind=<kind>, target=<full PR URL>, objective="review_ready",
 Inspect the schema: positive `max_tokens`/`max_provider_errors`, and
 `max_agent_turns` where 0 = no wake cap. Ordinary unchanged/pending/retry/terminal probes
 spend no agent turn; a new actionable fingerprint wakes the owning session at
-most once with a bounded summary. Fetch logs, comments or diffs only when needed
+most once with a bounded summary, and a pending pull request wakes it once when its
+checks finish green outside draft or, on GitHub, a person other than its author
+writes. Fetch logs, comments or diffs only when needed
 on that wake. The token cap applies only when usage is reported;
 `token_usage_known` exposes that gap; runtime always caps, turns only if
 set positive. Provider errors are bounded too. GitLab uses installed
 `glab` credentials, Azure DevOps uses `az login` or the protected
 `AZURE_DEVOPS_EXT_PAT`, and Bitbucket may use the protected `BITBUCKET_EMAIL`
-plus `BITBUCKET_API_TOKEN`. A setup or authentication refusal is authoritative;
+plus `BITBUCKET_API_TOKEN`, or a `BITBUCKET_ACCESS_TOKEN`. A setup or authentication refusal is authoritative;
 do not replace it with a legacy full-turn loop.
 
 The reply is a pending application request, not proof that the monitor armed.
@@ -123,30 +130,33 @@ cannot stand in for missing evidence.
 Use `monitor_update` without an id for cadence, positive budgets or
 `wake_instructions`: these preserve the comparison baseline. Changing `target`
 or `objective` starts a new baseline. Terminal records are read-only; restarting
-requires an explicit new watch. Stop with `monitor_stop(reason=...)`, retaining
-`user_stop`; `autonudge_stop` is a compatibility alias, not the preferred path.
-A retained user stop cannot be replaced by rearming: ask its owner to use
-**Clear stopped monitor** (legacy **Clear stopped goal**) or the dashboard's
-explicit restart action. Never erase that evidence or retry the refusal.
+requires an explicit new watch. Stop with `monitor_stop(reason=...)`, which
+keeps the record as `agent_stop`; `autonudge_stop` is a compatibility alias, not
+the preferred path. After your own stop, this session may arm again with
+`monitor_watch` or `monitor_start`, for any target. A retained user stop cannot
+be replaced by rearming when a person made it from the dashboard (`user_stop`):
+ask its owner to use **Clear stopped monitor** (legacy **Clear stopped goal**)
+or the dashboard's explicit restart action. Never erase that evidence or retry
+the refusal.
 
 ## Example: legacy comment-aware recipe
 
 ```text
 monitor_start({
-  "message": "Watch https://github.com/kirodotdev/KiroCrew/pull/123. On each injected cycle, inspect current review comments and checks. Act only on a real change. Kiro Crew AI repairs MUST follow kirocrew-prepare-pr Review repair routing with model-pinned subagents and parent verification; commit and push only if authorized. If ready, terminal, blocked, stopped by the user or out of budget, report the outcome and any open findings, then call autonudge_stop with a reason.",
+  "message": "Watch https://github.com/kirodotdev/KiroCrew/pull/123. On each injected cycle, inspect current review comments and checks. Act only on a real change. Kiro Crew AI repairs MUST follow kirocrew-prepare-pr Review repair routing with model-pinned subagents and parent verification; commit and push only if authorized. Decide when it is done from live state (gh pr view), not from memory. If ready, terminal, blocked or stopped by the user, first send ONE final report (the outcome, any open findings, links), then in a later step call monitor_stop with a reason.",
   "interval_secs": 300,
-  "max_cycles": 48,
-  "max_runtime_secs": 14400,
   "judge": false
 })
 ```
 
 Replace the example URL with the real target. Gated, an unchanged pull request
-costs no turn; a change to its reading, comments included, wakes it once. All
-three limits must be positive and finite; never use `0` for unlimited work.
+costs no turn; a change to its reading, comments included, wakes it once. Leave
+`max_cycles` and `max_runtime_secs` unset: a gated loop has no cycle cap, and
+its runtime defaults to the `monitoring.max_runtime_secs` ceiling (7 days as
+shipped), a runaway backstop. A `gate=false` loop wakes every interval, so it
+keeps a finite cap (24 by default); never pass `0` for unlimited work.
 Every delivered cycle is a full model turn. Name the readiness conditions below
-by reference rather than copying their text into the message: a copy inside the
-instruction drifts from the list it duplicates while still reading as
+by reference, not by copy: a copied list drifts while still reading as
 authoritative.
 Follow the execution steps below.
 
@@ -169,8 +179,8 @@ security. Fix, commit and push only within the user's authorization.
   `monitor_start` with `watch="work-ledger"`: a quiet cycle costs no turn, and a
   worker's blocked, question or done report wakes it within seconds.
 - `gate=true` is the default. Quiet subjects avoid turns, with eventual delivery
-  after enough quiet intervals. A merge or close ends a gated loop with a notice,
-  no turn. Use `gate=false` for a required final turn or for acting on silence,
+  after enough quiet intervals. A merge or close ends a gated loop after one
+  final turn that names the result. Use `gate=false` for acting on silence,
   such as chasing a missing reviewer or tracking a moving base. `max_cycles`
   counts DELIVERED turns, including quiet-floor deliveries and fallbacks, not
   just useful changes.
@@ -193,7 +203,7 @@ security. Fix, commit and push only within the user's authorization.
    blocker/stall conditions and stop tool. Include worktree/branch and whether
    pushes are authorized. Pass positive cycle and runtime bounds. For Kiro Crew
    preparation use kirocrew-prepare-pr's budget; never raise its cap yourself.
-2. Load the MCP tool by exact `tool_search` ID before calling it. Report only
+2. Load the MCP tool by its exact id, as the `[TOOL NAMES]` block says, before calling it. Report only
    that monitoring was REQUESTED and END YOUR TURN immediately. Application
    happens when the turn's result is processed, not synchronously with the call.
 3. On a later turn, verify the applied transcript notice and session-bound state
@@ -264,18 +274,10 @@ using its CLI or API help rather than field names remembered from elsewhere. Wai
 states, hidden allowed-failure jobs and "no single merge verdict" hosts all fail
 closed until you have confirmed the mapping on the actual host.
 
-Conflict, `BEHIND`, or `green_age.py` exit 30 requires an authorized sync, not
-another unchanged poll:
-GitHub cannot build a conflicted merge ref, so `pull_request` checks may never
-start while old checks look green. `BEHIND` is the weakest of the three and on
-some repositories never appears at all: `mergeStateStatus` reports it only under
-strict up-to-date protection, so where that is off, a base that moved underneath
-a green head is visible only through the green-age reading below. Rebase
-unambiguous conflicts under the repo's history rules, re-verify and push only
-with authorization; escalate ambiguous conflicts. A draft or `CHANGES_REQUESTED`
-also survives waiting. Read the reviewer:
-a product hold needs a human decision, not repeated patches. Report it once and
-stop with the blocking review quoted.
+A conflict, `BEHIND` or `green_age.py` exit 30 needs an authorized sync, not
+another unchanged poll; a draft or `CHANGES_REQUESTED` hold also survives waiting.
+A product hold needs a human decision: report it once and stop with the blocking
+review quoted. How to act on each: [references/sync-and-holds.md](references/sync-and-holds.md).
 
 ### Optional GitHub helper
 
@@ -297,7 +299,8 @@ For comment-aware legacy monitoring, declare review-ready only when all hold:
   that did not answer the finding or a lane whose verdict is not reproducible on
   an identical tree, and only the re-run separates those.
 - No conflict, behind-base state, draft or changes-requested hold remains, and
-  where the optional helper is installed, `green_age.py` is not reporting exit 30.
+  where the optional helper is installed, `green_age.py` run in the loop's own
+  checkout is not reporting exit 30.
 - No current-head finding lacks a disposition. For Kiro Crew, use kirocrew-prepare-pr's
   disposition contract rather than inventing a second ledger format.
 
@@ -314,24 +317,13 @@ your recollection of earlier cycles. The stall key below is a separate file.
 
 ## Stall tripwire
 
-For legacy cycles, persist a JSON progress key AND an integer streak count,
-read before each settled cycle. Use a durable file in the active data home's
-`workspace/` beside loop state, e.g. `.babysit-key-<loop-id>`, NOT scratch/TMPDIR
-or conversation memory. Resolve the home first; a tilde inside a shell default
-does not expand. The engine does not track this streak for you.
+For legacy cycles, persist a JSON progress key AND an integer streak count, read
+before each settled cycle, in a durable file in the active data home's
+`workspace/` beside loop state (e.g. `.babysit-key-<loop-id>`), NOT
+scratch/TMPDIR or conversation memory. Resolve the home first; a tilde inside a
+shell default does not expand. The engine does not track this streak for you.
 
-For GitHub the optional helper emits these key fields; otherwise derive equivalent
-fields from the host verdict above. GitLab and Bitbucket need their own equivalent
-key before applying this rule:
-
-| Field | Meaning |
-|---|---|
-| `head_sha` | Exact revision |
-| `failing_checks` | Sorted workflow-qualified identities, not just names |
-| `checks_failing` | Failure count |
-| `readiness_kind` | Running, failing or unpublished |
-| `exit_code` | Verdict |
-| `status` | Verdict reason, so changed blockers count as progress |
+The key's fields are in [references/stall-key.md](references/stall-key.md).
 
 On a settled cycle (`0` or `20`), matching key increments the streak; a new key
 sets it to 1. Three byte-identical settled keys with no push means stop and

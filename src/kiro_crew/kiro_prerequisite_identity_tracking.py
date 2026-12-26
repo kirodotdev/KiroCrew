@@ -3,11 +3,12 @@
 Bound into :class:`KiroPrerequisiteService`. Reads ``self._assume_ready``,
 ``self._has_probed``, ``self._platform``, ``self._home``, ``self._environ``,
 ``self._data_home`` and ``self._probe_identity``; reads and writes
-``self._identity_cache``, ``self._identity_cache_at``,
+``self._identity_cache``, ``self._identity_cache_at``, ``self._identity_shared_read``,
 ``self._identity_cache_absence_definitive``, ``self._identity_absence_run``,
 ``self._identity_absence_run_swept``, ``self._relocation_logged``,
-``self._session_identity``, ``self._interim_identity_observed`` and
-``self._interim_identity_gen``.
+``self._session_identity``, ``self._interim_identity_observed``,
+``self._interim_identity_gen``, ``self._identity_read_gen``,
+``self._identity_read_run_fingerprint`` and ``self._identity_read_run_start``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from kiro_crew.kiro_prerequisite_identity import (
     _crew_vault_holds_no_identity,
     _identity_components,
     _store_choice_is_certain,
-    identity_fingerprint,
+    store_identity_fingerprint,
 )
 from kiro_crew.kiro_prerequisite_identity_store import (
     identity_store_is_relocated,
@@ -75,15 +76,37 @@ async def current_identity_fingerprint(
 
     What this replaces either way is the expensive signal: a ``whoami`` spawn,
     which is what the boot-only probe exists to keep off the send path.
+
+    Cached callers that miss the cache together share ONE read: two tabs, or
+    the readiness card and the credit pill, polling in the same instant would
+    otherwise each read the store and write its audit rows. The shared read is
+    audited as every read is. A fresh caller never joins it, since a read that
+    began before the call may predate a logout.
     """
 
     now = time.monotonic()
-    if (
-        allow_cached
-        and self._identity_cache_at
-        and now - self._identity_cache_at < _AUTH_FINGERPRINT_CACHE_SECS
-    ):
+    if not allow_cached:
+        return await _read_identity_fingerprint(self, now, fresh=True)
+    if self._identity_cache_at and now - self._identity_cache_at < _AUTH_FINGERPRINT_CACHE_SECS:
         return self._identity_cache
+    shared = self._identity_shared_read
+    if shared is None or shared.done() or shared.get_loop() is not asyncio.get_running_loop():
+        shared = asyncio.ensure_future(_read_identity_fingerprint(self, now, fresh=False))
+        self._identity_shared_read = shared
+    # Shielded: a poll whose client went away must not cancel the read the
+    # other callers are waiting on.
+    return await asyncio.shield(shared)
+
+
+async def _read_identity_fingerprint(
+    self: KiroPrerequisiteService, now: float, *, fresh: bool
+) -> str:
+    """Read the sources, record the answer, and return it. *now* stamps the cache.
+
+    The kiro-cli store's own answer is reused while its files are unchanged
+    (:func:`store_identity_fingerprint`), except for a *fresh* caller, which always
+    reads it. The vault and API-key components are read every time.
+    """
 
     def _read() -> tuple[str, bool]:
         # Both the relocation guard and the win32 path resolver stat the
@@ -110,9 +133,10 @@ async def current_identity_fingerprint(
             store = _AUTH_FINGERPRINT_ABSENT
         store_definitive: list[bool] = []
         if not relocated:
-            store = identity_fingerprint(
+            store = store_identity_fingerprint(
                 kiro_identity_store_path(self._platform, self._home, self._environ),
                 definitive=store_definitive,
+                fresh=fresh,
             )
         # An API-key host keeps no identity row in the store, so without the
         # key component it reads as signed out on every turn -- see
@@ -158,6 +182,12 @@ async def current_identity_fingerprint(
         # guessing "unchanged" is what keeps a stale account alive.
         logger.warning("Kiro identity fingerprint could not be read", exc_info=True)
         fingerprint, absence_is_definitive = _AUTH_FINGERPRINT_ABSENT, False
+    self._identity_read_gen += 1
+    # identity_read_other_than needs only the latest run of identical reads. A
+    # read that differs from that run begins a new one at its own number.
+    if fingerprint != self._identity_read_run_fingerprint:
+        self._identity_read_run_fingerprint = fingerprint
+        self._identity_read_run_start = self._identity_read_gen
     self._maybe_latch_interim_identity(fingerprint)
     if absence_is_definitive and not self._identity_cache_absence_definitive:
         # A proven sign-out after any other reading starts a new run; see
@@ -303,6 +333,25 @@ async def identity_changed_since_sessions(self: KiroPrerequisiteService) -> tupl
         # completes. See _maybe_latch_interim_identity.
         return (True, live)
     return (live != self._session_identity, live)
+
+
+def identity_read_other_than(
+    self: KiroPrerequisiteService, fingerprint: str, *, since: int
+) -> bool:
+    """Whether a fresh read newer than *since* returned anything but *fingerprint*.
+
+    Only the latest run of identical reads is kept, and the answer is still
+    exact however many reads land after *since*. If the run began at or
+    before ``since + 1``, every read newer than *since* belongs to it. If it
+    began later, the read just before it is also newer than *since* and
+    differs from the run, so some read newer than *since* differs from
+    *fingerprint*, whatever *fingerprint* is.
+    """
+
+    return self._identity_read_gen > since and not (
+        self._identity_read_run_fingerprint == fingerprint
+        and self._identity_read_run_start <= since + 1
+    )
 
 
 def note_sessions_reconciled(

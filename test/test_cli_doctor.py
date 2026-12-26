@@ -19,9 +19,21 @@ import pytest
 from conftest import make_dir_link
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import resources as doctor_resources
+from kiro_crew.taskq import store as taskq_store
 
 
 class TestManagedServicePolicyDoctor:
+    @pytest.fixture(autouse=True)
+    def _no_loaded_unit_lag(self, _floor_monkeypatch):
+        """The loaded-unit read asks the host's systemd; each test names its answer."""
+        _floor_monkeypatch.setattr(cli_doctor.service_controller, "stale_unit_notes", lambda: [])
+        _floor_monkeypatch.setattr(
+            cli_doctor.service_controller, "restart_policy_notes", lambda: []
+        )
+        _floor_monkeypatch.setattr(
+            cli_doctor.service_controller, "two_scope_unit_note", lambda: None
+        )
+
     def test_no_service_is_silent(self, monkeypatch, capsys):
         monkeypatch.setattr(
             cli_doctor.service_controller,
@@ -56,6 +68,54 @@ class TestManagedServicePolicyDoctor:
         cli_doctor._doctor_managed_service_policy(issues)
         assert "managed-service policy marker installed" in capsys.readouterr().out
         assert issues == []
+
+    def test_a_loaded_unit_that_lags_this_build_is_named_with_its_remedy(self, monkeypatch, capsys):
+        note = (
+            "kirocrew.service (system scope): the loaded unit caps restarts at 5 starts "
+            "in 10s, not this build's 3 in 300s, ...: re-run `sudo kirocrew service install`"
+        )
+        monkeypatch.setattr(
+            cli_doctor.service_controller, "installed_service_has_managed_marker", lambda: True
+        )
+        monkeypatch.setattr(cli_doctor.service_controller, "stale_unit_notes", lambda: [note])
+        issues: list[str] = []
+        cli_doctor._doctor_managed_service_policy(issues)
+        assert f"unit:        ⚠️  {note}" in capsys.readouterr().out
+        assert issues == ["managed service unit lags this build"]
+
+    def test_a_restart_policy_other_than_always_warns_without_an_issue(self, monkeypatch, capsys):
+        note = (
+            "kirocrew.service (system scope): the loaded unit has `Restart=on-failure`, "
+            "...: re-run `sudo kirocrew service install` to re-render it"
+        )
+        monkeypatch.setattr(
+            cli_doctor.service_controller, "installed_service_has_managed_marker", lambda: True
+        )
+        monkeypatch.setattr(cli_doctor.service_controller, "restart_policy_notes", lambda: [note])
+        issues: list[str] = []
+        cli_doctor._doctor_managed_service_policy(issues)
+        assert f"restart:     ⚠️  {note}" in capsys.readouterr().out
+        assert issues == []
+
+    def test_a_unit_in_both_systemd_scopes_is_an_issue_with_the_cleanup(self, monkeypatch, capsys):
+        note = (
+            "kirocrew.service is installed in both systemd scopes ...:\n"
+            "systemctl --user stop kirocrew.service\n"
+            "systemctl --user disable kirocrew.service\n"
+            "mv -i /home/t/.config/systemd/user/kirocrew.service /home/t/kirocrew.service.user-unit.bak\n"
+            "systemctl --user daemon-reload"
+        )
+        monkeypatch.setattr(
+            cli_doctor.service_controller, "installed_service_has_managed_marker", lambda: True
+        )
+        monkeypatch.setattr(cli_doctor.service_controller, "two_scope_unit_note", lambda: note)
+        issues: list[str] = []
+        cli_doctor._doctor_managed_service_policy(issues)
+        out = capsys.readouterr().out
+        assert "scopes:      ⚠️  kirocrew.service is installed in both systemd scopes" in out
+        assert "               systemctl --user stop kirocrew.service\n" in out
+        assert "               systemctl --user daemon-reload\n" in out
+        assert issues == ["managed service unit is installed in both systemd scopes"]
 
 
 class TestFixHint:
@@ -94,14 +154,17 @@ class TestFfmpegLinuxHintResolvable:
     def test_hint_does_not_name_the_deliberately_excluded_dir(self) -> None:
         assert ".local/bin" not in cli_doctor._FFMPEG_LINUX_HINT
 
-    def test_every_directory_named_is_actually_searched(self) -> None:
-        from kiro_crew import transcribe
+    def test_every_directory_named_is_actually_searched(self, monkeypatch) -> None:
+        from kiro_crew import platform_compat, transcribe
 
+        # The Linux search set, whatever host runs this.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        searched = transcribe._ffmpeg_candidate_dirs()
         dirs = re.findall(r"/[A-Za-z0-9._/-]+", cli_doctor._FFMPEG_LINUX_HINT)
         assert dirs, "the hint must name at least one concrete install directory"
         for directory in dirs:
             assert (
-                directory in transcribe._FFMPEG_CANDIDATE_DIRS
+                directory in searched
             ), f"{directory} is in the doctor hint but _find_ffmpeg never searches it"
 
     def test_hint_offers_the_managed_store_download(self) -> None:
@@ -172,7 +235,7 @@ class TestDataHome:
     ) -> None:
         # KIROCREW_HOME=~/.kirocrew makes the legacy dir the ACTIVE home, not
         # ignored debris — the doctor must not mislabel the home the process is
-        # actually using (GPT 5.6 MEDIUM).
+        # actually using.
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         legacy = tmp_path / cli_doctor.LEGACY_CONFIG_DIR_NAME
         legacy.mkdir()
@@ -525,16 +588,18 @@ class TestUnresolvedMcpRefs:
     broken install, so it must never move doctor's exit code.
     """
 
-    def _arrange(self, monkeypatch, rows, *, spec_found=True):
-        """Fixture the SDK delegation the row asks.
+    def _arrange(self, monkeypatch, rows, *, spec_found=True, by_design=frozenset()):
+        """Fixture the SDK delegations the row asks.
 
-        Patched at ``agent_sdk.drivers.acp``, its defining module, because the row
-        imports it lazily. One return value, because the row asks one boundary-clean
-        question, which keeps `doctor_checks/mcp.py` off the agent-sdk-boundary baseline.
+        Patched at ``agent_sdk.drivers.acp``, their defining module, because the row
+        imports them lazily, which keeps `doctor_checks/mcp.py` off the
+        agent-sdk-boundary baseline. *by_design* is what the shared translation mounts
+        of Crew's identity-bound servers, so no row reads this host's real spec.
         """
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
         monkeypatch.setattr(acp_driver, "agent_spec_mcp_refs", lambda _agent: (spec_found, rows))
+        monkeypatch.setattr(acp_driver, "mirror_withheld_crew_refs", lambda _agent: by_design)
 
     def test_a_backend_with_no_projection_names_the_unprojected_refs(self, monkeypatch, capsys):
         self._arrange(monkeypatch, [("codex", ["@kirocrew-core"], False)])
@@ -542,6 +607,20 @@ class TestUnresolvedMcpRefs:
         out = capsys.readouterr().out
         assert "codex has no mirror" in out
         assert "@kirocrew-core" in out
+
+    def test_pi_explains_which_sessions_get_spec_mcp_servers(self, monkeypatch, capsys):
+        self._arrange(monkeypatch, [("pi", ["@review"], False)])
+        cli_doctor._doctor_unresolved_mcp_refs()
+        out = " ".join(capsys.readouterr().out.split())
+        assert "pi needs a live session to check: '@review'" in out
+        assert (
+            "agent spec's own MCP servers directly only in crewmate DMs and crewmate worker "
+            "sessions on Pi" in out
+        )
+        assert "Other Pi sessions get only Kiro Crew's own core and cron servers" in out
+        assert "pooled broker stubs and Crew-owned Connections" in out
+        assert "A switched-off tool can withhold its entire server" in out
+        assert "Pi may load the same name from its own mcp.json" in out
 
     def test_the_no_mirror_verdict_claims_only_what_the_wire_proves(self, monkeypatch, capsys):
         """The static half hedges exactly as the runtime line does, on every backend.
@@ -591,6 +670,49 @@ class TestUnresolvedMcpRefs:
         assert "\u26a0 claude" in out
         assert "@marked" in out
         assert "has no mirror" not in out
+
+    def test_a_mirror_withholding_crews_identity_bound_servers_is_not_a_warning(
+        self, monkeypatch, capsys
+    ):
+        """A mirror leaves Crew's own guide and mate servers out by design (it cannot
+        hand them the session's identity), so the stock spec's refs to them are a
+        ⏹ note, explained once, and only a ref the mirror really dropped stays ⚠."""
+        bound = ["@kirocrew-guide", "@kirocrew-mate"]
+        self._arrange(
+            monkeypatch,
+            [
+                ("codex", bound, True),
+                ("goose", bound, True),
+                ("strands", [*bound, "@marked"], True),
+            ],
+            by_design=frozenset(bound),
+        )
+        cli_doctor._doctor_unresolved_mcp_refs()
+        out = capsys.readouterr().out
+        assert "⏹ codex withholds by design: '@kirocrew-guide', '@kirocrew-mate'" in out
+        assert "⏹ goose withholds by design:" in out
+        # ``_print_wrapped`` folds the paragraph, so count on collapsed whitespace.
+        assert " ".join(out.split()).count("nothing needs fixing") == 1
+        assert "⚠ codex" not in out and "⚠ goose" not in out
+        assert "⚠ strands projects a spec that still misses: '@marked'" in out
+
+    def test_the_by_design_set_is_what_the_translation_mounts_unnarrowed(self, monkeypatch):
+        """Crew's identity-bound servers the shared translation mounts, less a narrowed
+        one, never the control plane or a third-party server. A guide ref dropped
+        before a mirror sees it (registry mode, an undefined server) is not in the set,
+        so claude, which mounts what it is handed, keeps that ref's ⚠."""
+        from types import SimpleNamespace
+
+        from kiro_crew.acp import session_mcp
+        from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+        names = ["kirocrew-core", "kirocrew-guide", "kirocrew-mate", "github"]
+        projection = SimpleNamespace(
+            servers=[{"name": n} for n in names], restricted=frozenset({"kirocrew-mate"})
+        )
+        monkeypatch.setattr(session_mcp, "session_mcp_projection", lambda _agent: projection)
+
+        assert acp_driver.mirror_withheld_crew_refs("kirocrew") == {"@kirocrew-guide"}
 
     def test_no_spec_on_disk_is_informational(self, monkeypatch, capsys):
         self._arrange(monkeypatch, [], spec_found=False)
@@ -806,9 +928,9 @@ class TestBackendAbilityCardRows:
 
     def test_a_harness_in_use_that_loses_nothing_still_gets_its_row(self, capsys):
         """Silence is wrong for the harness in USE, however good its answer is."""
-        cli_doctor._doctor_backend_ability_cards(self._cfg(""))
+        cli_doctor._doctor_backend_ability_cards(self._cfg("kas"))
         out = capsys.readouterr().out
-        assert "(in use): projection: 'native'" in out
+        assert "kas (in use): projection:" in out
 
     def test_the_row_never_moves_doctors_exit_code(self):
         """It takes no ``issues`` list, so it structurally cannot append one."""
@@ -1208,7 +1330,10 @@ class TestRuntimeTmpfs:
         # Names added after the facade split live on the family module only.
         monkeypatch.setattr(doctor_resources, "_measured_tmp_roots", lambda: list(usage_by_root))
         # The real roots are host directories; never scan them from a test.
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (0, False))
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda root, *m: (0, False), raising=False
+        )
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "ext4")
         return ["pre-existing"]
 
     def test_healthy_roots_pass(self, monkeypatch, capsys) -> None:
@@ -1303,7 +1428,7 @@ class TestRuntimeTmpfs:
 
     def test_low_root_names_leftover_test_homes(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (47, False))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (47, False))
         cli_doctor._doctor_runtime_tmpfs(issues)
         out = capsys.readouterr().out
         assert "/tmp: ⚠" in out and "low on inodes" in out
@@ -1313,7 +1438,7 @@ class TestRuntimeTmpfs:
 
     def test_capped_test_home_count_says_at_least(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (3, True))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (3, True))
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert "at least 3 top-level dirs" in capsys.readouterr().out
 
@@ -1322,8 +1447,8 @@ class TestRuntimeTmpfs:
         scanned: list[str] = []
         monkeypatch.setattr(
             doctor_resources,
-            "_kirocrew_test_homes",
-            lambda root: scanned.append(root) or (0, False),
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (0, False),
         )
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert scanned == []
@@ -1333,17 +1458,87 @@ class TestRuntimeTmpfs:
             (tmp_path / name / ".cache" / "kirocrew").mkdir(parents=True)
         (tmp_path / "plain-dir" / ".cache").mkdir(parents=True)
         (tmp_path / "a-file").write_text("x")
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path)) == (2, False)
+        assert self._test_homes(str(tmp_path)) == (2, False)
 
     def test_test_homes_scan_stops_at_the_cap(self, monkeypatch, tmp_path) -> None:
         for i in range(5):
             (tmp_path / f"home{i}" / ".cache" / "kirocrew").mkdir(parents=True)
         monkeypatch.setattr(doctor_resources, "_TEST_HOME_SCAN_CAP", 3)
-        count, capped = doctor_resources._kirocrew_test_homes(str(tmp_path))
+        count, capped = self._test_homes(str(tmp_path))
         assert capped and count == 3
 
     def test_test_homes_unreadable_root_counts_zero(self, tmp_path) -> None:
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path / "absent")) == (0, False)
+        assert self._test_homes(str(tmp_path / "absent")) == (0, False)
+
+    @staticmethod
+    def _test_homes(root: str) -> tuple[int, bool]:
+        return doctor_resources._top_level_dirs_holding(root, doctor_resources._TEST_HOME_MARKER)
+
+    def test_tmpfs_root_names_checkouts_and_venvs(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        markers: list[tuple] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: markers.append(m) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out
+        assert "2 top-level dirs here look like git checkouts or virtual environments" in out
+        assert "held in RAM" in out and "$KIROCREW_SCRATCH" in out
+        assert markers == [((".git",), ("pyvenv.cfg",))]
+        assert issues == ["pre-existing"]
+
+    def test_low_tmpfs_root_names_checkouts_before_other_entries(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (3.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda r, *m: (5, True), raising=False
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        line = "at least 5 top-level dirs here look like git checkouts"
+        assert line in out
+        assert out.index(line) < out.index("Other entries belong to other applications")
+        assert len(issues) == 2
+
+    def test_tmpfs_root_without_checkouts_prints_nothing_more(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out and "git checkouts" not in out
+        assert issues == ["pre-existing"]
+
+    def test_disk_backed_root_is_not_scanned_for_checkouts(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        scanned: list[str] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        assert scanned == []
+        assert "git checkouts" not in capsys.readouterr().out
+
+    def test_dirs_holding_counts_clones_worktrees_and_venvs(self, tmp_path) -> None:
+        (tmp_path / "clone" / ".git").mkdir(parents=True)
+        (tmp_path / "worktree").mkdir()
+        (tmp_path / "worktree" / ".git").write_text("gitdir: /elsewhere\n")
+        (tmp_path / "venv").mkdir()
+        (tmp_path / "venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (tmp_path / "plain-dir").mkdir()
+        (tmp_path / "a-file").write_text("x")
+        if os.name != "nt":
+            # A Windows junction is a directory to DirEntry; the section runs on Linux only.
+            os.symlink(tmp_path / "clone", tmp_path / "link-to-clone")
+        found = doctor_resources._top_level_dirs_holding(str(tmp_path), (".git",), ("pyvenv.cfg",))
+        assert found == (3, False)
 
     def test_usage_reads_statvfs_and_counts_sandbox_entries(self, monkeypatch, tmp_path) -> None:
         # Only the sandbox launcher's own mount-source dirs count; a foreign
@@ -1355,6 +1550,11 @@ class TestRuntimeTmpfs:
         # reads the four fields below.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=50, f_files=2000, f_favail=200)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         free_space_pct, free_inode_pct, free_inodes, tmp_entries = cli_doctor._tmpfs_usage(
             str(tmp_path)
         )
@@ -1369,6 +1569,11 @@ class TestRuntimeTmpfs:
         # trip the absolute floor.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=900, f_files=0, f_favail=0)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         usage = cli_doctor._tmpfs_usage(str(tmp_path))
         assert usage is not None
         _, free_inode_pct, free_inodes, _ = usage

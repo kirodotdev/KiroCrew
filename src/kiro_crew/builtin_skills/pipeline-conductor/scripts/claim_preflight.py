@@ -82,7 +82,9 @@ The six checks, all of them, every call:
                        ``closes_item`` by the same keyword read. BOTH are
                        load-bearing: a PR merged somewhere other than the branch
                        a worker would start from is not coverage, and a PR that
-                       merely MENTIONS the item is not closure.
+                       merely MENTIONS the item is not closure. Nor is one that
+                       merged before the item's last reopen: it carries
+                       ``reopened_after_merge`` and decides nothing.
   3. ``prose_claim``   the body and the NEWEST human comment, scanned for
                        self-claim phrases and for closure requests — over what
                        the author SAYS, with code fences, backtick spans,
@@ -614,8 +616,14 @@ def referencing_prs(repo: str, item: int) -> tuple[list[dict], list[dict], str |
     if error:
         return [], [], error
     numbers: list[int] = []
+    last_reopen = ""
     for entry in data if isinstance(data, list) else []:
-        if not isinstance(entry, dict) or entry.get("event") != "cross-referenced":
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("event") == "reopened":
+            last_reopen = max(last_reopen, str(entry.get("created_at") or ""))
+            continue
+        if entry.get("event") != "cross-referenced":
             continue
         source = entry.get("source")
         issue = source.get("issue") if isinstance(source, dict) else None
@@ -685,6 +693,12 @@ def referencing_prs(repo: str, item: int) -> tuple[list[dict], list[dict], str |
         hit["closes_item"] = claims_closure(closing_re, detail.get("title"), detail.get("body"))
         if detail.get("merged"):
             hit["merge_commit_sha"] = detail.get("merge_commit_sha")
+            # Merge time only; landing is not checked here. Both stamps are
+            # the forge's UTC ISO form, so they order as strings. A tie or a
+            # missing merge time counts as reopened: the item stays open.
+            hit["reopened_after_merge"] = bool(last_reopen) and (
+                str(detail.get("merged_at") or "") <= last_reopen
+            )
             merged_prs.append(hit)
         elif detail.get("state") == "open":
             open_prs.append(hit)
@@ -744,9 +758,13 @@ def annotate_landed(merged: list[dict], repo_dir: str | None, default_branch: st
     merged PR that merely MENTIONS the item cannot reach rule 1 whatever its
     ancestry, so letting its unanswerable ancestry return an error made the
     whole check UNKNOWN over a fact that could not have changed the verdict. An
-    error is reserved for a question whose answer matters.
+    error is reserved for a question whose answer matters. A PR the item was
+    reopened after is left out for the same reason: with no ``landed`` it never
+    reaches rule 1, so it cannot close the reopened item again.
     """
-    claiming = [hit for hit in merged if hit.get("closes_item")]
+    claiming = [
+        hit for hit in merged if hit.get("closes_item") and not hit.get("reopened_after_merge")
+    ]
     if not claiming:
         return None
     if repo_dir is None:
@@ -785,6 +803,9 @@ def annotate_landed(merged: list[dict], repo_dir: str | None, default_branch: st
 #: contain a fence, a quote or a backtick span and must not be parsed as one.
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+#: A line that opens a fence: at most three spaces, then a run of three or more
+#: backticks with no backtick after it, or of three or more tildes.
+_FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
 #: Paired backtick RUNS of equal length, not single backticks. Markdown lets an
 #: author write ``this can be closed`` with doubled delimiters, and the
 #: single-backtick pattern consumed each `` pair as an empty span, leaving the
@@ -808,6 +829,59 @@ _QUOTED_RE = re.compile('["\u201c\u201d][^"\u201c\u201d\n]*["\u201c\u201d]')
 #: quote can hide a REAL closure request, which costs one dispatch, where the
 #: other reading withholds one and asks a human to read a citation.
 _UNCLOSED_QUOTE_RE = re.compile('["\u201c\u201d].*$', re.DOTALL)
+
+
+# shortcut: a fence indented four spaces or more in a list item reads as any
+# other run does; read list items if a template cited in one is seen withheld.
+def _long_fences(text: str) -> list[tuple[int, int]]:
+    """Where each fence of four or more backticks or tildes starts and ends.
+
+    Fences are read line by line, as the forge draws them. One opens on a line
+    ``_FENCE_OPEN_RE`` matches and closes on a line of at most three spaces, a
+    run of its character at least as long and nothing but spaces or tabs; one
+    that never closes, even one opened on the last line, runs to the end. A long
+    run inside a ``` fence, or closing one, opens nothing.
+    """
+    spans: list[tuple[int, int]] = []
+    start = offset = 0
+    run = ""  # the run that opened the fence this line is in, "" outside one
+    for line in text.split("\n"):
+        end = offset + len(line)
+        if not run:
+            opener = _FENCE_OPEN_RE.fullmatch(line)
+            if opener:
+                run, start = opener.group(1) or opener.group(2), offset
+        else:
+            closer = line.rstrip(" \t\r").lstrip(" ")
+            if (
+                len(line) - len(line.lstrip(" ")) <= 3
+                and len(closer) >= len(run)
+                and closer == run[0] * len(closer)
+            ):
+                if len(run) > 3:
+                    spans.append((start, end))
+                run = ""
+        offset = end + 1
+    if len(run) > 3:
+        spans.append((start, len(text)))
+    return spans
+
+
+def _without_fences(text: str) -> str:
+    """``text`` with each span ``_FENCE_RE`` matches and each long fence a space.
+
+    Spans that overlap make one space, so a ```` block that holds a ``` one goes
+    whole and every span the three-backtick rule removes goes too: this strips
+    more than that rule alone, never less.
+    """
+    kept: list[str] = []
+    end = 0
+    spans = [match.span() for match in _FENCE_RE.finditer(text)] + _long_fences(text)
+    for start, stop in sorted(spans):
+        if start >= end:
+            kept += [text[end:start], " "]
+        end = max(end, stop)
+    return "".join(kept) + text[end:]
 
 
 def plain_prose(text: str) -> str:
@@ -839,7 +913,7 @@ def plain_prose(text: str) -> str:
     a sentence the author was only citing.
     """
     text = _HTML_COMMENT_RE.sub(" ", text)
-    text = _FENCE_RE.sub(" ", text)
+    text = _without_fences(text)
     text = _BLOCKQUOTE_RE.sub(" ", text)
     text = re.sub(r"\s+", " ", text)
     text = _INLINE_CODE_RE.sub(" ", text)
@@ -1532,10 +1606,10 @@ def verdict(checks: dict) -> tuple[str, str, dict]:
         if prose.get("closure_requested"):
             # NOT CLOSE. A prose reading is the weakest evidence this script
             # collects and closing is the strongest thing it could do with it,
-            # aimed at work somebody else may still be doing. Nine false-CLOSE
-            # paths in one review made the case that the pairing was the defect
-            # rather than the patterns, so the reading survives and the response
-            # is withheld: the item leaves the dispatch queue, nothing is
+            # aimed at work somebody else may still be doing. The pairing, not
+            # any one pattern, is what produces false closes, so the reading
+            # survives and the response is withheld: the item leaves the
+            # dispatch queue, nothing is
             # written, and a human or the conductor decides. Rule 1 above still
             # closes, on a merge commit that is an ancestor of the base.
             return (

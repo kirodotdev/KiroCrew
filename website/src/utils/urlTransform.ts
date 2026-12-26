@@ -46,10 +46,15 @@ export function urlTransform(url: string, key?: string): string {
   // returns '' — the <img> then renders as nothing (issue #3497). Pass the path
   // through for image `src` only: ImgWithFallback routes local paths to the
   // same-origin `/api/file-raw?path=…` endpoint, so the raw drive path never
-  // reaches the DOM. `href` and other keys keep the default strict transform
-  // (a link to a bare drive path has no meaning in the browser), and the shape
-  // cannot express `javascript:`/`data:` payloads (single letter + separator).
+  // reaches the DOM. The shape cannot express `javascript:`/`data:` payloads
+  // (single letter + separator).
   if (key === 'src' && WINDOWS_ABS_PATH_RE.test(url)) return url
+  // A link to a drive path is a file on a Windows gateway, the same reference
+  // a `/home/…` link is on POSIX: MdAnchor probes it and opens it in the file
+  // panel, and never hands the browser the drive path as a destination. A
+  // backslash destination arrives percent-encoded (`C:%5C…`), so the shape is
+  // tested on the decoded form. Other keys keep the default strict transform.
+  if (key === 'href' && WINDOWS_ABS_PATH_RE.test(decodeLocalPath(url))) return url
   try {
     const u = new URL(url)
     if (ALLOWED_PROTOCOLS.has(u.protocol) && u.href.length > u.protocol.length + '//'.length)

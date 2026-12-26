@@ -32,35 +32,103 @@ from kiro_crew.cron import (
     CronSchedule,
     CronService,
     CronStoreBusy,
+    CronStoreUnreadable,
     compute_next_run_ts,
 )
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 # ── Bug 1: blocking flock on the event loop ──
 
 
+class _SpinClock:
+    """The cron store's clock on the thread under test, moved only by its own sleeps.
+
+    Every other thread reads the real ``time`` module. On the test thread a sleep
+    is recorded and advances the clock instead of waiting, and a spin that sleeps
+    past ``limit`` virtual seconds is failed by name, since it is not
+    stopping at its timeout.
+    """
+
+    def __init__(self, limit: float) -> None:
+        self._thread = threading.get_ident()
+        self._limit = limit
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        if threading.get_ident() != self._thread:
+            return time.monotonic()
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        if threading.get_ident() != self._thread:
+            time.sleep(seconds)
+            return
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.now > self._limit:
+            raise AssertionError(
+                f"the store lock spin slept {self.now:.2f}s, past its timeout: {self.sleeps}"
+            )
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
 class TestFileLockNonBlocking:
-    def test_file_lock_is_bounded_when_contended(self, tmp_path: Path) -> None:
+    def test_file_lock_is_bounded_when_contended(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A held lock must make ``_file_lock`` fail fast, not park forever.
 
         A blocking ``fcntl.flock(LOCK_EX)`` would park the event loop while another
         fd holds the lock; the non-blocking spin raises ``TimeoutError`` in time.
+        Asserted as the waits the spin takes on a clock only its own sleeps move:
+        no blocking acquire, one ``poll`` sleep between tries, and a refusal once
+        those sleeps reach the timeout, neither before it nor a poll after it.
         """
+        from kiro_crew.cron_service import store
+
+        timeout, poll = 0.3, 0.02
         svc = CronService(base_dir=tmp_path)
         svc._dir.mkdir(parents=True, exist_ok=True)
         holder = (tmp_path / ".crons.lock").open("w")
         # flock on a separate open description conflicts within one process too.
         platform_compat.acquire_lock(holder.fileno(), exclusive=True)
+        test_thread = threading.get_ident()
+        real_acquire = platform_compat.acquire_lock
+
+        def refuse_blocking_acquire(fd: int, *args, **kwargs) -> None:
+            if threading.get_ident() == test_thread:
+                raise AssertionError("the store lock asked for a blocking acquire")
+            real_acquire(fd, *args, **kwargs)
+
+        clock = _SpinClock(limit=timeout * 10)
         try:
-            start = time.monotonic()
-            with pytest.raises(TimeoutError):
-                with svc._file_lock(timeout=0.3, poll=0.02):
-                    pass  # pragma: no cover — never reached while contended
-            elapsed = time.monotonic() - start
-            # Bounded: fails near the timeout, does not park indefinitely.
-            assert 0.25 <= elapsed < 5.0
+            with monkeypatch.context() as mp:
+                mp.setattr(store, "time", clock)
+                mp.setattr(platform_compat, "acquire_lock", refuse_blocking_acquire)
+                if platform_compat.IS_POSIX:
+                    real_flock = platform_compat.fcntl.flock
+
+                    def refuse_blocking_flock(fd: int, op: int) -> None:
+                        lock_nb = platform_compat.fcntl.LOCK_NB
+                        if threading.get_ident() == test_thread and not op & lock_nb:
+                            if op != platform_compat.fcntl.LOCK_UN:
+                                raise AssertionError("the store lock took a blocking flock")
+                        real_flock(fd, op)
+
+                    mp.setattr(platform_compat.fcntl, "flock", refuse_blocking_flock)
+                with pytest.raises(TimeoutError):
+                    with svc._file_lock(timeout=timeout, poll=poll):
+                        pass  # pragma: no cover — never reached while contended
         finally:
             platform_compat.release_lock(holder.fileno())
             holder.close()
+        assert clock.sleeps, "refused without waiting: the timeout was not honoured"
+        assert set(clock.sleeps) == {poll}, clock.sleeps
+        # The deadline is a clock read plus the timeout, so allow float error.
+        assert timeout - 1e-6 <= sum(clock.sleeps) <= timeout + poll + 1e-6, clock.sleeps
 
     def test_file_lock_succeeds_once_released(self, tmp_path: Path) -> None:
         """Uncontended acquisition still works (and mutators still persist)."""
@@ -143,12 +211,29 @@ class TestReadPathsLocked:
         svc._dir.mkdir(parents=True, exist_ok=True)
         holder = (tmp_path / ".crons.lock").open("w")
         platform_compat.acquire_lock(holder.fileno(), exclusive=True)
+        asked: list[str] = []
+        reader = threading.get_ident()
+
+        def _refuse(name: str):  # type: ignore[no-untyped-def]
+            real = getattr(platform_compat, name)
+
+            def _fn(*a, **k):  # type: ignore[no-untyped-def]
+                if threading.get_ident() != reader:
+                    return real(*a, **k)  # another thread's lock call is not this read's
+                # With the lock held elsewhere, any lock call is the start of a wait:
+                # a blocking flock parks, the store's bounded spin sleeps to timeout.
+                asked.append(name)
+                raise AssertionError(f"a cache-only read called platform_compat.{name}")
+
+            return _fn
+
         try:
-            start = time.monotonic()
-            listed = svc.list_jobs(include_disabled=True)  # must not raise/block
-            got = svc.get_job(job.id)                      # must not raise/block
-            elapsed = time.monotonic() - start
-            assert elapsed < 1.0
+            with contextlib.ExitStack() as stack:
+                for name in ("open_lock_file", "try_acquire_lock", "acquire_lock"):
+                    stack.enter_context(patch.object(platform_compat, name, _refuse(name)))
+                listed = svc.list_jobs(include_disabled=True)  # must not raise/block
+                got = svc.get_job(job.id)                      # must not raise/block
+            assert asked == [], f"the reads asked for the held store lock: {asked}"
             assert {j.id for j in listed} == {job.id}
             assert got is not None and got.id == job.id
         finally:
@@ -182,6 +267,103 @@ class TestReadPathsLocked:
         target = next(j for j in fresh if j.name == "j2")
         got = await svc.get_job_async(target.id)
         assert got is not None and got.name == "j2"
+
+    @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_is_busy(self, tmp_path: Path) -> None:
+        """A busy store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+
+        @contextlib.contextmanager
+        def _busy():  # type: ignore[no-untyped-def]
+            raise CronStoreBusy("held")
+            yield  # pragma: no cover
+
+        with patch.object(svc, "_file_lock", _busy):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreBusy):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "store_locked",
+            "file_unreadable",
+            "parse_error",
+            "partial_write",
+            "not_a_jobs_document",
+            "row_missing_after_rewrite",
+            "store_file_gone",
+            "store_unmoved",
+        ],
+    )
+    async def test_a_strict_read_never_answers_from_the_cache(
+        self, tmp_path: Path, failure: str
+    ) -> None:
+        """Every way the store fails to give a fresh owner ends in raise or no job.
+
+        The cache still holds the job, owned by the session; a strict reader must
+        never be handed that cached copy. (A lock timeout is ``store_locked``: the
+        bounded spin raises ``CronStoreBusy`` when it runs out.)
+        """
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+        other = svc.add_job(name="k", message="m", every_secs=60)
+        path = svc._path
+        good = path.read_bytes()
+
+        @contextlib.contextmanager
+        def _busy():  # type: ignore[no-untyped-def]
+            raise CronStoreBusy("held")
+            yield  # pragma: no cover
+
+        ctx: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+        if failure == "store_locked":
+            ctx = patch.object(svc, "_file_lock", _busy)
+        elif failure == "file_unreadable":
+            ctx = patch.object(type(path), "read_bytes", side_effect=OSError(5, "EIO"))
+        elif failure == "parse_error":
+            path.write_bytes(b"{not json")
+        elif failure == "partial_write":
+            path.write_bytes(good[: len(good) // 2])
+        elif failure == "not_a_jobs_document":
+            path.write_bytes(b'{"jobs": null}')
+        elif failure == "row_missing_after_rewrite":
+            # Another process rewrote the store without this job.
+            svc2 = CronService(base_dir=tmp_path)
+            svc2.remove_job(job.id, actor="test", source="test")
+        elif failure == "store_file_gone":
+            path.unlink()
+        elif failure == "store_unmoved":
+            # The old-location store could not be moved, so _sync never reads.
+            ctx = patch.object(svc, "_sync", side_effect=CronStoreMigrationError("unmoved"))
+
+        with ctx:
+            try:
+                fresh = await svc.get_job_async(job.id, strict=True)
+            except (CronStoreBusy, CronStoreUnreadable):
+                fresh = None
+        assert fresh is None
+        # The other job shows the plain read still works where the store is intact.
+        if failure == "row_missing_after_rewrite":
+            assert await svc.get_job_async(other.id, strict=True) is not None
+
+    @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_cannot_be_read(
+        self, tmp_path: Path
+    ) -> None:
+        """An unreadable store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+        svc._reset_fingerprint()
+
+        with patch.object(type(svc._path), "read_bytes", side_effect=OSError(5, "EIO")):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreUnreadable):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
 
     @pytest.mark.asyncio
     async def test_async_read_does_not_block_loop_offloads_to_thread(self, tmp_path: Path) -> None:
@@ -623,7 +805,7 @@ class TestAppSDKMutationLoopSafety:
 
             svc._file_lock = guarded_lock  # type: ignore[method-assign, assignment]
 
-            job = await sdk.add_job_async(name="demo-app/x", message="m", every_secs=3600)
+            job = await sdk.add_job_async(name="demo-app/x", message="m", every_secs=3600, agent="app-agent")
             assert job is not None and job.created_by == "app:demo-app"
             # Fully persisted through the (off-loop) locked core.
             assert any(j.id == job.id for j in svc.list_jobs(include_disabled=True))
@@ -650,7 +832,7 @@ class TestAppSDKMutationLoopSafety:
             assert not hasattr(svc, "rearm_after_offload")
             assert not hasattr(svc, "_arm_after_offload")
 
-            await sdk.add_job_async(name="demo-app/y", message="m", every_secs=3600)
+            await sdk.add_job_async(name="demo-app/y", message="m", every_secs=3600, agent="app-agent")
 
             assert svc._timer_task is not None and not svc._timer_task.done()
             assert svc._timer_task is not before, "add must (re)arm the timer in-service"

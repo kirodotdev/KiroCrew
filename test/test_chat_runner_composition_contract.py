@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from source_corpus import repo_files_named, repo_root
+from source_corpus import repo_files_named, repo_root, untraced
 
 import kiro_crew.dashboard.chat_runner as cr
 from kiro_crew.dashboard import chat_turn
@@ -52,55 +52,10 @@ _OWNER_PACKAGE = chat_turn.__name__
 _OWNER_DIR = Path(chat_turn.__file__).resolve().parent
 _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "STORE_GLOBAL", "DELETE_GLOBAL"})
 
-#: The owners the runner composes. Adding or removing one changes the composition,
-#: so the set is spelled out rather than globbed.
+#: The owners the runner composes: every module of ``chat_turn``, read off the
+#: package directory rather than through the call the runner composes with.
 _OWNER_MODULES = frozenset(
-    {
-        "account_identity",
-        "acp_recovery",
-        "agent_started",
-        "app_agent_binding",
-        "context_cap",
-        "crew_log_attribution",
-        "decisions_hooks",
-        "deny_chokepoints",
-        "directives",
-        "eager_spawn",
-        "elicitation_prompt",
-        "file_changes",
-        "mcp_session",
-        "model_fallback",
-        "native_cards",
-        "permission_prompt",
-        "prompt_assembly",
-        "queue_cycle",
-        "queue_drain",
-        "recipient",
-        "recovery",
-        "regenerate_swap",
-        "segment_flush",
-        "session_events",
-        "session_reset",
-        "slash_commands",
-        "steer_queue",
-        "stop_recovery",
-        "stream_chunks",
-        "tool_approval",
-        "tool_results",
-        "tool_rows",
-        "turn_admission",
-        "turn_context",
-        "turn_dispatch_gates",
-        "turn_ending",
-        "turn_entry",
-        "turn_failures",
-        "turn_ledgers",
-        "turn_locals",
-        "turn_marker",
-        "turn_reply_seams",
-        "turn_spec_hooks",
-        "turn_stats",
-    }
+    info.name for info in pkgutil.iter_modules([str(_OWNER_DIR)]) if info.name.isidentifier()
 )
 
 #: Every module-level name ``chat_runner`` bound at the base the split was cut from:
@@ -246,7 +201,7 @@ _BASE_NAMES = frozenset("""
         _start_next_queued_turn _steer_policy_notice _strip_yaml_frontmatter
         _supersede_open_mcp_oauth_banners _surface_agent_welcome _surface_prompt_chip
         _sync_served_model _tcid_identity_key _terminal_error_meta _tool_call_ws_payload
-        _tool_identity_fields _tool_meta _tool_risk_meta
+        _tool_identity_fields _tool_meta
         _truncate_snapshot _turn_clock _turn_line_changes
         _turn_outcome _turn_rows _turn_start_priority
         _unregister_native_card _validate_tool_name acp_error_is_session_not_found
@@ -288,7 +243,7 @@ _BASE_NAMES = frozenset("""
         record_activity record_agent_selection record_interaction_event
         record_provider_agent_switch redact redact_and_truncate redact_credentials
         redact_credentials_with_records redact_exfiltration_urls
-        redact_exfiltration_urls_with_records redact_for_display redact_log_via_context
+        redact_for_display redact_log_via_context
         redact_via_context reflow_and_label_glued_option_marker refresh_materialized_agents
         refresh_tag_grants_cache refusal_card_text refusal_for_command_off_loop
         refuse_stale_switch register_guarded_history_write register_images_off_loop
@@ -521,9 +476,13 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_attachments",
         "_attachment_meta",
         "_synthetic_payload",
+        "_text_injected",
+        "_typed_beside_mention",
+        "_carried_user_segment",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
+        "_recovery_sender",
         "_steer_possibly_delivered",
         "_responsive_human",
         "_responsive_protected",
@@ -534,19 +493,33 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_directive_self_wake",
         "_directive_loop_id",
         "_directive_loop_gen",
+        "_recovered_wake",
         "_skill_trigger_text",
         "_directive_channel_origin",
         "_directive_source_channels",
         "_directive_owner_origin",
         "_commands_off",
+        "_expansions_off",
         "_recovery_echo_owed",
+        "_card_origin",
+        "_from_composer",
+        "_prompt_on_channel",
+        "_mirror_reply_only",
+        "_goal_checkin",
+        "_slack_voice",
         "_turn_actor",
+        "_sound_automation",
+        "_live_sender_key",
+        "_approval_opener",
+        "_outside_text",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
         "_on_irreversibly_consumed",
         "monitor_completion",
         "_current_message",
+        "_queued_entries",
+        "_router_marker",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)
@@ -860,27 +833,6 @@ def test_an_owner_imports_the_runner_and_its_siblings_only_for_type_checking() -
     assert offenders == []
 
 
-def test_every_owner_with_a_coroutine_is_in_the_config_dir_guard() -> None:
-    """``test_no_config_dir_in_async`` scans the files it lists, so an owner that
-    gains an ``async def`` must be listed there, or its coroutines escape the guard."""
-    guard = repo_root() / "test" / "test_no_config_dir_in_async.py"
-    listed: set[str] = set()
-    for node in ast.parse(guard.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "_ASYNC_CHECKED_FILES" for t in node.targets
-        ):
-            listed = {elt.value for elt in node.value.elts if isinstance(elt, ast.Constant)}
-    assert listed, "_ASYNC_CHECKED_FILES not found; this check went stale"
-    assert "dashboard/chat_runner.py" in listed
-    with_coroutines = {
-        f"dashboard/chat_turn/{stem}.py"
-        for stem, source in _owner_sources().items()
-        if any(isinstance(n, ast.AsyncFunctionDef) for n in ast.walk(ast.parse(source)))
-    }
-    assert with_coroutines, "no owner defines a coroutine; this check went stale"
-    assert sorted(with_coroutines - listed) == []
-
-
 def _run_child(tmp_path: Path, script: str, *args: str) -> None:
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script), *args],
@@ -896,6 +848,7 @@ def _run_child(tmp_path: Path, script: str, *args: str) -> None:
 def test_a_fresh_runner_import_loads_every_owner(tmp_path: Path) -> None:
     """Importing the runner imports every owner with it: none loads lazily on a
     later call, so the import order stays the one the one-module file had."""
+    assert _OWNER_MODULES, "chat_turn holds no module -- the owner scan is blind"
     _run_child(
         tmp_path,
         """
@@ -1078,12 +1031,14 @@ def _facade_patched_names() -> set[str]:
     root = repo_root()
     here = Path(__file__).resolve()
     found: set[str] = set()
-    for path in repo_files_named(".py"):
-        parts = path.relative_to(root).parts
-        in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-        if not in_tests or path.resolve() == here:
-            continue
-        found |= _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
+    # The scan only parses test source, so it runs with the coverage tracer paused.
+    with untraced():
+        for path in repo_files_named(".py"):
+            parts = path.relative_to(root).parts
+            in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
+            if not in_tests or path.resolve() == here:
+                continue
+            found |= _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
     return found
 
 
@@ -1268,15 +1223,23 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"\b\w*redact\w*\(": (
         _RUNNER_HOME,
         "dashboard/chat_turn/acp_recovery.py",
+        "dashboard/chat_turn/approval_defer.py",
+        "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/elicitation_prompt.py",
         "dashboard/chat_turn/file_changes.py",
+        "dashboard/chat_turn/grant_override.py",
+        "dashboard/chat_turn/host_refusals.py",
+        "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
         "dashboard/chat_turn/native_cards.py",
+        "dashboard/chat_turn/override_card.py",
         "dashboard/chat_turn/permission_prompt.py",
+        "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
+        "dashboard/chat_turn/prompt_file_notice.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/segment_flush.py",
@@ -1290,6 +1253,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
         "dashboard/chat_turn/turn_reply_seams.py",
+        "dashboard/chat_turn/turn_settle.py",
         "dashboard/chat_turn/turn_spec_hooks.py",
         "dashboard/chat_turn/turn_stats.py",
     ),
@@ -1300,11 +1264,13 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.reject_tool\(": ("dashboard/chat_turn/deny_chokepoints.py",),
     r"_reject_attributed\(": (
+        "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
     ),
     r"\.approve_tool\(": (
+        "dashboard/chat_turn/grant_override.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/tool_approval.py",
     ),
@@ -1340,11 +1306,12 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     # The dashboard turn is EXEMPT from the turn ceiling (test_turn_ceiling.py lists its
     # begin_turn homes): no part of the turn composes the ceiling.
     r"turn_ceiling\.gate\(": (),
-    # test_session_control_set_model.py orders the model pick before these two anchors in
-    # _turn_admit; each lives only in its homes, so the turn's own copy stays there.
+    # test_session_control_set_model.py orders the model pick before these two anchors,
+    # the consume in the turn's live-session settle and the model read in _turn_admit;
+    # each lives only in its homes, so the turn's own copy stays there.
     r"await _consume_pending_reset\(state, slot\)": (
         "dashboard/chat_turn/eager_spawn.py",
-        "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_turn/live_session_settle.py",
     ),
     r"_requested_model = slot\.model": (
         "dashboard/chat_turn/eager_spawn.py",
@@ -1365,7 +1332,11 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/queue_drain.py",
     ),
     r"create_task\(": (
+        "dashboard/chat_turn/account_identity.py",
+        "dashboard/chat_turn/approval_defer.py",
+        "dashboard/chat_turn/background_compaction.py",
         "dashboard/chat_turn/eager_spawn.py",
+        "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",
@@ -1375,6 +1346,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"ensure_future\(": (
         "dashboard/chat_turn/file_changes.py",
+        "dashboard/chat_turn/mirror_stream_renewal.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",
     ),
@@ -1395,7 +1367,11 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/slash_commands.py",
     ),
     r"capabilities_of\(": (
+        "dashboard/chat_turn/builtin_tools_notice.py",
+        "dashboard/chat_turn/mcp_oauth_notice.py",
+        "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
+        "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/slash_commands.py",
         "dashboard/chat_turn/tool_approval.py",
         "dashboard/chat_turn/tool_rows.py",
@@ -1418,18 +1394,21 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"slot\._infra_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"slot\._transient_5xx_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"\bmemory_store=": (
+        "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/turn_admission.py",
     ),
-    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/segment_flush.py",),
+    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/turn_settle.py",),
     r"await _post_native_question_card\(": ("dashboard/chat_turn/tool_rows.py",),
     r"\brun_bg_oneliner\(": ("dashboard/chat_turn/turn_failures.py",),
 }

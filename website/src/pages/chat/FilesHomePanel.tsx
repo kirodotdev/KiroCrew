@@ -5,6 +5,7 @@ import { FileText, ExternalLink, TerminalSquare, MoreHorizontal, AppWindow, File
 import { useBranding } from '../../hooks/useBranding'
 import { revealOrOpen, useCanReveal, useRevealFailure, useRevealLabel } from '../../components/FilePathMenu'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { Btn } from '../../components/ui'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -18,6 +19,7 @@ import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 import { api } from '../../api/client'
 import { canOpenExternalTerminal, detectExternalTerminals, fallbackReason, openInExternalTerminal } from '../../lib/externalTerminal'
 import type { ExternalTerminalFallbackNote } from '../../lib/externalTerminal'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Which body the tab shows: the files this chat edited, or the project
  *  folder's tree. Module-level, not persisted: a remount (tab navigation) keeps
@@ -30,6 +32,7 @@ let sessionFilesView: FilesView = 'edited'
 export function __resetFilesViewForTests(): void {
   sessionFilesView = 'edited'
 }
+registerModuleStateReset(__resetFilesViewForTests)
 
 /** Last path segment, trailing slashes ignored. */
 function basename(p: string): string {
@@ -56,7 +59,7 @@ function basename(p: string): string {
  * already `cd`'d into it" is offered here instead of requiring the user to know
  * that a side-panel tab kind spawns a shell in the right directory.
  */
-export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, onOpenDiff, onAddToContext, onOpenTerminal, onOpenFolder, onExternalTerminalFailed, active = true }: {
+export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, onOpenDiff, onOpenSnapshotDiff, onAddToContext, onOpenTerminal, onOpenFolder, onExternalTerminalFailed, active = true }: {
   projectDir: string
   /** The chat's slot key. With it the tab leads with the files this chat
    *  edited; without it (a host with no chat) only the tree is shown. */
@@ -68,6 +71,9 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
   onFileOpen: (absPath: string, diff: boolean, opts?: { line?: number }) => void
   /** Open an Edited row's recorded change as a before/after diff tab. */
   onOpenDiff?: (absPath: string, modified: string, original: string) => void
+  /** Open an Edited row's change held as stored whole sides (past the inline
+   *  limit) as a diff tab against this chat's snapshot. */
+  onOpenSnapshotDiff?: (absPath: string, slot: string, change: string) => void
   /** Right-click "Add to context" on a tree row — forwarded to the composer
    *  host so a file/folder becomes an `@`-mention. */
   onAddToContext?: (absPath: string, kind: 'file' | 'dir') => void
@@ -180,9 +186,17 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
             ? t('pages.chat.filesHome.external_terminal_fell_back_not_installed', { app })
             : reason === 'not_local'
               ? t('pages.chat.filesHome.external_terminal_fell_back_not_local')
-              : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
-        // The two notes that send the user to the picker link to it.
-        offerSettings: reason === 'unpicked' || reason === 'not_installed',
+              : reason === 'no_access'
+                ? t('pages.chat.filesHome.external_terminal_fell_back_no_access')
+                : reason === 'no_folder'
+                  ? t('pages.chat.filesHome.external_terminal_fell_back_bad_cwd')
+                  : reason === 'disabled'
+                    ? t('pages.chat.filesHome.external_terminal_fell_back_disabled')
+                    : reason === 'not_started'
+                      ? t('pages.chat.filesHome.external_terminal_fell_back_not_started', { app })
+                      : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
+        // The notes that send the user to the picker link to it.
+        offerSettings: reason === 'unpicked' || reason === 'not_installed' || reason === 'not_started',
       })
       onOpenTerminal?.()
     })
@@ -214,7 +228,7 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
     <div className="flex flex-col h-full min-h-0">
       <div className="flex items-center gap-2 h-[38px] px-3 shrink-0 border-b border-border">
         <span className="text-[12px] font-semibold text-text-strong">{title ?? t('pages.chat.filesHome.title')}</span>
-        {projectDir && <span className="text-[11.5px] text-muted truncate" title={projectDir}>{basename(projectDir)}</span>}
+        {projectDir && <TruncatedText full={projectDir} className="text-[11.5px] text-muted">{basename(projectDir)}</TruncatedText>}
         <span className="flex-1" />
         {projectDir && (
           <>
@@ -323,6 +337,7 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
               active={active}
               onFileOpen={(abs, diff) => onFileOpen(abs, diff)}
               onOpenDiff={onOpenDiff}
+              onOpenSnapshotDiff={onOpenSnapshotDiff ? (abs, change) => onOpenSnapshotDiff(abs, slot, change) : undefined}
               onBrowse={() => setView('browse')}
             />
           </div>

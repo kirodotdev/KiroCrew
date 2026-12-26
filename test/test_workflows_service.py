@@ -16,20 +16,41 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from taskrunner_switch_helpers import turn_task_runner_off
 
 import kiro_crew.llm_helpers as llm_helpers
 from kiro_crew.acp.runtime import AcpRequestTimeout
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
+from kiro_crew.taskrunner_switch import TASK_RUNNER_OFF_MESSAGE
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.workflows import library as workflow_library
 from kiro_crew.workflows.library import WorkflowDefinitionLibrary
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
-pytestmark = pytest.mark.asyncio
+# A synthetic GitHub token with a valid checksum, which the source gate must
+# refuse. Built at run time; not a real credential. A bare 40-character run in an
+# AWS secret's shape is no credential by itself and would prove nothing here.
+_PLANTED = github_classic(seed=56)
+
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("task_runner_on")]
+
+
+@pytest.fixture(autouse=True)
+def _no_builtin_workflows(tmp_path, _floor_monkeypatch):
+    """These tests assert what the library folder holds, so the shipped
+    built-in tier is left out; ``test_workflows_builtin.py`` covers it."""
+    _floor_monkeypatch.setattr(
+        workflow_library, "BUILTIN_WORKFLOWS_DIR", tmp_path / "no-builtin-workflows"
+    )
+
 
 GOOD_SCRIPT = (
     'META = {"name": "demo", "description": "d"}\n'
@@ -174,9 +195,7 @@ async def _wait_durable_terminal(svc: WorkflowService, run_id: str):
     return snap
 
 
-# --------------------------------------------------------------------------- #
 # author
-# --------------------------------------------------------------------------- #
 
 
 async def test_author_returns_valid_script(monkeypatch) -> None:
@@ -798,7 +817,7 @@ async def test_save_definition_validates_explicit_lineage_against_revision_histo
 async def test_save_and_update_reject_source_that_would_be_redacted(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
     svc = WorkflowService(sessions=FakeSessions([]), persist=False, definition_library=library)
-    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", "ctx.log('AKIAIOSFODNN7EXAMPLE')")
+    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", f"ctx.log('{_PLANTED}')")
 
     rejected_create = svc.save_definition(sensitive)
     saved = svc.save_definition(GOOD_SCRIPT)
@@ -1082,7 +1101,7 @@ async def test_host_rebind_persistence_runs_off_event_loop() -> None:
 async def test_promote_run_rejects_sensitive_raw_source(tmp_path) -> None:
     library = WorkflowDefinitionLibrary(tmp_path)
     svc = WorkflowService(sessions=FakeSessions([]), persist=False, definition_library=library)
-    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", "ctx.log('AKIAIOSFODNN7EXAMPLE')")
+    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", f"ctx.log('{_PLANTED}')")
     started = await svc.start(sensitive, name="Sensitive")
     await _wait_terminal(svc, started["run_id"])
 
@@ -1096,7 +1115,7 @@ async def test_promote_run_rejects_sensitive_raw_source(tmp_path) -> None:
 async def test_promote_run_rejects_redacted_source_restored_after_restart(tmp_path) -> None:
     store = WorkflowRunStore(tmp_path / "store")
     library = WorkflowDefinitionLibrary(tmp_path / "library")
-    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", "ctx.log('AKIAIOSFODNN7EXAMPLE')")
+    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", f"ctx.log('{_PLANTED}')")
     original = WorkflowService(sessions=FakeSessions([]), store=store, definition_library=library)
     started = await original.start(sensitive, name="Sensitive")
     await _wait_durable_terminal(original, started["run_id"])
@@ -1256,6 +1275,29 @@ async def test_start_task_plan_definition_delegates_to_taskrunner_without_python
     ]
 
 
+async def test_task_runner_turned_off_refuses_a_saved_task_plan(tmp_path) -> None:
+    # Task Runner plans and runs a saved task plan, so its switch applies.
+    library = WorkflowDefinitionLibrary(tmp_path)
+    saved = library.create(
+        source="agents:\n  test:\n    prompt: run tests\n",
+        name="Test project",
+        source_format="task-plan",
+    )
+    task_runner = SimpleNamespace(start_workflow_definition=AsyncMock())
+    svc = WorkflowService(
+        sessions=FakeSessions([]),
+        persist=False,
+        definition_library=library,
+        task_runner=task_runner,
+    )
+
+    turn_task_runner_off()
+    started = await svc.start_definition(saved["slug"], input_text="from slash")
+
+    assert started == {"error": TASK_RUNNER_OFF_MESSAGE, "app_disabled": True}
+    task_runner.start_workflow_definition.assert_not_awaited()
+
+
 async def test_start_definition_loads_saved_source_off_the_event_loop(
     monkeypatch, tmp_path
 ) -> None:
@@ -1278,9 +1320,7 @@ async def test_start_definition_loads_saved_source_off_the_event_loop(
     assert get_threads and get_threads[0] != loop_thread
 
 
-# --------------------------------------------------------------------------- #
 # start / status / result / on_done / cancel
-# --------------------------------------------------------------------------- #
 
 
 async def test_start_launches_run_and_injects_on_done(monkeypatch) -> None:
@@ -1311,7 +1351,7 @@ async def test_start_rejects_closed_gateway_admission() -> None:
 
     out = await svc.start(GOOD_SCRIPT)
 
-    assert out == {"error": "gateway admission is closed"}
+    assert out == {"error": "gateway admission is closed", "admission_closed": True}
     assert svc.list_runs() == []
 
 
@@ -1415,9 +1455,7 @@ async def test_host_run_can_pause_and_rebind_the_same_run() -> None:
     assert svc.registry.get(run_id).task is resumed_task
 
 
-# --------------------------------------------------------------------------- #
 # M6.7 — start_from_intent: author INSIDE the run (no synchronous-author block)
-# --------------------------------------------------------------------------- #
 
 
 async def test_start_from_intent_returns_run_id_then_authors_and_runs(monkeypatch) -> None:
@@ -1473,10 +1511,8 @@ async def test_start_from_intent_requires_intent() -> None:
     assert "error" in out and "run_id" not in out
 
 
-# --------------------------------------------------------------------------- #
 # View source + edit-and-rerun (FIX-11): snapshot exposes source; rerun_subtree
 # can run an edited script (validated, fresh — no stale prefix replay).
-# --------------------------------------------------------------------------- #
 
 
 async def test_full_snapshot_exposes_source(monkeypatch) -> None:
@@ -1518,13 +1554,11 @@ async def test_rerun_with_invalid_edited_source_rejected(monkeypatch) -> None:
     assert "errors" in out and "run_id" not in out
 
 
-# --------------------------------------------------------------------------- #
 # Integration: a finished chat-linked run must (1) inject its result into the
 # originating slot AND (2) auto-run an agent turn so the launching agent actually
 # interprets the result. Drives the REAL WorkflowService -> runner -> on_done ->
 # inject_workflow_result(on_injected=...) wiring; only _run_chat is stubbed (no
 # model). Pins that the workflow result reaches the agent to interpret.
-# --------------------------------------------------------------------------- #
 
 
 class _IntgSlot:
@@ -1631,9 +1665,7 @@ async def test_finished_run_busy_slot_queues_turn(monkeypatch) -> None:
     assert origin.turns == []
 
 
-# --------------------------------------------------------------------------- #
 # Warm-session pool wiring (loading-time win) — reachable in production?
-# --------------------------------------------------------------------------- #
 
 
 async def test_default_service_pools_agents() -> None:
@@ -1715,7 +1747,7 @@ async def test_admission_closed_during_scope_binding_rejects_launch(monkeypatch,
         result = await service.start_from_intent("draft a workflow")
     else:
         result = await service.rerun_subtree(previous, 0)
-    assert result == {"error": "gateway admission is closed"}
+    assert result == {"error": "gateway admission is closed", "admission_closed": True}
     assert {row["run_id"] for row in service.list_runs()} == before
 
 
@@ -1800,7 +1832,7 @@ async def test_orderly_restart_waits_for_terminal_snapshot(tmp_path, monkeypatch
 
     monkeypatch.setattr(store, "save", delayed_save)
     original = WorkflowService(sessions=FakeSessions([]), store=store, definition_library=library)
-    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", "ctx.log('AKIAIOSFODNN7EXAMPLE')")
+    sensitive = GOOD_SCRIPT.replace("ctx.log('hi')", f"ctx.log('{_PLANTED}')")
     started = await original.start(sensitive)
     waiter = asyncio.create_task(_wait_durable_terminal(original, started["run_id"]))
     try:

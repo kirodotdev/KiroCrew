@@ -15,12 +15,13 @@ import {
 } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
-import { api } from '../api/client'
+import { usePullRequestClient } from './pullRequestClient'
 import MarkdownRenderer from './MarkdownRenderer'
 import type { PullRequestComment, PullRequestSource } from '../types'
 import { platformShortcut } from '../utils/platform'
 import { pullRequestErrorDetails } from '../utils/pullRequestErrors'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 import { sourceProviderCapabilities, sourceProviderMeta } from '../utils/sourceProviderMeta'
 import { timeAgo } from '../utils/timeAgo'
 
@@ -117,7 +118,7 @@ function ThreadComment(
           <span className="ml-auto flex-shrink-0">{timeAgo(c.createdAt ? new Date(c.createdAt).getTime() / 1000 : 0)}</span>
         )}
         {/* Hand a comment to the agent. Optional so this renders outside chat
-            (the Code Review Sage detail pane), where there is no composer to
+            (an app's detail pane), where there is no composer to
             hand anything to -- absent callback, absent button. */}
         {onAddToChat && (
           <button
@@ -272,6 +273,7 @@ export default function CommentThreads(
   },
 ) {
   const qc = useQueryClient()
+  const client = usePullRequestClient()
   const threads = useMemo(() => groupThreads(src.comments), [src.comments])
   const [showResolved, setShowResolved] = useState(false)
 
@@ -280,9 +282,8 @@ export default function CommentThreads(
   // locally-patched guess about what the write did.
   //
   // The key is the SHARED one every reader of this payload uses (`PullRequestPanel`
-  // and Code Review Sage's detail pane both observe it). Invalidating anything else
-  // silently leaves both stale: the reply lands on GitHub and the thread list keeps
-  // showing the state from before it.
+  // observes it). Invalidating anything else silently leaves its readers stale: the
+  // reply lands on GitHub and the thread list keeps showing the state from before it.
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['pull-request-source', src.url] })
   }
@@ -293,18 +294,18 @@ export default function CommentThreads(
   // Resolve button on threads it had nothing to do with.
   const reply = useMutation({
     mutationFn: ({ threadId, body }: { threadId: string; body: string }) =>
-      api.replyToPullRequestThread(src.url, threadId, body),
+      client.replyToThread(src.url, threadId, body),
     onSuccess: refresh,
   })
   const comment = useMutation({
-    mutationFn: (body: string) => api.commentOnPullRequest(src.url, body),
+    mutationFn: (body: string) => client.comment(src.url, body),
     onSuccess: refresh,
   })
   const setResolved = useMutation({
     mutationFn: ({ threadId, resolved }: { threadId: string; resolved: boolean }) =>
       resolved
-        ? api.resolvePullRequestThread(src.url, threadId)
-        : api.unresolvePullRequestThread(src.url, threadId),
+        ? client.resolveThread(src.url, threadId)
+        : client.unresolveThread(src.url, threadId),
     onSuccess: refresh,
   })
 
@@ -359,9 +360,7 @@ export default function CommentThreads(
             {/* Anchor line: which file and line this conversation is about. */}
             <div className="flex items-center gap-2 px-2.5 py-1.5 text-[12px] text-muted border-b border-border bg-bg-elevated flex-wrap">
               {t.path ? (
-                <span className="font-mono text-[11px] truncate max-w-[260px]" title={t.path}>
-                  {t.path}{t.line ? `:${t.line}` : ''}
-                </span>
+                <TruncatedText full={t.line ? `${t.path}:${t.line}` : t.path} className="font-mono text-[11px] max-w-[260px]" />
               ) : (
                 <span className="text-[11px]">
                   {t.root.kind === 'review' ? 'review' : 'conversation'}

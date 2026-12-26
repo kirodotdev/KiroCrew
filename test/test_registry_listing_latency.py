@@ -6,6 +6,7 @@ No network: the index fetch, the catalog fetch and the external load are fakes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 import time
@@ -76,9 +77,13 @@ class TestIndexFailureMemory:
             _external_registry_failure_path(labs.identity), _EXTERNAL_REGISTRY_FAILURE_TTL + 1
         )
 
-        await _load_external_registries()
+        assert _read_external_registry_failure(labs.identity) is False
+
+        rows = await _load_external_registries()
 
         assert labs.fetch.await_count == 2
+        assert [r["name"] for r in rows] == ["cool-app"]
+        assert _read_external_registry_failure(labs.identity) is True
 
     @pytest.mark.asyncio
     async def test_a_successful_fetch_clears_the_marker(self, labs):
@@ -112,10 +117,12 @@ class TestIndexFailureMemory:
         marker.write_text("")
         ahead = time.time() + 1
         os.utime(marker, (ahead, ahead))
+        labs.fetch.return_value = [{"name": "new-app", "repo": "https://git.example.com/labs/new"}]
 
-        await _load_external_registries()
+        rows = await _load_external_registries()
 
         assert labs.fetch.await_count == 0
+        assert [r["name"] for r in rows] == ["cool-app"]
 
     @pytest.mark.asyncio
     async def test_a_marker_dated_in_the_future_does_not_hold_the_fetch_back(self, labs):
@@ -123,19 +130,25 @@ class TestIndexFailureMemory:
         marker.write_text("")
         later = time.time() + 3600
         os.utime(marker, (later, later))
+        labs.fetch.return_value = [{"name": "new-app", "repo": "https://git.example.com/labs/new"}]
 
-        await _load_external_registries()
+        rows = await _load_external_registries()
 
         assert labs.fetch.await_count == 1
+        assert [r["name"] for r in rows] == ["new-app"]
+        assert not marker.exists()
 
     @pytest.mark.asyncio
     async def test_another_branch_of_the_same_registry_is_not_held_back(self, labs, monkeypatch):
         await _load_external_registries()
         monkeypatch.setattr(registry, "_effective_registries", lambda: [_registry("next")])
+        labs.fetch.return_value = [{"name": "new-app", "repo": "https://git.example.com/labs/new"}]
 
-        await _load_external_registries()
+        rows = await _load_external_registries()
 
         assert labs.fetch.await_count == 2
+        assert [r["name"] for r in rows] == ["new-app"]
+        assert _read_external_registry_failure(labs.identity) is True
 
     @pytest.mark.asyncio
     async def test_refresh_fetches_inside_the_window(self, labs, monkeypatch):
@@ -158,6 +171,44 @@ class TestIndexFailureMemory:
 
         assert result["failed"] == ["labs"]
         assert labs.fetch.await_count == 1
+
+
+class TestRefreshFetchesRegistriesSideBySide:
+    @pytest.mark.asyncio
+    async def test_a_slow_registry_does_not_hold_the_next_one_back(self, cache_dir, monkeypatch):
+        """The first registry's fetch waits for the second's to START.
+
+        Fetched one after the other, the first would hang until its ceiling,
+        because the second fetch starts only after the first returns; the
+        ceiling only names that hang.
+        """
+        slow = SimpleNamespace(
+            name="slow", repo="https://git.example.com/slow/apps.git", branch="main", trust="index"
+        )
+        quick = SimpleNamespace(
+            name="quick",
+            repo="https://git.example.com/quick/apps.git",
+            branch="main",
+            trust="index",
+        )
+        second_started = asyncio.Event()
+
+        async def _fetch(repo, _branch):
+            if repo == slow.repo:
+                await asyncio.wait_for(second_started.wait(), timeout=60)
+            else:
+                second_started.set()
+            return [{"name": "an-app", "repo": "https://git.example.com/x"}]
+
+        monkeypatch.setattr(registry, "_effective_registries", lambda: [slow, quick])
+        monkeypatch.setattr(registry, "_fetch_external_registry_index", _fetch)
+        monkeypatch.setattr(registry, "list_registry", AsyncMock(return_value=[]))
+
+        result = await refresh_registries()
+
+        assert result["ok"] is True
+        assert result["refreshed"] == ["slow", "quick"]
+        assert [r["name"] for r in result["results"]] == ["slow", "quick"]
 
 
 class TestCatalogInventoryReadRunsBesideExternalLoad:

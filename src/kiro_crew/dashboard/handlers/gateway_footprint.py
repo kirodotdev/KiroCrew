@@ -3,8 +3,10 @@
 Feeds the MCP page's hero numbers and its "open chats still use their own
 copies" banner. Every figure is a reading of this host
 (:mod:`kiro_crew.mcp_gateway.footprint`); a figure with any unreadable input is
-``null`` and the page hides it. Read only: nothing here starts, stops or
-reloads anything.
+``null`` and the page hides it. It starts no server and reloads nothing; the
+one process it may start is a single idle stub, once per gateway run, to read
+what a stub costs when none is running
+(:mod:`kiro_crew.mcp_gateway.footprint_probe`).
 
 Owner only, on top of the dashboard's own credential gate: the payload names
 the owner's chats. It carries numbers and chat slot names, never a command
@@ -24,12 +26,9 @@ from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.mcp_gateway import footprint
-from kiro_crew.mcp_gateway.launch_approval import (
-    refused_servers,
-    target_env_stem,
-    target_stem,
-)
+from kiro_crew.mcp_gateway import footprint, footprint_probe
+from kiro_crew.mcp_gateway.launch_approval import refused_servers, target_env_stem, target_stem
+from kiro_crew.mcp_gateway.live_manager import adopted_target_stems, boot_apply_pending
 from kiro_crew.mcp_utils import mcp_server_alias
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
@@ -44,7 +43,11 @@ def _settings_rows(path: Path) -> dict[str, dict[str, Any]]:
     muted or catalog-governed entry is not launched, and an HTTP/SSE entry has
     no process to measure. Env NAMES only, never a value.
     """
-    from kiro_crew.mcp_cleanup import mcp_entry_is_muted, mcp_entry_is_registry_governed
+    from kiro_crew.mcp_cleanup import (
+        mcp_entry_is_muted,
+        mcp_entry_is_registry_governed,
+        mcp_entry_is_remote,
+    )
     from kiro_crew.mcp_gateway.launch_approval import env_fingerprint
     from kiro_crew.user_json import loads_user_json
 
@@ -62,7 +65,7 @@ def _settings_rows(path: Path) -> dict[str, dict[str, Any]]:
         if mcp_entry_is_muted(entry) or mcp_entry_is_registry_governed(entry):
             continue
         command = entry.get("command")
-        if not isinstance(command, str) or not command:
+        if not isinstance(command, str) or not command or mcp_entry_is_remote(entry):
             continue
         args = entry.get("args")
         argv = [str(a) for a in args] if isinstance(args, list) else []
@@ -96,6 +99,7 @@ def _specs(
 
     # Through the facade: this module is not one of the split ``mcp_*`` owners.
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_gateway.folder_use import edition_per_chat
     from kiro_crew.mcp_gateway.rewriter import (
         UNPOOLABLE_SERVERS,
         _withheld_env_count,
@@ -120,8 +124,13 @@ def _specs(
         have["env_ids"] = set(have.get("env_ids", ())) | row["env_ids"]
         have["env_names"] = set(have.get("env_names", ())) | row["env_names"]
     out: dict[str, footprint.ServerSpec] = {}
+    edition_kept = edition_per_chat(tuple(rows))
     for name, row in rows.items():
-        can_stub = row["transport"] == "stdio" and name not in UNPOOLABLE_SERVERS
+        can_stub = (
+            row["transport"] == "stdio"
+            and name not in UNPOOLABLE_SERVERS
+            and name not in edition_kept
+        )
         # The same withheld-env test the servers endpoint applies, asked as
         # "would it pool once sharing is on", whatever the switch reads now.
         env_blocks = bool(
@@ -163,16 +172,24 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     enabled = bool(KiroCrewConfig.load().mcp_gateway.enabled)
     manager = getattr(state, "_mcp_gateway_manager", None)
-    running = manager is not None and manager.is_running
-    # What the live daemon routes, from the spec it was started with.
+    # Read with the manager: a broker start may land during an await below.
+    down = getattr(state, "_mcp_gateway_down", False) is True or boot_apply_pending()
+    spawned = manager is not None and manager.is_running
+    adopted_stems = None if spawned else await adopted_target_stems(manager)
+    running = spawned or adopted_stems is not None
+    # What a reloaded chat gets from the live daemon: the targets this gateway's
+    # overlay routes. An adopted daemon was started with another spec, so only
+    # those it reports too.
     routed: frozenset[str] = frozenset()
-    if running:
+    if manager is not None and running:
         spec = getattr(manager, "_spec", None)
         routed = frozenset(
             stem
             for key in getattr(spec, "mcp_target_env", None) or ()
             if (stem := target_env_stem(str(key)))
         )
+        if adopted_stems is not None:
+            routed &= adopted_stems
     refused = await asyncio.to_thread(refused_servers)
     specs = await asyncio.to_thread(_specs, enabled, refused, routed)
 
@@ -183,8 +200,10 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
         if isinstance(pid, int) and isinstance(key, str):
             sessions.append((key, pid))
     # ``None`` = the pool could not be asked, so its backends are unread and
-    # both figures come back null; ``[]`` = it answered with no backends.
-    backends: list[tuple[str, int]] | None = []
+    # both figures come back null; ``[]`` = it answered with no backends, or no
+    # broker is wanted at all. A manager whose daemon is down is respawning it. A
+    # broker whose start failed, or has not landed yet, may leave a daemon running.
+    backends: list[tuple[str, int]] | None = [] if manager is None and not down else None
     if manager is not None and running:
         try:
             snap = await manager.stats()
@@ -210,7 +229,10 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
             ]
 
     reading = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), lambda: footprint.measure(sessions, specs, backends)
+        subprocess_executor(),
+        lambda: footprint.measure(
+            sessions, specs, backends, stub_reading=footprint_probe.idle_stub_bytes
+        ),
     )
 
     live_keys = {key for key, _ in sessions}

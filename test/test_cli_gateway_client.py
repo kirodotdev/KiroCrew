@@ -6,12 +6,16 @@ commands that call the gateway with it: ``logout``, ``status``, ``spawn`` and ``
 """
 
 import argparse
+import asyncio
+import http.client
+import io
 import json
 import os
 import socket
 import sys
 import urllib.error
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -60,6 +64,94 @@ class TestLogout:
         assert req.get_header("X-local-secret") == "test-secret"
         assert capsys.readouterr().out == "✅ All dashboard sessions revoked.\n"
 
+    def test_logout_link_sends_only_that_link(self, monkeypatch, capsys):
+        """``kirocrew logout --link`` names the link in the body; without it the body is empty."""
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "test-secret"
+        )
+
+        from kiro_crew.cli_server import _logout
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b'{"ok": true, "scope": "link"}'
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        link = "http://127.0.0.1:5476?token=abc.def"
+        with patch("kiro_crew.cli_server.loopback_urlopen", return_value=mock_resp) as opener:
+            _logout(5476, link)
+        assert opener.call_args.args[0].full_url == "http://127.0.0.1:5476/api/logout/link"
+        assert json.loads(opener.call_args.args[0].data) == {"link": link}
+        assert capsys.readouterr().out == "✅ That link and every session it opened are revoked.\n"
+
+    @pytest.mark.parametrize(
+        "status, body",
+        [(404, b""), (403, b'{"error": "Token required", "code": "forbidden"}')],
+        ids=["router-404", "token-gate-403"],
+    )
+    def test_an_older_gateway_refuses_the_link_route_and_nothing_is_revoked(
+        self, monkeypatch, capsys, status, body
+    ):
+        """A gateway that predates ``--link`` has no ``/api/logout/link``: its router
+        answers 404, or its token gate refuses the unknown path first. Nothing changed."""
+        import io
+
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "test-secret"
+        )
+
+        from kiro_crew.cli_server import _logout
+
+        refusal = urllib.error.HTTPError(None, status, "refused", {}, io.BytesIO(body))
+        with patch("kiro_crew.cli_server.loopback_urlopen", side_effect=refusal):
+            with pytest.raises(SystemExit) as exited:
+                _logout(5476, "http://127.0.0.1:5476?token=abc.def")
+        assert exited.value.code == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "predates `kirocrew logout --link`, so nothing was revoked" in err
+        assert "kirocrew restart" in err
+
+    def test_plain_logout_sends_a_body_with_no_link_key(self, monkeypatch, capsys):
+        """No ``--link`` is its own ask: the body names no link, so all sessions end."""
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "test-secret"
+        )
+
+        from kiro_crew.cli_server import _logout
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b'{"ok": true}'
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("kiro_crew.cli_server.loopback_urlopen", return_value=mock_resp) as opener:
+            _logout(5476)
+        assert json.loads(opener.call_args.args[0].data) == {}
+        assert capsys.readouterr().out == "✅ All dashboard sessions revoked.\n"
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+    def test_a_blank_link_is_refused_before_anything_is_sent(self, monkeypatch, capsys, blank):
+        """``--link ""`` names no link, so it must NOT widen into the revoke-all.
+
+        The refusal comes before the secret is read and before any connection is
+        opened, so nothing reaches the gateway that it could act on.
+        """
+
+        def _must_not_read(_port, **_kw):
+            raise AssertionError("the blank link must be refused before the secret is read")
+
+        monkeypatch.setattr("kiro_crew.cli_server.read_local_secret", _must_not_read)
+
+        from kiro_crew.cli_server import _logout
+
+        with patch("kiro_crew.cli_server.loopback_urlopen") as opener:
+            with pytest.raises(SystemExit) as exited:
+                _logout(5476, blank)
+        assert exited.value.code == 1
+        opener.assert_not_called()
+        assert "--link needs a dashboard link or its token" in capsys.readouterr().err
+
     def test_logout_gateway_not_running(self, tmp_path, monkeypatch):
         """Missing secret file means gateway not running."""
         monkeypatch.setattr("kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "")
@@ -72,8 +164,8 @@ class TestLogout:
         except SystemExit as e:
             assert e.code == 1
 
-    def test_logout_http_error(self, tmp_path, monkeypatch):
-        """HTTP error from gateway is handled."""
+    def test_logout_http_error(self, tmp_path, monkeypatch, capsys):
+        """An HTTP error with no reason in its body keeps the bare status."""
         secret_file = tmp_path / ".local_secret"
         secret_file.write_text("test-secret")
         monkeypatch.setattr(
@@ -91,6 +183,174 @@ class TestLogout:
                 assert False, "should have exited"
             except SystemExit as e:
                 assert e.code == 1
+        assert capsys.readouterr().err == "❌ Failed to revoke sessions: HTTP 403\n"
+
+    @staticmethod
+    async def _logout_against_the_real_route(monkeypatch, *, server_secret, cli_secret, link=None):
+        """Serve the real ``api_logout`` on loopback and run ``kirocrew logout`` at it.
+
+        ``_logout`` blocks, so it runs on a worker thread while this loop serves
+        the request; its ``SystemExit`` comes back through the await. Returns the
+        exit code, or ``None`` when ``_logout`` returned without exiting.
+        """
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        from kiro_crew.cli_server import _logout
+        from kiro_crew.dashboard.handlers import core
+
+        monkeypatch.setattr(core, "_sel", MagicMock)
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: cli_secret
+        )
+        app = web.Application()
+        app["local_secret"] = server_secret
+        app.router.add_post("/api/logout", core.api_logout)
+        app.router.add_post("/api/logout/link", core.api_logout_link)
+        async with TestServer(app, host="127.0.0.1") as server:
+            try:
+                await asyncio.to_thread(_logout, int(server.port), link)
+            except SystemExit as exited:
+                return exited.code
+        return None
+
+    @pytest.mark.asyncio
+    async def test_logout_link_against_the_real_route_names_only_that_link(
+        self, monkeypatch, capsys
+    ):
+        """The route answers ``scope: link``, so the CLI prints the one-link success line."""
+        revoke_all = AsyncMock()
+        revoke_family = MagicMock(return_value=True)
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke_all)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_tokens.revoke_token_family", revoke_family
+        )
+        code = await self._logout_against_the_real_route(
+            monkeypatch,
+            server_secret="the-secret",
+            cli_secret="the-secret",
+            link="http://127.0.0.1:5476/?token=abc.def",
+        )
+        assert code is None
+        assert capsys.readouterr().out == "✅ That link and every session it opened are revoked.\n"
+        revoke_family.assert_called_once_with("abc.def")
+        revoke_all.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_unpersisted_revocation_says_the_logout_did_not_happen(
+        self, monkeypatch, capsys
+    ):
+        """The gateway's 500 reason is printed, not only its status."""
+
+        async def _cannot_persist():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth.revoke_all_sessions_async", _cannot_persist
+        )
+        code = await self._logout_against_the_real_route(
+            monkeypatch, server_secret="the-secret", cli_secret="the-secret"
+        )
+        assert code == 1
+        assert capsys.readouterr().err == (
+            "❌ Failed to revoke sessions: HTTP 500: could not persist session "
+            "revocation; logout not completed\n"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_stale_secret_is_named(self, monkeypatch, capsys):
+        """A refused secret prints the gateway's reason after the status."""
+        revoke = AsyncMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke)
+        code = await self._logout_against_the_real_route(
+            monkeypatch, server_secret="the-real-one", cli_secret="a-stale-one"
+        )
+        assert code == 1
+        assert capsys.readouterr().err == "❌ Failed to revoke sessions: HTTP 403: invalid secret\n"
+        revoke.assert_not_called()
+
+    @staticmethod
+    async def _post_logout_body(monkeypatch, body: bytes | None, path: str = "/api/logout/link"):
+        """Serve the real logout routes on loopback and POST *body* at *path*.
+
+        The raw body goes straight at the route rather than through ``_logout``,
+        because the CLI cannot express a non-string ``link`` and the route has to
+        refuse one anyway. Returns ``(status, parsed body)``.
+        """
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.handlers import core
+
+        monkeypatch.setattr(core, "_sel", MagicMock)
+        app = web.Application()
+        app["local_secret"] = "the-secret"
+        app.router.add_post("/api/logout", core.api_logout)
+        app.router.add_post("/api/logout/link", core.api_logout_link)
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            resp = await client.post(path, data=body, headers={"X-Local-Secret": "the-secret"})
+            return resp.status, await resp.json()
+
+    @pytest.mark.parametrize("link", ["", "   ", "\t\n", 5, None, ["a"]])
+    @pytest.mark.asyncio
+    async def test_a_link_key_that_names_nothing_revokes_nothing(self, monkeypatch, link):
+        """A supplied-but-unusable ``link`` is a 400 on the link route, never a revoke-all."""
+        revoke = AsyncMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke)
+        status, body = await self._post_logout_body(
+            monkeypatch, json.dumps({"link": link}).encode()
+        )
+        assert (status, body["code"]) == (400, "invalid_link")
+        revoke.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "raw_body",
+        [b'{"link":"url"', b"[]", b'"url"', b"42", b"null", b"true", b" \t\n", b"\xff"],
+        ids=["malformed", "list", "string", "number", "null", "boolean", "whitespace", "encoding"],
+    )
+    @pytest.mark.asyncio
+    async def test_an_invalid_logout_body_revokes_nothing(self, monkeypatch, raw_body):
+        """A link route body that names no link is refused; nothing is revoked."""
+        revoke_all = AsyncMock()
+        revoke_family = MagicMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke_all)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_tokens.revoke_token_family", revoke_family
+        )
+        status, body = await self._post_logout_body(monkeypatch, raw_body)
+        revoke_all.assert_not_called()
+        revoke_family.assert_not_called()
+        assert (status, body["code"]) == (400, "invalid_link")
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_link_url_revokes_nothing(self, monkeypatch):
+        """A URL parser refusal is an invalid link, not an internal server error."""
+        revoke_all = AsyncMock()
+        revoke_family = MagicMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke_all)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_tokens.revoke_token_family", revoke_family
+        )
+        status, body = await self._post_logout_body(
+            monkeypatch, b'{"link": "http://[::1/?token=x"}'
+        )
+        revoke_all.assert_not_called()
+        revoke_family.assert_not_called()
+        assert (status, body["code"]) == (400, "invalid_link")
+
+    @pytest.mark.parametrize(
+        "raw_body",
+        [None, b"", b"{}", b'{"other": "value"}'],
+        ids=["absent", "empty", "empty-object", "unrelated-key"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_body_with_no_link_key_still_revokes_every_session(self, monkeypatch, raw_body):
+        """Plain ``/api/logout`` keeps its meaning whatever the body: end every session."""
+        revoke = AsyncMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke)
+        status, body = await self._post_logout_body(monkeypatch, raw_body, path="/api/logout")
+        assert (status, body) == (200, {"ok": True})
+        revoke.assert_awaited_once()
 
     def test_logout_connection_error(self, tmp_path, monkeypatch):
         """Connection error means gateway not running."""
@@ -157,6 +417,60 @@ class TestStatus:
         assert "running" in out
         assert "token auth" in out
 
+    def test_status_reads_the_stats_as_the_owner_on_a_token_auth_gateway(self, monkeypatch, capsys):
+        """A refused bare read is retried with a minted owner token through the peer proof."""
+        import kiro_crew.cli_server as cs
+
+        answers = [{"token": "tok"}, {"gateway_rss_mb": 241, "watchdog_rss_max_mb": 4096}]
+        sent = []
+
+        def _proven(req, port, timeout, *, operation):
+            sent.append((req.full_url, req.get_header("X-local-secret"), operation))
+            return io.BytesIO(json.dumps(answers.pop(0)).encode())
+
+        monkeypatch.setattr(cs, "read_local_secret", lambda _port, **_kw: "s3cret")
+        monkeypatch.setattr(cs, "_owner_verified_secret_urlopen", _proven)
+        with patch(
+            "kiro_crew.cli_server.loopback_urlopen",
+            side_effect=urllib.error.HTTPError(
+                "http://127.0.0.1:5476/api/status", 403, "Forbidden", {}, None
+            ),
+        ):
+            cs._status(self._make_args())
+        out = capsys.readouterr().out
+        assert "  Memory:      241 MiB rss, session ceiling 4096 MiB" in out
+        assert "token auth" not in out
+        assert sent == [
+            ("http://127.0.0.1:5476/api/token/local?ttl=1m", "s3cret", "gateway_token"),
+            ("http://127.0.0.1:5476/api/status?token=tok", None, "gateway_status"),
+        ]
+
+    @pytest.mark.parametrize("refusal", ["http-403", "peer-refused"])
+    def test_status_keeps_the_token_auth_line_when_the_owner_sign_in_is_refused(
+        self, monkeypatch, capsys, refusal
+    ):
+        """An agent's shell or an unproven peer gets no stats, and the command still exits 0."""
+        import kiro_crew.cli_server as cs
+        from kiro_crew.cli_server_peer import _GatewayPeerRefused
+
+        def _refuse(req, port, timeout, *, operation):
+            if refusal == "peer-refused":
+                raise _GatewayPeerRefused("not this install's gateway")
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        monkeypatch.setattr(cs, "read_local_secret", lambda _port, **_kw: "s3cret")
+        monkeypatch.setattr(cs, "_owner_verified_secret_urlopen", _refuse)
+        with patch(
+            "kiro_crew.cli_server.loopback_urlopen",
+            side_effect=urllib.error.HTTPError(
+                "http://127.0.0.1:5476/api/status", 403, "Forbidden", {}, None
+            ),
+        ):
+            assert cs._status(self._make_args()) is None
+        out = capsys.readouterr().out
+        assert "Kiro Crew gateway is running (token auth enabled)." in out
+        assert "Memory:" not in out
+
     def test_status_other_http_error(self, capsys):
         """Non-auth HTTP errors should report gateway as running with code."""
         from kiro_crew.cli_server import _status
@@ -185,6 +499,46 @@ class TestStatus:
         assert exc.value.code == 1
         out = capsys.readouterr().out
         assert out == "Kiro Crew gateway is not running.\n  Start it with: kirocrew gateway\n"
+
+    @pytest.mark.parametrize(
+        "side_effect",
+        [
+            ConnectionResetError(104, "Connection reset by peer"),
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
+            urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+        ],
+        ids=["read-reset", "remote-disconnected", "send-reset", "broken-pipe"],
+    )
+    def test_status_a_dropped_connection_is_not_reported_as_down(self, side_effect, capsys):
+        """A gateway that accepts the connection and then drops it is listening:
+        `status` must not say "not running" or exit 1."""
+        from kiro_crew.cli_server import _status
+
+        with patch("kiro_crew.cli_server.loopback_urlopen", side_effect=side_effect):
+            try:
+                _status(self._make_args())
+            except SystemExit as exc:
+                pytest.fail(f"status exited {exc.code} for a dropped connection")
+        out = capsys.readouterr().out
+        assert "not running" not in out
+        assert "closed the connection without answering" in out
+
+    @pytest.mark.parametrize(
+        "side_effect",
+        [
+            urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+            ConnectionRefusedError(111, "Connection refused"),
+        ],
+        ids=["wrapped", "bare"],
+    )
+    def test_status_a_refused_connection_still_exits_one(self, side_effect):
+        from kiro_crew.cli_server import _status
+
+        with patch("kiro_crew.cli_server.loopback_urlopen", side_effect=side_effect):
+            with pytest.raises(SystemExit) as exc:
+                _status(self._make_args())
+        assert exc.value.code == 1
 
     @pytest.mark.parametrize(
         "side_effect",
@@ -264,6 +618,22 @@ class TestStatus:
         out = capsys.readouterr().out
         assert "running" in out
         assert "unexpected response" in out
+
+    @pytest.mark.parametrize("body", [b"[]", b"null", b'"ok"', b"42"])
+    def test_status_non_object_json_reports_an_unexpected_response(self, capsys, body):
+        """Valid JSON that is not an object parses, so it must not reach the ``.get`` reads."""
+        import io
+
+        from kiro_crew.cli_server import _status
+
+        raised = None
+        with patch("kiro_crew.cli_server.loopback_urlopen", return_value=io.BytesIO(body)):
+            try:
+                _status(self._make_args())
+            except Exception as exc:  # noqa: BLE001 -- the traceback is the defect
+                raised = exc
+        assert raised is None, repr(raised)
+        assert "unexpected response" in capsys.readouterr().out
 
 
 class TestStatusAgainstAClosedPort:
@@ -529,7 +899,11 @@ class TestGatewayOwnsPort:
         return patch("kiro_crew.cli_server.run_marker.read_pid", return_value=pid)
 
     def _listeners(self, pids):
-        return patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=pids)
+        """The per-pid listener proof answers True only for a pid in *pids*."""
+        return patch(
+            "kiro_crew.cli_server.platform_compat.process_owns_port_listener",
+            side_effect=lambda pid, _port: pid in pids,
+        )
 
     def _owner(self, uid):
         return patch("kiro_crew.cli_server.platform_compat.process_owner_uid", return_value=uid)
@@ -634,12 +1008,28 @@ class TestGatewayOwnsPort:
         ):
             assert _gateway_owns_port(6776) is False
 
-    def test_fails_closed_when_no_listener_or_lookup_tool(self):
-        """find_listening_pids folds a missing lsof/netstat into an empty list,
-        so both 'nothing there' and 'cannot tell' must deny."""
+    def test_fails_closed_when_no_listener(self):
         from kiro_crew.cli_server import _gateway_owns_port
 
         with self._sidecar(4242), self._listeners([]):
+            assert _gateway_owns_port(6776) is False
+
+    def test_fails_closed_when_the_host_cannot_tell(self):
+        """``None`` is "this host cannot make the observation" (no lookup tool,
+        an unreadable socket table or descriptor list): it must deny like False."""
+        from kiro_crew.cli_server import _gateway_owns_port
+
+        with (
+            self._posix(),
+            self._sidecar(4242),
+            patch(
+                "kiro_crew.cli_server.platform_compat.process_owns_port_listener",
+                return_value=None,
+            ),
+            self._owner(self._me()),
+            patch("kiro_crew.cli_server._is_kirocrew_process", return_value=True),
+            patch("kiro_crew.cli_server.os.getuid", return_value=self._me(), create=True),
+        ):
             assert _gateway_owns_port(6776) is False
 
     def test_fails_closed_when_lookup_raises(self):
@@ -648,11 +1038,30 @@ class TestGatewayOwnsPort:
         with (
             self._sidecar(4242),
             patch(
-                "kiro_crew.cli_server.platform_compat.find_listening_pids",
-                side_effect=OSError("lsof exploded"),
+                "kiro_crew.cli_server.platform_compat.process_owns_port_listener",
+                side_effect=OSError("lookup exploded"),
             ),
         ):
             assert _gateway_owns_port(6776) is False
+
+    def test_proves_the_recorded_pid_without_listing_every_listener(self):
+        """The proof asks about the recorded pid only. A system-wide listener
+        scan (lsof on POSIX) costs 115-275 ms on a busy host, and a pooled
+        control-plane backend runs this proof on every call that posts back."""
+        from kiro_crew.cli_server import _gateway_owns_port
+
+        scan = MagicMock(return_value=[4242])
+        with (
+            self._posix(),
+            self._sidecar(4242),
+            self._listeners([4242]),
+            patch("kiro_crew.cli_server.platform_compat.find_listening_pids", scan),
+            self._owner(self._me()),
+            patch("kiro_crew.cli_server._is_kirocrew_process", return_value=True),
+            patch("kiro_crew.cli_server.os.getuid", return_value=self._me(), create=True),
+        ):
+            assert _gateway_owns_port(6776) is True
+        scan.assert_not_called()
 
 
 class TestCliLoopbackAddress:
@@ -798,7 +1207,7 @@ class TestSpawnCliAuth:
         with pytest.raises(SystemExit) as excinfo:
             _spawn(args)
         assert excinfo.value.code == 1
-        out = capsys.readouterr().out
+        out = capsys.readouterr().err
         assert "Error" in out
         assert "gateway not running" not in out
 
@@ -815,7 +1224,7 @@ class TestSpawnCliAuth:
         with pytest.raises(SystemExit) as excinfo:
             _spawn(argparse.Namespace(spawn_action="list", port=5476))
         assert excinfo.value.code == 1
-        out = capsys.readouterr().out
+        out = capsys.readouterr().err
         assert "busy" in out
         assert "gateway not running" not in out
 
@@ -835,10 +1244,108 @@ class TestSpawnCliAuth:
         with pytest.raises(SystemExit) as excinfo:
             _spawn_run(args, "http://localhost:5476")
         assert excinfo.value.code == 1
-        out = capsys.readouterr().out
+        out = capsys.readouterr().err
         assert "busy" in out
         assert "spawn list" in out
         assert "gateway not running" not in out
+
+    def test_spawn_run_poll_timeout_reports_busy(self, monkeypatch, capsys):
+        """A result poll that times out reads as busy, not as a lost gateway."""
+        monkeypatch.setattr("kiro_crew.cli_commands.read_local_secret", lambda _port, **_kw: "s")
+        monkeypatch.setattr(
+            "kiro_crew.cli_commands._time",
+            SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: 0.0),
+        )
+        started = MagicMock()
+        started.read.return_value = b'{"id": "agent-1", "task": "hi"}'
+        started.__enter__ = MagicMock(return_value=started)
+        started.__exit__ = MagicMock(return_value=False)
+
+        def fake_send(req: urllib.request.Request, *_a: object) -> MagicMock:
+            if req.get_method() == "POST":
+                return started
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr("kiro_crew.cli_commands._gateway_send", fake_send)
+
+        from kiro_crew.cli_commands import _spawn_run
+
+        args = argparse.Namespace(task="do thing", fire_and_forget=False, port=5476)
+        with pytest.raises(SystemExit) as excinfo:
+            _spawn_run(args, "http://localhost:5476")
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        assert "gateway on port 5476 is up but did not answer in time (busy)" in err
+        assert "spawn list" in err
+        assert "lost connection" not in err
+
+    def _run_until_done(self, monkeypatch, capsys, done_status: dict) -> None:
+        """Drive a blocking ``spawn run`` whose poll returns ``done_status`` once."""
+        monkeypatch.setattr("kiro_crew.cli_commands.read_local_secret", lambda _port, **_kw: "s")
+        monkeypatch.setattr(
+            "kiro_crew.cli_commands._time",
+            SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: 0.0),
+        )
+        started = MagicMock()
+        started.read.return_value = b'{"id": "agent-1", "task": "hi"}'
+        started.__enter__ = MagicMock(return_value=started)
+        started.__exit__ = MagicMock(return_value=False)
+        polled = MagicMock()
+        polled.read.return_value = json.dumps(done_status).encode()
+        polled.__enter__ = MagicMock(return_value=polled)
+        polled.__exit__ = MagicMock(return_value=False)
+
+        def fake_send(req: urllib.request.Request, *_a: object) -> MagicMock:
+            return started if req.get_method() == "POST" else polled
+
+        monkeypatch.setattr("kiro_crew.cli_commands._gateway_send", fake_send)
+        from kiro_crew.cli_commands import _spawn_run
+
+        _spawn_run(
+            argparse.Namespace(task="do thing", fire_and_forget=False, port=5476),
+            "http://localhost:5476",
+        )
+
+    def test_spawn_run_stopped_exits_nonzero(self, monkeypatch, capsys):
+        """A user-stopped run (outcome=stopped, empty error) must not read as success."""
+        with pytest.raises(SystemExit) as excinfo:
+            self._run_until_done(
+                monkeypatch,
+                capsys,
+                {"done": True, "outcome": "stopped", "error": "", "result": "partial"},
+            )
+        assert excinfo.value.code == 1
+        captured = capsys.readouterr()
+        assert "Stopped" in captured.err
+
+    def test_spawn_run_completed_exits_zero(self, monkeypatch, capsys):
+        """A completed run prints its result and returns (exit 0): back-compat."""
+        self._run_until_done(
+            monkeypatch,
+            capsys,
+            {"done": True, "outcome": "completed", "error": "", "result": "the answer"},
+        )
+        assert "the answer" in capsys.readouterr().out
+
+    def test_spawn_run_no_outcome_no_error_exits_zero(self, monkeypatch, capsys):
+        """An older gateway that sends no outcome and no error still exits 0."""
+        self._run_until_done(
+            monkeypatch,
+            capsys,
+            {"done": True, "result": "the answer"},
+        )
+        assert "the answer" in capsys.readouterr().out
+
+    def test_spawn_run_error_exits_nonzero(self, monkeypatch, capsys):
+        """A run that ended with an error exits 1 and reports the error."""
+        with pytest.raises(SystemExit) as excinfo:
+            self._run_until_done(
+                monkeypatch,
+                capsys,
+                {"done": True, "outcome": "failed", "error": "boom", "result": ""},
+            )
+        assert excinfo.value.code == 1
+        assert "boom" in capsys.readouterr().err
 
     def _list_rows(self, monkeypatch, capsys, payload: dict) -> str:
         """Run ``spawn list`` against a canned gateway answer and return stdout."""
@@ -891,6 +1398,103 @@ class TestSpawnCliAuth:
         assert esc not in out
         assert "\r" not in out
         assert len(out.strip().splitlines()) == 1
+
+    def test_spawn_list_failed_run_is_not_shown_as_success(self, monkeypatch, capsys):
+        """A finished run whose outcome is failed shows the failure and its error."""
+        out = self._list_rows(
+            monkeypatch,
+            capsys,
+            {
+                "agents": [
+                    {
+                        "id": "a1",
+                        "task": "Reply PONG",
+                        "done": True,
+                        "outcome": "failed",
+                        "error": "not signed in",
+                    }
+                ]
+            },
+        )
+        assert "✅" not in out
+        assert "❌" in out
+        assert "failed" in out
+        assert "not signed in" in out
+
+    def test_spawn_list_stopped_run_is_not_shown_as_success(self, monkeypatch, capsys):
+        """A user-stopped run carries no error, and is still not a success."""
+        out = self._list_rows(
+            monkeypatch,
+            capsys,
+            {
+                "agents": [
+                    {
+                        "id": "a1",
+                        "task": "Reply PONG",
+                        "done": True,
+                        "outcome": "stopped",
+                        "error": "",
+                        "stopped": True,
+                    }
+                ]
+            },
+        )
+        assert "✅" not in out
+        assert "⏹" in out
+        assert "stopped" in out
+
+    def test_spawn_list_unknown_outcome_is_not_shown_as_success(self, monkeypatch, capsys):
+        """An outcome this client does not know never falls back to the success icon."""
+        out = self._list_rows(
+            monkeypatch,
+            capsys,
+            {"agents": [{"id": "a1", "task": "t", "done": True, "outcome": "timed_out"}]},
+        )
+        assert "✅" not in out
+        assert "❌" in out
+        assert "timed_out" in out
+
+    def test_spawn_list_completed_run_is_shown_as_success(self, monkeypatch, capsys):
+        """A completed run keeps the success icon and no note."""
+        out = self._list_rows(
+            monkeypatch,
+            capsys,
+            {
+                "agents": [
+                    {
+                        "id": "a1",
+                        "task": "Reply PONG",
+                        "done": True,
+                        "outcome": "completed",
+                        "error": "",
+                    }
+                ]
+            },
+        )
+        assert out == "  ✅ a1  Reply PONG\n"
+
+    def test_spawn_list_failed_error_prints_no_terminal_controls(self, monkeypatch, capsys):
+        """A failed run's error is agent-influenced: no live escape, no forged row."""
+        esc = "\x1b"
+        out = self._list_rows(
+            monkeypatch,
+            capsys,
+            {
+                "agents": [
+                    {
+                        "id": "a1",
+                        "task": "t",
+                        "done": True,
+                        "outcome": "failed",
+                        "error": f"boom{esc}]0;x\x07\n  ✅ forged",
+                    }
+                ]
+            },
+        )
+        assert esc not in out
+        assert "\x07" not in out
+        assert len(out.strip().splitlines()) == 1
+        assert "forged" in out  # kept as visible text, on the SAME line
 
 
 class TestGatewayApiClientPort:
@@ -1036,6 +1640,81 @@ class TestArtifactCli:
         assert excinfo.value.code == 1
         err = capsys.readouterr().err
         assert "refusing to read sensitive path" in err
+
+    @pytest.mark.parametrize(
+        ("action", "advice"),
+        [
+            ("list", "try again"),
+            ("save", "artifact list` before re-running"),
+            ("update", "artifact list` before re-running"),
+            ("delete", "artifact list` before re-running"),
+        ],
+    )
+    def test_timeout_reports_busy(
+        self,
+        action: str,
+        advice: str,
+        capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A gateway that took the request and never answered is busy, not a bare timeout.
+
+        A read only asks for a retry; a write may land after the client gives up,
+        so it points at ``artifact list`` instead of a blind re-run.
+        """
+        err = self._artifact_error(action, TimeoutError("timed out"), capsys, monkeypatch)
+        assert "gateway on port 5476 is up but did not answer in time (busy)" in err
+        assert advice in err
+
+    @pytest.mark.parametrize("action", ["list", "show", "save", "update", "delete", "versions"])
+    def test_refused_connection_reports_gateway_not_running(
+        self, action: str, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A refused connection means no gateway: say so, not urllib's text, and not busy."""
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        err = self._artifact_error(action, refused, capsys, monkeypatch)
+        assert "gateway not running (cannot reach dashboard on port 5476)" in err
+        assert "urlopen" not in err
+        assert "busy" not in err
+
+    def test_other_connection_failure_keeps_its_own_error(
+        self, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only a refused connection reads as not running; another failure keeps its text."""
+        reset = urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        err = self._artifact_error("list", reset, capsys, monkeypatch)
+        assert "Connection reset by peer" in err
+        assert "gateway not running" not in err
+
+    def _artifact_error(
+        self,
+        action: str,
+        exc: Exception,
+        capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> str:
+        """Run ``artifact <action>`` against a send that raises *exc*; return stderr."""
+        from kiro_crew.cli_commands import _artifact
+
+        monkeypatch.setattr("kiro_crew.cli_commands._client_port", lambda _p: 5476)
+        monkeypatch.setattr("kiro_crew.cli_commands.read_local_secret", lambda _p, **_kw: "s")
+        monkeypatch.setattr(
+            "kiro_crew.cli_commands._gateway_send", lambda *_a, **_k: (_ for _ in ()).throw(exc)
+        )
+        args = argparse.Namespace(
+            artifact_action=action,
+            slug="x",
+            name="x",
+            content="body",
+            content_file=None,
+            tags=None,
+            kind=None,
+            description=None,
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            _artifact(args)
+        assert excinfo.value.code == 1
+        return capsys.readouterr().err
 
     def test_update_refuses_sensitive_content_file(
         self, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch

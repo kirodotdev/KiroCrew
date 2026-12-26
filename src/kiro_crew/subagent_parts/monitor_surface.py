@@ -16,7 +16,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import os
     import time
 
     from kiro_crew.subagent import (
@@ -54,23 +53,35 @@ async def _end_orphan_process(
 
 
 def _is_pid_alive(pid: int) -> bool:
-    """Check if a PID is still running."""
+    """Check if a PID is still running: one that exited and waits to be reaped is not."""
     # os.kill(pid, 0) would terminate the process on Windows — probe instead.
-    return platform_compat.pid_exists(pid)
+    return platform_compat.pid_exists(pid) and platform_compat.pid_is_zombie(pid) is not True
 
 
 def _is_orphan_process(pid: int, spawned_at: float) -> bool:
     """Check if PID belongs to the original subagent (not a recycled PID).
 
-    Compares /proc/{pid} creation time against the recorded spawn time.
-    Returns False if the process was created after the agent was spawned
-    (indicating PID reuse).
+    Compares the process's start time, from ``/proc/<pid>/stat`` field 22,
+    against the recorded spawn time. Returns False if the process started after
+    the agent was spawned (indicating PID reuse), and when the start time cannot
+    be read: the process is gone, or there is no ``/proc`` (macOS, Windows).
+
+    A wall-clock step between the record and this call moves the answer, so
+    ``subagent_manager.pid_record.is_recorded_process`` asks it only for a
+    record that has no ``pid_incarnation`` field.
+
+    The ``/proc/<pid>`` directory's own ``st_ctime`` is not a start time: procfs
+    stamps it when it first builds that inode, at the first lookup of the pid or
+    again after the dentry was reclaimed, so a long-lived process can read as
+    newer than its record.
     """
-    try:
-        proc_stat = os.stat(f"/proc/{pid}")
-        return proc_stat.st_ctime <= spawned_at + 2.0
-    except (FileNotFoundError, OSError):
+    stat = platform_compat.read_proc_stat(pid)
+    if stat is None or stat.start_ticks is None:
         return False
+    age = platform_compat.process_age_secs(stat.start_ticks)
+    if age is None:
+        return False
+    return time.time() - age <= spawned_at + 2.0
 
 
 async def _kill_orphan_pid(pid: int) -> str | None:
@@ -111,9 +122,11 @@ async def _try_inject_orphan_notification(
     msg: str,
     meta: dict | None = None,
     delivery: SubagentDelivery | None = None,
+    *,
+    visible: bool = True,
 ) -> bool | str:
     return await self._monitor._try_inject_orphan_notification_impl(
-        parent_session, msg, meta, delivery
+        parent_session, msg, meta, delivery, visible=visible
     )
 
 
@@ -147,7 +160,9 @@ def _is_startup_stalled(
     return self._monitor._is_startup_stalled_impl(info, now, mono_now)
 
 
-def _note_tool_dispatch(info: SubagentInfo, event: Any) -> None:
+def _note_tool_dispatch(
+    info: SubagentInfo, event: Any, backend: str | None = None, servers: tuple[str, ...] = ()
+) -> None:
     """Record the in-flight tool for liveness attribution.
 
     Mirrors ``AcpSessionHandle``'s ``_inflight_tool`` snapshot: title, the
@@ -174,8 +189,18 @@ def _note_tool_dispatch(info: SubagentInfo, event: Any) -> None:
     under its toolCallId until its terminal result, so a parallel call that
     finishes first hands the slot back to one still running instead of
     emptying it.
+
+    *backend* is the harness the run is on; opencode's, pi's and claude's identity is
+    read from its fused name only there, and *servers* are the MCP servers the
+    session handed that harness (:meth:`ToolCallState.identity_of`). A later frame for a
+    call already held as a trusted wait (opencode's permission request, which
+    carries no wire title) keeps that identity and the seconds already read.
     """
-    server, tool_name = ToolCallState.identity_of(event)
+    server, tool_name = ToolCallState.identity_of(event, backend=backend, servers=servers)
+    call_id = getattr(event, "tool_call_id", "") or ""
+    prior = info._tool_tracker.active_calls.get(call_id) if call_id and not server else None
+    if prior is not None and prior[0].is_trusted_wait():
+        server, tool_name = prior[0].mcp_server_name, prior[0].tool_name
     state = ToolCallState(
         title=event.title or "",
         command=event.tool_input or "",
@@ -187,12 +212,15 @@ def _note_tool_dispatch(info: SubagentInfo, event: Any) -> None:
         # dashboard dispatch loop's can.
         dispatch_parked_secs=0.0,
         is_shell=bool(getattr(event, "is_shell", False)),
-        # Only a provenance-verified identity, or KAS's half-identity for a
-        # kirocrew-core call, names the server, so a frame without one cannot
-        # select the trusted wait contract.
+        # Only a provenance-verified identity, KAS's half-identity for a
+        # kirocrew-core call, or opencode's, pi's or claude's fused name for one,
+        # names the server, so a frame without one cannot select the trusted wait
+        # contract.
         mcp_server_name=server,
         tool_name=tool_name,
     )
+    if prior is not None:
+        state.refine_wait_input(prior[0].command)
     # A native child's call (``sub_session_id`` set) is judged but takes the
     # empty-id slot: its result goes to the backend's own session and never
     # reaches this loop, so a stored entry would never be popped. A normal call is
@@ -201,15 +229,30 @@ def _note_tool_dispatch(info: SubagentInfo, event: Any) -> None:
     if getattr(event, "sub_session_id", ""):
         info._tool_tracker.dispatch("", state)
     else:
-        info._tool_tracker.dispatch(getattr(event, "tool_call_id", "") or "", state)
+        info._tool_tracker.dispatch(call_id, state)
     SubagentManager._retire_subagent_oracle(info)
 
 
-def _note_tool_result(info: SubagentInfo, event: Any) -> None:
-    """Retire a call's attribution when its TERMINAL result arrives.
+def _note_tool_update(info: SubagentInfo, event: Any) -> None:
+    """Give a held trusted wait the seconds its ``tool_call_update`` first states.
 
-    The gate lives here rather than at the call site so the invariant is
-    directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
+    The duration counts from this update, so time spent waiting on a person's
+    approval of the call does not use it up. A shell call whose first frame named
+    no command takes it from this update (:meth:`ToolCallState.refine_shell_input`);
+    when that call is the judged one the oracle is retired, as a dispatch does.
+    """
+    call_id = getattr(event, "tool_call_id", "") or ""
+    tool_input = getattr(event, "tool_input", "")
+    entry = info._tool_tracker.active_calls.get(call_id)
+    if entry is not None:
+        entry[0].refine_wait_input(tool_input, time.monotonic())
+    if info._tool_tracker.refine_shell(call_id, tool_input):
+        SubagentManager._retire_subagent_oracle(info)
+
+
+def _note_tool_result(info: SubagentInfo, event: Any) -> None:
+    """Retire attribution on a terminal tool result or native dispatch roster row.
+
     The gate lives here rather than at the call site so the invariant is
     directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
     non-terminal progress updates, and treating one of those as the end of
@@ -230,14 +273,43 @@ def _note_tool_result(info: SubagentInfo, event: Any) -> None:
     retired only when the judged call actually changed — the signal the
     tracker returns.
     """
-    terminal = getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
-    if not (event.tool_final or terminal):
-        return
-    judged_changed = info._tool_tracker.result(
-        getattr(event, "tool_call_id", "") or "", terminal=True
-    )
-    if judged_changed:
-        SubagentManager._retire_subagent_oracle(info)
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_SUBAGENT_LIST
+
+    if getattr(event, "kind", "") == EVENT_SUBAGENT_LIST:
+        if event.runtime_global:
+            return
+        from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
+
+        # KAS reports native dispatch completion in the roster, not as a tool result.
+        terminal_keys = set()
+        for row in event.subagents or ():
+            if not isinstance(row, dict):
+                continue
+            key, status = row.get("dispatch_call"), row.get("status")
+            kind = status.get("type") if isinstance(status, dict) else None
+            if (
+                isinstance(key, str)
+                and key
+                and isinstance(kind, str)
+                and kind in TERMINAL_TOOL_STATUSES
+            ):
+                terminal_keys.add(key)
+        if not terminal_keys:
+            return
+        call_ids = [
+            call_id
+            for call_id in info._tool_tracker.active_calls
+            if liveness_key(call_id) in terminal_keys
+        ]
+    else:
+        terminal = getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
+        if not (event.tool_final or terminal):
+            return
+        call_ids = [getattr(event, "tool_call_id", "") or ""]
+
+    for call_id in call_ids:
+        if info._tool_tracker.result(call_id, terminal=True):
+            SubagentManager._retire_subagent_oracle(info)
 
 
 def _clear_tool_dispatch(info: SubagentInfo) -> None:

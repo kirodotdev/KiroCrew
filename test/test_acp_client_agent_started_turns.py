@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import json
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -20,11 +21,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
+from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import client_transport
-from kiro_crew.acp.client import _CLIENT_OWNERS, AcpClient, AcpError
+from kiro_crew.acp.client import _CLIENT_OWNERS, AcpClient, AcpError, ClaudeAcpClient
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
+from kiro_crew.acp.liveness import VERDICT_UNKNOWN
+from kiro_crew.acp.transport_errors import AcpTimeoutError
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
@@ -36,7 +42,8 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.session_directive import QUIET_END_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 _ACP_DIR = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "acp"
 # AcpClient binds members its owner modules define, so a stdout reader can live in any of them.
@@ -163,7 +170,43 @@ async def test_a_permission_request_between_turns_starts_a_turn() -> None:
     "kind", ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]
 )
 def test_each_activity_kind_starts_a_turn(kind: str) -> None:
-    assert _starts_agent_turn(JsonRpcMessage.from_dict(_update({"sessionUpdate": kind})))
+    assert _starts_agent_turn(
+        JsonRpcMessage.from_dict(_update({"sessionUpdate": kind})), ACP_BACKEND_CLAUDE
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_notice_between_turns_hands_off_and_streams_as_the_turn_text() -> None:
+    """A client that declares ``session.notices`` is sent an advisory as a ``notice``
+    where claude-agent-acp would send it a chunk (``session-notices.js``
+    ``noticeOrTranscriptUpdate``), so the notice starts the turn a chunk would."""
+    turns: list[AcpClient] = []
+    client, reader, _proc = _client(on_turn=turns.append)
+    notice = {
+        "sessionUpdate": "notice",
+        "severity": "info",
+        "title": "Task stopped by user",
+        "description": "build watcher.",
+    }
+
+    await _handed_off(client, reader, _usage(), _update(notice))
+
+    assert turns == [client]
+    assert _kinds(client) == ["usage_update", "notice"]
+    async with contextlib.aclosing(
+        client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+    ) as stream:
+        first = await stream.__anext__()
+        _feed(reader, _AUTONOMOUS_END)
+        rest = [e async for e in stream]
+
+    assert (first.kind, first.text) == (
+        EVENT_TEXT_CHUNK,
+        "\n\n> **Task stopped by user:** build watcher.\n\n",
+    )
+    assert first.harness_notice.title == "Task stopped by user"
+    assert [e.kind for e in rest] == [EVENT_COMPLETE]
+    await _stop_restarted_reader(client)
 
 
 @pytest.mark.parametrize(
@@ -402,6 +445,23 @@ async def test_frames_no_snapshot_supersedes_are_kept_in_arrival_order() -> None
 
 
 @pytest.mark.asyncio
+async def test_an_agent_started_turn_that_is_only_the_end_token_yields_no_text() -> None:
+    """``stream_unsolicited`` reads its turn through the quiet-end token drop
+    (``test_acp_end_token.py``), as a prompt turn does."""
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk(QUIET_END_TOKEN))
+    _feed(reader, _AUTONOMOUS_END)
+
+    async with contextlib.aclosing(
+        client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+    ) as stream:
+        kinds = [e.kind async for e in stream]
+
+    assert kinds == [EVENT_COMPLETE]
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
 async def test_superseded_end_markers_between_turns_do_not_change_where_the_turn_ends() -> None:
     turns: list[AcpClient] = []
     client, reader, _proc = _client(on_turn=turns.append)
@@ -471,6 +531,43 @@ async def test_the_reader_runs_after_a_cancelled_turn() -> None:
     await _handed_off(client, reader, _chunk("background finished"))
 
     assert turns == [client]
+
+
+async def _run_entry(client: AcpClient, entry: str) -> None:
+    if entry == "send_message":
+        await client.send_message("first", timeout=FALLBACK_TIMEOUT_SECS)
+        return
+    stream = getattr(client, entry)("first", timeout=FALLBACK_TIMEOUT_SECS)
+    async with contextlib.aclosing(stream):
+        async for _event in stream:
+            pass
+
+
+@pytest.mark.parametrize("failure", ["refused", "cancelled"])
+@pytest.mark.parametrize("entry", ["stream_events", "send_message_stream", "send_message"])
+@pytest.mark.asyncio
+async def test_a_prompt_that_never_went_out_leaves_the_reader_free_to_start(
+    entry: str, failure: str
+) -> None:
+    """A prompt entry that ends before its prompt is sent ends its turn too.
+
+    Otherwise ``_turn_done`` stays clear, the idle reader never starts, and the
+    reply the agent sends next (a background command finishing) waits in the pipe
+    for the next prompt, which shows it under that message.
+    """
+    turns: list[AcpClient] = []
+    client, reader, _sent = _steering_client(on_turn=turns.append)
+    raised: type[BaseException] = AcpError if failure == "refused" else asyncio.CancelledError
+    client._send_prompt = AsyncMock(side_effect=raised("not sent"))
+
+    with pytest.raises(raised):
+        await _run_entry(client, entry)
+
+    assert client._turn_done.is_set()
+    _feed(reader, _chunk("the background job finished"))
+    await _reader_exits(client)
+    assert turns == [client]
+    assert client._agent_turn_pending() is True
 
 
 @pytest.mark.parametrize("case", ["no_callback", "turn_in_flight", "dead"])
@@ -601,7 +698,7 @@ def test_the_claude_adapter_binds_the_reader_once_across_respawns(monkeypatch, t
         claude_mod, "_resolve_claude_acp_bin", lambda: (["/opt/bin/claude-agent-acp"], "")
     )
     monkeypatch.setattr(claude_mod, "_claude_adapter_installed_version", lambda _argv: "0.87.0")
-    monkeypatch.setattr(AcpClient, "_seed_session_settings", AsyncMock())
+    monkeypatch.setattr(ClaudeAcpClient, "_seed_session_settings", AsyncMock())
     monkeypatch.setattr(AcpClient, "_prepare_session_mcp", AsyncMock())
     ctx = SpawnContext(
         agent="kirocrew", work_dir=tmp_path, model=None, environ={}, home=tmp_path, session=client
@@ -834,6 +931,107 @@ async def test_a_request_wait_that_puts_the_first_frame_back_keeps_the_hand_off(
     assert turns == [client]
 
 
+# ── Reading the turn while another reader holds its frames ──
+
+
+async def _collect(stream) -> list:
+    async with contextlib.aclosing(stream) as events:
+        return [e async for e in events]
+
+
+@pytest.mark.parametrize("site", _READERS_IN_THE_HAND_OFF_WINDOW)
+@pytest.mark.asyncio
+async def test_stream_unsolicited_waits_for_a_reader_that_holds_the_turns_frames(
+    site: str,
+) -> None:
+    """A config-option push in the hand-off window must not leave the turn unread.
+
+    The turn reads only once that reader has put the frames back, and then reads
+    every one of them in order, the first included.
+    """
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk("one"))
+    if site == "_wait_for_response":
+        holder = asyncio.ensure_future(client._wait_for_response(9, timeout=FALLBACK_TIMEOUT_SECS))
+        ends: tuple[dict, ...] = ({"jsonrpc": "2.0", "id": 9, "result": {}},)
+    elif site == "wait_for_compaction":
+        holder = asyncio.ensure_future(client.wait_for_compaction(timeout=FALLBACK_TIMEOUT_SECS))
+        ends = (_COMPACTED, _METADATA)
+    else:
+        holder = asyncio.ensure_future(
+            client._drain_post_compaction_metadata(grace=FALLBACK_TIMEOUT_SECS)
+        )
+        ends = (_METADATA,)
+    _feed(reader, _chunk("two"))
+    await async_wait_until(lambda: len(client._agent_turn_held or ()) == 2)
+    assert client.has_pending_agent_turn() is True
+
+    turn = asyncio.ensure_future(_collect(client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)))
+    hold_end = client._agent_turn_hold_end
+    assert hold_end is not None
+    await async_wait_until(lambda: bool(hold_end._waiters) or turn.done())
+    assert not turn.done()
+    _feed(reader, *ends)
+    await await_until(holder, what="the reader in the window")
+    _feed(reader, _chunk("three"), _AUTONOMOUS_END)
+    events = await await_until(turn, what="the agent-started turn")
+
+    assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["one", "two", "three"]
+    assert events[-1].kind == EVENT_COMPLETE
+    assert client.has_pending_agent_turn() is False
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_counts_as_pending_while_a_reader_holds_its_first_frame() -> None:
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk("one"))
+    wait = asyncio.ensure_future(client._wait_for_response(9, timeout=FALLBACK_TIMEOUT_SECS))
+    await async_wait_until(lambda: client._agent_turn_held == [client._agent_turn_start])
+
+    assert client._agent_turn_pending() is False
+    assert client.has_pending_agent_turn() is True
+    _feed(reader, {"jsonrpc": "2.0", "id": 9, "result": {}})
+    await await_until(wait, what="the request wait")
+    assert client.has_pending_agent_turn() is True
+
+    loop = client._prompt_loop(5, FALLBACK_TIMEOUT_SECS)
+    await loop.__anext__()
+    await loop.aclose()
+    assert client.has_pending_agent_turn() is False
+    await client._stop_idle_reader()
+
+
+@pytest.mark.parametrize("ended_by", ["_reset_state", "_kill_process"])
+@pytest.mark.asyncio
+async def test_a_kill_or_reset_wakes_a_stream_waiting_for_the_held_frames(
+    ended_by: str, monkeypatch
+) -> None:
+    # On Windows the kill drains the real process tree, which a mock process has none of.
+    monkeypatch.setattr(
+        platform_compat, "terminate_windows_asyncio_tree", AsyncMock(return_value=True)
+    )
+    client, reader, proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk("one"))
+    wait = asyncio.ensure_future(client._wait_for_response(9, timeout=FALLBACK_TIMEOUT_SECS))
+    await async_wait_until(lambda: client._agent_turn_held == [client._agent_turn_start])
+    turn = asyncio.ensure_future(_collect(client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)))
+    hold_end = client._agent_turn_hold_end
+    assert hold_end is not None
+    await async_wait_until(lambda: bool(hold_end._waiters) or turn.done())
+
+    if ended_by == "_reset_state":
+        client._reset_state()
+    else:
+        await client._kill_process()
+
+    assert await await_until(turn, what="the woken agent-started turn") == []
+    assert client.has_pending_agent_turn() is False
+    proc.stdin.write.assert_not_called()
+    _feed(reader, {"jsonrpc": "2.0", "id": 9, "result": {}})
+    await await_until(wait, what="the request wait")
+
+
 # ── stream_unsolicited ──
 
 
@@ -855,6 +1053,104 @@ async def test_stream_unsolicited_sends_nothing_and_ends_on_the_autonomous_resul
     # The frame after the end marker is left for the restarted reader: a new turn.
     await async_wait_until(lambda: len(turns) == 2, timeout=5)
     assert client._agent_turn_pending() is True
+    assert client._buffer[0].params["update"]["content"]["text"] == "next turn"
+
+
+@contextlib.contextmanager
+def _no_generator_finalization():
+    """Keep every async generator started inside alive, as a reference cycle does until a
+    later collection: only an explicit close runs its ``finally``."""
+    hooks = sys.get_asyncgen_hooks()
+    kept: list[object] = []
+
+    def firstiter(agen: object) -> None:
+        kept.append(agen)
+        if hooks.firstiter is not None:
+            hooks.firstiter(agen)
+
+    sys.set_asyncgen_hooks(firstiter=firstiter, finalizer=hooks.finalizer)
+    try:
+        yield
+    finally:
+        sys.set_asyncgen_hooks(*hooks)
+        kept.clear()
+
+
+@pytest.mark.parametrize("stops_at_the_completion", [False, True])
+@pytest.mark.asyncio
+async def test_an_agent_started_turn_ends_without_waiting_on_garbage_collection(
+    stops_at_the_completion: bool,
+) -> None:
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk("build passed"))
+
+    async def read() -> list:
+        events: list = []
+        async with contextlib.aclosing(
+            client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+        ) as stream:
+            async for event in stream:
+                events.append(event)
+                if stops_at_the_completion and event.kind == EVENT_COMPLETE:
+                    break
+        return events
+
+    with _no_generator_finalization():
+        _feed(reader, _AUTONOMOUS_END)
+        events = await await_until(asyncio.ensure_future(read()), what="the agent-started turn")
+
+    assert events[-1].kind == EVENT_COMPLETE
+    assert client._turn_lock.locked() is False
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_prompts_reply_frees_the_turn_without_waiting_on_garbage_collection() -> None:
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    client.ensure_ready = AsyncMock()
+    client._send_prompt = AsyncMock(return_value=8)
+
+    with _no_generator_finalization():
+        prompt = asyncio.ensure_future(client.send_message("hi", timeout=FALLBACK_TIMEOUT_SECS))
+        await _parked(reader)
+        _feed(reader, _chunk("answer"), {"jsonrpc": "2.0", "id": 8, "result": {}})
+        assert await await_until(prompt, what="the prompt's reply") == "answer"
+
+        assert client._turn_lock.locked() is False
+        assert client._stdout_claims == 0
+
+
+@pytest.mark.asyncio
+async def test_a_scheduler_fire_ends_on_its_costed_usage_update_and_not_on_a_mid_turn_one() -> None:
+    """A ScheduleWakeup cycle's result has no origin (acp_frames shape, adapter 0.114.0).
+
+    Its usage_updates carry ``_claude/model`` and no ``_claude/origin``; only the
+    closing one carries ``cost``, so the turn ends there and not mid-turn.
+    """
+    model_meta = {"_claude/model": "<model>"}
+    turns: list[AcpClient] = []
+    client, reader, _proc = _client(on_turn=turns.append)
+    await _handed_off(client, reader, _chunk("It's"))
+    _feed(
+        reader,
+        _with_meta(_usage(used=20), model_meta),
+        _chunk(" 13:10 UTC."),
+        _with_meta(_usage(used=21), model_meta),
+        _with_meta(_costed_usage(0.01, used=21), model_meta),
+        _chunk("next turn"),
+    )
+
+    async with contextlib.aclosing(
+        client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+    ) as stream:
+        events = [e async for e in stream]
+
+    assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["It's", " 13:10 UTC."]
+    assert events[-1].kind == EVENT_COMPLETE
+    assert events[-1].stop_reason == "end_turn"
+    assert [e.kind for e in events].count(EVENT_COMPLETE) == 1
+    # The frame after the closing usage_update is left for the restarted reader.
+    await async_wait_until(lambda: len(turns) == 2, timeout=FALLBACK_TIMEOUT_SECS)
     assert client._buffer[0].params["update"]["content"]["text"] == "next turn"
 
 
@@ -903,6 +1199,89 @@ async def test_stream_unsolicited_ends_on_the_timeout_gate() -> None:
     assert events[-1].kind == EVENT_COMPLETE
     assert events[-1].synthetic_completion is True
     await _stop_restarted_reader(client)
+
+
+_PLAN = _update(
+    {
+        "sessionUpdate": "plan",
+        "entries": [{"content": "check the build", "priority": "medium", "status": "pending"}],
+    }
+)
+_ASK = {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/request_permission",
+    "params": {
+        "sessionId": "s1",
+        "toolCall": {"toolCallId": "t1", "title": "fs_write"},
+        "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}],
+    },
+}
+
+
+@pytest.fixture
+def _stale_gate_expired(_floor_monkeypatch) -> None:
+    """Any silence is past the stale-turn cutoff, and a silent read returns quickly."""
+    _floor_monkeypatch.setattr(acp_client, "_STALE_TURN_TIMEOUT", 0)
+    _floor_monkeypatch.setattr(
+        acp_client,
+        "_READ_TIMEOUT",
+        0.05,  # flake-ok: silent-read poll interval, no test waits on it
+    )
+
+
+async def _read_approving(client: AcpClient) -> list:
+    events = []
+    async with contextlib.aclosing(client.stream_unsolicited()) as stream:
+        async for event in stream:
+            events.append(event)
+            if event.kind == EVENT_PERMISSION_REQUEST:
+                await client.approve_tool(event.request_id, "allow")
+    return events
+
+
+@pytest.mark.parametrize("first", [_THOUGHT, _PLAN, _ASK], ids=["thought", "plan", "permission"])
+@pytest.mark.asyncio
+async def test_an_agent_turn_that_goes_silent_before_any_text_ends_on_the_stale_turn_gate(
+    first: dict, _stale_gate_expired: None
+) -> None:
+    """The cycle goes quiet after a frame that is not text and sends no closing frame.
+
+    The adapter skips the closing usage_update of a cycle no assistant message set
+    usage for. With no response to wait for either, only the stale-turn gate can end
+    this read before the prompt timeout.
+    """
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    client._consult_liveness_model_wait = AsyncMock(return_value=(VERDICT_UNKNOWN, "no movement"))
+    await _handed_off(client, reader, first)
+
+    # The read keeps the configured prompt timeout, which is hours, so only the
+    # stale-turn gate can end it within this wait.
+    events = await await_until(
+        asyncio.ensure_future(_read_approving(client)),
+        what="the silent agent-started turn to end",
+    )
+
+    assert events[-1].kind == EVENT_COMPLETE
+    assert events[-1].synthetic_completion is True
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_user_turn_that_goes_silent_after_thinking_is_not_ended_by_the_stale_turn_gate(
+    _stale_gate_expired: None,
+) -> None:
+    client, reader, _proc = _client()
+    client._consult_liveness_model_wait = AsyncMock(return_value=(VERDICT_UNKNOWN, "no movement"))
+    client._buffer.append(JsonRpcMessage.from_dict(_THOUGHT))
+
+    with pytest.raises(AcpTimeoutError):
+        async for _event in client._dispatch_events(
+            5, 0.5  # flake-ok: the user turn must run to this deadline; that is what is tested
+        ):
+            pass
+
+    client._consult_liveness_model_wait.assert_not_awaited()
 
 
 @pytest.mark.asyncio

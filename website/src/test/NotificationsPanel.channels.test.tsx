@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, fireEvent, screen, waitFor } from '@testing-library/react'
+import { render, fireEvent, screen, waitFor, within, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
@@ -27,11 +27,15 @@ const CHANNELS: NotificationChannel[] = [
 
 const mockChannels = vi.fn()
 const mockUpdate = vi.fn().mockResolvedValue({})
+const mockConfig = vi.fn()
+const mockPatchConfig = vi.fn()
 
 vi.mock('../api/client', () => ({
   api: {
     notificationChannels: (...args: unknown[]) => mockChannels(...args),
     updateNotificationChannelSettings: (...args: unknown[]) => mockUpdate(...args),
+    kirocrewConfig: (...args: unknown[]) => mockConfig(...args),
+    patchConfig: (...args: unknown[]) => mockPatchConfig(...args),
   },
 }))
 
@@ -39,7 +43,10 @@ beforeEach(() => {
   localStorage.clear()
   __resetForTests()
   mockChannels.mockReset().mockResolvedValue({ channels: CHANNELS })
-  mockUpdate.mockClear()
+  mockUpdate.mockReset().mockResolvedValue({})
+  // Unreadable unless a test serves it, so the other tests see no config.
+  mockConfig.mockReset().mockRejectedValue(new Error('config not served'))
+  mockPatchConfig.mockReset().mockResolvedValue({})
   ;(window as unknown as { AudioContext: unknown }).AudioContext = vi.fn(() => ({
     state: 'running', currentTime: 0, destination: {},
     resume: vi.fn(() => Promise.resolve()),
@@ -81,6 +88,24 @@ describe('NotificationsPanel channels section', () => {
     expect(screen.queryByText('turn')).toBeNull()
   })
 
+  it('names the relay channel as the Crew switcher names its group: Remote Crews', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.relay', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText('Remote Crews')).toBeTruthy()
+    expect(screen.queryByText('relay')).toBeNull()
+  })
+
+  it('names the update channel for the product, so it reads apart from App updates', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.update', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText('Kiro Crew updates')).toBeTruthy()
+    expect(screen.queryByText('update')).toBeNull()
+  })
+
   it('keeps only the mute consequence under the Sources heading; what the section is sits in its tip', async () => {
     renderPanel()
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
@@ -94,6 +119,62 @@ describe('NotificationsPanel channels section', () => {
     await waitFor(() => expect(screen.getByText('approval')).toBeTruthy())
     expect(screen.getByText('protected')).toBeTruthy()
     expect(screen.queryByRole('switch', { name: /system\.approval/ })).toBeNull()
+  })
+
+  it('explains when each system source fires, and leaves app rows without a tip', async () => {
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
+    const tips = screen.getAllByRole('button', { name: 'More information' })
+    // Six system rows in the fixture, each with a tip, plus the Sources section's
+    // own hint (#31472), the App sessions section's hint and the Smart notification
+    // row's hint; the two app rows get none.
+    expect(tips).toHaveLength(9)
+    const cronRow = screen.getByText('cron').closest('div') as HTMLElement
+    const cronTip = within(cronRow).getByRole('button', { name: 'More information' })
+    expect(cronTip.getAttribute('title')).toBe(
+      'When a scheduled job finishes or fails. If it keeps giving the same result or error, each repeat is still noted here, marked as a repeat.',
+    )
+    // Protected row: the tip sits after the lock and the protected text is unchanged.
+    const approvalRow = screen.getByText('approval').closest('div') as HTMLElement
+    expect(within(approvalRow).getByRole('button', { name: 'More information' }).getAttribute('title'))
+      .toBe('When an agent is stopped until you approve a tool it wants to use.')
+    expect(screen.getByText('Always interrupts — cannot be muted or lowered')).toBeTruthy()
+    const appRow = screen.getByText('ticket-update').closest('div') as HTMLElement
+    expect(within(appRow).queryByRole('button', { name: 'More information' })).toBeNull()
+  })
+
+  it('sets the Host battery level from its row: Never with no level stored, 20% on a pick', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.battery', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    mockConfig.mockResolvedValue({})
+    renderPanel()
+    const level = await screen.findByRole('combobox', { name: 'Warn at' })
+    // The name is a label on the row, not an aria-label only a screen reader hears.
+    expect(screen.getByText('Warn at')).toBeVisible()
+    await waitFor(() => expect(level).toHaveTextContent('Never'))
+    fireEvent.click(level)
+    fireEvent.click(await screen.findByRole('option', { name: '20%' }))
+    await waitFor(() => expect(mockPatchConfig).toHaveBeenCalledWith('power.low_battery_pct', 20))
+  })
+
+  it('says on the Host battery row when its level cannot be read', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.battery', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText("Couldn't load the low battery level. The list is unavailable until it loads.")).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Warn at' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows no tip for a system channel this build does not know', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.future', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('future')).toBeTruthy())
+    const futureRow = screen.getByText('future').closest('div') as HTMLElement
+    expect(within(futureRow).queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
   it('marks unregistered channels as retained', async () => {
@@ -141,6 +222,66 @@ describe('NotificationsPanel channels section', () => {
     expect(member.getAttribute('aria-checked')).toBe('false')
   })
 
+  it('sends a second save of one channel only once the first is answered, so the later click is stored', async () => {
+    // Two overlapping saves could reach the server in either order, and the
+    // earlier click would then be the value it keeps.
+    let answerFirst!: () => void
+    mockUpdate.mockImplementationOnce(() => new Promise(resolve => { answerFirst = () => resolve({}) }))
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
+    const cron = screen.getByRole('switch', { name: /system\.cron/ })
+    fireEvent.click(cron)
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('false'))
+    fireEvent.click(cron)
+    // The unmute shows at once; its save waits behind the mute's.
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('true'))
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    await act(async () => { answerFirst() })
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(2))
+    expect(mockUpdate.mock.calls.map(c => c[1])).toEqual([{ muted: true }, { muted: false }])
+  })
+
+  it('re-reads the list only once a channel\'s queued saves have all answered', async () => {
+    // A read after the first answer would beat the second save to the server
+    // and put the first click back on screen.
+    let answered = 0
+    const answers: (() => void)[] = []
+    mockUpdate.mockImplementation(() => new Promise(resolve => { answers.push(() => { answered += 1; resolve({}) }) }))
+    const answeredAtRead: number[] = []
+    mockChannels.mockReset().mockResolvedValueOnce({ channels: CHANNELS })
+      .mockImplementation(async () => { answeredAtRead.push(answered); return { channels: CHANNELS } })
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
+    const cron = screen.getByRole('switch', { name: /system\.cron/ })
+    fireEvent.click(cron)
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('false'))
+    fireEvent.click(cron)
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('true'))
+    await act(async () => { answers[0]() })
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await act(async () => { answers[1]() })
+    await waitFor(() => expect(answeredAtRead.length).toBeGreaterThan(0))
+    expect(answeredAtRead).toEqual([2])
+  })
+
+  it('re-reads the list after a save that lands while an earlier save\'s read is still out', async () => {
+    // That earlier read may have been answered before the save landed, so only
+    // a fresh read shows what the server keeps. The first save's read never
+    // answers here, which keeps that save pending while the second one lands.
+    mockChannels.mockReset().mockResolvedValueOnce({ channels: CHANNELS })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ channels: CHANNELS })
+    renderPanel()
+    await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
+    const cron = screen.getByRole('switch', { name: /system\.cron/ })
+    fireEvent.click(cron)
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('false'))
+    await waitFor(() => expect(mockChannels).toHaveBeenCalledTimes(2))
+    fireEvent.click(cron)
+    await waitFor(() => expect(mockChannels).toHaveBeenCalledTimes(3))
+    expect(mockUpdate.mock.calls.map(c => c[1])).toEqual([{ muted: true }, { muted: false }])
+  })
+
   it('two refused mutes of one channel roll back to the stored value, not to the first optimistic one', async () => {
     mockChannels.mockReset().mockResolvedValueOnce({ channels: CHANNELS }).mockImplementation(() => new Promise(() => {}))
     const refusals: ((e: Error) => void)[] = []
@@ -152,14 +293,16 @@ describe('NotificationsPanel channels section', () => {
     // The first mute shows before the second click, which then unmutes.
     await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('false'))
     fireEvent.click(cron)
+    await waitFor(() => expect(cron.getAttribute('aria-checked')).toBe('true'))
+    // The second save goes out only once the first is answered.
+    refusals[0](new Error('first refused'))
     await waitFor(() => expect(refusals).toHaveLength(2))
     expect(mockUpdate.mock.calls.map(c => c[1])).toEqual([{ muted: true }, { muted: false }])
-    refusals[0](new Error('first refused'))
     refusals[1](new Error('second refused'))
-    // Each failure's settle asks for a refetch (which never answers here), so
-    // the third read means both rollbacks have run. Both saves failed, so the
-    // switch shows what the server holds: unmuted.
-    await waitFor(() => expect(mockChannels).toHaveBeenCalledTimes(3))
+    // Only the last save's settle asks for a refetch (which never answers
+    // here), so the second read means both rollbacks have run. Both saves
+    // failed, so the switch shows what the server holds: unmuted.
+    await waitFor(() => expect(mockChannels).toHaveBeenCalledTimes(2))
     expect(cron.getAttribute('aria-checked')).toBe('true')
   })
 

@@ -109,7 +109,7 @@ class _Provider:
         for ev in events:
             yield ev
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -155,7 +155,7 @@ def _assert_steered_then_rejected(provider: _Provider, *fragments: str) -> str:
 
 
 def _recording_steer(client: _Provider, order: list[str]):
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         client.calls.append("steer")
         client.steered.append(message)
@@ -292,7 +292,7 @@ async def test_refine_backend_without_steer_only_rejects(refine_sel):
 async def test_refine_a_failing_steer_still_rejects(refine_sel):
     client = _Provider(request_id="r7")
 
-    async def _boom(message: str) -> bool:
+    async def _boom(message: str, *, origin: str = "user") -> bool:
         client.calls.append("steer")
         raise RuntimeError("pipe closed")
 
@@ -301,6 +301,30 @@ async def test_refine_a_failing_steer_still_rejects(refine_sel):
     await _run_refine(state, "x")
     assert client.calls == ["steer", "reject"]
     assert state._refine_status == "done"
+
+
+@pytest.mark.asyncio
+async def test_refine_drops_the_notices_steer_acknowledgement_from_the_spec(refine_sel):
+    """The ack is protocol: the drafted spec is the answer."""
+    client = _Provider(
+        events=[
+            LLMEvent(kind=EVENT_PERMISSION_REQUEST, title="Read file", request_id="r7"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="[STEERING steer-83cc1f2a: The notice"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=" named the rule.]# Task: T"),
+            LLMEvent(kind=EVENT_COMPLETE),
+        ]
+    )
+    state = _refine_state(client)
+    # The status read answers while the session resets: it must already be clean.
+    texts_at_reset: list[str] = []
+    state.sessions.reset = AsyncMock(
+        side_effect=lambda _key: texts_at_reset.append(state._refine_text)
+    )
+    await _run_refine(state, "x")
+    assert client.calls == ["steer", "reject"]
+    assert texts_at_reset == ["# Task: T"]
+    assert state._refine_status == "done"
+    assert state.broadcast_ws.call_args.args[1]["text"] == "# Task: T"
 
 
 # ── The new cause's wording ──────────────────────────────────────────────────

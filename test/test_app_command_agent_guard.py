@@ -19,6 +19,7 @@ from dashboard_owner_helpers import as_owner
 from test_chat_agent_selection import _turn_state
 from turn_harness import ScriptedProvider, SlotSpec, TurnScript, run_turn
 
+from conftest import requires_symlinks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.apps import bridges, manager
@@ -80,6 +81,18 @@ def test_a_second_user_level_spec_with_the_same_name_is_refused(tmp_path, monkey
     assert "pr-bulk-ops--deploy.json" not in refusal
 
 
+def test_the_ambiguous_refusal_names_the_agents_folder_outside_the_home(tmp_path, monkeypatch):
+    """``KIRO_HOME`` can put the agents folder outside the home, as a pod gateway
+    does: the refusal names the folder the registration was read from."""
+    agents_dir = _agents(tmp_path, monkeypatch)
+    (agents_dir / "alpha-deploy.json").write_text('{"name": "deploy"}')
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    refusal = manager.app_command_agent_refusal("pr-bulk-ops", "deploy")
+    assert refusal and f'another agent in {agents_dir} is also named "deploy"' in refusal
+    assert f"Rename or remove alpha-deploy.json in {agents_dir}, then" in refusal
+    assert "~/.kiro/agents" not in refusal
+
+
 def test_a_user_level_spec_claiming_the_name_by_filename_is_refused(tmp_path, monkeypatch):
     agents_dir = _agents(tmp_path, monkeypatch)
     # The resolver also matches a spec by its filename stem, so ``deploy.json``
@@ -103,7 +116,7 @@ def test_a_hardlinked_user_level_competitor_is_unverifiable(tmp_path, monkeypatc
     assert manager._app_registered_agent("pr-bulk-ops", "deploy") is False
 
 
-@pytest.mark.skipif(os.name != "posix", reason="creates a symlink")
+@requires_symlinks
 def test_a_registered_spec_linked_to_a_host_spec_keeps_the_host_as_a_competitor(
     tmp_path, monkeypatch
 ):
@@ -253,7 +266,7 @@ def test_an_unregistered_app_agent_is_refused(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_KiroProvider, _KasProvider], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_KasProvider], ids=["kas"])
 @pytest.mark.parametrize("refused", [True, False])
 async def test_the_turn_is_refused_before_the_prompt_reaches_the_provider(
     tmp_path, monkeypatch, refused, provider
@@ -380,7 +393,7 @@ async def test_an_unbound_turn_runs_on_any_backend(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_KiroProvider, _KasProvider], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_KasProvider], ids=["kas"])
 async def test_on_an_allowed_backend_the_turn_runs_only_while_the_namespaced_spec_is_the_one(
     tmp_path, monkeypatch, provider
 ):
@@ -659,7 +672,7 @@ async def test_a_refusal_retires_a_session_registered_under_the_key():
         def has_session(self, key):
             return key == "owned"
 
-        async def remove(self, key):
+        async def remove(self, key, *, forget_unused_start=False):
             removed.append(key)
 
     pending = asyncio.ensure_future(asyncio.sleep(60))

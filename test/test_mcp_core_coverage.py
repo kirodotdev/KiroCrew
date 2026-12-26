@@ -20,6 +20,7 @@ from __future__ import annotations
 import email.message
 import io
 import json
+import os
 import urllib.error
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import mcp_core
 from kiro_crew.history import INCOGNITO_MEMORY_MODES
@@ -111,14 +113,14 @@ class TestHttpErrorBody:
         assert "HTTP Error 500" in _http_error_body(err)["error"]
 
     def test_credentials_in_error_body_are_redacted(self):
-        secret = "AKIA" + "I" * 16
+        secret = github_classic(seed=151)
         err = _http_error(400, json.dumps({"error": f"bad key {secret}"}).encode())
         assert secret not in _http_error_body(err)["error"]
 
     @pytest.mark.parametrize(
         ("code", "expected"),
         [
-            ("caller_record_missing", "cron or subagent record no longer exists"),
+            ("caller_record_missing", "cron, subagent or workflow run record no longer exists"),
             ("unix_peer_unverified", "could not verify this Unix-socket caller"),
             ("peer_session_mismatch", "bound to a different session"),
         ],
@@ -287,6 +289,15 @@ class TestExtractHistorySnippet:
     def test_blank_needle_returns_empty(self):
         assert _extract_history_snippet([{"role": "user", "content": "hi"}], "   ") == ""
 
+    def test_a_short_term_inside_an_earlier_word_does_not_take_the_snippet(self):
+        msgs = [
+            {"role": "user", "content": "please maintain the release notes"},
+            {"role": "assistant", "content": "we started tracking ai usage per team"},
+        ]
+        out = _extract_history_snippet(msgs, "ai usage tracking")
+        assert "<<<usage>>>" in out
+        assert "maintain" not in out
+
     def test_tool_roles_are_skipped(self):
         msgs = [
             {"role": "tool", "content": "needle in a tool trace"},
@@ -321,7 +332,7 @@ class TestExtractHistorySnippet:
         assert len(out) <= mcp_core._SNIPPET_MAX_LEN
 
     def test_credentials_inside_the_snippet_are_redacted(self):
-        secret = "AKIA" + "J" * 16
+        secret = github_classic(seed=152)
         content = f"deploy needle with {secret} attached"
         out = _extract_history_snippet([{"role": "user", "content": content}], "needle")
         assert secret not in out
@@ -342,6 +353,44 @@ class TestFormatAnchor:
         assert "chars 0:400" in out
         assert out.count("a" * 100) == 1
         assert out.count("b" * 100) == 1
+
+    def test_offsets_and_context_are_shown_together(self):
+        out = _format_anchor(
+            {"quote": "hi", "start_offset": 3, "end_offset": 5, "prefix": "say ", "suffix": " now"}
+        )
+        assert out == ' [on: "hi", chars 3:5, before "say ", after " now"]'
+
+    def test_non_string_or_empty_context_is_left_out(self):
+        assert _format_anchor({"quote": "hi", "prefix": 3, "suffix": ""}) == ' [on: "hi"]'
+
+    def test_prefix_only_is_shown_as_before(self):
+        assert _format_anchor({"quote": "hi", "prefix": "say "}) == ' [on: "hi", before "say "]'
+
+    def test_context_is_json_quoted_and_trimmed_to_the_quote_side(self):
+        prefix = "x" * 50 + 'end of "row"\nThe '
+        suffix = " is linked" + "y" * 50
+        out = _format_anchor({"quote": "hi", "prefix": prefix, "suffix": suffix})
+        shown_before = prefix[-mcp_core._ANCHOR_CONTEXT_SHOWN :]
+        shown_after = suffix[: mcp_core._ANCHOR_CONTEXT_SHOWN]
+        expected = (
+            f' [on: "hi", before {json.dumps(shown_before)}, after {json.dumps(shown_after)}]'
+        )
+        assert out == expected
+        assert "\\n" in out  # a newline in the context stays on one output line
+
+    def test_repeated_quote_comments_read_differently(self):
+        first = _format_anchor({"quote": "alpha page", "prefix": "| ", "suffix": " | team-a"})
+        second = _format_anchor({"quote": "alpha page", "prefix": "The ", "suffix": " is linked"})
+        assert first != second
+        assert '"The "' in second and '" is linked"' in second
+
+    def test_long_quote_keeps_truncation_and_adds_context(self):
+        quote = "a" * 200 + "b" * 200
+        out = _format_anchor(
+            {"quote": quote, "start_offset": 0, "end_offset": 400, "prefix": "p", "suffix": "s"}
+        )
+        assert "TRUNCATED: 200 chars omitted, chars 0:400]" in out
+        assert out.endswith('"' + "b" * 100 + '", before "p", after "s"]')
 
 
 # ── select_crew ───────────────────────────────────────────────────────────
@@ -621,7 +670,7 @@ class TestWorkflowAuthor:
         assert "ctx.agent()" in out
 
     def test_authored_source_is_redacted(self):
-        secret = "AKIA" + "K" * 16
+        secret = github_classic(seed=153)
         resp = {"ok": True, "source": f"token = '{secret}'"}
         with patch.object(mcp_core, "_post", return_value=resp):
             out = _call_tool("workflow_author", {"intent": "do a thing"})
@@ -750,6 +799,42 @@ class TestWorkflowDefinitionLibrary:
         assert mocked.call_args[0][0] == "/api/workflows/definitions?q=debugging"
         assert "/workflow debug-project" in out
 
+    def test_list_never_offers_an_empty_or_none_command(self):
+        """A listed workflow is offered under its slug, else its id, and never
+        as ``/workflow `` or ``/workflow None``: one with no usable ref, or
+        whose read listed both refs as shadowed, is left out."""
+        response = {
+            "definitions": [
+                {"id": "wfd_free", "slug": None, "revision": 1, "name": "No Slug"},
+                {"id": "wfd_blank", "slug": "   ", "revision": 1, "name": "Blank Slug"},
+                {"id": None, "slug": None, "revision": 1, "name": "Nothing"},
+                {"slug": "", "revision": 1, "name": "Missing Id"},
+                {
+                    "id": "wfd_held",
+                    "slug": "held",
+                    "shadowed_refs": ["held", "wfd_held"],
+                    "revision": 1,
+                    "name": "Both Held",
+                },
+            ]
+        }
+        with patch.object(mcp_core, "_get", return_value=response):
+            out = _call_tool("workflow_library_list", {})
+
+        assert "/workflow None" not in out
+        assert "/workflow `" not in out and "/workflow  " not in out
+        assert out.splitlines()[1:] == [
+            "- `/workflow wfd_free` — No Slug (revision 1, id `wfd_free`)",
+            "- `/workflow wfd_blank` — Blank Slug (revision 1, id `wfd_blank`)",
+        ]
+
+    def test_list_of_only_unreachable_workflows_says_none_are_saved(self):
+        response = {"definitions": [{"id": None, "slug": None, "revision": 1}]}
+        with patch.object(mcp_core, "_get", return_value=response):
+            out = _call_tool("workflow_library_list", {})
+
+        assert out == "No saved workflows yet."
+
 
 class TestWorkflowReadIdentity:
     @pytest.mark.parametrize("tool", ["workflow_status", "workflow_result", "workflow_list"])
@@ -852,7 +937,7 @@ class TestWorkflowStatusAndResult:
         assert payload["result"] == "ok"
 
     def test_result_redacts_credentials_in_keys_and_values(self):
-        secret = "AKIA" + "L" * 16
+        secret = github_classic(seed=154)
         snap = {
             "run_id": "r1",
             "status": "finished",
@@ -902,8 +987,13 @@ class TestWorkflowListCancelRerun:
         assert m.call_args[0][0] == "/api/workflows/runs/r1/cancel"
         assert "cancelled" in out
 
-        with patch.object(mcp_core, "_post", return_value={"cancelled": False}):
+        ended = {"run_id": "r1", "status": "finished"}
+        with (
+            patch.object(mcp_core, "_post", return_value={"cancelled": False}),
+            patch.object(mcp_core, "_get", return_value=ended) as read,
+        ):
             assert "not cancellable" in _call_tool("workflow_cancel", {"run_id": "r1"})
+        assert read.call_args[0][0] == "/api/workflows/runs/r1"
 
         with patch.object(mcp_core, "_post", return_value={"error": "unknown run"}):
             assert _call_tool("workflow_cancel", {"run_id": "r1"}) == "workflow_cancel: unknown run"
@@ -1041,6 +1131,7 @@ class TestSkillSearch:
         self._gateway(monkeypatch, [], scoped=True)
         out = _call_tool("skill_search", {"query": "babysit"})
         assert "No skills matched 'babysit'. Search covers only this agent's skill://" in out
+        assert "for a custom agent, the skills in ~/.kiro/skills and a trusted" in out
         assert "not found" in out
 
     def test_pid_walked_identity_never_selects_a_project(self, monkeypatch: pytest.MonkeyPatch):
@@ -1081,6 +1172,16 @@ class TestSkillSearch:
         monkeypatch.setattr(mcp_core, "_get", lambda *_a, **_kw: {"error": "project not trusted"})
         out = _call_tool("skill_search", {"query": "x"})
         assert out.startswith("Error: skill_search failed: RuntimeError: project not trusted")
+
+    def test_slot_refusal_says_it_is_not_a_missing_skill(self, monkeypatch: pytest.MonkeyPatch):
+        refusal = {"error": "not found", "code": "slot_not_found"}
+        monkeypatch.setattr(mcp_core, "_get", lambda *_a, **_kw: refusal)
+        monkeypatch.setattr(mcp_core, "_post", lambda *_a, **_kw: refusal)
+        for args in ({"query": "x"}, {"action": "read", "key": "a/b"}):
+            out = _call_tool("skill_search", args)
+            assert out.startswith("Error: skill_search failed: RuntimeError: the gateway refused")
+            assert "slot_not_found" in out
+            assert "does not mean the skill is missing" in out
 
     @pytest.mark.parametrize("raw,expected", [(0, 20), (999, 50), (5, 5)])
     def test_limit_is_defaulted_and_clamped(
@@ -1205,7 +1306,7 @@ class TestRegisterHook:
 
 class TestReadSlackProfile:
     def test_profile_values_are_redacted_but_id_is_preserved(self):
-        secret = "AKIA" + "M" * 16
+        secret = github_classic(seed=155)
         resp = {"profile": {"id": "U123", "title": f"owner {secret}", "tz": "UTC"}}
         with patch.object(mcp_core, "_post", return_value=resp) as m:
             out = _call_tool("read_slack_profile", {"user": "U123"})
@@ -1237,10 +1338,16 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            # ``execute`` answers the audience read: no source is for one bot.
+            lambda _p: SimpleNamespace(
+                close=lambda: None,
+                db=SimpleNamespace(
+                    execute=lambda *_a: SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None),
+                ),
+            ),
         )
 
-        def _sweep(_store: object, apply: bool) -> list[dict]:
+        def _sweep(_store: object, apply: bool, **_scope: object) -> list[dict]:
             applied.append(apply)
             return results
 
@@ -1269,13 +1376,17 @@ class TestKnowledgeDedup:
             monkeypatch,
             [{"loser": "a.md", "winner": "b.md", "items_deleted": 1, "reason": "same hash"}],
         )
+        # The gateway says this caller may change the library.
+        monkeypatch.setattr(
+            mcp_core, "_get", lambda *_a, **_k: {"member": None, "may_change": True}
+        )
         out = _call_tool("knowledge_dedup", {"apply": True})
         assert applied == [True]
         assert out.startswith("Deleted — 1 duplicate document(s):")
 
     def test_output_is_redacted(self, monkeypatch: pytest.MonkeyPatch):
         self._db()
-        secret = "AKIA" + "N" * 16
+        secret = github_classic(seed=156)
         self._patch_store(
             monkeypatch,
             [{"loser": f"{secret}.md", "winner": "b.md", "items_deleted": 1, "reason": "dup"}],
@@ -1294,6 +1405,44 @@ class TestFileSend:
         """
         monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "ws"))
         monkeypatch.setattr(mcp_core, "_classify_slack_identity", lambda: ("dashboard", None))
+
+    def test_the_slack_leg_names_where_the_outbox_copy_came_from(self, tmp_path, monkeypatch):
+        # The Slack endpoint receives the outbox copy; a code channel admits it only
+        # when the ORIGINAL file is in the session's work dir, so the tool sends that
+        # path, absolute, on the Slack leg. The channel leg does not need it.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "shots").mkdir()
+        (tmp_path / "shots" / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": "shots/page.txt"})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "shots" / "page.txt")]
+        assert slack[0]["file_path"] == str(mcp_core.outbox_dir() / "page.txt")
+        channel = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/channel/upload-file"]
+        assert all("source_path" not in b for b in channel)
+
+    def test_a_dotdot_path_is_named_as_written_not_collapsed(self, tmp_path, monkeypatch):
+        # The endpoint resolves ``..`` the way the read did (after any link). A
+        # lexical collapse here would name a different file whenever a component
+        # before the ``..`` is a link, so the source keeps the spelling.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": os.path.join("sub", "..", "page.txt")})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "sub" / ".." / "page.txt")]
+
+    def test_a_home_relative_path_names_the_file_it_read(self, tmp_path, monkeypatch):
+        # The read expands ``~``; the named source must be that same file.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what Windows expands ``~`` from
+        (tmp_path / "proj").mkdir()
+        (tmp_path / "proj" / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": "~/proj/page.txt"})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "proj" / "page.txt")]
 
     def test_text_file_is_copied_to_the_outbox_and_notified(self, tmp_path):
         src = tmp_path / "report.txt"
@@ -1376,6 +1525,46 @@ class TestFileSend:
             out = _call_tool("file_send", {"path": str(src)})
         assert out == "File sent: report.txt (Slack upload failed: not in channel)"
 
+    def test_slack_leg_forwards_description_into_upload_body(self, tmp_path):
+        # The ``description`` the caller supplies is redacted then placed in the
+        # Slack upload body, where the endpoint posts it as the file's
+        # ``initial_comment`` — the one-chat-item shape the report job wants.
+        src = tmp_path / "report.txt"
+        src.write_text("ok")
+        slack_bodies: list[dict] = []
+
+        def _post(path: str, body: dict | None = None, **_kw: object) -> dict:
+            if path == "/api/slack/upload-file":
+                assert body.get("description") == "Review before launch"
+                slack_bodies.append(body or {})
+            return {"ok": True}
+
+        with patch.object(mcp_core, "_post", side_effect=_post):
+            out = _call_tool(
+                "file_send",
+                {"path": str(src), "description": "Review before launch"},
+            )
+        assert out == "File sent: report.txt (Review before launch) (delivered to Slack)"
+        assert len(slack_bodies) == 1
+
+    def test_no_description_forwards_none_to_slack_body(self, tmp_path):
+        # No description -> the body carries an empty/absent description, so the
+        # endpoint forwards an omitted ``initial_comment``: the legacy voice-reply
+        # upload, undisturbed by the new feature.
+        src = tmp_path / "report.txt"
+        src.write_text("ok")
+        slack_bodies: list[dict] = []
+
+        def _post(path: str, body: dict | None = None, **_kw: object) -> dict:
+            if path == "/api/slack/upload-file":
+                assert not (body or {}).get("description")
+                slack_bodies.append(body or {})
+            return {"ok": True}
+
+        with patch.object(mcp_core, "_post", side_effect=_post):
+            _call_tool("file_send", {"path": str(src)})
+        assert len(slack_bodies) == 1
+
     def test_channel_delivery_takes_precedence_over_slack(self, tmp_path, monkeypatch):
         # A caller linked to a Telegram chat or Discord DM gets the file THERE;
         # the Slack owner-DM leg is the fallback, not a second copy.
@@ -1392,6 +1581,88 @@ class TestFileSend:
             out = _call_tool("file_send", {"path": str(src)})
         assert out == "File sent: report.txt (delivered to telegram)"
         assert all(c[0][0] != "/api/slack/upload-file" for c in m.call_args_list)
+
+    _TG_REFUSAL = "description exceeds the telegram caption cap of 1024 UTF-16 units"
+    _SLACK_REFUSAL = "description exceeds the slack caption cap of 3900 characters"
+
+    @staticmethod
+    def _refuse_captions(path: str, refusal: str, *, always: bool = False):
+        """A fake ``_post``: *path* refuses any non-empty description (every call
+        when *always*) with ``too_long_for_channel``; every other route says ok."""
+
+        def _post(p: str, body: dict | None = None, **_kw: object) -> dict:
+            if p == path and (always or (body or {}).get("description")):
+                return {"error": refusal, "code": "too_long_for_channel"}
+            if p == "/api/channel/upload-file":
+                return {"ok": True, "delivered": True, "channel_type": "telegram"}
+            return {"ok": True}
+
+        return _post
+
+    def test_a_preamble_too_long_for_the_linked_chat_ships_the_file_without_it(
+        self, tmp_path, monkeypatch
+    ):
+        # The reader is in the linked chat, so the file goes there once, without the
+        # caption: one outbox copy and one card, no Slack upload the reader never
+        # sees, and no invitation to resend (each resend would add a copy and a card).
+        from kiro_crew.mcp_tools.catalog.messaging import schemas
+
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "dashboard:chat-1")
+        src = tmp_path / "report.txt"
+        src.write_text("ok")
+        fake = self._refuse_captions("/api/channel/upload-file", self._TG_REFUSAL)
+        with patch.object(mcp_core, "_post", side_effect=fake) as m:
+            out = _call_tool("file_send", {"path": str(src), "description": "x" * 1500})
+        paths = [c[0][0] for c in m.call_args_list]
+        assert [p.name for p in mcp_core.outbox_dir().iterdir()] == ["report.txt"]
+        assert paths.count("/api/outbox/notify") == 1
+        assert "/api/slack/upload-file" not in paths
+        legs = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/channel/upload-file"]
+        assert [b["description"] for b in legs] == ["x" * 1500, ""]
+        assert "(delivered to telegram)" in out
+        assert f"(description not sent: {self._TG_REFUSAL}; send the note with send_message)" in out
+        assert "call file_send again" not in out and not out.startswith("Error")
+        spec = next(s for s in schemas() if s["name"] == "file_send")
+        doc = spec["inputSchema"]["properties"]["description"]["description"]
+        assert "call again" not in doc and "send_message" in doc
+
+    def test_a_preamble_too_long_for_slack_ships_the_file_without_it(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: None)
+        src = tmp_path / "report.txt"
+        src.write_text("ok")
+        fake = self._refuse_captions("/api/slack/upload-file", self._SLACK_REFUSAL)
+        with patch.object(mcp_core, "_post", side_effect=fake) as m:
+            out = _call_tool("file_send", {"path": str(src), "description": "x" * 3901})
+        paths = [c[0][0] for c in m.call_args_list]
+        assert [p.name for p in mcp_core.outbox_dir().iterdir()] == ["report.txt"]
+        assert paths.count("/api/outbox/notify") == 1
+        legs = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["description"] for b in legs] == ["x" * 3901, ""]
+        assert out.endswith(
+            f"(delivered to Slack) (description not sent: {self._SLACK_REFUSAL}; "
+            "send the note with send_message)"
+        )
+
+    def test_a_refused_caption_is_resent_without_it_at_most_once(self, tmp_path, monkeypatch):
+        # A leg that refuses even the caption-less upload gets its error back as it
+        # is, after exactly one retry: no loop, and no fall-through to Slack.
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "dashboard:chat-1")
+        src = tmp_path / "report.txt"
+        src.write_text("ok")
+        fake = self._refuse_captions("/api/channel/upload-file", self._TG_REFUSAL, always=True)
+        with patch.object(mcp_core, "_post", side_effect=fake) as m:
+            out = _call_tool("file_send", {"path": str(src), "description": "x" * 1500})
+        paths = [c[0][0] for c in m.call_args_list]
+        assert out == f"Error: {self._TG_REFUSAL}"
+        assert paths.count("/api/channel/upload-file") == 2
+        assert "/api/slack/upload-file" not in paths
+
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: None)
+        fake = self._refuse_captions("/api/slack/upload-file", self._SLACK_REFUSAL, always=True)
+        with patch.object(mcp_core, "_post", side_effect=fake) as m:
+            out = _call_tool("file_send", {"path": str(src), "description": "x" * 3901})
+        assert [c[0][0] for c in m.call_args_list].count("/api/slack/upload-file") == 2
+        assert out.endswith(f"(Slack upload failed: {self._SLACK_REFUSAL})")
 
     def test_channel_skip_leaves_the_slack_leg_unchanged(self, tmp_path, monkeypatch):
         monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "dashboard:chat-1")
@@ -1513,6 +1784,20 @@ class TestValidateArgs:
 
         with pytest.raises(ValidationError):
             _validate_args("workflow_status", {"run_id": "bad id/../etc"})
+
+    def test_file_send_accepts_a_long_preamble_up_to_the_floor(self):
+        # The schema caps ``description`` at a generous floor (MAX_MEDIUM_STRING =
+        # 5000), not at any leg's ceiling: a real preamble (a paragraph, a
+        # signature, a request to review) must pass the boundary. The per-leg
+        # ceiling is enforced at the endpoint, not here.
+        _validate_args("file_send", {"path": "report.txt", "description": "x" * 5000})
+
+    def test_file_send_rejects_a_preamble_over_the_floor(self):
+        # Only a preamble above the generous floor is refused up front.
+        from kiro_crew.validation import ValidationError
+
+        with pytest.raises(ValidationError):
+            _validate_args("file_send", {"path": "report.txt", "description": "x" * 5001})
 
     def test_call_tool_surfaces_validation_errors_as_text(self):
         out = _call_tool("workflow_status", {"run_id": "bad id/../etc"})

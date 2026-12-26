@@ -575,8 +575,8 @@ class TestNoSecondPathToAWindowOutlivesTheMask:
     detaches the launcher program's stages make rather than over a call count: retiring
     before the window is bound would leave the child with no window, and retiring before
     the re-mask would leave the leaf live. A stage whose mask root never materialized is
-    retired by the same pass, so the sweep's own guarantee is that NO stage outlives the
-    mask loop.
+    retired by the same pass, so the sweep's own guarantee is that NO stage is reachable
+    after the mask loop: each is detached, or covered where the detach is refused.
     """
 
     @staticmethod
@@ -636,17 +636,30 @@ class TestNoSecondPathToAWindowOutlivesTheMask:
         assert [kind for kind, _path, _flags in libc.events] == ["mount", "detach"]
         assert libc.detached == [stage]
 
-    def test_retiring_detaches_and_refuses_rather_than_warning(self, tmp_path, capfd):
-        libc = _EventLibc(umount_errno=errno.EBUSY)
+    def test_a_stage_it_can_neither_detach_nor_reach_refuses_rather_than_warning(
+        self, tmp_path, capfd
+    ):
+        """A refused detach falls back to a cover, placed only on the stage mount itself.
+
+        A fake bind leaves the stage its own directory, where a real one presents the
+        window's identity, so here the stage's name reaches something else and the cover
+        is refused: the spawn ends with nothing placed over the stage and no warning.
+        """
+        libc = _EventLibc(umount_errno=errno.EACCES)
         run, _apps, _window, _nested = self._launch(tmp_path, libc)
 
         message = refusal(program.place_masks, run)
 
         detaches = [flags for kind, _path, flags in libc.events if kind == "detach"]
         assert detaches == [program._MNT_DETACH]
+        stage = libc.calls[0].target_path
+        assert [kind for kind, path, _flags in libc.events if path == stage] == ["mount", "detach"]
         # A warning here would leave the exposure in place with the spawn proceeding.
         assert message is not None
-        assert message.startswith("sandbox: BLOCKED -- could not retire the staging mount for")
+        assert message.startswith(
+            "sandbox: BLOCKED -- could not retire the staging mount for private window "
+        )
+        assert "errno 13 (Permission denied), and could not cover it" in message
         assert "sandbox: WARNING" not in capfd.readouterr().err
 
 

@@ -8,33 +8,38 @@ import FolderGlyph from '../../components/FolderGlyph'
 import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { offlineProps } from '../../utils/offline'
-import { fetchHistory, resumeFromHistory } from '../../store/chatSlice'
+import { fetchHistory, resumeFromHistory, switchSlot } from '../../store/chatSlice'
 import { SEARCH_MIN_CHARS } from '../../api/client'
 import { groupHistoryByFolder } from '../../utils/groupHistoryByFolder'
 import { slotChannelLabel, slotChannelNamespace } from '../../utils/channelOrigin'
 import { SearchInput } from '../../components/ui'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
-import { compareBySort, fmtRelativeTime } from '../chat/sessionOrder'
-import { fmtNumber } from '../../i18n/format'
+import { compareBySort, fmtRelativeTime, liftsRows } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel } from '../../utils/agentLabel'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 import { historyRowIdentity } from './rowIdentity'
+import { isMeaningRow } from './search'
+import { RelatedLabel, SemanticCoverageNote } from './searchHits'
+import { OlderWindowDivider, SearchOlderButton } from './olderWindows'
 import { DisclosureChevron, dateSegment } from './chrome'
+import { HISTORY_SEARCH_SCOPE_CHIP_ID, SearchScopeChip, historySearchPlaceholder, noSessionsMatchText, searchScanNoteText } from './searchScope'
 import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
 export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
-  const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, defaultAgent,
-    deleteHistorySessionWithConfirm, dispatch, folderSortMode, folders, history, historyDragging,
+  const { clearClosedSessionsWithConfirm, clearSessionsHeld, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
+    deleteHistorySessionWithConfirm, mayDeleteHistorySession, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, openHistoryPane, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
+    historySearchSemantic, historyOlder, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
-  // so under Manual this pane keeps its own newest-first order and date groups.
-  const sortKey = listSortKey === 'manual' ? 'date-desc' : listSortKey
+  // and none is running or unread, so under Manual, "In progress, then newest" and
+  // "Unread, then newest" this pane keeps its own newest-first order and date groups.
+  const sortKey = listSortKey === 'manual' || liftsRows(listSortKey) ? 'date-desc' : listSortKey
   return (
     <>
       {historyOpen ? (
@@ -51,7 +56,8 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           className="relative h-[6px] cursor-ns-resize z-10 group/drag flex items-center justify-center select-none"
           style={{ touchAction: 'none' }}
         >
-          <div className={`w-full transition-all duration-200 ${historyDragging ? 'h-[2px] bg-accent-hover' : 'h-px bg-border group-hover/drag:h-[2px] group-hover/drag:bg-accent'}`} />
+          {/* group-active: a pressed style is what makes Chromium treat the handle as a touch target */}
+          <div className={`w-full transition-all duration-200 group-active/drag:bg-accent-hover ${historyDragging ? 'h-[2px] bg-accent-hover' : 'h-px bg-border group-hover/drag:h-[2px] group-hover/drag:bg-accent'}`} />
         </div>
       ) : (
         <div className="border-t border-border" />
@@ -77,7 +83,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
            44px below its own hairline, and 14+16+14 matches that exactly. The
            symmetric padding is what keeps the clock and label optically centred
            in the band. */
-        className="flex justify-between items-center px-3 pt-[14px] pb-[14px] cursor-pointer select-none"
+        className="flex justify-between items-center px-3 pt-[14px] pb-[14px] cursor-pointer select-none focus-visible:outline-offset-[-2px] focus-visible:rounded-b-[inherit]"
         aria-expanded={historyOpen}
         aria-controls="history-pane"
         aria-label={i18nT('pages.chatSidebar.older_sessions')}
@@ -104,7 +110,9 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
             when open — never a Right/Down glyph swap, never a counter-rotation
             when closed. */}
         <span className="flex items-center gap-3 shrink-0">
-          {historyOpen && history.length > 0 && (
+          {/* Delete all removes every closed session, so it is withdrawn while a folder
+              scope shows only some of them. */}
+          {historyOpen && history.length > 0 && !searchScope.folder && !clearSessionsHeld && (
             <button
               className="px-2 py-0.5 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-danger hover:border-danger transition-all"
               onClick={async e => { e.stopPropagation(); await clearClosedSessionsWithConfirm() }}
@@ -126,10 +134,14 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           >
             <div className="px-2 pb-1">
               <div className="relative">
-                <SearchInput className="w-full" placeholder={i18nT('pages.chatSidebar.search_older_sessions')} value={historyFilter} onChange={e => setHistoryFilter(e.target.value)} />
+                <SearchInput className="w-full" placeholder={historySearchPlaceholder(searchScope)} value={historyFilter} onChange={e => setHistoryFilter(e.target.value)}
+                  aria-describedby={searchScope.folder ? HISTORY_SEARCH_SCOPE_CHIP_ID : undefined} />
                 {historyFilter && (
                   <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text cursor-pointer bg-transparent border-none p-0 leading-none transition-colors" onClick={() => setHistoryFilter('')} aria-label={i18nT('pages.chatSidebar.clear_search')}><X size={13} /></button>
                 )}
+              </div>
+              <div className="pt-1">
+                <SearchScopeChip scope={searchScope} id={HISTORY_SEARCH_SCOPE_CHIP_ID} testId="history-search-scope-chip" />
               </div>
               {/* A failed content search drops its rows (they answered an older
                   query), so the list below falls back to title matches. This
@@ -149,22 +161,26 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   pane starts CLOSED (`historyOpen` defaults false), so a notice
                   inside it can only ever be seen by someone who had already
                   opened it -- which is nobody arriving from the command palette,
-                  a notification, or ChatPage's own "Continue a previous chat"
-                  list. One always-visible site serves all of them. */}
+                  or a notification. One always-visible site serves all of
+                  them. */}
             </div>
             {/* scroll-shadow already fades the top/bottom edge as its
              *  scrollability cue, so the bar itself is redundant here. */}
             <div className="overflow-y-auto scrollbar-none p-2 scroll-shadow" style={{ height: `${historyHeight}px`, scrollbarWidth: 'none' }}>
               {(() => {
-                const historyLocalMatch = (s: { title?: string; key: string }) =>
-                  ((s.title || '') + s.key).toLowerCase().includes(historyFilter.toLowerCase())
+                // A folder scope keeps the closed rows filed in its subtree, as the
+                // scoped backend search does.
+                const scopeIds = searchScope.ids
+                const historyLocalMatch = (s: { title?: string; key: string; folder_id?: string }) =>
+                  (!scopeIds || (s.folder_id != null && scopeIds.has(s.folder_id)))
+                  && (!historyFilter.trim() || includesFolded((s.title || '') + s.key, historyFilter))
                 // Additive rather than a boolean OR: here the backend result IS the
                 // source list, so filtering `history` instead would drop backend-only hits.
                 // Remote crew sessions are NOT merged here: they are the peer's
                 // LIVE slots and join the live sessions list above. Merging them into
                 // history as well would render each remote row twice.
                 const filteredHistory = (() => {
-                  if (!historyFilter) return history
+                  if (!historyFilter) return scopeIds ? history.filter(historyLocalMatch) : history
                   if (historyFilter.trim().length >= SEARCH_MIN_CHARS && historySearchResults) {
                     const seen = new Set(historySearchResults.map(s => s.key))
                     return [...historySearchResults,
@@ -200,15 +216,13 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 // needs to say so rather than render a search box over blank space.
                 // A filtered-to-nothing list is a different statement and reuses the
                 // wording the two sibling panes already use for it.
-                if (sortedHistory.length === 0) {
-                  return (
-                    <div className="px-3 py-4 text-[12px] text-muted text-center">
-                      {historyFilter
-                        ? i18nT('pages.chatSidebar.no_sessions_match')
-                        : i18nT('pages.chatSidebar.no_older_sessions')}
-                    </div>
-                  )
-                }
+                const emptyState = sortedHistory.length === 0 ? (
+                  <div className="px-3 py-4 text-[12px] text-muted text-center">
+                    {historyFilter || searchScope.folder
+                      ? noSessionsMatchText(searchScope)
+                      : i18nT('pages.chatSidebar.no_older_sessions')}
+                  </div>
+                ) : null
                 let prevSeg = ''
                 // Derive agent color the same way renderSessionRow does so history rows
                 // match the session-row visual language (agent name tinted by source).
@@ -241,10 +255,25 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   // hidden — deleteHistorySession would target the LOCAL file.
                   const remoteInstanceId = (s as { instance_id?: string }).instance_id
                   const remoteInstanceName = (s as { instance_name?: string }).instance_name
+                  // Search-only fields, absent on a listed history row.
+                  const searchHit = s as { match?: unknown; snippet?: unknown }
+                  const relatedSnippet = searchActive && isMeaningRow(searchHit)
+                    ? (typeof searchHit.snippet === 'string' ? searchHit.snippet.trim() : '')
+                    : null
+                  // A local hit is open while a tab here reads its transcript, a channel chat
+                  // the Sessions list hides included. A crew's row is never open here.
+                  const openKey = searchActive && !remoteInstanceId ? openHitSlot(s.key) : null
                   const activateRow = () => {
                     // A remote row never resumes here, so it can never produce the
                     // unresumable notice above — the pane switch IS its outcome.
                     if (remoteInstanceId) { selectInstance(remoteInstanceId); return }
+                    // An open hit goes to its tab, as a Sessions row and the tab strip do. A hit
+                    // with no tab here resumes like any other row.
+                    if (openKey) {
+                      dispatch(switchSlot({ key: openKey, announceOnMissing: true, gesture: true }))
+                      onSelectSlot?.(openKey)
+                      return
+                    }
                     // No post-resolve check here: `resumeFromHistory` itself
                     // records an undisplayable-surface answer on the slice
                     // (#5925), which is what the notice above renders. Keeping
@@ -254,7 +283,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                     dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key }))
                   }
                   return (
-                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'))} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
+                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
                       // WCAG 2.1.1: history rows must be resumable via keyboard.
                       if (e.key !== 'Enter' && e.key !== ' ') return
                       if ((e.target as HTMLElement) !== e.currentTarget) return
@@ -271,7 +300,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                       // future onClick: AT-synthesized clicks have detail 0 and would be
                       // silently dropped, breaking screen-reader activation.
                       e.preventDefault()
-                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId) deleteHistorySessionWithConfirm(s.key); return }
+                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId && mayDeleteHistorySession(s)) deleteHistorySessionWithConfirm(s.key); return }
                       if (!connected) return
                       activateRow()
                     }}>
@@ -287,6 +316,12 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                       <div className="flex-1 min-w-0 overflow-hidden">
                         <div className={`session-agent-label text-[11px] font-semibold truncate leading-tight flex items-center gap-1 ${agentColor}`}>
                           <span className="truncate" title={agentDisplay || undefined}>{agentDisplay || '\u00A0'}</span>
+                          {/* A row the search found by meaning says so here, after the
+                              agent name, and carries the passage that matched in the
+                              chip's tooltip: its title alone need not explain why it is
+                              here, and the row keeps its two lines
+                              (RFC session semantic search 8.2). */}
+                          {relatedSnippet !== null && <RelatedLabel passage={relatedSnippet || undefined} />}
                           {/* Remote-crew marker. Tinted `info` + a server glyph rather
                               than the neutral chip styling every other meta chip uses:
                               this row's transcript lives on ANOTHER MACHINE, which is a
@@ -311,7 +346,11 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           )}
                           {s.memory_mode === 'incognito' && <span className="text-muted" role="img" aria-label={i18nT('pages.chatSidebar.incognito_no_memory_writes')} title={i18nT('pages.chatSidebar.incognito_no_memory_writes')}><EyeOff size={10} /></span>}
                           {s.memory_mode === 'temporary' && <span className="text-aim" role="img" aria-label={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')} title={i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes')}><VenetianMask size={10} /></span>}
-                          {displayDate && <span className="ml-auto text-[11px] text-muted font-normal shrink-0">{displayDate}</span>}
+                          {/* An open session found by the search says "Open" where a row shows its
+                              date, so it does not read as an older one. */}
+                          {openKey
+                            ? <span className="ml-auto text-[11px] text-muted font-normal shrink-0" data-testid="history-search-open">{i18nT('pages.chatSidebar.search_open_marker')}</span>
+                            : displayDate && <span className="ml-auto text-[11px] text-muted font-normal shrink-0">{displayDate}</span>}
                         </div>
                         <div className="text-[13px] leading-snug line-clamp-2 break-words">{sessionDisplayTitle(s)}</div>
                       </div>
@@ -319,7 +358,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           Hidden for remote rows: deleteHistorySession targets the
                           LOCAL session file, which for a remote row is at best a
                           same-keyed unrelated conversation. */}
-                      {!remoteInstanceId && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
+                      {!remoteInstanceId && mayDeleteHistorySession(s) && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
                         <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
                       </div>}
                     </div>
@@ -328,8 +367,34 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 // Folder-grouped view: during an active content search, regroup the
                 // relevance-ranked results under collapsible folder headers (+ Unfiled)
                 // by the folder each session was filed in, instead of date segments.
+                // The older scan windows the reader asked for, each below a divider
+                // naming its range, after the newest window's results.
+                const listed = new Set(sortedHistory.map(historyRowIdentity))
+                const olderWindows = searchActive && historyOlder.windows.map(w => {
+                  const rows = w.rows.filter(s => !listed.has(historyRowIdentity(s)))
+                  return (
+                    <Fragment key={`older-${w.from}`}>
+                      <OlderWindowDivider from={w.from} to={w.to} />
+                      {w.matched === 0 && (
+                        <div className="px-3 py-2 text-[12px] text-muted text-center">{noSessionsMatchText(searchScope)}</div>
+                      )}
+                      {rows.map((s, i) => (
+                        <Fragment key={historyRowIdentity(s)}>
+                          {historyRow(s)}
+                          {i < rows.length - 1 && <div className="mx-3 border-b border-border" />}
+                        </Fragment>
+                      ))}
+                    </Fragment>
+                  )
+                })
+                if (emptyState) {
+                  // Below matches from older windows, "No sessions match" alone would
+                  // contradict them: it names the range it answers for.
+                  const newest = searchActive && historyOlder.windows.length > 0 ? historyOlder.newestRange : null
+                  return <>{newest && <OlderWindowDivider from={newest.from} to={newest.to} />}{emptyState}{olderWindows}</>
+                }
                 if (searchActive) {
-                  return groupHistoryByFolder(sortedHistory, folders, folderSortMode).map(({ key: gid, folder, rows }) => {
+                  return <>{groupHistoryByFolder(sortedHistory, allFolders, folderSortMode).map(({ key: gid, folder, rows }) => {
                     const collapsed = collapsedHistoryGroups.has(gid)
                     const groupName = folder ? folder.name : i18nT('pages.chatSidebar.unfiled')
                     return (
@@ -348,7 +413,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                         ))}
                       </Fragment>
                     )
-                  })
+                  })}{olderWindows}</>
                 }
                 return sortedHistory.map((s, idx) => {
                   const tsForSegment = s.modified ?? s.created
@@ -376,15 +441,20 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   must say it did not look rather than read as "not in history".
                   Under the results AND under the empty state, gated on the same
                   "search active" test the list uses. */}
-              {historySearchScan && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
+              {historyOlder.scan && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
                 <div role="status" className="px-3 pt-2 pb-1 text-[11px] text-muted text-center" data-testid="history-search-scan-note">
-                  {i18nT(historySearchScan.local
-                    ? 'pages.chatSidebar.search_scan_cut_short_local'
-                    : 'pages.chatSidebar.search_scan_cut_short', {
-                    searched: fmtNumber(historySearchScan.searched),
-                    total: fmtNumber(historySearchScan.total),
-                  })}
+                  {searchScanNoteText(searchScope, historyOlder.scan)}
                 </div>
+              )}
+              {(historyOlder.scan || historyOlder.exhausted) && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
+                <SearchOlderButton older={historyOlder} className="px-3 pb-1 text-[11px] text-center" />
+              )}
+              {historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
+                <SemanticCoverageNote
+                  semantic={historySearchSemantic}
+                  className="px-3 pt-1 pb-1 text-[11px] text-muted text-center"
+                  testId="history-search-semantic-note"
+                />
               )}
               {/* Load-more uses onMouseDown+preventDefault to trigger without stealing
                   focus from the transcript; scope-disable the static-interaction rule. */}

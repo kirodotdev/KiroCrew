@@ -31,6 +31,7 @@ export const FONT_FAMILY_OPTIONS: FontFamilyOption[] = [
   { value: 'mono', label: 'Mono' },
   { value: 'system', label: 'System' },
   { value: 'opendyslexic', labelKey: 'pages.settings.displayPanel.font_family_option_opendyslexic' },
+  { value: 'atkinson', labelKey: 'pages.settings.displayPanel.font_family_option_atkinson' },
   { value: 'custom', labelKey: 'pages.settings.displayPanel.font_family_option_custom' },
 ]
 
@@ -48,6 +49,18 @@ export const OPENDYSLEXIC_MONO_STACK =
   "'OpenDyslexicMono',ui-monospace,SFMono-Regular,monospace"
 
 /**
+ * Atkinson Hyperlegible Next — the parallel accessibility built-in added after
+ * OpenDyslexic. Proportional under 'Atkinson Hyperlegible Next', monospace
+ * under 'Atkinson Hyperlegible Mono'. useZoom points --mono at the mono stack
+ * when the user selects 'atkinson'; the body stack carries the same
+ * script-fallbacks tail so CJK/Hangul/kana still resolve (Atkinson is Latin).
+ */
+export const ATKINSON_BODY_STACK =
+  "'Atkinson Hyperlegible Next',var(--script-fallbacks),sans-serif"
+export const ATKINSON_MONO_STACK =
+  "'Atkinson Hyperlegible Mono',var(--script-fallbacks-mono),ui-monospace,SFMono-Regular,monospace"
+
+/**
  * Bundled monospace family name — matched by value against the @font-face
  * declaration in index.css and offered as a preselected row in the terminal
  * font picker. A single constant rather than a container: today there is one
@@ -55,3 +68,19 @@ export const OPENDYSLEXIC_MONO_STACK =
  * A future bundled mono face becomes a second constant + a second inlined row.
  */
 export const OPENDYSLEXIC_MONO_FAMILY_NAME = 'OpenDyslexicMono'
+
+/**
+ * Atkinson's bundled monospace family name — matched by value against the
+ * @font-face declaration in font-faces.css and offered as a second preselected
+ * row in the terminal font picker. The second bundled mono face; the constant
+ * pattern (one name, one consumer row) the OpenDyslexic comment predicted.
+ */
+export const ATKINSON_MONO_FAMILY_NAME = 'Atkinson Hyperlegible Mono'
+
+/**
+ * Web font families the dashboard bundles (font-faces.css), listed in the Custom
+ * font picker: they render on every machine, but the probe measures one as
+ * missing until something on screen has loaded it. useFontOptions.test.ts pins
+ * this list to the families font-faces.css downloads.
+ */
+export const BUNDLED_WEB_FONT_FAMILIES = ['Space Grotesk', 'JetBrains Mono', 'OpenDyslexic', OPENDYSLEXIC_MONO_FAMILY_NAME, 'Atkinson Hyperlegible Next', ATKINSON_MONO_FAMILY_NAME]

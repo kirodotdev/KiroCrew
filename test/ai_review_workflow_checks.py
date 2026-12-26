@@ -13,7 +13,7 @@ from pathlib import Path
 
 class ProviderEmittedRefusalLineClassifiesAsRefused:
     def test_provider_emitted_refusal_line_classifies_as_refused(self, tmp_path: Path) -> None:
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         log = f"some progress output\n{signature}.\nLearn more here: https://example.invalid\n"
         assert self._classify(tmp_path, log) == " 1"
 
@@ -24,7 +24,7 @@ class EchoedSignatureInPrControlledTextStaysACrash:
         # this workflow contains the signature verbatim -- as an indented diff
         # line, never line-leading -- and a crash on such a PR must stay a
         # crash, not reclassify as refused.
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         log = f'+          REFUSAL_SIGNATURE: "{signature}"\n> quoted: {signature}\n'
         assert self._classify(tmp_path, log) == ""
 
@@ -34,7 +34,7 @@ class SignatureOutsideTheStreamTailStaysACrash:
         # The provider emits the refusal as the stream's final act. A copy of
         # the line early in a long stream (echoed content scrolled past) must
         # not classify a later, unrelated crash.
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         log = f"{signature}.\n" + ("x" * 80 + "\n") * 100
         assert self._classify(tmp_path, log) == ""
 

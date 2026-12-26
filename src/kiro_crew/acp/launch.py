@@ -24,9 +24,9 @@ that rebinds ``kiro_crew.acp.client.wrap_argv`` (or the runtime's) reaching the
 launch it drives, and it is the seam a test of this module fills with fakes.
 
 The rest of this module is what several per-process hosts share before the tail:
-the Node-adapter resolution ladder (claude-agent-acp, codex-acp, pi-acp), the
-self-served binary ladder (opencode, goose, DeepSeek Harness), the per-gateway
-resolution caches' generation fence, the enforced-host credential-mask preflight,
+the Node-adapter resolution ladder (claude-agent-acp, codex-acp, pi-acp) and the
+reader of such an adapter's npm manifest version, the self-served binary ladder
+(opencode, goose, DeepSeek Harness), the per-gateway resolution caches' generation fence, the enforced-host credential-mask preflight,
 and the plumbing of a host's read-back child. A host's own knowledge lives in its
 adapter module under :mod:`kiro_crew.acp.harness`; nothing here names one host.
 """
@@ -34,7 +34,10 @@ adapter module under :mod:`kiro_crew.acp.harness`; nothing here names one host.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
+import importlib
+import json
 import logging
 import os
 import re
@@ -45,13 +48,44 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
-from kiro_crew import acp_tool_gate, platform_compat
+from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
+from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
+from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
-from kiro_crew.env import append_mcp_path_dirs, describe_search_path, mise_data_dir
-from kiro_crew.sandbox import RLIMIT_PROFILE_SESSION_HOST, ssh_auth_sock_consent_notice
+from kiro_crew.constants import (
+    KIROCREW_SPAWN_INSTANCE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
+from kiro_crew.env import (
+    _node_version_key,
+    _validated_bin_dir,
+    append_mcp_path_dirs,
+    describe_search_path,
+    fit_child_path,
+    mise_data_dir,
+    mise_data_dirs,
+)
+from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
+from kiro_crew.platform.interfaces import SpawnIdentity
+
+# Re-exported: the launcher was these helpers' first home, and their callers and
+# tests still import them from here (``acp.kas_app_identity`` reads the port gate).
+# They live in port_resolution now so the MCP gateway daemon can apply them
+# without importing the launcher.
+from kiro_crew.port_resolution import _well_formed_port, drop_foreign_inherited_port  # noqa: F401
+from kiro_crew.sandbox import (
+    RLIMIT_PROFILE_SESSION_HOST,
+    RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+    kiro_internal_sandbox_enabled,
+    shielded_prepare_off_loop,
+    ssh_auth_sock_consent_notice,
+)
+from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -174,6 +208,12 @@ def _normalize_exe_casing(path: str | None) -> str | None:
         return path
 
 
+def _absolute_exe(path: str) -> str:
+    """*path* with its true casing, made absolute against the gateway's directory: a cached
+    relative name would name another file to a child started elsewhere."""
+    return str(Path(_normalize_exe_casing(path) or path).absolute())
+
+
 def _mise_node_installs_dir() -> Path:
     """Canonical path to mise's Node installs directory.
 
@@ -186,52 +226,132 @@ def _mise_node_installs_dir() -> Path:
     return Path(mise_data_dir(str(Path.home()))) / "installs" / "node"
 
 
+def _mise_node_installs_dirs() -> tuple[Path, ...]:
+    """Every mise Node installs dir, :func:`_mise_node_installs_dir` first.
+
+    The others come from :func:`kiro_crew.env.mise_data_dirs`: on Windows without
+    ``MISE_DATA_DIR`` / ``XDG_DATA_HOME``, the folder mise used there before
+    ``%LOCALAPPDATA%\\mise``.
+    """
+    older = mise_data_dirs(str(Path.home()))[1:]
+    return (_mise_node_installs_dir(), *(Path(d) / "installs" / "node" for d in older))
+
+
 def _resolve_node_for_script(script_path: str) -> str | None:
     """Derive the correct node binary for a script installed under mise.
 
-    If *script_path* lives under mise's Node installs dir (see
-    :func:`_mise_node_installs_dir` — honours ``MISE_DATA_DIR`` /
-    ``XDG_DATA_HOME``), return the co-located ``bin/node``.  This avoids
-    reliance on shim resolution which requires mise global config and a
-    cooperative cwd.
+    If *script_path* lives under one of mise's Node installs dirs (see
+    :func:`_mise_node_installs_dirs` — honours ``MISE_DATA_DIR`` /
+    ``XDG_DATA_HOME``), return the co-located ``bin/node``, or on Windows the
+    version folder's own ``node.exe``.  This avoids reliance on shim
+    resolution which requires mise global config and a cooperative cwd.
+
+    On Windows a file there with a runnable suffix (a ``.cmd`` launcher, say;
+    see ``platform_compat.is_executable_file``) gets ``None``: node cannot run it.
 
     Resolves both $HOME and the script path to real paths to handle
     a home directory reached through a symlink (a home under a mounted volume).
     """
     resolved = Path(script_path).resolve()
-    mise_installs = _mise_node_installs_dir().resolve()
-    try:
-        rel = resolved.relative_to(mise_installs)
-        version_dir = mise_installs / rel.parts[0]
-        node_bin = version_dir / "bin" / "node"
-        if platform_compat.is_executable_file(node_bin):
-            return str(node_bin)
-    except (ValueError, IndexError):
-        pass
+    for installs in _mise_node_installs_dirs():
+        mise_installs = installs.resolve()
+        try:
+            version_dir = mise_installs / resolved.relative_to(mise_installs).parts[0]
+            break
+        except (ValueError, IndexError):
+            continue
+    else:
+        return None
+    if platform_compat.IS_WINDOWS:
+        if platform_compat.is_executable_file(resolved, platform_name="win32"):
+            return None
+        node_exe = version_dir / "node.exe"
+        if platform_compat.is_executable_file(node_exe, platform_name="win32"):
+            return str(node_exe)
+        return None
+    node_bin = version_dir / "bin" / "node"
+    if platform_compat.is_executable_file(node_bin):
+        return str(node_bin)
     return None
 
 
-def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> str | None:
-    """The file an npm Windows bin shim launches, or ``None`` when *shim* is not one.
+def _npm_windows_shim_argv(
+    shim: str, bin_name: str, package_entry: Path, search_path: str, *, node_name: str
+) -> list[str] | None:
+    """The argv that runs what an npm Windows ``.cmd`` shim launches, without the shim.
 
-    On Windows, ``npm i -g`` cannot symlink a package's ``bin``, so it writes text
-    shims into the global bin directory -- ``<bin_name>.cmd`` among them -- each
-    running ``<that dir>/node_modules/<package_target>``. Python's ``CreateProcess``
-    runs such a ``.cmd``, but a Node child does not: since the CVE-2024-27980 fix
-    ``child_process.spawn``/``execFile`` refuse a ``.cmd`` or ``.bat`` without a shell
-    (``spawn EINVAL``). A path Crew hands to a Node child to run is therefore the
-    target the shim names, never the shim, with no shell in between.
-
-    Matched by layout, not by reading the shim: a shim whose name is *bin_name* (any
-    extension) sitting next to ``node_modules/<package_target>``. Reading the shim's
-    text would trust a script anything on PATH can write; the layout check accepts
-    only the file npm itself would have put there.
+    ``None`` off Windows and when *shim* is not a ``.cmd``/``.bat`` npm wrote for
+    *bin_name* (:func:`_npm_windows_shim_target`). Otherwise a ``.exe`` target runs as
+    it is, and a script target runs under the ``node.exe`` beside the shim, as the
+    shim itself would pick, else the *node_name* Crew's own PATH lookup finds
+    (*search_path*), made absolute; ``[]`` when there is none. ``self_served_command``
+    asks for ``node.exe``, never a ``node.cmd``; the Node-adapter ladder asks for
+    ``node``. Every path returned is absolute. Blocking (stats files).
     """
-    path = Path(shim)
-    if path.stem.casefold() != bin_name.casefold():
+    if not platform_compat.IS_WINDOWS or Path(shim).suffix.casefold() not in (".cmd", ".bat"):
         return None
-    target = path.parent / "node_modules" / package_target
-    return str(target) if target.is_file() else None
+    target = _npm_windows_shim_target(shim, bin_name, package_entry)
+    if target is None:
+        return None
+    resolved = str(Path(target).resolve())
+    if Path(resolved).suffix.casefold() == ".exe":
+        return [resolved]
+    beside = Path(shim).parent / "node.exe"
+    node = str(beside) if beside.is_file() else shutil.which(node_name, path=search_path)
+    return [os.path.abspath(node), resolved] if node else []
+
+
+class AcpNodeMissing(AcpError):  # noqa: N818
+    """An npm-installed harness's entry is a Node script and no node.exe was found.
+
+    Non-retryable: a respawn finds the same missing Node, so ``ensure_ready`` refuses
+    once. ``transient`` is fixed False, and the message is Crew's own wording.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=False, user_worded=True)
+
+
+def self_served_command(backend: str, binary: str, extra_env: Mapping[str, str]) -> list[str]:
+    """The argv prefix that runs *backend*'s resolved *binary* without its npm ``.cmd`` shim.
+
+    On Windows ``npm i -g`` installs the harness as a ``.cmd`` shim, and
+    ``CreateProcess`` starts a ``.cmd`` through ``cmd.exe``. ``cmd.exe`` cannot keep a
+    UNC working directory: it runs in ``%SystemRoot%`` instead, so a config read-back
+    started there resolves no project layer for a mapped-drive project. For a row with
+    ``npm_bin_entries``, such a shim becomes the file it launches
+    (:func:`_npm_windows_shim_argv`).
+
+    ``[binary]`` off Windows and for anything that is not such a shim. A script entry
+    with no node.exe found raises :class:`AcpNodeMissing` instead of starting the shim. The
+    node.exe lookup searches the ``PATH`` the session overlay *extra_env* sets, else the
+    gateway's. Blocking (stats files); callers run it off the loop.
+    """
+    # Function-local: this module binds no ``augmented_path`` of its own, so the
+    # ladders' reads of the client's one stay the only ones.
+    from kiro_crew.env import augmented_path
+
+    launch = launch_for(backend)
+    search_path = augmented_path(extra_env.get("PATH", os.environ.get("PATH", "")))
+    for entry in launch.npm_bin_entries:
+        argv = _npm_windows_shim_argv(
+            binary, launch.binary, Path(entry), search_path, node_name="node.exe"
+        )
+        if argv == []:
+            # The chat gets the remedy; the paths, which can name the user, go to the log.
+            logger.warning(
+                "%s at %s runs a Node script, but no node.exe was found (%s)",
+                launch.binary,
+                binary,
+                describe_search_path(search_path),
+            )
+            raise AcpNodeMissing(
+                f"{launch.binary} needs Node.js, but no node.exe was found. Install "
+                "Node.js, then start a new chat."
+            )
+        if argv is not None:
+            return argv
+    return [binary]
 
 
 #: Sentinel for "not yet resolved": every host's cached resolution starts here, and the
@@ -277,13 +397,15 @@ def _resolve_node_adapter_argv(
     bin_name: str,
     override_env: str,
     vendored_entry: Callable[[], str | None],
+    package_entry: Path,
 ) -> tuple[list[str] | None, str]:
     """Find a Node stdio adapter's entry and the PATH searched for it.
 
     ONE ladder for every adapter published as an npm package -- claude-agent-acp,
     codex-acp and pi-acp today -- so an operator debugging one is debugging all of
-    them, and a harness added later is one call with three arguments rather than a
-    fourth copy. The first item is argv suitable for subprocess use
+    them, and a harness added later is one call with four arguments rather than a
+    fourth copy. *package_entry* is the adapter's entry script inside its package
+    (``<package>/dist/index.js``). The first item is argv suitable for subprocess use
     (``["node", "script.js"]`` or ``["/path/to/binary"]``), or ``None`` when nothing
     was found; the second is the PATH searched at the last rung. Node is resolved
     explicitly rather than left to a ``#!/usr/bin/env node`` shebang, which fails
@@ -300,8 +422,15 @@ def _resolve_node_adapter_argv(
          required, and no ESM import crash after the spawn. A copy that is
          skipped is logged, so the fall-through to a global copy is never silent.
       3. ``mise which <bin_name>`` (respects all mise config).
-      4. Direct glob under mise installs (fallback if mise exec fails).
+      4. Direct glob under mise installs (fallback if mise exec fails), the
+         highest numbered Node version first.
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
+
+    On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
+    adapter is never returned (:func:`_npm_windows_shim_argv`): the argv is the
+    script it launches under the ``node.exe`` beside it, as the shim itself would
+    pick, else under the ``node`` Crew finds on PATH, made absolute. With no node,
+    the candidate is skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -330,9 +459,16 @@ def _resolve_node_adapter_argv(
 
     # Fallback: search mise installs directory directly (handles case where
     # `mise which` fails due to missing global config in daemon context).
-    mise_installs = _mise_node_installs_dir()
-    if mise_installs.is_dir():
-        for bin_path in sorted(mise_installs.glob("*/bin/" + bin_name), reverse=True):
+    # Highest numbered version first (``env._node_version_key``), an alias
+    # folder such as ``lts-iron`` below every numbered one; one per installs dir.
+    for mise_installs in _mise_node_installs_dirs():
+        if not mise_installs.is_dir():
+            continue
+        for bin_path in sorted(
+            mise_installs.glob("*/bin/" + bin_name),
+            key=lambda p: _node_version_key(p.parent.parent.name),
+            reverse=True,
+        ):
             if bin_path.is_file():
                 candidates.append(str(bin_path))
                 break
@@ -345,6 +481,13 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
+        shim_argv = _npm_windows_shim_argv(
+            script, bin_name, package_entry, search_path, node_name="node"
+        )
+        if shim_argv is not None:
+            if shim_argv:
+                return shim_argv, search_path
+            continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
         if node:
@@ -356,10 +499,10 @@ def _resolve_node_adapter_argv(
         # Casing-normalize (Windows): a `which`-resolved .EXE must reach a
         # launcher-style shim with its true on-disk name (see _normalize_exe_casing).
         if platform_compat.is_executable_file(script):
-            return [_normalize_exe_casing(script) or script], search_path
+            return [_absolute_exe(script)], search_path
         node_on_path = shutil.which("node", path=search_path)
         if node_on_path:
-            return [node_on_path, resolved], search_path
+            return [str(Path(node_on_path).absolute()), resolved], search_path
 
     return None, search_path
 
@@ -423,6 +566,67 @@ def _vendored_adapter_entry(
     return None
 
 
+def _volta_package_manifests(shim: str, package: str) -> list[Path]:
+    """Where *package*'s ``package.json`` sits when *shim* is a Volta shim for it.
+
+    Volta keeps its shims in its own ``bin`` folder and installs a global package
+    into an npm prefix beside it, ``tools/image/packages/<package>``, in npm's
+    Windows (``node_modules``) or POSIX (``lib/node_modules``) layout. Taken from
+    the shim's own folder, unresolved: a POSIX shim links to Volta's ``volta-shim``,
+    which need not live in the Volta home. Empty when *shim* is not in a ``bin``
+    folder. Pure (no file is read).
+    """
+    shims = Path(shim).parent
+    if shims.name != "bin":
+        return []
+    image = shims.parent / "tools" / "image" / "packages" / package
+    return [
+        image / "node_modules" / package / "package.json",
+        image / "lib" / "node_modules" / package / "package.json",
+    ]
+
+
+def _node_adapter_manifest_version(argv: list[str], package: str) -> str:
+    """The ``version`` in the npm manifest of *package* that *argv* runs, or ``""``.
+
+    One reader for the Node adapters whose version is read off disk, never by
+    running the adapter, which enters stdio-server mode on any argv. Each argv
+    element that is a file is followed to its real path. The manifest is looked for
+    in a Windows ``.cmd`` shim's ``node_modules`` (the npm prefix, or beside the
+    package from ``node_modules/.bin``), in the Volta package image when the last
+    element (the adapter's entry) is a Volta shim, and in the four directories above
+    the element. Only a manifest named *package* counts, so a wrapper script or an
+    override that names some other file answers ``""``. Blocking (small file reads).
+    """
+    for element in argv:
+        try:
+            here = Path(os.path.realpath(element))
+        except (OSError, ValueError):
+            continue
+        if not here.is_file():
+            continue
+        shim_roots = [here.parent / "node_modules"]
+        if here.parent.name == ".bin":
+            shim_roots.append(here.parent.parent)
+        candidates = [root / package / "package.json" for root in shim_roots]
+        # Not for a ``node`` before the entry: a Volta ``node`` shim sits in Volta's
+        # ``bin`` too, and that image can hold a copy other than the entry argv runs.
+        if element == argv[-1]:
+            candidates += _volta_package_manifests(element, package)
+        candidates += [d / "package.json" for d in list(here.parents)[:4]]
+        for manifest in candidates:
+            try:
+                if manifest.stat().st_size > 1 << 20:
+                    continue
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                continue
+            if isinstance(data, dict) and data.get("name") == package:
+                version = data.get("version")
+                return version.strip() if isinstance(version, str) else ""
+    return ""
+
+
 # ── The per-gateway resolution caches' generation fence, and the self-served ladder ──
 
 
@@ -448,7 +652,7 @@ _self_served_bin_caches: dict[str, tuple[str | None, str]] = {}
 #: generation is still current. Keyed by BACKEND rather than by cache name because a
 #: clear is per harness and pi keeps two caches under one id, so one bump has to fence
 #: both.
-_resolution_generation: dict[str, int] = {}
+_resolution_generation: dict[str, int] = {}  # process-cache-ok: a fence; a clear revives old ones
 
 
 def _resolution_epoch(backend: str) -> int:
@@ -466,13 +670,33 @@ def bump_resolution_generation(backend: str) -> None:
     _resolution_generation[backend] = _resolution_generation.get(backend, 0) + 1
 
 
+def resolution_gone(cached: object) -> bool:
+    """Whether a cached ``(found, searched)`` names a file that does not exist.
+
+    *found* is a path or an argv. A harness moved while the gateway runs leaves its old
+    path cached, so a spawn asks this and resolves again. It keeps the old answer when
+    that finds nothing: a miss published over it would outlive a reinstall. A cached
+    miss is not "gone". Blocking (stats files).
+    """
+    found = cached[0] if isinstance(cached, tuple) and cached else None
+    paths = [found] if isinstance(found, str) else found if isinstance(found, list) else []
+    return any(not os.path.isfile(p) for p in paths)
+
+
 def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     """Find *backend*'s own executable and the PATH searched for it.
 
     Three rungs, the plain-binary ladder: explicit override, then mise, then the
-    augmented PATH. No ``node_modules`` rung and no node resolution, because every
-    harness this serves is a binary that speaks ACP itself rather than a Node entry
-    script -- which is exactly what membership in ``ACP_BACKEND_LAUNCH`` asserts.
+    augmented PATH with the record's ``install_dirs`` behind it, so an install made
+    while the gateway runs resolves on the next probe. On Windows a record that
+    installs with ``npm i -g`` also has npm's default global folder (``%APPDATA%\\npm``)
+    behind those, for the same reason: npm puts it on PATH for new shells only, and
+    the gateway's PATH is the one it started with. No ``node_modules`` rung and no
+    node resolution, because every harness this serves is a binary that speaks ACP
+    itself rather than a Node entry script -- which is exactly what membership in
+    ``ACP_BACKEND_LAUNCH`` asserts. The one exception is after this ladder: on Windows
+    an npm ``.cmd`` shim it finds may be started as the file it launches, a Node
+    script among them (:func:`self_served_command`).
 
     The binary name and the override variable come from that record, so a harness is
     resolved by its row rather than by a function of its own.
@@ -484,14 +708,25 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
     # to reach every ladder that asks mise; a rebind of the client's ``augmented_path``
     # has to reach the directory list this ladder searches and reports.
+    from kiro_crew import env_node_windows
     from kiro_crew.acp.client import _mise_which, augmented_path
 
     launch = launch_for(backend)
-    search_path = augmented_path(os.environ.get("PATH", ""))
+    home = os.path.expanduser("~")
+    # Absolute-only, so a home that does not expand adds no cwd-relative entry.
+    install_dirs = [
+        _validated_bin_dir(os.path.normpath(d.format(home=home))) for d in launch.install_dirs
+    ]
+    # Empty off Windows; each entry passes the same absolute, no-separator, no-NUL
+    # test as ``_validated_bin_dir``.
+    npm_dirs = env_node_windows.npm_global_dirs(home) if launch.installs_with_npm_global else []
+    search_path = os.pathsep.join(
+        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs, *npm_dirs) if p
+    )
 
     override = os.environ.get(launch.bin_env_var)
     if override and platform_compat.is_executable_file(override):
-        return _normalize_exe_casing(override) or override, search_path
+        return _absolute_exe(override), search_path
 
     mise_resolved = _mise_which(launch.binary)
     if mise_resolved:
@@ -499,7 +734,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     on_path = shutil.which(launch.binary, path=search_path)
     if on_path:
-        return _normalize_exe_casing(on_path) or on_path, search_path
+        return _absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -573,6 +808,131 @@ async def _run_preflight_bounded(
             "slow filesystem). The adapter is not started without its mask; retry "
             "once the disk responds."
         ) from None
+
+
+# ── The Windows harness mask ──
+
+
+def _windows_mask_argv(
+    backend: str,
+    argv: list[str],
+    mode: str,
+    hidden: tuple[str, ...],
+    expose: tuple[str, ...],
+    write: tuple[str, ...],
+    grant: tuple[str, ...],
+    project: str,
+) -> tuple[list[str], str | None] | None:
+    """The Windows-mask launcher argv for one child of *backend*, or ``None``.
+
+    ``None`` whenever the Windows harness mask is not what masks this harness here
+    (``tool_gate.windows_mask_state``): off Windows, an unlisted harness, or a host
+    where a sandbox backend applies the mask itself. Blocking.
+    """
+    from kiro_crew import sandbox_windows
+    from kiro_crew.agent_sdk import tool_gate
+
+    state = tool_gate.windows_mask_state(backend, mode)
+    if state is None:
+        return None
+    return sandbox_windows.mask_argv(
+        argv,
+        mode=mode,
+        hidden=tool_gate.windows_mask_hidden(hidden),
+        expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
+        state=state,
+        other_state=tool_gate.windows_mask_other_state(backend),
+        write=write,
+        grant=grant,
+        project=project,
+    )
+
+
+async def wrap_harness_child(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    backend: str,
+    argv: list[str],
+    *,
+    mode: str,
+    write: tuple[str, ...] = (),
+    grant: tuple[str, ...] = (),
+    project: str = "",
+    **options: Any,
+) -> tuple[list[str], str | None]:
+    """Wrap one child of a harness the Windows harness mask covers.
+
+    Called by that harness's own adapter for every child it starts: the session host
+    (:func:`wrap_harness_session`, its ``SpawnPlan.wrap_child``), and the version and
+    read-back children it starts before it. On native Windows the child is started
+    through the mask's launcher (``sandbox_windows.mask_argv``), with *write* and
+    *grant* naming the session's own folders and *project* the folder it works in.
+    Everywhere else this is exactly ``wrap(argv, mode=mode, **options)``.
+
+    One function decides, so an adapter cannot mask its session and leave the child
+    it starts first unmasked. A caller that hands over no hidden path does not reach
+    the plain wrap either: the launcher refuses a plan that hides nothing. No other
+    host's spawn comes through here.
+    """
+    hidden = tuple(options.get("extra_hidden_dirs", ()))
+    if platform_compat.IS_WINDOWS:
+
+        def prepare() -> tuple[list[str], dict[str, str], str | None]:
+            masked = _windows_mask_argv(
+                backend,
+                list(argv),
+                mode,
+                hidden,
+                tuple(options.get("extra_expose_files", ())),
+                write,
+                grant,
+                project,
+            )
+            return ([], {}, None) if masked is None else (masked[0], {}, masked[1])
+
+        # Shielded: the worker writes the plan, and a plan left behind by a cancelled
+        # start would keep its exposed files readable to every other masked harness.
+        masked_argv, _env, plan = await shielded_prepare_off_loop(prepare)
+        if plan is not None:
+            return masked_argv, plan
+    return await wrap(argv, mode=mode, **options)
+
+
+def wrap_harness_session(
+    backend: str,
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    argv: list[str],
+    *,
+    mode: str,
+    **options: Any,
+) -> Awaitable[tuple[list[str], str | None]]:
+    """The session child of *backend*, through :func:`wrap_harness_child`.
+
+    An adapter the Windows harness mask covers hands this over, bound to its backend,
+    as its ``SpawnPlan.wrap_child``. The folders the launcher labels are read off what
+    the launch tail hands every wrap: the session's own folder, and the scratch
+    windows made for this process.
+    """
+    project = str(options.get("project_folder") or "")
+    scratch = tuple(options.get("extra_private_dirs", ()))
+    return wrap_harness_child(
+        wrap,
+        backend,
+        argv,
+        mode=mode,
+        # A Low-integrity child writes only where a folder is labelled for it. The
+        # scratch windows are folders Kiro Crew made, which an elevated gateway
+        # creates for administrators only.
+        write=tuple(p for p in (project, *scratch) if p),
+        grant=scratch,
+        project=project,
+        **options,
+    )
+
+
+def _wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    return wrap(argv, **options)
 
 
 # ── A host's read-back child ──
@@ -759,17 +1119,18 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
     this.
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
-    environment and stats candidate paths. Cached per backend for the gateway's
-    life, which is the contract the install probe's ``restart_required`` answer
-    reports on.
+    environment and stats candidate paths. Cached per backend until the cached file
+    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
+    which is what the install probe's ``restart_required`` answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity
     H13).
     """
     launch = launch_for(backend)
-    if backend in _self_served_bin_caches:
-        binary, search_path = _self_served_bin_caches[backend]
+    cached = _self_served_bin_caches.get(backend)
+    if cached is not None and not await asyncio.to_thread(resolution_gone, cached):
+        binary, search_path = cached
     else:
         epoch = _resolution_epoch(backend)
         resolved = await asyncio.to_thread(_resolve_self_served_bin, backend)
@@ -779,7 +1140,7 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
         # uses its own answer: it began before the install and that verdict is
         # honest for itself. Reading the local rather than re-subscripting keeps a
         # concurrent pop from raising ``KeyError`` here.
-        if _resolution_epoch(backend) == epoch:
+        if _resolution_epoch(backend) == epoch and (cached is None or resolved[0]):
             _self_served_bin_caches[backend] = resolved
         binary, search_path = resolved
     if not binary:
@@ -810,6 +1171,8 @@ class LaunchHost(Protocol):
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
     _sandbox_hidden_dirs: tuple[str, ...]
+    _spawn_sandbox_tier: str
+    _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
     _bound_workspace_fd: int | None
@@ -821,6 +1184,13 @@ class LaunchHost(Protocol):
     async def _to_thread_guarding_sandbox(
         self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any
     ) -> Any: ...
+
+
+def _hard_limits_on() -> bool:
+    """``shared_crew.containment.hard_limits_on``, imported at call time (heavy)."""
+    from kiro_crew.shared_crew.containment import hard_limits_on
+
+    return hard_limits_on()
 
 
 @dataclass(frozen=True)
@@ -852,7 +1222,7 @@ class LaunchTools:
     agent_env_overlay: Callable[[], dict[str, str]] = field(default=dict)
     #: ``sandbox.ssh_auth_sock_consent_notice``; blocking (tier floor + consent
     #: leaf), run off-loop. Diagnostic only: the forward verdict is
-    #: ``forward_ssh_auth_sock``'s.
+    #: ``forward_ssh_auth_sock``'s, as the sandbox wrap re-judged it.
     ssh_auth_sock_consent_notice: Callable[[str, str, tuple[str, ...]], str] = field(
         default=ssh_auth_sock_consent_notice
     )
@@ -860,6 +1230,9 @@ class LaunchTools:
     remember_namespace_launcher: Callable[[int, Sequence[str], str | None], None] = field(
         default_factory=lambda: _remember_namespace_launcher
     )
+    #: The tier ``wrap_argv`` applies for a mode (``_effective_tier``); blocking
+    #: (the governance floor), run off-loop.
+    effective_sandbox_tier: Callable[[str], str] = field(default_factory=lambda: _effective_tier)
 
 
 def _remember_namespace_launcher(
@@ -910,16 +1283,163 @@ class LaunchRequest:
     extra_private_dirs: tuple[str, ...] = ()
     internal_sandbox: bool = False
     pod_home_remap: bool = False
+    #: The session whose conversation working directory, if it has one, is checked
+    #: again at the process handoff (``refuse_moved_workspace``).
+    workspace_session: str | None = None
     #: The runtime allocates scratch through its guarded hop; the client never has.
     guard_scratch_hops: bool = False
+    #: A frozen SSH_AUTH_SOCK-forward request the caller resolved earlier (the
+    #: chat-sharing placement keys on it before it spawns). ``None`` means resolve
+    #: it here via ``tools.forward_ssh_auth_sock`` like every other launch.
+    forward_ssh_auth_sock_override: bool | None = None
     env_after_scrub: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     env_after_marker: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     env_after_scratch: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     scope_argv: Callable[[list[str]], tuple[list[str], str]] = field(default=_unscoped)
+    #: How the child's argv reaches the sandbox wrap (``SpawnPlan.wrap_child``). The
+    #: default hands the wrap its arguments as they are.
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=_wrap_as_is)
     #: ``agent.env`` as the driver already read it for this spawn, or ``None`` to
     #: read it here. A driver whose harness verifies its config before the spawn
     #: passes the snapshot that verification used, so both see the same values.
     agent_env: Mapping[str, str] | None = None
+    #: Who this process is spawned for, as the edition's ``SandboxPolicy.session_masks``
+    #: is asked (:func:`resolve_session_masks`). The default names no session.
+    identity: SpawnIdentity = field(default_factory=SpawnIdentity)
+
+
+class SessionMaskRefused(RuntimeError):
+    """The edition asked for session masks this spawn cannot honour, so nothing starts."""
+
+
+def resolve_session_masks(
+    identity: SpawnIdentity, mode: str, harness_hidden: tuple[str, ...] = ()
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The edition's ``(hidden_dirs, readonly_dirs)`` for the process spawned for *identity*.
+
+    Blocking: the edition may read the filesystem, and whether the tier applies a mask
+    is a backend probe. Fails closed. An edition that raises, or names a hidden path
+    that is not absolute or does not exist, refuses the spawn rather than starting it
+    with less hidden than it asked for. The edition creates its folders before spawning:
+    a Linux bind mask cannot hide a name created later. A non-empty answer on a tier
+    that would drop every mask (``off``, or no sandbox backend) is also refused. All
+    paths and containment checks use canonical spellings, so symlinked layouts work
+    on Seatbelt too. A read-only directory outside the session's hidden ones, or
+    overlapping a harness mask, is dropped because it would widen the sandbox, not narrow
+    a mask.
+    A companion that predates the method has asked for nothing.
+    """
+    from kiro_crew.platform.context import PlatformCompositionError, current_context
+    from kiro_crew.sandbox import credential_mask_applies
+
+    ask = getattr(current_context().sandbox, "session_masks", None)
+    if ask is None:
+        return (), ()
+    try:
+        masks = ask(identity)
+        hidden_in, readonly_in = tuple(masks.hidden_dirs), tuple(masks.readonly_dirs)
+    except PlatformCompositionError:
+        raise
+    except Exception as exc:
+        raise SessionMaskRefused(
+            "the sandbox policy could not say what to hide from this session, so it "
+            "was not started"
+        ) from exc
+    if not all(isinstance(p, str) and os.path.isabs(p) for p in hidden_in):
+        raise SessionMaskRefused(
+            "the sandbox policy named a hidden path for this session that is not "
+            "absolute, so it was not started"
+        )
+    if not all(os.path.lexists(p) for p in hidden_in):
+        raise SessionMaskRefused(
+            "the sandbox policy named a hidden path for this session that does not "
+            "exist, so it was not started; create its folders before spawning"
+        )
+    hidden = tuple(dict.fromkeys(os.path.realpath(p) for p in hidden_in))
+    if not all(os.path.lexists(p) for p in hidden):
+        raise SessionMaskRefused(
+            "the sandbox policy named a hidden path for this session whose target does "
+            "not exist, so it was not started; create its folders before spawning"
+        )
+    harness_masks = tuple(os.path.realpath(p) for p in harness_hidden)
+    readonly = []
+    for raw in readonly_in:
+        path = (
+            os.path.realpath(raw)
+            if isinstance(raw, str) and os.path.isabs(raw) and os.path.lexists(raw)
+            else ""
+        )
+        if (
+            path
+            and os.path.lexists(path)
+            and any(path.startswith(h.rstrip(os.sep) + os.sep) for h in hidden)
+            and not any(
+                path == h
+                or path.startswith(h.rstrip(os.sep) + os.sep)
+                or h.startswith(path.rstrip(os.sep) + os.sep)
+                for h in harness_masks
+            )
+        ):
+            readonly.append(path)
+        else:
+            logger.warning(
+                "not re-exposing %r for this session: it is not an existing directory "
+                "inside the session's mask without overlapping a harness mask",
+                raw,
+            )
+    if hidden and not credential_mask_applies(mode):
+        raise SessionMaskRefused(
+            "this session must run with some folders hidden, but its sandbox cannot hide "
+            "them (agent.sandbox is 'off', this host has no sandbox backend, or the "
+            "gateway already runs inside a Kiro Crew sandbox), so it was not started"
+        )
+    return hidden, tuple(dict.fromkeys(readonly))
+
+
+def refuse_moved_workspace(
+    session_key: str | None, work_dir: str | os.PathLike[str] | None = None
+) -> None:
+    """Refuse a bound session's spawn when its working directory is missing or is
+    another folder than the one its turn admitted (``session_mounts.refuse_moved``),
+    or when *work_dir*, the directory its process is about to run in, is not that
+    working directory. Blocking. Each driver runs it first, before it makes the
+    working directory or writes a setting there.
+    """
+    from kiro_crew import session_mounts
+
+    try:
+        session_mounts.refuse_moved(session_key, work_dir)
+    except session_mounts.WorkspaceRefused as exc:
+        raise SessionMaskRefused(
+            f"this conversation's working directory cannot be used ({exc.message}), so it "
+            "was not started"
+        ) from exc
+
+
+async def refuse_moved_workspace_on_open(method: str, session_key: str | None) -> None:
+    """Run :func:`refuse_moved_workspace` off the event loop when *method* opens a
+    session (new, load, resume, fork) for a conversation bound to a working
+    directory. Both front ends call it as each request frame goes out, so every
+    send of a cwd, a retry or a send after a start-permit wait included, checks the
+    folder last.
+    """
+    from kiro_crew import session_mounts
+    from kiro_crew.acp.types import (
+        METHOD_SESSION_FORK,
+        METHOD_SESSION_LOAD,
+        METHOD_SESSION_NEW,
+        METHOD_SESSION_RESUME,
+    )
+
+    if method not in (
+        METHOD_SESSION_NEW,
+        METHOD_SESSION_LOAD,
+        METHOD_SESSION_RESUME,
+        METHOD_SESSION_FORK,
+    ):
+        return
+    if session_mounts.confined(session_key):
+        await asyncio.to_thread(refuse_moved_workspace, session_key)
 
 
 @dataclass(frozen=True)
@@ -973,47 +1493,6 @@ async def _note_ssh_auth_sock_withheld(
     tools.logger.warning("%s", notice)
 
 
-def _well_formed_port(value: str) -> bool:
-    """1-5 ASCII decimal digits naming a port in 1..65535 (the KAS projection's gate)."""
-    return 1 <= len(value) <= 5 and value.isascii() and value.isdecimal() and 0 < int(value) < 65536
-
-
-def drop_foreign_inherited_port(env: dict[str, str]) -> None:
-    """Remove an inherited ``KIROCREW_PORT`` that names a gateway other than this one.
-
-    A gateway started from a shell that already exports ``KIROCREW_PORT`` (an
-    agent shell of ANOTHER gateway carries one) keeps that value in its own
-    environment beside the ``KIROCREW_BOUND_PORT`` its listener exports
-    (``dashboard.server_runtime.listener._export_bound_port``). Every child it
-    spawns -- the agent CLI and the managed MCP servers that CLI starts --
-    inherits both, and ``port_resolution.resolve_client_port_src`` reads
-    ``KIROCREW_PORT`` first. The child then dials the OTHER gateway with THIS
-    gateway's credential and every tool call fails ``internal_auth_mismatch``.
-
-    Dropping the foreign value, rather than overwriting it with the bound port,
-    is deliberate: the listener keeps the two variables apart so the transient
-    bound port is never written under the operator-intent name (which
-    ``service_environment()`` would bake into a unit file), and nothing here is
-    persisted -- it shapes one child's environment at spawn time. With the
-    foreign value gone the child's chain falls to ``KIROCREW_BOUND_PORT``, the
-    gateway that spawned it.
-
-    A no-op when no well-formed bound port is exported (nothing to prove the
-    inherited value foreign) or when the inherited value already equals it (the
-    operator's own ``KIROCREW_PORT`` that this gateway bound). Mutates *env*.
-    """
-    bound = env.get("KIROCREW_BOUND_PORT", "")
-    if not _well_formed_port(bound):
-        return
-    inherited = env.get("KIROCREW_PORT")
-    if inherited is None:
-        return
-    value = inherited.strip()
-    if value.isascii() and value.isdecimal() and int(value) == int(bound):
-        return
-    env.pop("KIROCREW_PORT", None)
-
-
 def process_directory(host: LaunchHost) -> tuple[str, int | None]:
     """The directory the host process is created in, and the descriptor that enters it.
 
@@ -1031,6 +1510,16 @@ def process_directory(host: LaunchHost) -> tuple[str, int | None]:
     if process_cwd and not _launcher_enters_exec_cwd(host):
         return process_cwd, None
     return host._spawn_work_dir, host._bound_workspace_fd
+
+
+def _effective_tier(mode: str) -> str:
+    """The tier ``wrap_argv`` applies for *mode*, or ``"strict"`` when it cannot be read."""
+    from kiro_crew.sandbox_tiers import effective_sandbox_mode
+
+    try:
+        return effective_sandbox_mode(mode)
+    except Exception:  # fail closed: an unreadable floor records the strictest tier
+        return "strict"
 
 
 def exec_cwd_options(host: LaunchHost) -> dict[str, str]:
@@ -1083,6 +1572,34 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         )
     )
     spawned_binary = argv[0] if argv else None
+    # The edition's masks for the session this process is spawned for join the
+    # harness's own, so every reader below -- the SSH forward verdict, the wrap, the
+    # recorded mask set a sandbox-refusal diagnosis re-runs -- sees one mask list.
+    # Resolved before anything is allocated: a refusal here leaves nothing to reclaim.
+    session_hidden, session_readonly = await asyncio.to_thread(
+        resolve_session_masks,
+        request.identity,
+        request.sandbox_mode,
+        tuple(request.extra_hidden_dirs),
+    )
+    if (
+        session_hidden
+        and sys.platform == "darwin"
+        and delegate_internal_sandbox
+        and await asyncio.to_thread(kiro_internal_sandbox_enabled)
+    ):
+        # kiro-cli's sandbox cannot initialize inside Crew's Seatbelt.
+        raise SessionMaskRefused(
+            "this session must run with some folders hidden, which needs Kiro Crew's "
+            "sandbox, but kiro-cli's own sandbox is on and the two cannot nest; turn "
+            "kiro-cli's sandbox off so Kiro Crew's sandbox owns isolation, then start "
+            "the session again"
+        )
+    if session_hidden:
+        request = dataclasses.replace(
+            request,
+            extra_hidden_dirs=tuple(dict.fromkeys((*request.extra_hidden_dirs, *session_hidden))),
+        )
     # Per-process scratch containment. Allocated BEFORE the sandbox is built:
     # the scratch ROOT is masked for every sandboxed process
     # (``sandbox._CREW_HIDDEN_LEAVES``), so this child's own directory is
@@ -1091,6 +1608,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     scratch_hop = (
         host._to_thread_guarding_sandbox if request.guard_scratch_hops else asyncio.to_thread
     )
+    respawn = _child_stop()._is_a_respawn(host)
     if host._shared_scratch is None and host._scratch_dir is not None:
         # A respawn: the directory the previous process exposed IS this
         # session's tree -- the children it spawned mounted it, and the work it
@@ -1121,32 +1639,56 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         host._shared_scratch = await scratch_hop(
             tools.agent_scratch.shared_scratch_window, host._shared_scratch
         )
+    await _child_stop()._drop_a_refused_shared_scratch(
+        host, request, respawn, scratch_hop, tools.logger
+    )
     if host._shared_scratch is not None:
         scratch_window = (*scratch_window, str(host._shared_scratch))
     scratch_window = (*scratch_window, *request.extra_private_dirs)
     # Resolve the SSH_AUTH_SOCK forward OFF the event loop (the governance
     # floor and the consent leaf are filesystem reads) ONCE, then pass the
-    # resolved boolean into both the sandbox wrap below and the parent-side
-    # scrub further down, so neither reads config synchronously on the loop.
-    # The tier and this spawn's credential mask decide whether ~/.ssh is
-    # readable to the child, which is what makes the forward a default rather
-    # than a consent. Scoped to this agent spawn: generic launchers default the
-    # flag off and keep scrubbing the socket.
-    forward_ssh_auth_sock = await asyncio.to_thread(
-        tools.forward_ssh_auth_sock, request.sandbox_mode, tuple(request.extra_hidden_dirs)
-    )
-    argv, host._sandbox_cleanup = await tools.wrap_argv_async(
+    # resolved boolean into the sandbox wrap below, so nothing reads config
+    # synchronously on the loop. The wrap re-judges it on the tier it applies
+    # and appends the verdict it applied, which the parent-side scrub and the
+    # host record further down use. The tier and this spawn's credential mask
+    # decide whether ~/.ssh is readable to the child, which is what makes the
+    # forward a default rather than a consent. Scoped to this agent spawn:
+    # generic launchers default the flag off and keep scrubbing the socket.
+    #
+    # A frozen request (the chat-sharing placement, which read the consent
+    # before it keyed on it) is used as the request; the wrap still judges it on
+    # the tier it applies. Every other caller resolves it here.
+    if request.forward_ssh_auth_sock_override is not None:
+        forward_ssh_auth_sock = request.forward_ssh_auth_sock_override
+    else:
+        forward_ssh_auth_sock = await asyncio.to_thread(
+            tools.forward_ssh_auth_sock, request.sandbox_mode, tuple(request.extra_hidden_dirs)
+        )
+    forward_applied = [forward_ssh_auth_sock]
+    # The tier this process is wrapped at, for the MCP gateway's confinement
+    # check (``runtime_confinement.confinement_mode``). Read on both sides of the
+    # wrap, which reads the governance floor itself, keeping the stricter, so a
+    # floor change racing the wrap cannot record a tier looser than the one it
+    # applied.
+    tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    argv, host._sandbox_cleanup = await request.wrap_child(
+        tools.wrap_argv_async,
         argv,
         mode=request.sandbox_mode,
         strip_python_env=True,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
+        forward_ssh_auth_sock_out=forward_applied,
         # Credential homes the standard tier exposes for kiro-cli's sake and that
         # an enforced host has no claim on. Empty for every harness this core does
         # not enforce, so their spawn arguments are unchanged.
         extra_hidden_dirs=request.extra_hidden_dirs,
         extra_private_dirs=scratch_window,
+        extra_readonly_windows=session_readonly,
         extra_expose_files=request.extra_expose_files,
         **exec_cwd_options(host),
+        # The session's own folder: its project MCP files are sealed read-only, so
+        # only a ``request_server`` card adds a server there.
+        project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
         is_kiro_cli=delegate_internal_sandbox,
         _prepare=tools.wrap_argv,
     )
@@ -1157,8 +1699,27 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # refusal has to name the layer to turn off; the cgroup scope below prepends
     # its own tokens, so the read happens before it.
     host._sandbox_wrapped_by_crew = tools.wrapped_by_crew_sandbox(argv)
+    if session_hidden and not host._sandbox_wrapped_by_crew:
+        # The governance floor can move between resolution and the wrap; only the
+        # returned argv proves that this spawn kept the masks it requires.
+        host._discard_sandbox_cleanup()
+        raise SessionMaskRefused(
+            "this session must run with some folders hidden, but its sandbox wrap did "
+            "not apply Kiro Crew's sandbox, so it was not started"
+        )
+    # Guarded: the wrap above allocated the sandbox temp file, so a cancellation
+    # here must not orphan it.
+    tier_after = await host._to_thread_guarding_sandbox(
+        tools.effective_sandbox_tier, request.sandbox_mode
+    )
+    host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
+    # The verdict this child's environment is built with -- the wrap's own, so a
+    # socket the wrap dropped stays dropped -- so a server the engine starts later
+    # is judged on it, not on a later config or floor.
+    forward_ssh_auth_sock = forward_applied[-1]
+    host._ssh_auth_sock_forwarded = forward_ssh_auth_sock
     # cgroup v2 scope (OUTERMOST): bound this agent + all its MCP-server / tool
     # descendants with pids.max (fork bomb) + memory.max (RSS balloon). No-op +
     # loud warning where cgroup delegation is unavailable. --scope execs into the
@@ -1166,7 +1727,28 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # the first call probes /proc + /sys and the config read touches the config
     # dir. Guarded: the wrap above allocated the sandbox temp file, so a
     # cancellation here must not orphan it.
+    unscoped_argv = argv
     argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
+    if argv == unscoped_argv and await host._to_thread_guarding_sandbox(_hard_limits_on):
+        # Shared Crew hard mode: no agent starts without its cgroup ceilings, checked
+        # on the argv itself, so a manager that went away after any earlier check
+        # cannot turn this start into an unscoped one.
+        from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+        host._discard_sandbox_cleanup()
+        raise ContainmentUnavailable("hard_limits: this start would run without a cgroup scope")
+    # No scope means no memory.max over this tree, so the host OOM killer is its
+    # only ceiling: bias the tree so that killer takes an agent, not the gateway.
+    # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
+    # so that tree is lowered by nice instead, like an unscoped one.
+    scope_prefix = argv[: len(argv) - len(unscoped_argv)]
+    unscoped = argv == unscoped_argv
+    if unscoped:
+        session_host_profile = RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+    elif any(arg.startswith("CPUWeight=") for arg in scope_prefix):
+        session_host_profile = RLIMIT_PROFILE_SESSION_HOST
+    else:
+        session_host_profile = RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
     argv, scope_unit = request.scope_argv(argv)
 
     env = {**os.environ}
@@ -1188,10 +1770,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1200,8 +1782,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # from a non-login shell). Read from the snapshot the config load above just
     # refreshed, and never persisted: see ``env.append_mcp_path_dirs``. Off-loop:
     # validating a ``~user`` entry expands it through a directory-service lookup.
-    env["PATH"] = await host._to_thread_guarding_sandbox(
-        append_mcp_path_dirs, tools.augmented_path(env.get("PATH", ""))
+    inherited = env.get("PATH", "")
+    env["PATH"] = fit_child_path(
+        await host._to_thread_guarding_sandbox(
+            append_mcp_path_dirs, tools.augmented_path(inherited)
+        ),
+        inherited,
     )
     env = await request.env_before_scrub(env, spawned_binary)
     # Whether the child would have had an agent socket before the scrub, read
@@ -1210,11 +1796,22 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # Match the OS launchers' sensitive + Python env scrub in the parent. Windows
     # Kiro delegation has no POSIX `env -u` wrapper, so this is the enforcement
     # point there. Kept after the driver's credential repair so no resolver can
-    # reintroduce a denied variable. forward_ssh_auth_sock is the opt-in resolved
-    # off-loop above and reused here.
+    # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
+    # applied, handed back above.
+    before_scrub = frozenset(env)
     env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)
+    # ACP harnesses can start their own managed MCP children, which boot an
+    # independent platform context. When this gateway installed its ceiling
+    # from central distribution, let those children inherit the verified local
+    # cache without exposing the control-plane URL or headers that the scrub
+    # above deliberately removed. The wrap above already showed this tree the
+    # cache read-only (``sandbox_tiers.enterprise_policy_cache_view``).
+    from kiro_crew.agent import policy_cache_only_env
+
+    env.update(policy_cache_only_env())
     # Bundled skill scripts must not depend on a system ``python`` name. The
     # desktop bundles carry their interpreter outside the user's PATH, while this
     # path is already running under the exact environment that can import
@@ -1242,6 +1839,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # mounted: the prompt-visible name still points there.
         env["KIROCREW_SCRATCH"] = str(host._shared_scratch)
     request.env_after_scratch(env)
+    # AWS hand-out wiring (``aws_vend.wiring``): a bearer, and the session's AWS
+    # config in its scratch folder. No AWS variable is set. Off-loop (writes two
+    # small files); guarded: the sandbox temp file is live. It never fails a spawn.
+    from kiro_crew.aws_vend import wiring as aws_wiring
+
+    await host._to_thread_guarding_sandbox(functools.partial(aws_wiring.apply, host, env))
     # Memory-aware cap for pytest-xdist's ``-n auto``: xdist sizes auto to the CPU
     # count, ignoring memory, so a full-suite run in an agent turn can spawn
     # cpu_count workers x ~1 GB each and exhaust the host. xdist honors
@@ -1255,6 +1858,17 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # resolve to (``mcp_ref_guard.warn_unset_env_placeholders``).
     host._child_env_names = frozenset(env)
 
+    # Checked again just before the process starts: the driver's own check ran before
+    # the preparation above, which awaits, and a folder put at the name since must not
+    # become the child's working directory. The engine's working directory
+    # (``host._work_dir``) is checked too: a bound session runs in its own working
+    # directory or not at all. Guarded: the sandbox temp file is live.
+    # shortcut: the name is still entered by path, so a swap in the microseconds
+    # between this check and the spawn is not caught; entering the admitted folder by
+    # its descriptor (``chdir_fd``) would close it.
+    await host._to_thread_guarding_sandbox(
+        functools.partial(refuse_moved_workspace, request.workspace_session, host._work_dir)
+    )
     await host._discard_bound_workspace()
     if request.internal_sandbox:
         host._spawn_work_dir, host._bound_workspace_fd = (
@@ -1289,19 +1903,77 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # ``cwd``'s pathname, which a same-UID symlink retarget could aim elsewhere
         # in between; ``cwd`` stays the same directory by name.
         chdir_fd=process_directory(host)[1],
-        profile=RLIMIT_PROFILE_SESSION_HOST,
+        profile=session_host_profile,
     )
+    spawn = factory
+
+    # Keeps ``args``: a refused spawn is named by its argv[0] (``_spawn_binary``).
+    @functools.wraps(spawn, assigned=("args",))
+    async def spawn_in_admitted_workspace(**kwargs: Any) -> asyncio.subprocess.Process:
+        # Every creation attempt checks the working directory first: a retry after a
+        # failed creation waits, and a folder put at the name in that wait must not
+        # become the child's working directory either.
+        await host._to_thread_guarding_sandbox(
+            functools.partial(refuse_moved_workspace, request.workspace_session, host._work_dir)
+        )
+        return await spawn(**kwargs)
+
+    factory = spawn_in_admitted_workspace
     if tools.retrying_spawn_factory is not None:
         factory = functools.partial(tools.retrying_spawn_factory, factory)
     try:
+        log_spawn_env(
+            tools.logger,
+            env,
+            scrubbed=scrubbed,
+            from_agent_env=len(agent_env),
+            from_extra_env=len(request.extra_env or {}),
+            fold_case=not tools.platform_compat.IS_POSIX,
+        )
         process = await tools.platform_compat.create_windows_cleanup_owned_process(factory)
-    except BaseException:
+    except BaseException as exc:
+        if is_windows_spawn_blocked(exc):
+            # Marked here, at process creation, so the client reads only this
+            # refusal as a policy block, never a later access denied (a cleanup).
+            setattr(exc, SPAWN_BLOCKED_BINARY_ATTR, getattr(exc, "filename", None) or argv[0])
         await host._discard_bound_workspace()
         host._discard_sandbox_cleanup()
         raise
+    token = env.get(KIROCREW_SPAWN_INSTANCE_ENV, "")
+    await _child_stop()._stop_a_child_that_mounted_a_refused_tree(
+        host, request, process, respawn, scratch_hop, tools.logger, token
+    )
     # The live-agent confinement check trusts a namespace launcher only from this
     # record: the launcher stays in the host namespaces by design, so its command
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    if unscoped:
+        # It runs under this process's own cgroup limits; the memory walk counts them while it runs.
+        remember_unscoped_agent(process.pid)
+    host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)
+
+
+#: The child-stop names ``launch_child_stop`` owns, served by NAME through the mirror
+#: (:mod:`kiro_crew._facade_mirror`); ``test/test_launch_child_stop_mirror.py`` pins it.
+_CHILD_STOP_OWNER = "kiro_crew.acp.launch_child_stop"
+_NAMES = ("_drop_a_refused_shared_scratch", "_leave_a_refused_scratch_cwd", "_stop_child")
+_EXPORTS = dict.fromkeys((*_NAMES, "_stop_a_child_that_mounted_a_refused_tree"), _CHILD_STOP_OWNER)
+
+
+def _child_stop() -> ModuleType:
+    """The child-stop owner, from :data:`sys.modules` on each use."""
+    return importlib.import_module(_CHILD_STOP_OWNER)
+
+
+_child_stop()
+_MIRROR = _facade_mirror.install(
+    sys.modules[__name__],
+    (_CHILD_STOP_OWNER,),
+    excluded=(),
+    forwards=_EXPORTS,
+    forward_reads="import_module",
+    surface=frozenset(globals()),
+)
+sys.modules[__name__].__class__ = _facade_mirror.MirroredModule

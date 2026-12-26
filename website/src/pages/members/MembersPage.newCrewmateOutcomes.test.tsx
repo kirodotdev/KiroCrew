@@ -25,6 +25,8 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
@@ -208,8 +210,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -342,6 +346,12 @@ beforeEach(() => {
 // React Query's microtask scheduler).
 afterEach(realCreateClock)
 
+/** The next roster read fails: the read and the one retry an answered failure
+ *  gets (`retryThroughRestart`) both reject. */
+function failRosterRead(membersMock: ReturnType<typeof vi.fn>) {
+  membersMock.mockRejectedValueOnce(new Error('roster down')).mockRejectedValueOnce(new Error('roster down'))
+}
+
 describe('New mate dialog', () => {
   const openDialog = async () => {
     await clickAddAdvanced()
@@ -459,7 +469,7 @@ describe('New mate dialog', () => {
     await rosterRow('oncall')
     await openDialog()
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
-    expect(await screen.findByText('Give your Bot a name.')).toBeInTheDocument()
+    expect(await screen.findByText('Give your bot a name.')).toBeInTheDocument()
     expect(api.createKirocrewAgent).not.toHaveBeenCalled()
     // A hint is validation, not a failed request: no error notice renders.
     expect(screen.queryByTestId('crewmate-create-error')).toBeNull()
@@ -483,7 +493,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Couldn't create the Bot. Nothing was created — try again. Details: config lock held")
+    expect(notice).toHaveTextContent("Couldn't create the bot. Nothing was created — try again. Details: config lock held")
     expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
   })
 
@@ -494,7 +504,7 @@ describe('New mate dialog', () => {
     expect((await probeAddCrewmate()).held).toBe(false)
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     // The cached roster has other rows, so this notice can be dismissed and
@@ -503,7 +513,7 @@ describe('New mate dialog', () => {
     // Radix item takes no pointer events, so a title would never show).
     expect(await probeAddCrewmate()).toEqual({
       held: true,
-      reason: 'Retry or dismiss the notice about radar before adding another Bot.',
+      reason: 'Retry or dismiss the notice about radar before adding another bot.',
     })
     // The retry lands: the record clears and the + is a + again.
     membersMock.mockResolvedValueOnce({
@@ -534,7 +544,7 @@ describe('New mate dialog', () => {
     // why: a second create here could overwrite the first one's retry.
     expect(await probeAddCrewmate()).toEqual({
       held: true,
-      reason: "Finishing alpha's first message before adding another Bot.",
+      reason: "Finishing alpha's first message before adding another bot.",
     })
     expect(screen.queryByTestId('crewmate-empty-hero')).toBeNull()
     // Alpha's thread confirms: the follow-up is over and the + is a + again.
@@ -573,7 +583,7 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(membersMock).toHaveBeenCalledTimes(2))
     for (const cta of screen.getAllByTestId('crewmate-empty-cta')) {
       expect(cta).toBeDisabled()
-      expect(cta).toHaveAttribute('title', "Finishing alpha's first message before adding another Bot.")
+      expect(cta).toHaveAttribute('title', "Finishing alpha's first message before adding another bot.")
     }
     // Both hero doors: the Advanced link is held with the primary.
     for (const adv of screen.getAllByTestId('crewmate-empty-advanced')) expect(adv).toBeDisabled()
@@ -693,7 +703,7 @@ describe('New mate dialog', () => {
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '   ' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
-    expect(await screen.findByTestId('crewmate-create-name-hint')).toHaveTextContent('Give your Bot a name.')
+    expect(await screen.findByTestId('crewmate-create-name-hint')).toHaveTextContent('Give your bot a name.')
     expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
     expect(api.createKirocrewAgent).not.toHaveBeenCalled()
   })
@@ -746,7 +756,7 @@ describe('New mate dialog', () => {
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
     // The reason is folded onto one line.
-    expect(notice.textContent).toContain("Couldn't create the Bot. Nothing was created — try again. Details: Internal Server Error: config lock held")
+    expect(notice.textContent).toContain("Couldn't create the bot. Nothing was created — try again. Details: Internal Server Error: config lock held")
     // Not about the name, so the Name field does not point at it.
     expect(screen.getByLabelText('Name')).not.toHaveAttribute('aria-describedby')
   })
@@ -779,18 +789,21 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Couldn't create the Bot: Kiro Crew couldn't save its files on this computer. Nothing was created. Make sure the disk has free space, then try again.")
+    expect(notice).toHaveTextContent("Couldn't create the bot: Kiro Crew couldn't save its files on this computer. Nothing was created. Make sure the disk has free space, then try again.")
     expect(notice).toHaveTextContent(`Details: ${reason}`)
     expect(screen.getByLabelText('Name')).not.toHaveAttribute('aria-invalid')
   })
 
-  it('a data home another account owns says so and gives the server\'s repair line to copy', async () => {
-    const fix = "sudo chown -R ann '/srv/crew-data' && chmod -R u+rwX '/srv/crew-data'"
+  const HELP = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/troubleshooting.md#kiro-crew-files-belong-to-another-account'
+
+  it('a data home another account owns names the folder and owner and links the docs', async () => {
     ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
       new ApiError(409, 'files belong to another user', JSON.stringify({
-        error: 'Some Kiro Crew files belong to another user: /srv/crew-data/config.json',
+        error: 'Some Kiro Crew files in /srv/crew-data belong to root: /srv/crew-data/config.json',
         code: 'data_home_not_owned',
-        fix_command: fix,
+        home: '/srv/crew-data',
+        owner: 'root',
+        help_url: HELP,
       })),
     )
     await renderPage([row()])
@@ -799,28 +812,32 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Some Kiro Crew files belong to another user, so Kiro Crew can't read them.")
+    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, so Kiro Crew can't read them.")
     expect(notice).not.toHaveTextContent('Details')
-    const block = screen.getByTestId('crewmate-create-fix-command')
-    expect(block.querySelector('code')?.textContent).toBe(fix)
-    // Editing the name clears the notice and its command together.
+    const help = screen.getByTestId('crewmate-create-data-home-help')
+    expect(help).toHaveTextContent('Stop running it as root')
+    expect(screen.getByTestId('data-home-owner-help-link')).toHaveAttribute('href', HELP)
+    expect(help.querySelector('code')).toBeNull()
+    // Editing the name clears the notice and its help together.
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar2' } })
-    expect(screen.queryByTestId('crewmate-create-fix-command')).toBeNull()
+    expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
   })
 
-  it('a later failure of another kind drops the repair line', async () => {
+  it('a later failure of another kind drops the data home help', async () => {
     ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>)
-      .mockRejectedValueOnce(new ApiError(409, 'x', JSON.stringify({ error: 'x', code: 'data_home_not_owned', fix_command: 'FIX' })))
+      .mockRejectedValueOnce(new ApiError(409, 'x', JSON.stringify({
+        error: 'x', code: 'data_home_not_owned', home: '/h', owner: 'root', help_url: HELP,
+      })))
       .mockRejectedValueOnce(new ApiError(500, 'config lock held', ''))
     await renderPage([row()])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
-    await screen.findByTestId('crewmate-create-fix-command')
+    await screen.findByTestId('crewmate-create-data-home-help')
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     await waitFor(() => expect(screen.getByTestId('crewmate-create-error')).toHaveTextContent('config lock held'))
-    expect(screen.queryByTestId('crewmate-create-fix-command')).toBeNull()
+    expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
   })
 
   it('a model refusal points at the Model field under Advanced settings', async () => {
@@ -846,7 +863,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent('That name is already taken by a template. Pick another name for the Bot.')
+    expect(notice).toHaveTextContent('That name is already taken by a template. Pick another name for the bot.')
     expect(notice).not.toHaveTextContent('Details')
     expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
   })
@@ -871,7 +888,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'aws_secret_access_key' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent('That name looks like a credential or a URL carrying one. Pick a name that says who the Bot is.')
+    expect(notice).toHaveTextContent('That name looks like a credential or a URL carrying one. Pick a name that says who the bot is.')
     expect(notice).not.toHaveTextContent(/aws_secret_access_key/)
     expect(notice).not.toHaveTextContent(/try again/)
     expect(screen.queryByTestId('crewmate-create-name-hint')).toBeNull()
@@ -949,7 +966,7 @@ describe('New mate dialog', () => {
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     // Validation, not a failed request: the hint under the field, no ErrorNotice.
     const hint = await screen.findByTestId('crewmate-create-name-hint')
-    expect(hint).toHaveTextContent('A Bot named oncall already exists.')
+    expect(hint).toHaveTextContent('A bot named oncall already exists.')
     expect(screen.queryByTestId('crewmate-create-error')).toBeNull()
     // No request left the browser; nothing else moved — the one thread POST
     // is the arrival auto-open, no roster re-read, no greeting.
@@ -970,7 +987,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent('A Bot named radar already exists.')
+    expect(notice).toHaveTextContent('A bot named radar already exists.')
     expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
     expect(api.sendChat).not.toHaveBeenCalled()
@@ -1000,18 +1017,23 @@ describe('New mate dialog', () => {
     const membersMock = api.members as ReturnType<typeof vi.fn>
     await renderPage([row()])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    // The count line's Pause bots… menu is there for the owner while the count is known.
+    expect(await screen.findByTestId('bots-pause-menu')).toBeInTheDocument()
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     // The create lands; the re-read that follows rejects. react-query keeps
     // the stale roster as `res.data`, so a plain "is radar on the list" check
     // would send the page down the gone-member path and open someone else.
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     expect(notice).toHaveTextContent("radar was created, but the list didn't refresh.")
     // The retry names the one step it repeats — never a second "Create".
     expect(screen.getByTestId('member-post-create-retry')).toHaveTextContent('Refresh the list')
     expect(screen.queryByTestId('member-gone-notice')).toBeNull()
+    // The count line reads a dash, and with it goes the menu: the listed Bots are unknown.
+    expect(screen.getByTestId('member-count')).toHaveTextContent('\u2014')
+    expect(screen.queryByTestId('bots-pause-menu')).toBeNull()
     expect(screen.queryByTestId('member-gone-roster-notice')).toBeNull()
     // oncall's arrival open is the only thread POST; radar's never happened.
     expect(api.memberThread).not.toHaveBeenCalledWith('radar')
@@ -1026,6 +1048,7 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledWith('radar'))
     await waitFor(() => expect(api.memberGreet).toHaveBeenCalledWith('radar'), PANE_READY)
     expect(screen.queryByTestId('member-post-create-error')).toBeNull()
+    expect(screen.getByTestId('bots-pause-menu')).toBeInTheDocument()
   })
 
   it('the roster retry is a list re-read, not a greeting resend: its label reads the list, and a click sends no create and no message', async () => {
@@ -1037,7 +1060,8 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     // The first retry also fails, so the click is observed on its own: the
     // notice comes back and no chat opens for radar.
-    membersMock.mockRejectedValueOnce(new Error('roster down')).mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     const retry = screen.getByTestId('member-post-create-retry')
@@ -1065,7 +1089,7 @@ describe('New mate dialog', () => {
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     // While the notice is up the roster yields below md (the notice column
@@ -1108,7 +1132,7 @@ describe('New mate dialog', () => {
     fireEvent.click((await screen.findAllByTestId('crewmate-empty-advanced', undefined, PANE_READY))[0])
     await screen.findByTestId('crewmate-create-form')
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
@@ -1134,7 +1158,7 @@ describe('New mate dialog', () => {
     // With the roster back and radar's chat open, the roster stays hidden
     // below md for the usual reason (a chat is open), never for the notice.
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledWith('radar'))
-    expect(screen.getByTestId('member-count')).toHaveTextContent('1 Bot')
+    expect(screen.getByTestId('member-count')).toHaveTextContent('1 bot')
   })
 
   it('a first create over a default-only roster whose re-read fails is not dismissable either: the built-in default is not a mate', async () => {
@@ -1148,7 +1172,7 @@ describe('New mate dialog', () => {
     fireEvent.click((await screen.findAllByTestId('crewmate-empty-advanced', undefined, PANE_READY))[0])
     await screen.findByTestId('crewmate-create-form')
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     expect(notice).toHaveTextContent("radar was created, but the list didn't refresh.")
@@ -1159,7 +1183,7 @@ describe('New mate dialog', () => {
     expect(screen.queryByTestId('member-add')).toBeNull()
     for (const cta of screen.getAllByTestId('crewmate-empty-cta')) {
       expect(cta).toBeDisabled()
-      expect(cta).toHaveAttribute('title', 'Refresh the list for radar before adding another Bot.')
+      expect(cta).toHaveAttribute('title', 'Refresh the list for radar before adding another bot.')
     }
     // The retry is the way off it: the roster lands with radar, the chat
     // opens and asks for its greeting.
@@ -1183,7 +1207,7 @@ describe('New mate dialog', () => {
     await clickAddAdvanced()
     await screen.findByTestId('crewmate-create-form', undefined, PANE_READY)
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
-    membersMock.mockRejectedValueOnce(new Error('roster down'))
+    failRosterRead(membersMock)
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('member-post-create-error', undefined, PANE_READY)
     expect(notice).toHaveTextContent("radar was created, but the list didn't refresh.")

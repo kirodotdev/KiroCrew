@@ -8,15 +8,16 @@ import CommandCenterPanel from '../pages/chat/command-center/CommandCenterPanel'
 import PendingQuestionCard from '../components/PendingQuestionCard'
 import { setQuestionCard } from '../store/chatSlice'
 import { __resetForTests, loadDrafts } from '../utils/chatDrafts'
+import { i18nT } from '../i18n/t'
 
 // Set true to make the lazy Overview subtree throw on render, standing in for a
 // failed chunk import — the F1 regression drives the dashboard-only boundary.
 const mockState = vi.hoisted(() => ({ chunkLoadFails: false }))
 
 vi.mock('../pages/members/CrewDynamicDashboard', () => ({
-  default: ({ target, onAct }: { target: { kind: string; slot?: string; slug?: string; member?: string }; onAct?: (text: string) => void }) => {
+  default: ({ target, displayName, onAct }: { target: { kind: string; slot?: string; slug?: string; member?: string }; displayName: string; onAct?: (text: string) => void }) => {
     if (mockState.chunkLoadFails) throw new Error('Failed to fetch dynamically imported module')
-    return <div data-testid="session-dynamic-dashboard" data-kind={target.kind} data-slot={target.slot} data-slug={target.slug} data-member={target.member}>
+    return <div data-testid="session-dynamic-dashboard" data-kind={target.kind} data-slot={target.slot} data-slug={target.slug} data-member={target.member} data-display-name={displayName}>
       dynamic dashboard
       <button type="button" onClick={() => onAct?.('Re-dispatch it')}>page option</button>
     </div>
@@ -76,12 +77,43 @@ describe('task dashboard host controls', () => {
     expect(page).toHaveAttribute('data-kind', 'member')
     expect(page).toHaveAttribute('data-slug', 'mate')
     expect(page).toHaveAttribute('data-member', 'Mate')
+    expect(page).toHaveAttribute('data-display-name', 'Mate')
+  })
+
+  it('titles the first Bot\'s page by the name the roster shows, not by its key', async () => {
+    vi.mocked(api.members).mockResolvedValue({ members: [{ name: 'mate', slug: 'mate', slot_key: 'mate-dm', running: false }] })
+    renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    const page = await screen.findByTestId('session-dynamic-dashboard', {}, LAZY_DASHBOARD_WAIT)
+    expect(page).toHaveAttribute('data-member', 'mate')
+    expect(page).toHaveAttribute('data-display-name', i18nT('components.assistantWelcome.default_name'))
+  })
+
+  it('titles the first Bot\'s page by a display name it has', async () => {
+    vi.mocked(api.members).mockResolvedValue({ members: [{ name: 'mate', display_name: 'Scout', slug: 'mate', slot_key: 'mate-dm', running: false }] })
+    renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    const page = await screen.findByTestId('session-dynamic-dashboard', {}, LAZY_DASHBOARD_WAIT)
+    expect(page).toHaveAttribute('data-display-name', 'Scout')
   })
 
   it('says the dashboard could not be loaded when the roster cannot be read, and mounts no page', async () => {
     vi.mocked(api.members).mockRejectedValue(new Error('roster down'))
     renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
     expect(await screen.findByTestId('command-center-roster-error', {}, LAZY_DASHBOARD_WAIT)).toHaveTextContent('This dashboard could not be loaded.')
+    expect(screen.queryByTestId('session-dynamic-dashboard')).not.toBeInTheDocument()
+  })
+
+  it('keeps the roster notice up while the failed roster re-reads', async () => {
+    // A failed roster read with nothing cached re-reads every 30s, and the
+    // re-read clears `error` while it runs: the notice holds through it.
+    vi.mocked(api.members).mockRejectedValue(new Error('roster down'))
+    const { queryClient } = renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    expect(await screen.findByTestId('command-center-roster-error', {}, LAZY_DASHBOARD_WAIT)).toHaveTextContent('This dashboard could not be loaded.')
+    vi.mocked(api.members).mockImplementation(() => new Promise<never>(() => {}))
+    const calls = vi.mocked(api.members).mock.calls.length
+    void queryClient.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(vi.mocked(api.members).mock.calls.length).toBe(calls + 1))
+    expect(queryClient.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('command-center-roster-error')).toHaveTextContent('This dashboard could not be loaded.')
     expect(screen.queryByTestId('session-dynamic-dashboard')).not.toBeInTheDocument()
   })
 
@@ -109,9 +141,15 @@ describe('task dashboard host controls', () => {
     mockState.chunkLoadFails = true
     try {
       renderWithProviders(<CommandCenterPanel slot="root" active />, { store: taskStore() })
-      expect(await screen.findByTestId('command-center-overview-error', {}, LAZY_DASHBOARD_WAIT)).toHaveTextContent('This dashboard could not be loaded.')
+      const overview = await screen.findByTestId('command-center-overview', {}, LAZY_DASHBOARD_WAIT)
+      expect(await within(overview).findByText('This dashboard could not be loaded.', {}, LAZY_DASHBOARD_WAIT)).toBeInTheDocument()
       // The panel itself is still mounted -- the host's draft-bearing cards survive.
       expect(screen.getByTestId('command-center-panel')).toBeInTheDocument()
+      // No hand-off beside the Questions tab's drafts; Try Again loads the Overview.
+      expect(within(overview).queryByRole('button', { name: i18nT('components.askAgent.ask_the_agent') })).toBeNull()
+      mockState.chunkLoadFails = false
+      fireEvent.click(within(overview).getByRole('button', { name: i18nT('components.errorBoundary.try_again') }))
+      expect(await screen.findByTestId('session-dynamic-dashboard', {}, LAZY_DASHBOARD_WAIT)).toBeInTheDocument()
     } finally {
       mockState.chunkLoadFails = false
     }

@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 // Regression tests for #6373: the desktop app stole window focus on every
 // gateway reconnect. The liveness-recovery paths (remote-tunnel reconnect,
 // adopted-gateway recovery, wedged-gateway respawn) called win.show()
@@ -80,16 +81,24 @@ describe("revealWindowForConnect", () => {
     revealWindowForConnect(win, { reconnect: true });
     assert.deepEqual(win.calls, []);
   });
+
+  // A launch for the Ask app's kirocrew://ask: the person asked for the panel,
+  // so the window built hidden stays so until they open it.
+  it("touches nothing for a launch that keeps its window hidden", () => {
+    const win = fakeWin();
+    revealWindowForConnect(win, { hidden: true });
+    assert.deepEqual(win.calls, []);
+  });
 });
 
 describe("gateway supervisor wiring (source pins)", () => {
-  const MAIN_JS = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
-  const IPC_REGISTRAR_JS = fs.readFileSync(
+  const MAIN_JS = readSource(path.join(__dirname, "..", "main.js"), "utf8");
+  const IPC_REGISTRAR_JS = readSource(
     path.join(__dirname, "..", "ipc-registrar.js"),
     "utf8",
   );
   const SUPERVISOR_JS = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
 
   // Supervisor-owned functions are nested one level inside the factory. Their
@@ -181,8 +190,13 @@ describe("gateway supervisor wiring (source pins)", () => {
     const body = fnBody("probeLockHolderPid");
     assert.match(
       body,
-      /gatewayCliInvocation\(bin,\s*\["gateway-pid"\],\s*path\)/,
+      /gatewayCliInvocation\(\s*bin,[^;]*\["gateway-pid"\],?\s*path,?\s*\)/,
       "the lock-holder probe must invoke `kirocrew gateway-pid` through the Windows-safe helper",
+    );
+    assert.match(
+      body,
+      /Number\.isInteger\(port\) && port > 0 \? \["gateway-pid", "--port", String\(port\)\] : \["gateway-pid"\]/,
+      "`--port` is passed only for a real port, so every other caller keeps the bare probe",
     );
     assert.match(
       body,
@@ -224,9 +238,9 @@ describe("gateway supervisor wiring (source pins)", () => {
     const body = fnBody("showLoadingThenConnect");
     assert.match(
       body,
-      /async function showLoadingThenConnect\([\s\S]*?\{ reconnect = false, initialPath = "" \} = \{\},[\s\S]*?\)/,
+      /async function showLoadingThenConnect\([\s\S]*?\{ reconnect = false, hidden = false, initialPath = "", beforeNavigate \} = \{\},[\s\S]*?\)/,
     );
-    assert.match(body, /revealWindowForConnect\(window, \{ reconnect \}\)/);
+    assert.match(body, /revealWindowForConnect\(window, \{ reconnect, hidden \}\)/);
   });
 
   // ESCALATION: inside showLoadingThenConnect the needs-user states (token
@@ -538,7 +552,11 @@ describe("gateway supervisor wiring (source pins)", () => {
 
   // The cold-boot path must NOT be flagged — initial launch keeps its raise.
   it("cold launch still raises (boot call carries no reconnect flag)", () => {
-    assert.match(MAIN_JS, /await gateway\.connect\(mainWindow\);/);
+    assert.match(
+      MAIN_JS,
+      /await gateway\.connect\(mainWindow, BACKEND_URL, \{\n    hidden: askLaunch,\n    beforeNavigate: async \(\) => \{\n      const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n    \},\n  \}\);/,
+      "the boot call's only options are the Ask launch's hidden window and the upgrade cache hook",
+    );
     assert.match(
       SUPERVISOR_JS,
       /connect: showLoadingThenConnect/,

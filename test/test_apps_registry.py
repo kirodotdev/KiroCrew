@@ -13,6 +13,7 @@ registry topics live beside this file: subprocess-timeout reaping in
 
 from __future__ import annotations
 
+import asyncio
 import importlib.machinery
 import importlib.util
 import json
@@ -57,6 +58,36 @@ class TestMinimalEnvHonorsWindowsCaseInsensitivity:
         assert env["SYSTEMROOT"] == r"C:\Windows"
         assert env["USERPROFILE"] == r"C:\Users\me"
         assert env["TEMP"] == r"C:\Temp"
+
+    def test_programdata_reaches_both_registry_git_envs(self, monkeypatch) -> None:
+        """Win32-OpenSSH exits 255 with no output when `ProgramData` is unset.
+
+        Every ssh:// registry clone on Windows starts from one of these two envs,
+        so without it no ssh:// registry or app repository can be cloned there.
+        """
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(registry.os, "environ", {"PROGRAMDATA": r"C:\ProgramData"})
+        assert registry.minimal_env().get("PROGRAMDATA") == r"C:\ProgramData"
+        assert registry.anonymous_git_env().get("PROGRAMDATA") == r"C:\ProgramData"
+
+    def test_git_for_windows_home_hints_reach_the_owner_clone_env(self, monkeypatch) -> None:
+        """With `HOME` unset, Git for Windows finds its home through `HOMEDRIVE` plus
+        `HOMEPATH` before `USERPROFILE`; dropping them points an owner clone at another
+        folder's global config and `~/.ssh` than the operator's own git reads."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            registry.os,
+            "environ",
+            {
+                "HOMEDRIVE": "H:",
+                "HOMEPATH": "\\",
+                "USERPROFILE": r"C:\Users\me",
+                "HTTPS_PROXY": "http://proxy.example:8080",
+            },
+        )
+        env = registry.minimal_env()
+        assert (env.get("HOMEDRIVE"), env.get("HOMEPATH")) == ("H:", "\\")
+        assert "HTTPS_PROXY" not in env
 
     def test_folding_did_not_admit_secrets(self, monkeypatch) -> None:
         """The fold widens CASE, never the key set."""
@@ -164,6 +195,17 @@ class TestApplyTrustFields:
         (out,) = registry._apply_trust_fields([entry])
         assert "stargazersCount" not in out
 
+    def test_updated_at_survives_on_catalog_rows_and_is_stripped_from_external_ones(self):
+        """``updatedAt`` orders the "Recently updated" sort. An external index
+        could pin its apps to the top with a future date, so only non-external
+        rows keep it."""
+        (cat,) = registry._apply_trust_fields([{"name": "cat-app", "updatedAt": "2026-10-27T21:33:03Z"}])
+        assert cat["updatedAt"] == "2026-10-27T21:33:03Z"
+        (ext,) = registry._apply_trust_fields(
+            [{"name": "ext-app", "_registry": "labs", "updatedAt": "2026-10-27T21:33:03Z"}]
+        )
+        assert "updatedAt" not in ext
+
     def test_builtin_row_without_stargazers_count_is_unaffected(self):
         entry = {"name": "demo", "origin": "builtin"}
         (out,) = registry._apply_trust_fields([entry])
@@ -186,7 +228,7 @@ class TestApplyTrustFields:
             "trustRepository": "https://evil.example/spoof",
         }
         (out,) = registry._apply_trust_fields([entry])
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
     def test_clone_target_normalization_strips_userinfo_preserves_port_and_path(self):
         target = "HTTPS://User:SeCrEt@EXAMPLE.COM:08443/Owner/Repo.git/"
@@ -366,7 +408,7 @@ class TestApplyTrustFields:
 
         (out,) = registry._apply_trust_fields([entry])
 
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
         assert out["gitUrl"] == "HTTPS://Clone.Example.test/Owner/App.git"
         assert out["repo"] == "https://display.example.test/Owner/App"
         assert secret not in str(out)
@@ -462,7 +504,7 @@ class TestApplyTrustFields:
         )
 
         assert out["trustRepository"] == (
-            "https://clone.example.test/Owner/current-app"
+            "https://clone.example.test/Owner/current-app.git"
         )
 
     def test_local_installed_row_does_not_inherit_same_named_registry_target(self):
@@ -641,6 +683,41 @@ class TestApplyTrustFields:
         # The internal snapshot key never leaks into the API payload.
         assert all("_index_author" not in r for r in rows.values())
 
+    @pytest.mark.asyncio
+    async def test_list_registry_bounds_concurrent_manifest_resolves(self, monkeypatch):
+        """A large external registry must not resolve every manifest at once:
+        each cache miss spawns a git clone, and on Windows that spawn runs on
+        the event-loop thread, so an unbounded burst stalls the loop."""
+        from kiro_crew.apps.registry_pipeline.catalog import _MANIFEST_RESOLVE_CONCURRENCY
+
+        limit = _MANIFEST_RESOLVE_CONCURRENCY
+        ext = [{"name": f"ext-{i}", "_registry": "labs"} for i in range(limit * 5)]
+        release = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _fake_resolve(entry):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            if in_flight >= limit:
+                # Deferred, so every resolve already started runs before release.
+                asyncio.get_running_loop().call_soon(release.set)
+            await release.wait()
+            in_flight -= 1
+            return entry
+
+        async def _fake_external():
+            return ext
+
+        monkeypatch.setattr(registry, "_load_registry_file", lambda: [])
+        monkeypatch.setattr(registry, "_load_external_registries", _fake_external)
+        monkeypatch.setattr(registry, "_resolve_manifest", _fake_resolve)
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [])
+
+        rows = await asyncio.wait_for(registry.list_registry(), timeout=30)
+        assert {r["name"] for r in rows} >= {e["name"] for e in ext}
+        assert peak <= limit
+
 
 # External registries must surface on the ONLINE catalog path.
 #
@@ -667,6 +744,37 @@ def _pinned_catalog_entry(name: str) -> dict[str, Any]:
 
 
 class TestCatalogAppsIncludesExternalRegistries:
+    @pytest.mark.asyncio
+    async def test_online_listing_carries_updated_at(self, monkeypatch):
+        """The storefront's main path is ``list_catalog_apps`` over
+        ``list_catalog_rows``, not ``inventory()``: a date missing here makes the
+        "Recently updated" sort fall back to name order for every official app."""
+        sha = "a" * 40
+        entry = {
+            "name": "dated-app",
+            "version": "1.0.0",
+            "source": {"type": "git", "url": "https://github.com/acme/dated-app", "ref": sha},
+            "updatedAt": "2026-10-27T21:33:03Z",
+        }
+        undated = {**entry, "name": "undated-app"}
+        del undated["updatedAt"]
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry, undated])
+        # Seeded, so the git-installability filter keeps both rows without a fetch.
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "dated-app"}, {"name": "undated-app"}],
+        )
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["dated-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["undated-app"]
+
     @pytest.mark.asyncio
     async def test_external_registry_app_appears_when_catalog_is_online(self, monkeypatch):
         """With a NON-EMPTY catalog (so the catalog path is taken), a configured
@@ -958,7 +1066,7 @@ class TestCatalogAppsIncludesExternalRegistries:
         assert calls == [], "the seed already answers, so no fetch may be paid"
         assert "seeded-app" in rows
         assert rows["seeded-app"]["trustRepository"] == (
-            "https://clone.example.test/owner/seeded-app"
+            "https://clone.example.test/owner/seeded-app.git"
         )
 
 
@@ -1245,6 +1353,7 @@ class TestMergeManifestProjectsRegistryKeys:
             ("managed", True),
             ("featured", 2),
             ("stargazersCount", 42),
+            ("updatedAt", "2026-10-27T21:33:03Z"),
             ("_registry", "labs"),
         ],
     )
@@ -1292,6 +1401,37 @@ class TestMergeManifestProjectsRegistryKeys:
         out = registry._merge_manifest(entry, manifest)
         assert "iconUrl" not in out
         assert "iconUrlDark" not in out
+
+
+class TestCatalogUpdateThatNeedsANewerKiroCrew:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("min_version", "offered"), [("0.16.0", False), ("0.15.0", True)])
+    async def test_the_listing_offers_only_an_update_this_kiro_crew_can_install(
+        self, monkeypatch, min_version, offered
+    ):
+        """The catalog publishes the new version's minimum beside its version, and
+        an update the install would refuse is not offered."""
+        monkeypatch.setattr("kiro_crew.__version__", "0.15.0-rc.6")
+        entry = {**_pinned_catalog_entry("ops-app"), "version": "0.2.5"}
+        entry["minKiroCrewVersion"] = min_version
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry])
+        seed = [{"name": "ops-app", "repo": entry["source"]["url"]}]
+        monkeypatch.setattr(registry, "_load_registry_file", lambda: seed)
+        installed = {"name": "ops-app", "version": "0.1.2", "enabled": True, "lifecycle": "gateway"}
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [installed])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["ops-app"]["installed"] is True
+        assert rows["ops-app"]["updateAvailable"] is offered
+        # The update note reads the same field.
+        from kiro_crew.apps import update_notify
+
+        assert bool(update_notify._pending([rows["ops-app"]])) is offered
 
 
 class TestCatalogFailureNeverBreaksTheStore:
@@ -1376,3 +1516,40 @@ class TestCatalogFailureNeverBreaksTheStore:
             await self._rows(monkeypatch)
         assert any("catalog" in r.message for r in caplog.records)
         assert any(r.exc_info for r in caplog.records), "expected a traceback"
+
+    CAUSE = "a recent catalog fetch failed; not retrying yet"
+
+    def _unreachable(self, monkeypatch):
+        def unreachable():
+            raise registry.official_catalog.CatalogUnavailable(self.CAUSE)
+
+        monkeypatch.setattr(registry.official_catalog, "fetch_inventory_entries", unreachable)
+
+    def _assert_one_line_with_the_cause(self, caplog, what):
+        warnings = [r for r in caplog.records if r.levelname == "WARNING" and what in r.message]
+        assert len(warnings) == 1
+        assert self.CAUSE in warnings[0].getMessage()
+        assert not warnings[0].exc_info, "an expected miss must not log a traceback"
+        assert any(
+            r.levelname == "DEBUG" and r.exc_info for r in caplog.records
+        ), "the stack must stay available at DEBUG"
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_catalog_logs_one_line_with_the_cause(self, monkeypatch, caplog):
+        """Offline, every store listing hits this branch, so a traceback per
+        listing buries the log. The expected miss is one line naming the cause;
+        the stack is still there at DEBUG for whoever turns it on.
+        """
+        self._unreachable(monkeypatch)
+        with caplog.at_level("DEBUG", logger=registry.logger.name):
+            rows = await self._rows(monkeypatch)
+        assert "seed-app" in rows
+        self._assert_one_line_with_the_cause(caplog, "no official catalog inventory")
+
+    def test_an_unreachable_catalog_install_lookup_logs_one_line(self, monkeypatch, caplog):
+        """The catalog-first listing asks the same fetch whether a catalog-only row
+        is installable, so it answers an outage the same way."""
+        self._unreachable(monkeypatch)
+        with caplog.at_level("DEBUG", logger=registry.logger.name):
+            assert registry._catalog_installable_rows() == {}
+        self._assert_one_line_with_the_cause(caplog, "install coordinates")

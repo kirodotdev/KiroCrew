@@ -11,6 +11,29 @@
 # team.
 #
 # @KiroCrewCaptain (the maintainers' automation account, repo Write access)
-# is a co-owner so its approval satisfies "Require review from Code Owners".
+# is a co-owner so its approval satisfies "Require review from Code Owners",
+# except on the two people-only paths at the end of this file.
 
 *                                   @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
+
+# Prose docs have no code owner, so a PR that only changes them needs no
+# Code Owner review (CI checks still apply). Agent instructions (AGENTS.md,
+# skills/, .github/review-prompts/, .kiro/) and CHANGELOG.md stay owned.
+# The last matching pattern wins; a pattern with no owners leaves files unowned.
+docs/**/*.md
+src/kiro_crew/docs/**/*.md
+website/docs/**/*.md
+/README.md
+/CONTRIBUTING.md
+
+# RFCs record product decisions and still need a human review.
+docs/request-for-change/                @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
+
+# Decision records are product decisions and still need a human review.
+docs/decisions/                         @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
+
+# The approval rules both automated approvers read, and this file itself, are
+# owned by people only. @KiroCrewCaptain is left out on purpose, so a bot
+# approval cannot meet code owner review on the rules that govern bot approvals.
+/.github/approval-rules.yml             @zedmor @bolichen97 @iamwhatever @CrysisDeu @buluoray @chenmingwei23
+/.github/CODEOWNERS                     @zedmor @bolichen97 @iamwhatever @CrysisDeu @buluoray @chenmingwei23

@@ -106,6 +106,17 @@ def test_static_asset_pool_is_isolated_bounded_named_and_reset() -> None:
     assert ex.static_asset_executor() is not static
 
 
+def test_result_check_pool_is_isolated_bounded_named_and_reset() -> None:
+    result = ex.result_check_executor()
+    assert result is ex.result_check_executor()
+    assert result is not ex.local_auth_executor()
+    assert result._max_workers == ex._MAX_RESULT_CHECK_WORKERS == 2
+    assert result._thread_name_prefix == "mc-result"
+    assert _ran_on(result, lambda: 2 + 2) == 4
+    ex.shutdown_maintenance_executor()
+    assert ex.result_check_executor() is not result
+
+
 def test_memory_preparation_pool_is_one_named_worker_and_fresh_per_pass() -> None:
     # Fresh per pass: a stopped pass's worker can still hold its thread, and the
     # next gateway's pass must not queue behind it.
@@ -159,6 +170,18 @@ def test_path_resolve_pool_is_isolated_bounded_named_and_reset() -> None:
     assert pool.submit(lambda: 6 * 7).result(timeout=default_timeout()) == 42
     ex.shutdown_maintenance_executor()
     assert ex.path_resolve_executor() is not pool
+
+
+def test_identity_pool_is_isolated_bounded_and_reset() -> None:
+    pool = ex.identity_executor()
+    for other in (ex.maintenance_executor(), ex.subprocess_executor(), ex.governance_executor()):
+        assert pool is not other
+    assert ex.identity_executor() is pool
+    assert pool._thread_name_prefix == "mc-identity"
+    assert pool._max_workers == ex._MAX_IDENTITY_WORKERS
+    assert pool.submit(lambda: 7 * 6).result(timeout=default_timeout()) == 42
+    ex.shutdown_maintenance_executor()
+    assert ex.identity_executor() is not pool
 
 
 def test_governance_pool_is_isolated_bounded_and_reset() -> None:
@@ -368,6 +391,29 @@ async def test_result_and_exception_pass_through():
 
         with pytest.raises(ValueError, match="from the worker"):
             await ex.run_in_cron_pool(_boom, timeout=5, queue_timeout=5)
+    finally:
+        ex.shutdown_maintenance_executor()
+
+
+def test_a_getter_whose_first_worker_cannot_start_raises_and_the_next_call_builds(monkeypatch):
+    """A refused first worker start raises from the getter, inside every fire-and-forget
+    caller's ``try``, as the stdlib's ``submit`` raised it; no pool is kept half-built."""
+    ex.shutdown_maintenance_executor()
+    real_start = threading.Thread.start
+    refused: list[str] = []
+
+    def refusing_start(thread: threading.Thread) -> None:
+        if thread.name == "mc-cron_0" and not refused:
+            refused.append(thread.name)
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refusing_start)
+    try:
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            ex.cron_executor()
+        assert ex._cron_pool is None
+        assert ex.cron_executor().submit(int, "4").result(default_timeout()) == 4
     finally:
         ex.shutdown_maintenance_executor()
 

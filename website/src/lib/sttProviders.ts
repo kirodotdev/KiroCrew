@@ -11,6 +11,7 @@
  */
 import { fmtBytes, fmtLanguageName, fmtPercent } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { speechProviderRefusal } from './speechProviders'
 
 /** Resident speech recogniser inside the gateway process. The default, every OS. */
 export const PROVIDER_LOCAL = 'local'
@@ -18,6 +19,8 @@ export const PROVIDER_LOCAL = 'local'
 export const PROVIDER_APPLE = 'apple'
 /** AWS Transcribe: off-host and paid, behind the AWS consent gate. */
 export const PROVIDER_TRANSCRIBE = 'transcribe'
+/** Codex's experimental hosted voice transport, using its own ChatGPT login. */
+export const PROVIDER_CODEX = 'codex'
 
 /**
  * What the picker offers when the backend serves no provider list. `local` and
@@ -37,6 +40,7 @@ export const FALLBACK_STREAMING_PROVIDERS = [
   PROVIDER_LOCAL,
   PROVIDER_APPLE,
   PROVIDER_TRANSCRIBE,
+  PROVIDER_CODEX,
 ]
 
 /**
@@ -71,6 +75,7 @@ export const PROVIDER_LABEL_KEY: Record<string, string> = {
   local: 'pages.settings.sttSettings.provider_local',
   apple: 'pages.settings.sttSettings.provider_apple',
   transcribe: 'pages.settings.sttSettings.provider_transcribe',
+  codex: 'pages.settings.sttSettings.provider_codex',
   // No recogniser; also where the backend lands an unknown stored provider.
   off: 'pages.settings.sttSettings.provider_off',
 }
@@ -107,6 +112,13 @@ export const UNAVAILABLE_CODE_KEY: Record<string, string> = {
   stt_model_missing: 'pages.settings.sttSettings.unavailable_model_missing',
   stt_apple_unsupported: 'pages.settings.sttSettings.unavailable_apple_unsupported',
   stt_apple_needs_toolchain: 'pages.settings.sttSettings.unavailable_apple_needs_toolchain',
+  stt_codex_missing: 'pages.settings.sttSettings.unavailable_codex_missing',
+  stt_codex_extra_missing: 'pages.settings.sttSettings.unavailable_codex_extra',
+  stt_codex_login_required: 'pages.settings.sttSettings.unavailable_codex_login',
+  stt_codex_voice_unavailable: 'pages.settings.sttSettings.unavailable_codex_voice',
+  stt_codex_failed: 'pages.settings.sttSettings.unavailable_codex_failed',
+  stt_codex_sandbox_unavailable: 'pages.settings.sttSettings.unavailable_codex_sandbox',
+  stt_codex_cli_unresolved: 'pages.settings.sttSettings.unavailable_codex_cli_unresolved',
 }
 
 /**
@@ -127,6 +139,11 @@ export const INSTALLED_BUT_REFUSED_CODES: ReadonlySet<string> = new Set([
   'stt_unsupported_cpu',
   'stt_load_crashed',
   'stt_native_probe_crashed',
+  'stt_codex_login_required',
+  'stt_codex_voice_unavailable',
+  'stt_codex_failed',
+  'stt_codex_sandbox_unavailable',
+  'stt_codex_cli_unresolved',
 ])
 
 /**
@@ -172,6 +189,13 @@ const MODAL_SAFE_UNAVAILABLE_CODES = new Set([
   'stt_import_failed',
   'stt_apple_unsupported',
   'stt_apple_needs_toolchain',
+  'stt_codex_missing',
+  'stt_codex_extra_missing',
+  'stt_codex_login_required',
+  'stt_codex_voice_unavailable',
+  'stt_codex_failed',
+  'stt_codex_sandbox_unavailable',
+  'stt_codex_cli_unresolved',
 ])
 
 export function modalUnavailableMessage(code: string): string {
@@ -216,6 +240,8 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   // Mixed languages are picked but the gateway's amazon-transcribe package predates
   // the parameters they need. Upgrading it, or picking one language, is the fix.
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',
+  // The desktop agent panel's duplex voice provider (`lib/duplexVoice.ts`).
+  duplex_failed: 'desktopAgent.panel.live_voice_failed',
 }
 
 /**
@@ -267,8 +293,12 @@ export function nextTranscribeLanguages(
  * settings panel already shows), then the server's own `detail`. An unrecognised
  * code with a server sentence beside it is still actionable; the caller supplies
  * the generic last resort when even that is empty.
+ *
+ * A registered provider that cannot run now says its own reason, and `account` is
+ * what it asks the person to sign in to (`speechProviderRefusal`).
  */
-export function streamErrorMessage(code: string, detail = ''): string {
+export function streamErrorMessage(code: string, detail = '', account = ''): string {
+  if (code === CODE_PROVIDER_UNAVAILABLE) return speechProviderRefusal(detail, account)
   return Object.prototype.hasOwnProperty.call(STREAM_ERROR_CODE_KEY, code)
     ? i18nT(STREAM_ERROR_CODE_KEY[code])
     : unavailableMessage(code, detail)

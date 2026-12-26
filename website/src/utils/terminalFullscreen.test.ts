@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isFindChordKey, isTerminalFullscreenAllowed, mainStackingClass, terminalChord, findKeycap, fullscreenKeycap } from './terminalFullscreen'
+import { isFindChordKey, isTerminalFullscreenAllowed, mainStackingClass, terminalChord, findKeycap, fullscreenKeycap, fullscreenAriaKeyshortcuts } from './terminalFullscreen'
 
 describe('isFindChordKey', () => {
   it('matches the typed letter f, with or without Shift', () => {
@@ -32,8 +32,13 @@ describe('isTerminalFullscreenAllowed', () => {
 describe('mainStackingClass', () => {
   const docked = { terminalEnabled: true, terminalPoppedOut: false }
 
-  it('isolates <main> only when a maximized dock panel is actually on screen', () => {
+  it('isolates <main> when a maximized dock panel is actually on screen', () => {
     expect(mainStackingClass({ isTerminalFullscreen: true, ...docked })).toBe('isolate')
+  })
+  it('isolates <main> while relay retrying even without a maximized terminal, but not otherwise', () => {
+    const opts = { isTerminalFullscreen: false, ...docked }
+    expect(mainStackingClass({ ...opts, relayRetrying: true })).toBe('isolate')
+    expect(mainStackingClass({ ...opts, relayRetrying: false })).toBe('')
   })
   it('adds no stacking class when the terminal is not fullscreen', () => {
     // Docked but not maximized: a page-level inline modal must paint over the dock.
@@ -83,5 +88,9 @@ describe('menu keycaps', () => {
   it('shows a fullscreen chord on macOS only', () => {
     expect(fullscreenKeycap(true)).toBe('⇧⌘F')
     expect(fullscreenKeycap(false)).toBeNull()
+  })
+  it('announces the fullscreen chord on macOS only', () => {
+    expect(fullscreenAriaKeyshortcuts(true)).toBe('Meta+Shift+F')
+    expect(fullscreenAriaKeyshortcuts(false)).toBeUndefined()
   })
 })

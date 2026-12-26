@@ -20,6 +20,7 @@ import type { QueryClient } from '@tanstack/react-query'
 
 import { slotKey } from '../../pages/chat/command-center/model'
 import type { SessionProjectionFrame } from './sessionProjection'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The window frames for one slot are merged in. The gateway sends session frames
  *  on the same window (`COALESCE_SECONDS` in `dashboard/handlers/crew_log.py`), so
@@ -49,6 +50,7 @@ export function resetContextTraceRefresh(): void {
   armed.clear()
   owed.clear()
 }
+registerModuleStateReset(resetContextTraceRefresh)
 
 export type UsageFrameOutcome = 'requested' | 'stale' | 'ignored'
 

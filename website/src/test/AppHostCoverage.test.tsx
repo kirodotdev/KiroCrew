@@ -42,6 +42,9 @@ const sdk = vi.hoisted(() => ({
   throwNext: false,
 }))
 
+// The registry the loader imports before an app bundle (appBundleImport.ts).
+// These tests are about the host's own UI; the real one costs seconds to load.
+vi.mock('../app-sdk/shared-modules', () => ({}))
 vi.mock('../app-sdk', () => ({
   AppApiProvider: (props: Record<string, unknown>) => {
     sdk.props = props
@@ -51,6 +54,10 @@ vi.mock('../app-sdk', () => ({
 }))
 
 import AppHost from '../components/AppHost'
+import { HiddenKeptAppsContext } from '../components/keptAppReloadHold'
+import { __resetAppBundleFreshnessForTests } from '../components/appBundleFreshness'
+import { resetAppSlotPushForTests, setAppSlotPushConnected } from '../utils/appSlotPush'
+import type { SlotPush } from '../app-sdk/slotPush'
 
 type AppRecord = AppHostProps['app']
 
@@ -109,6 +116,8 @@ const origReload = window.location.reload
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
+  // Each case starts from a document that has imported no app bundle yet.
+  __resetAppBundleFreshnessForTests()
   mockNavigate.mockClear()
   sdk.props = null
   sdk.throwNext = false
@@ -150,8 +159,9 @@ describe('AppHost — guard surfaces', () => {
     expect(screen.getByText('Enable this app from Apps to use it.')).toBeTruthy()
     expect(screen.queryByTestId('sdk-provider')).toBeNull()
 
+    // The app's details page carries the Enable control; the Apps landing does not.
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
-    expect(mockNavigate).toHaveBeenCalledWith('/apps')
+    expect(mockNavigate).toHaveBeenCalledWith(`/apps/detail/${NAME}`)
   })
 
   it('explains a built-in skipped at boot instead of loading its bundle', () => {
@@ -211,8 +221,9 @@ describe('AppHost — hosting a real bundle', () => {
     // No PageHeader on this card — it replaces the app, not the whole page.
     expect(screen.queryByTestId('page-title')).toBeNull()
 
-    const logged = errorSpy.mock.calls.map(c => String(c[0])).join('\n')
-    expect(logged).toContain(`[AppHost] Failed to load ${NAME} from /apps/${NAME}/ui/index.js:`)
+    expect(errorSpy.mock.calls.map(c => c.slice(0, 3))).toContainEqual(
+      ['[AppHost] Failed to load %s from %s:', NAME, `/apps/${NAME}/ui/index.js`],
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
     expect(mockNavigate).toHaveBeenCalledWith('/apps')
@@ -229,6 +240,27 @@ describe('AppHost — hosting a real bundle', () => {
     // to anything that is not a builtin. An installed app is external even when it
     // has taken a builtin's name.
     expect(hosted().origin).toBe('external')
+  })
+
+  it.each([
+    ['approved', { approvedGrants: { events: ['slots:user'] } }, true],
+    ['with no approved set stored', {}, true],
+    ['still waiting for approval', { approvedGrants: { events: [] } }, false],
+  ] as const)('signals a user tab under a slots:user declaration %s', async (_label, grants, live) => {
+    resetAppSlotPushForTests(() => null, () => null, (key) => (key === 'user-tab' ? 'user' : null))
+    try {
+      renderHost(appRecord({
+        ...grants,
+        manifest: { version: '1.2.3', ui: { entry: 'index.js' }, permissions: { events: ['slots:user'] } },
+      }))
+      await settleBundle()
+      setAppSlotPushConnected(true)
+      const push = (sdk.props as { slotPush: SlotPush }).slotPush
+      expect(push.connected('user-tab')).toBe(live)
+      expect(push.connected('other-tab')).toBe(false)
+    } finally {
+      resetAppSlotPushForTests()
+    }
   })
 
   it('scopes an app that declares no permissions to nothing at all', async () => {
@@ -329,6 +361,32 @@ describe('AppHost — dev-mode live reload', () => {
   })
 })
 
+describe('AppHost — reload held while another page is kept', () => {
+  const renderUnderHiddenApps = (hidden: string[]) => renderWithProviders(
+    <HiddenKeptAppsContext.Provider value={new Set(hidden)}>
+      <AppHost app={appRecord()} />
+    </HiddenKeptAppsContext.Provider>,
+  )
+  const announce = () => act(() => {
+    window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: NAME } }))
+  })
+
+  it('shows the reload notice instead of reloading the window while another app is hidden', async () => {
+    renderUnderHiddenApps(['recorder'])
+    await settleBundle()
+    announce()
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('app-host-replaced-bundle')).toBeTruthy()
+  })
+
+  it('still reloads when the only hidden page is its own app', async () => {
+    renderUnderHiddenApps([NAME])
+    await settleBundle()
+    announce()
+    expect(reloadSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('AppHost — error boundary', () => {
   it('catches an app crash, reports it, and remounts the app on retry', async () => {
     sdk.throwNext = true
@@ -339,8 +397,7 @@ describe('AppHost — error boundary', () => {
     expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(`${NAME} encountered an error`)
     expect(screen.getByText('the app blew up during render')).toBeTruthy()
 
-    const crashLog = errorSpy.mock.calls.map(c => String(c[0])).join('\n')
-    expect(crashLog).toContain(`[AppHost] ${NAME} crashed:`)
+    expect(errorSpy.mock.calls.map(c => c.slice(0, 2))).toContainEqual(['[AppHost] %s crashed:', NAME])
 
     // Retry clears the boundary AND bumps the reset key, so the app is given a
     // genuinely fresh lazy import rather than the cached rejected one.
@@ -363,5 +420,93 @@ describe('AppHost — error boundary', () => {
     // boundary has nothing to re-render into.
     expect(screen.getByTestId('page-subtitle').textContent).toBe('App crashed')
     await act(async () => { await Promise.resolve() })
+  })
+})
+
+describe('AppHost — onFailure (a host surface with no room for the fallbacks)', () => {
+  /** The real dynamic import has to reject before React.lazy hands AppHost's `.catch` the error. */
+  const BUNDLE_REJECT_TIMEOUT_MS = 5_000
+
+  it('reports a bundle that fails to load and paints nothing in its place', async () => {
+    const onFailure = vi.fn()
+    const { container } = renderWithProviders(<AppHost app={appRecord()} entry="desktop/pet.mjs" onFailure={onFailure} />)
+    // Chain: React.lazy -> import('/apps/<name>/ui/desktop/pet.mjs') rejects -> AppHost's catch -> onFailure.
+    await waitFor(() => expect(onFailure).toHaveBeenCalledTimes(1), { timeout: BUNDLE_REJECT_TIMEOUT_MS })
+    expect(screen.queryByRole('heading', { level: 3 })).toBeNull()
+    expect(screen.queryByTestId('app-host-load-error')).toBeNull()
+    expect(container.querySelector('[data-testid="sdk-provider"]')?.textContent).toBe('')
+  })
+
+  it('reports an app that throws and renders nothing instead of the crash card', () => {
+    sdk.throwNext = true
+    const onFailure = vi.fn()
+    renderWithProviders(<AppHost app={appRecord()} onFailure={onFailure} />)
+    expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ message: 'the app blew up during render' }))
+    expect(screen.queryByTestId('page-subtitle')).toBeNull()
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
+  })
+})
+
+describe('AppHost — declared frame refused by an older page policy', () => {
+  const ORIGIN = 'https://video.example.com'
+
+  /** A frame-src refusal of `origin` under a policy that lacks it. */
+  function refuseFrame(origin = ORIGIN) {
+    const e = Object.assign(new Event('securitypolicyviolation'), {
+      effectiveDirective: 'frame-src',
+      blockedURI: `${origin}/embed/1`,
+      originalPolicy: "default-src 'self'; frame-src 'self'",
+    })
+    document.dispatchEvent(e)
+  }
+
+  function renderFraming() {
+    renderHost(appRecord({
+      frameSourcesGrant: { approved: [ORIGIN], staged: [] },
+      manifest: { ui: { entry: 'index.js', frameSources: [ORIGIN] }, permissions: {} },
+    }))
+  }
+
+  it('asks the owner to refresh, and reloads only when they click', async () => {
+    renderFraming()
+    await settleBundle()
+
+    act(() => refuseFrame())
+    const notice = await screen.findByTestId('app-host-frame-blocked')
+    expect(notice.textContent).toContain(ORIGIN)
+    expect(reloadSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /reload page/i }))
+    expect(reloadSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('points to the details page, not a reload, for an origin still waiting for approval', async () => {
+    renderHost(appRecord({
+      frameSourcesGrant: { approved: [], staged: [ORIGIN] },
+      manifest: { ui: { entry: 'index.js', frameSources: [ORIGIN] }, permissions: {} },
+    }))
+    await settleBundle()
+
+    act(() => refuseFrame())
+    const notice = await screen.findByTestId('app-host-frame-blocked')
+    expect(notice.textContent).toContain('waiting for your approval')
+    expect(screen.queryByRole('button', { name: /reload page/i })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /open app details/i }))
+    expect(mockNavigate).toHaveBeenCalledWith(`/apps/detail/${NAME}`)
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('dismisses, and says nothing about an origin the app did not declare', async () => {
+    renderFraming()
+    await settleBundle()
+
+    act(() => refuseFrame('https://other.example.com'))
+    expect(screen.queryByTestId('app-host-frame-blocked')).toBeNull()
+
+    act(() => refuseFrame())
+    await screen.findByTestId('app-host-frame-blocked')
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
+    expect(screen.queryByTestId('app-host-frame-blocked')).toBeNull()
   })
 })

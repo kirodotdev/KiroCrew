@@ -77,8 +77,9 @@ def _corrupt_bzip2_zip() -> bytes:
 
 
 def _under_reported_lzma_zip() -> bytes:
-    """~2.5 KB of LZMA expanding to 16 MiB, its headers claiming 10 bytes."""
-    data = bytearray(_one_member_zip(zipfile.ZIP_LZMA, payload=b"\x00" * (16 * 1024 * 1024)))
+    """A few KB of LZMA expanding just past the unpack budget, its headers claiming 10 bytes."""
+    payload = b"\x00" * (theme_zip._MAX_UNPACKED_BYTES + 1024)
+    data = bytearray(_one_member_zip(zipfile.ZIP_LZMA, payload=payload))
     with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
         info = zf.getinfo("theme.json")
     small = (10).to_bytes(4, "little")
@@ -173,6 +174,19 @@ class TestExtractThemeZip:
         assert not (tmp_path / "escape.json").exists()
         assert list(dest.iterdir()) == []
         assert sorted(p.name for p in tmp_path.iterdir()) == ["dest"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["theme.json.", "pack./x.json", "x.css ", "NUL", "pack/com1.txt", "aux /x.json"],
+    )
+    def test_a_name_windows_rewrites_is_refused_before_writing(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        entries = _pack_entries()
+        entries[name] = "x"
+        with pytest.raises(ValueError, match="Windows cannot keep"):
+            theme_zip.extract_theme_zip(_zip(entries), tmp_path)
+        assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.parametrize("kind", ["file", "directory", "macos", "ds-store", "appledouble"])
     def test_over_deep_entries_are_refused_before_writing(self, tmp_path: Path, kind: str) -> None:
@@ -356,6 +370,14 @@ class TestExtractThemeZip:
         with pytest.raises(ValueError, match="more than a theme"):
             theme_zip.extract_theme_zip(_zip(entries), tmp_path)
         assert not (tmp_path / "big.txt").exists()
+
+    def test_one_byte_past_the_real_unpack_budget_is_refused(self, tmp_path: Path) -> None:
+        # The real budget, not a patched one: a deflate member one byte past it.
+        payload = b"\x00" * (theme_zip._MAX_UNPACKED_BYTES + 1)
+        data = _one_member_zip(zipfile.ZIP_DEFLATED, name="big.bin", payload=payload)
+        with pytest.raises(ValueError, match="more than a theme"):
+            theme_zip.extract_theme_zip(data, tmp_path)
+        assert not (tmp_path / "big.bin").exists()
 
     def test_a_header_that_under_reports_its_size_cannot_inflate(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

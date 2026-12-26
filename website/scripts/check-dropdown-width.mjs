@@ -31,14 +31,12 @@ const CRONS = {
 
 /** Surfaces to sweep. `prep` runs after navigation to reveal the controls. */
 const SURFACES = [
-  { id: 'settings-display-view', url: '/settings/display/view' },
-  { id: 'settings-display-zoom', url: '/settings/display/zoom' },
+  { id: 'settings-general', url: '/settings/general' },
+  { id: 'settings-display-appearance', url: '/settings/display/appearance' },
   { id: 'settings-display-terminal', url: '/settings/display/terminal' },
-  { id: 'settings-display-theme', url: '/settings/display/theme' },
   { id: 'settings-chat', url: '/settings?tab=chat' },
   { id: 'settings-voice', url: '/settings?tab=voice' },
-  { id: 'settings-overview', url: '/settings?tab=overview' },
-  { id: 'settings-imports', url: '/settings?tab=imports' },
+  { id: 'settings-usage', url: '/settings/usage' },
   { id: 'settings-instances', url: '/settings?tab=instances' },
   { id: 'artifacts', url: '/artifacts' },
   { id: 'knowledge', url: '/knowledge' },

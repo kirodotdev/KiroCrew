@@ -99,19 +99,36 @@ class TestLaunchResolutionTrust:
     :class:`TestWindowsHostCatalog`, which stays Windows-only.
     """
 
+    @pytest.fixture(autouse=True)
+    def _standard_token(self, _floor_monkeypatch):
+        """The token holds no privilege that changes a file whatever its DACL says.
+
+        A standard user's token, on every host: off Windows the privilege read answers
+        unknown, and CI's elevated runner holds take-ownership and restore, either of which
+        refuses every target before the rules here are reached.
+        """
+        from kiro_crew.computer_use import windows_rights_by_open
+
+        _floor_monkeypatch.setattr(
+            windows_rights_by_open, "held_privileges", lambda: frozenset(), raising=False
+        )
+
     @staticmethod
     def _protected(monkeypatch, root, *, writable=False):
-        r"""Treat *root* as a protected install root, with its create-probe scripted.
+        r"""Treat *root* as a protected install root, with its folder and file answers scripted.
 
         Stands in for ``C:\Program Files``: ``_under_protected`` compares against
         whatever ``_protected_roots`` returns, so the rule is assertable without the
         operator's real filesystem — and without the privilege dependence that made three
         of these tests fail on CI's elevated runner, which genuinely can write ``System32``.
+        The create probe answers *writable*; no folder is owned by this account or grants it
+        a change right, and no file is replaceable, unless a test says otherwise.
         """
         from kiro_crew.computer_use import launch_windows
 
         monkeypatch.setattr(launch_windows, "_protected_roots", lambda: (str(root),))
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: writable)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
         monkeypatch.setattr(launch_windows, "_file_is_replaceable", lambda _p: False)
         return launch_windows
 
@@ -173,6 +190,30 @@ class TestLaunchResolutionTrust:
         self._protected(monkeypatch, root)
         launch = self._catalog(monkeypatch, [self._entry("notepad.exe", real)])
         assert launch.resolve_target("notepad") == (real, "notepad")
+
+    @pytest.mark.parametrize("failed", ["directory", "file", "root"])
+    def test_the_refusal_names_the_check_that_failed(self, monkeypatch, tmp_path, failed):
+        """Inside a root, the refusal names what this user can change, not "outside the roots".
+
+        A gateway with administrator rights can write every root, so it refuses every app
+        inside one by these checks; the outside text would send it after a reinstall.
+        """
+        root = tmp_path / "Program Files"
+        real = self._binary(root / "Vendor", "notepad.exe")
+        launch = self._protected(monkeypatch, tmp_path / "Other" if failed == "root" else root)
+        named = {"directory": str(root / "Vendor"), "file": real, "root": "'notepad'"}[failed]
+        if failed == "directory":
+            monkeypatch.setattr(launch, "_directory_is_writable", lambda d: d == named)
+        if failed == "file":
+            monkeypatch.setattr(launch, "_file_is_replaceable", lambda p: p == real)
+        self._catalog(monkeypatch, [self._entry("notepad.exe", real)])
+        with pytest.raises(ComputerUseError) as caught:
+            launch.resolve_target("notepad")
+        message = str(caught.value)
+        assert named in message
+        # The directory is a prefix of the file's path, so the file name tells them apart.
+        assert ("notepad.exe" in message) is (failed == "file")
+        assert ("outside the protected install directories" in message) is (failed == "root")
 
     def test_a_junction_cannot_borrow_a_protected_prefix(self, monkeypatch, tmp_path):
         # ``_under_protected`` realpaths BEFORE comparing, which is what stops a link
@@ -322,8 +363,10 @@ class TestLaunchResolutionTrust:
         # alone. A file under ``tmp_path`` is genuinely rewritable by this user, and the
         # separate file probe correctly refuses on it — which would otherwise mask whichever
         # branch this test is about. Its own coverage is
-        # ``test_a_WRITABLE_executable_under_a_protected_root_is_refused``.
+        # ``test_a_WRITABLE_executable_under_a_protected_root_is_refused``. The folders' owner
+        # and rights answers are injected for the same reason.
         monkeypatch.setattr(launch_windows, "_file_is_replaceable", lambda _p: False)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
 
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: True)
         assert launch_windows._under_protected(str(planted)) is False
@@ -435,8 +478,8 @@ class TestLaunchResolutionTrust:
         On Windows ``os.access(.., W_OK)`` reports the read-only ATTRIBUTE and never consults
         the ACL, so it answers True for every ``System32`` binary — using it would refuse the
         whole catalog. Measured from an unelevated shell: ``os.access`` says writable for
-        ``System32\\notepad.exe`` while opening it ``O_RDWR`` is denied. This asserts the real
-        binary stays trusted, which an ``os.access``-based check could not.
+        ``System32\\notepad.exe`` while its ACL grants this account no write. This asserts the
+        real binary stays trusted, which an ``os.access``-based check could not.
         """
         from kiro_crew.computer_use import launch_windows
 
@@ -446,7 +489,10 @@ class TestLaunchResolutionTrust:
         if launch_windows._file_is_replaceable(real):
             # An elevated process really can rewrite it, and refusing is then correct.
             pytest.skip("this process can write System32, so the refusal is the right answer")
+        # The folder answers are scripted, as the create probe is: an elevated runner can
+        # change ``System32`` itself, and this asserts the file's own check.
         monkeypatch.setattr(launch_windows, "_directory_is_writable", lambda _d: False)
+        monkeypatch.setattr(launch_windows, "_directory_is_changeable", lambda _d: False)
         assert launch_windows._under_protected(real) is True
 
     def test_a_file_this_user_OWNS_is_replaceable_whatever_its_ACL_says(
@@ -468,12 +514,8 @@ class TestLaunchResolutionTrust:
         target = tmp_path / "app.exe"
         target.write_bytes(b"MZ")
         monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: True)
-        # Even with write denied at the ACL — which is what the raw open would report.
-        monkeypatch.setattr(
-            launch_windows.os,
-            "open",
-            lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("Access is denied")),
-        )
+        # Even with every change right denied at the ACL.
+        monkeypatch.setattr(launch_windows, "_change_rights_granted", lambda _p, _rights: False)
         assert launch_windows._file_is_replaceable(str(target)) is True
 
     def test_an_UNKNOWABLE_owner_fails_CLOSED(self, monkeypatch, tmp_path):
@@ -513,7 +555,7 @@ class TestLaunchResolutionTrust:
 
     def test_the_file_write_probe_modifies_nothing(self, tmp_path):
         # It runs on a binary about to be ALLOWED, so it must not damage a real installed
-        # application: ``O_RDWR`` with no ``O_TRUNC`` and no write.
+        # application: the owner and rights reads change nothing.
         from kiro_crew.computer_use import launch_windows
 
         target = tmp_path / "app.exe"
@@ -521,49 +563,26 @@ class TestLaunchResolutionTrust:
         assert launch_windows._file_is_replaceable(str(target)) is True
         assert target.read_bytes() == b"MZ-ORIGINAL-BYTES"
 
-    @pytest.mark.parametrize(
-        ("error", "expected"),
-        [
-            (PermissionError("denied"), False),
-            (FileNotFoundError("gone"), False),
-            (IsADirectoryError("a directory"), False),
-            (OSError("device not ready"), True),
-        ],
-    )
-    def test_the_open_probe_fails_CLOSED_on_anything_but_a_denial(
-        self, monkeypatch, tmp_path, error, expected
+    @pytest.mark.parametrize(("granted", "expected"), [(False, False), (True, True), (None, True)])
+    def test_the_rights_check_fails_CLOSED_on_anything_but_a_denial(
+        self, monkeypatch, tmp_path, granted, expected
     ):
-        """The ACL half of the rule, and its four outcomes.
+        """The ACL half of the rule, and its three outcomes.
 
-        A denial is the answer that means "not replaceable"; a path that is not there is not
-        replaceable either, and the basename plus protected-root checks have already vouched
-        for the path's shape. Anything else is "assume replaceable", so the caller refuses — a
-        file that cannot be examined is not evidence that it is trustworthy.
+        A security descriptor that grants this token no right to change the file is the
+        answer that means "not replaceable". A granted right means replaceable, and so does
+        a rights check that could not run, so the caller refuses: a file that cannot be
+        examined is not evidence that it is trustworthy.
 
-        Ownership is scripted to ``False`` so this reaches the open at all: an owned file
-        short-circuits earlier, which is the point of that check and is covered separately.
+        Ownership is scripted to ``False`` so this reaches the rights check at all: an owned
+        file short-circuits earlier, which is the point of that check and is covered
+        separately.
         """
         from kiro_crew.computer_use import launch_windows
 
-        def boom(*_args, **_kwargs):
-            raise error
-
         monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: False)
-        monkeypatch.setattr(launch_windows.os, "open", boom)
+        monkeypatch.setattr(launch_windows, "_change_rights_granted", lambda _p, _rights: granted)
         assert launch_windows._file_is_replaceable(str(tmp_path / "app.exe")) is expected
-
-    def test_an_ACCEPTED_open_means_replaceable_and_closes_the_handle(self, monkeypatch, tmp_path):
-        # The positive half: a file the ACL lets this user write is replaceable, and the
-        # descriptor is closed rather than leaked into the gateway's table.
-        from kiro_crew.computer_use import launch_windows
-
-        target = tmp_path / "app.exe"
-        target.write_bytes(b"MZ")
-        closed: list[int] = []
-        monkeypatch.setattr(launch_windows, "_owned_by_current_user", lambda _p: False)
-        monkeypatch.setattr(launch_windows.os, "close", closed.append)
-        assert launch_windows._file_is_replaceable(str(target)) is True
-        assert len(closed) == 1
 
     def test_the_write_probe_is_removed(self, tmp_path):
         # The probe is only ever created where the launch then refuses, but a leftover
@@ -647,6 +666,18 @@ class TestLaunchResolutionTrust:
         launch = self._catalog(monkeypatch, [self._entry("cmd.exe", real)])
         with pytest.raises(ComputerUseError) as caught:
             launch.resolve_target("cmd")
+        assert "command interpreter" in str(caught.value)
+
+    @pytest.mark.parametrize("exe", ["git-bash.exe", "git-cmd.exe", "mintty.exe"])
+    def test_a_git_for_windows_shell_host_is_refused(self, monkeypatch, tmp_path, exe):
+        # Git for Windows installs these under Program Files, so they pass the
+        # protected-root rule like cmd.exe does, and each opens an interactive shell.
+        root = tmp_path / "Program Files"
+        real = self._binary(root, exe)
+        self._protected(monkeypatch, root)
+        launch = self._catalog(monkeypatch, [self._entry(exe, real)])
+        with pytest.raises(ComputerUseError) as caught:
+            launch.resolve_target(exe[: -len(".exe")])
         assert "command interpreter" in str(caught.value)
 
     def test_a_shell_QUERY_is_refused_even_when_it_resolves_elsewhere(self, monkeypatch):
@@ -992,7 +1023,7 @@ class TestMacOSCatalogAndResolution:
         from kiro_crew.computer_use import launch_macos
 
         monkeypatch.setattr(launch_macos, "_APP_ROOTS", tuple(str(r) for r in roots))
-        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: False)
+        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: None)
         return launch_macos
 
     @staticmethod
@@ -1078,7 +1109,7 @@ class TestMacOSCatalogAndResolution:
 
         self._bundle(tmp_path, "Paintbrush")
         monkeypatch.setattr(launch_macos, "_APP_ROOTS", (str(tmp_path),))
-        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: True)
+        monkeypatch.setattr(launch_macos, "_writable_component", lambda app: app.path)
         with pytest.raises(ComputerUseError, match="this user can write"):
             launch_macos.resolve_target("Paintbrush")
 
@@ -1095,7 +1126,7 @@ class TestMacOSCatalogAndResolution:
         root.mkdir()
         self._bundle(root, "WeChat")
         monkeypatch.setattr(launch_macos, "_APP_ROOTS", (str(root),))
-        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: True)
+        monkeypatch.setattr(launch_macos, "_writable_component", lambda _app: str(root))
         with pytest.raises(ComputerUseError) as exc_info:
             launch_macos.resolve_target("WeChat")
         msg = str(exc_info.value)
@@ -1104,6 +1135,26 @@ class TestMacOSCatalogAndResolution:
         # No impossible move hint.
         assert "move" not in msg.lower()
         assert "this user can write" in msg
+
+    @pytest.mark.parametrize("writable", ["parent", "directory", "executable"])
+    def test_the_refusal_NAMES_the_path_found_writable(self, monkeypatch, tmp_path, writable):
+        # The operator has to know where to look: a writable install directory and a
+        # writable bundle component are different fixes, so each refusal names its path.
+        # The executable case is the drag-install shape: every directory denies creates and
+        # the binary itself belongs to this user, so the FILE is named, not its directory.
+        from kiro_crew.computer_use import launch_macos
+
+        macos = self._bundle(tmp_path, "Paintbrush") / "Contents" / "MacOS"
+        paths = {"parent": tmp_path, "directory": macos, "executable": macos / "Paintbrush"}
+        found = str(paths[writable])
+        if writable == "executable":
+            (macos / "Paintbrush").write_bytes(b"MACHO")  # owned by this user
+        monkeypatch.setattr(launch_macos, "_APP_ROOTS", (str(tmp_path),))
+        monkeypatch.setattr(launch_macos, "_directory_is_writable", lambda d: d == found)
+        with pytest.raises(ComputerUseError) as caught:
+            launch_macos.resolve_target("Paintbrush")
+        wording = "is installed in a directory" if writable == "parent" else "has a component"
+        assert f"{wording} ({found}) this user can write" in str(caught.value)
 
     def test_the_write_probe_is_removed_and_reports_writable(self, monkeypatch, tmp_path):
         # A leftover probe in a system directory would be litter with our name on it.
@@ -1231,12 +1282,12 @@ class TestMacOSBundleVerification:
         independently. These directory tests use a synthetic ``/Applications/Foo.app`` —
         deliberately, since a real bundle's parent is not assertable — and both replace
         probes fail CLOSED on a path that does not exist, which is correct behaviour and
-        would mask every directory answer. Their own coverage is the ``_REPLACEABLE`` tests,
-        which build a real bundle and inject ownership.
+        would mask every directory answer. Their own coverage is the tests named
+        ``*replaceable*``, which build a real bundle and inject ownership.
         """
         from kiro_crew.computer_use import launch_macos
 
-        monkeypatch.setattr(launch_macos, "_any_executable_is_writable", lambda _d: False)
+        monkeypatch.setattr(launch_macos, "_any_executable_is_writable", lambda _d: None)
         monkeypatch.setattr(launch_macos, "_file_is_replaceable", lambda _p: False)
 
     def test_a_writable_bundle_EXECUTABLE_directory_is_refused(self, monkeypatch):
@@ -1259,7 +1310,9 @@ class TestMacOSBundleVerification:
 
         monkeypatch.setattr(launch_macos, "_directory_is_writable", writable)
         self._no_writable_executable(monkeypatch)
-        assert launch_macos._writable_component(self._app()) is True
+        assert launch_macos._writable_component(self._app()) == os.path.join(
+            self._APP, "Contents", "MacOS"
+        )
         # The parent WAS probed too — the fix adds layers, it does not move the check.
         assert "/Applications" in probed
 
@@ -1270,7 +1323,7 @@ class TestMacOSBundleVerification:
 
         monkeypatch.setattr(launch_macos, "_directory_is_writable", lambda _d: False)
         self._no_writable_executable(monkeypatch)
-        assert launch_macos._writable_component(self._app()) is False
+        assert launch_macos._writable_component(self._app()) is None
 
     def test_the_probed_directories_are_FIXED_not_read_from_the_bundle(self, monkeypatch):
         """The bundle must not get to say which directory is judged.
@@ -1319,7 +1372,7 @@ class TestMacOSBundleVerification:
 
         monkeypatch.setattr(launch_macos, "_directory_is_writable", lambda d: d.endswith(writable))
         self._no_writable_executable(monkeypatch)
-        assert launch_macos._writable_component(self._app()) is True
+        assert launch_macos._writable_component(self._app()).endswith(writable)
 
     def test_a_REWRITABLE_executable_is_refused_though_no_directory_permits_creates(
         self, monkeypatch, tmp_path
@@ -1347,7 +1400,7 @@ class TestMacOSBundleVerification:
         # Every directory denies creates; only the executable's own mode permits writing.
         monkeypatch.setattr(launch_macos, "_directory_is_writable", lambda _d: False)
         assert os.access(str(macos / "Foo"), os.W_OK), "fixture precondition"
-        assert launch_macos._writable_component(app) is True
+        assert launch_macos._writable_component(app) == str(macos / "Foo")
 
     @staticmethod
     def _bundle_on_disk(tmp_path):
@@ -1412,7 +1465,9 @@ class TestMacOSBundleVerification:
         """
         app = self._bundle_on_disk(tmp_path)
         launch_macos = self._owned(monkeypatch, os.path.join("MacOS", "Foo"))
-        assert launch_macos._writable_component(app) is True
+        assert launch_macos._writable_component(app) == os.path.join(
+            app.path, "Contents", "MacOS", "Foo"
+        )
 
     def test_a_REPLACEABLE_Info_plist_is_refused(self, monkeypatch, tmp_path):
         """The plist is a launch INPUT, not description, so its writability is load-bearing.
@@ -1425,7 +1480,9 @@ class TestMacOSBundleVerification:
         """
         app = self._bundle_on_disk(tmp_path)
         launch_macos = self._owned(monkeypatch, "Info.plist")
-        assert launch_macos._writable_component(app) is True
+        assert launch_macos._writable_component(app) == os.path.join(
+            app.path, "Contents", "Info.plist"
+        )
 
     def test_a_bundle_owned_ENTIRELY_by_someone_else_resolves(self, monkeypatch, tmp_path):
         # The positive control for both rules above: a bundle whose files all belong to root
@@ -1433,7 +1490,7 @@ class TestMacOSBundleVerification:
         # — otherwise the two refusals would be unconditional.
         app = self._bundle_on_disk(tmp_path)
         launch_macos = self._owned(monkeypatch, "")  # nothing owned by this user
-        assert launch_macos._writable_component(app) is False
+        assert launch_macos._writable_component(app) is None
 
     def test_a_MISSING_executable_directory_fails_CLOSED(self, monkeypatch, tmp_path):
         # An unverifiable bundle is refused, never admitted. A bundle with no
@@ -1445,7 +1502,7 @@ class TestMacOSBundleVerification:
         bundle.mkdir()
         app = launch_macos.InstalledApp(name="Foo", path=str(bundle), source=str(tmp_path))
         monkeypatch.setattr(launch_macos, "_directory_is_writable", lambda _d: False)
-        assert launch_macos._writable_component(app) is True
+        assert launch_macos._writable_component(app) == str(bundle / "Contents" / "MacOS")
 
     def test_the_bundle_id_is_read_through_the_HARDENED_reader(self):
         # ``target_identity`` DOES read the plist, for ``CFBundleIdentifier``. Not with a
@@ -1603,7 +1660,7 @@ class TestResolvedIdentityReachesThePolicy:
         assert spawned == [], "the denied target was spawned anyway"
 
     def test_NO_supplier_degrades_to_the_display_name_only(self):
-        # The default is the pre-fix behaviour, which is exactly why a driver that forgets
+        # The default is the display-name-only behaviour, which is exactly why a driver that forgets
         # to pass ``identity=`` must be caught by the test above rather than by this one.
         _result, _spawned, seen = self._run(None)
         assert [(w.display, w.key) for w in seen] == [("Foo", "")]
@@ -1664,7 +1721,8 @@ class TestLaunchDispatch:
         # actual goal (a window to drive) is already met.
         out = _launch(FAKE_FILES_APP.name)
         assert out.startswith(ERROR_PREFIX)
-        assert TOOL_GET_STATE in out
+        assert "NOT launched again" in out
+        assert "\n\nCurrent state:\n" in out
 
     def test_a_process_with_no_window_yet_is_a_SUCCESS(self, fake_computer_backend):
         # The branch that stops a model launching twice. Reporting failure for "the
@@ -1764,13 +1822,14 @@ class TestLaunchDispatch:
         caller did not type; this pins the resolved check alone.
         """
         who = LaunchIdentity(display="Fake Draw", key="dev.kirocrew.fake.draw")
+        verify = FakeComputerUseBackend().verify_anchor  # the plain name match
         for spelling in ("fake draw", "dev.kirocrew.fake.draw"):
             cfg = policy.PolicyConfig(allowed_apps=(spelling,))
-            assert tools._launch_refusal(who, cfg) is None, f"allowed_apps={spelling!r} refused"
+            assert not tools._launch_refusal(who, cfg, verify_anchor=verify), spelling
         # The positive control: an allow-list naming a DIFFERENT app still refuses, so
         # the two assertions above cannot pass on an implementation that allows anything.
         narrow = policy.PolicyConfig(allowed_apps=("something else",))
-        assert tools._launch_refusal(who, narrow) is not None
+        assert tools._launch_refusal(who, narrow, verify_anchor=verify) is not None
 
     def test_the_operators_DENY_list_gates_the_launch(self, fake_computer_backend, tmp_path):
         """The operator's own lists must gate the one verb that starts a process.
@@ -1872,10 +1931,14 @@ class TestLaunchDispatch:
 
 def test_the_already_running_refusal_names_get_state():
     # A refusal a model cannot act on costs it a turn and teaches it nothing, and the
-    # useful move here is specifically get_state rather than a retry.
-    assert TOOL_GET_STATE in ERR_LAUNCH_ALREADY_RUNNING.format(
-        app="A", title="T", tool=TOOL_GET_STATE
+    # useful move here is specifically get_state rather than a retry. The reply that
+    # reads the window itself drops the instruction (``fact``).
+    refusal = cu_backend.running_refusal(
+        "A", AppRef(name="A", pid=1, bundle_id="a", window_title="T")
     )
+    assert TOOL_GET_STATE in refusal.text
+    assert refusal.fact == ERR_LAUNCH_ALREADY_RUNNING.format(app="A", title="T")
+    assert TOOL_GET_STATE not in refusal.fact
 
 
 def test_the_denylist_probe_shape_reaches_the_self_target_rule():
@@ -1910,11 +1973,14 @@ def test_launch_windows_imports_no_platform_module_at_MODULE_SCOPE():
             module_scope.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             module_scope.add(node.module.split(".")[0])
-    # The stdlib modules that exist everywhere, plus this package.
+    # The stdlib modules that exist everywhere, plus this package. ``ctypes`` is one: it
+    # imports on every platform, and only loading a library (``WinDLL``) needs Windows.
     assert "winreg" not in module_scope
     assert module_scope <= {
         "__future__",
+        "ctypes",
         "dataclasses",
+        "enum",
         "logging",
         "os",
         "subprocess",

@@ -1,14 +1,15 @@
 """Tests for _sweep_stale_permissions — orphaned permission cleanup at turn-start."""
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from kiro_crew.dashboard.chat_handlers import _sweep_stale_permissions
+from kiro_crew.dashboard.state import _ChatSlot
 
 
 class TestSweepStalePermissions:
     def _make_slot(self, messages):
-        slot = MagicMock()
+        slot = _ChatSlot("chat-1")
         slot.messages = messages
         slot._dirty = False
         return slot
@@ -85,6 +86,8 @@ class TestSweepStalePermissions:
         slot = self._make_slot(msgs)
         with patch("kiro_crew.dashboard.chat_handlers.sel") as mock_sel:
             _sweep_stale_permissions(slot)
+        # The audit row must describe a card the sweep really settled.
+        assert json.loads(msgs[0]["cls"]) == {"request_id": "abc", "resolved": "stale"}
         mock_sel().log_api_access.assert_called_once_with(
             caller="gateway",
             operation="permission.resolve_stale",

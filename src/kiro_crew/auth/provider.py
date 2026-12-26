@@ -13,12 +13,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from concurrent.futures import Executor
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-from kiro_crew.auth.refresh import IdentitySignedOut, ensure_fresh
+from kiro_crew.auth.login.endpoints import AMZN_START_URL
+from kiro_crew.auth.refresh import HTTP_TIMEOUT, IdentitySignedOut, ensure_fresh
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import recorded_start_url
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,26 @@ def kas_profile_arn(token: KasToken) -> str | None:
     return token.profile_arn
 
 
+def kas_provider(token: KasToken) -> str:
+    """The sign-in class the engine is given for *token*.
+
+    An IAM Identity Center sign-in on Amazon's own start URL is sent as
+    ``Internal``, as kiro-cli sends it: the engine reads an organization's
+    settings for ``Enterprise`` and makes no such read for ``Internal``. Only the
+    start URL in the exact form the sign-in stores matches; kiro-cli takes any
+    value that begins with it. Applied when the reply is built, like
+    :func:`kas_profile_arn`, so the vault keeps ``Enterprise`` and nobody signs in
+    again. Every other sign-in sends what it stored.
+    """
+    if (
+        token.identity == "identity_center"
+        and token.provider == "Enterprise"
+        and recorded_start_url(token) == AMZN_START_URL
+    ):
+        return "Internal"
+    return token.provider
+
+
 class NotAuthenticated(Exception):
     """No usable Kiro credential is stored."""
 
@@ -62,6 +86,7 @@ class KasAuthProvider:
         *,
         session: aiohttp.ClientSession | None = None,
         allow_env_api_key: bool = True,
+        executor: Executor | None = None,
     ) -> None:
         """``allow_env_api_key`` controls the ``KIRO_API_KEY`` headless bypass.
 
@@ -71,29 +96,43 @@ class KasAuthProvider:
         ambient environment key must not stand in for an identity the operator
         just signed out of, and the engine would send it with the wrong token
         type anyway (it is not an OIDC bearer).
+
+        ``executor`` runs only the initial vault resolve; ``None`` uses the event
+        loop's default executor. Refresh-lock work and a temporary refresh session
+        stay on the default path so lock waiters cannot exhaust this caller's pool.
         """
         self._store = store
         self._session = session
         self._allow_env_api_key = allow_env_api_key
+        self._executor = executor
 
     async def _session_or_temp(self):
         if self._session is not None:
             return self._session, False
-        return aiohttp.ClientSession(), True
+        return aiohttp.ClientSession(timeout=HTTP_TIMEOUT), True
 
     def _env_api_key(self) -> str | None:
         if not self._allow_env_api_key:
             return None
         return os.environ.get("KIRO_API_KEY") or None
 
-    async def current(self) -> KasToken:
-        """Resolve + refresh the active token, or raise NotAuthenticated."""
+    async def current(self, *, rejected_access_token: str | None = None) -> KasToken:
+        """Resolve + refresh the active token, or raise NotAuthenticated.
+
+        *rejected_access_token*: see :func:`ensure_fresh`. A refused token that is
+        still the stored one is refreshed even before its expiry.
+        """
         # KIRO_API_KEY is a headless bypass matching KAS's EnvAuthProvider: a raw bearer
         # with no refresh and no profile ARN (region falls back us-east-1).
         api_key = self._env_api_key()
         # Vault reads do file IO (plus owner-only key checks) — off the
         # event loop.
-        token = await asyncio.to_thread(self._store.resolve)
+        if self._executor is None:
+            token = await asyncio.to_thread(self._store.resolve)
+        else:
+            token = await asyncio.get_running_loop().run_in_executor(
+                self._executor, copy_context().run, self._store.resolve
+            )
         if token is None:
             if api_key:
                 return KasToken(
@@ -106,7 +145,9 @@ class KasAuthProvider:
 
         session, temp = await self._session_or_temp()
         try:
-            return await ensure_fresh(self._store, token, session=session)
+            return await ensure_fresh(
+                self._store, token, session=session, rejected_access_token=rejected_access_token
+            )
         except IdentitySignedOut as exc:
             # A logout landed between the resolve above and the refresh: the same
             # verdict as an empty vault, so callers (the KAS callback) render the
@@ -132,7 +173,7 @@ class KasAuthProvider:
         token = self._store.resolve()
         if token is None:
             return None
-        return {"authMethod": token.auth_method, "provider": token.provider}
+        return {"authMethod": token.auth_method, "provider": kas_provider(token)}
 
     async def resolve_request_credential(self) -> dict:
         """Atomic snapshot for KAS's BFF header middleware (addKiroAuthHeaders)."""
@@ -140,7 +181,7 @@ class KasAuthProvider:
         return {
             "accessToken": token.access_token,
             "profileArn": kas_profile_arn(token),
-            "provider": token.provider,
+            "provider": kas_provider(token),
         }
 
     # ---- acp-callback ----------------------------------------------------------
@@ -160,8 +201,9 @@ class KasAuthProvider:
         profile_arn = kas_profile_arn(token)
         if profile_arn:
             resp["profileArn"] = profile_arn
-        if token.provider:
-            resp["provider"] = token.provider
+        provider = kas_provider(token)
+        if provider:
+            resp["provider"] = provider
         if token.auth_method:
             resp["authMethod"] = token.auth_method
         return resp

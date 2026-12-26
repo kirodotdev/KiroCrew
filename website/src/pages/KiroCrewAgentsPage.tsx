@@ -17,6 +17,7 @@ import { useGuardedLeave, usePublishNavigationStake, useRegisterNavigationLeaveG
 import NewCrewmateDialog, { type CreatedCrewmate } from './members/NewCrewmateDialog'
 
 import { i18nT } from '../i18n/t'
+import { memoryStoreLabel, rosterBuiltFrom } from './kiroCrewAgentsPageRosterLabels'
 import { useGuidePredicate, useGuideSelection } from '../guide/guidePredicates'
 
 import ErrorNotice from '../components/ErrorNotice'
@@ -290,8 +291,14 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
     refetchAgents()
   }, [refetchAgents])
 
+  // The card and row show labels, not the ids the binding stores ("Shared",
+  // a template's display name), so the filter searches those labels too; the
+  // ids stay searchable, as before.
   const filtered = agents.filter(a =>
-    !filter || (a.name + ' ' + (a.display_name ?? '') + ' ' + a.kiro_agent + ' ' + a.workspace + ' ' + a.memory_store).toLowerCase().includes(filter.toLowerCase())
+    !filter || [
+      a.name, crewDisplayName(a), a.kiro_agent, a.workspace, a.memory_store,
+      rosterBuiltFrom(a).label, memoryStoreLabel(a.name, a.memory_store, kirocrewCfg?.memory_stores),
+    ].join(' ').toLowerCase().includes(filter.toLowerCase())
   )
 
   /** Workspaces and memory stores that more than one crew points at. Surfacing
@@ -331,9 +338,10 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
   return (
     <>
       {!embedded && <PageHeader title={i18nT('pages.kiroCrewAgentsPage.agents')} subtitle={i18nT('pages.kiroCrewAgentsPage.manage_agent_workspace_memory_store_bindings')} />}
-      <div className={`${embedded ? '' : 'px-4 md:px-6'} pb-8 overflow-y-auto flex-1 min-h-0`}>
+      <div className={`${embedded ? '-mx-1 -mt-1 px-1 pt-1' : 'px-4 md:px-6'} pb-8 overflow-y-auto flex-1 min-h-0`}>
         {/* A roster that failed to load must not read as "you have no crews":
-            the empty state below would say exactly that. Hand-off only while the
+            the list below holds its empty state back until a read succeeds,
+            and this notice says what happened instead. Hand-off only while the
             editor AND the create dialog are closed — open, the editor's unsaved
             edits or the create dialog's typed draft would go with the
             navigation and be lost with no confirm. */}
@@ -349,14 +357,14 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
 
         {/* The crewmate list, in either view: what a guide's "choose the
             crewmate" step points at (picking one opens its editor). */}
-        <CrewRosterList agents={agents} filtered={filtered} view={view} defaultAgent={defaultAgent} sharedKind={sharedKind} memoryStores={kirocrewCfg?.memory_stores} openEdit={openEdit} openCreate={openCreate} />
+        <CrewRosterList agents={agents} rosterLoaded={agentsData !== undefined && !agentsError} filtered={filtered} view={view} defaultAgent={defaultAgent} sharedKind={sharedKind} memoryStores={kirocrewCfg?.memory_stores} openEdit={openEdit} openCreate={openCreate} />
       </div>
 
       {/* The editor renders nothing until a crewmate is being edited, and holds
           its own loading dialog until the fresh roster read resolves the
           record. The fallback covers only the first download of its chunk. */}
       <Suspense fallback={editingCrew ? <CrewEditorChunkLoading /> : null}>
-        <CrewEditorModal ctl={crewEditor} initialSection={landingSection} onSectionChange={setShownSection} />
+        <CrewEditorModal ctl={crewEditor} initialSection={landingSection} onSectionChange={setShownSection} onOpenProfile={crewEditor.openProfilePage} />
       </Suspense>
       {/* The create door. Config mode: `handleCapCreated` closes it and
           refetches the roster — the new crew appears here, and nothing

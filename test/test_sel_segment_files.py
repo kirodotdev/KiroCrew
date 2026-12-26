@@ -11,8 +11,14 @@ fixtures and helpers live in ``sel_helpers.py``.
 from __future__ import annotations
 
 import errno
+import hashlib
+import hmac
+import io
 import json
+import logging
 import os
+import shutil
+import sys
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +34,8 @@ from sel_helpers import (  # noqa: F401 -- fixtures are requested by name
 )
 
 import kiro_crew.sel as sel_mod
+import kiro_crew.sel_append as sel_append
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.sel import SecurityEventLog
 
@@ -195,6 +203,31 @@ class TestSegmentDirIsPinnedOnRead:
         assert log._segments_oldest_first(), "precondition: rotation happened"
         monkeypatch.setattr(sel_mod._SegmentDirPin, "matches", lambda self, path: False)
         result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable is False
+        assert "replaced during verification" in result.reason
+
+    def test_a_swap_seen_with_a_listing_change_is_not_walked_again(
+        self, sel_dir, small_segments, monkeypatch
+    ):
+        """A listing that changed in a directory the pin does not match starts no fresh walk."""
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 200)
+        assert log._segments_oldest_first(), "precondition: rotation happened"
+        real, pins = log._segments_oldest_first, []
+        real_matches = sel_mod._SegmentDirPin.matches
+
+        def listing(*, pin=None):
+            pins.append(pin)
+            newer = [log._segment_dir / "security_events-999999-20990101T000000Z.jsonl"]
+            return real(pin=pin) + (newer if len(pins) == 2 else [])
+
+        def matches(pin, path):
+            return (len(pins) < 2 or pin is not pins[0]) and real_matches(pin, path)
+
+        monkeypatch.setattr(sel_mod._SegmentDirPin, "matches", matches)
+        with patch.object(log, "_segments_oldest_first", listing):
+            result = log.verify_integrity(detailed=True)
+        assert len(pins) == 2, "the replaced directory was walked again"
         assert result.history_verifiable is False
         assert "replaced during verification" in result.reason
 
@@ -469,10 +502,19 @@ class TestSegmentEnumerationIsBounded:
                 examined += 1
                 return entry
 
-        with patch("kiro_crew.sel.os.scandir", _CountingScandir):
+        # The worker's stdlib os: count only the walk's own scan. (The sel owners
+        # share os, so test_facade_mirror_guards refuses swapping one's.)
+        walk = SecurityEventLog._segments_oldest_first.__code__
+
+        def counting_scandir(path="."):
+            if sys._getframe(1).f_code is not walk:
+                return real_scandir(path)
+            return _CountingScandir(path)
+
+        with patch.object(os, "scandir", counting_scandir):
             log._segments_oldest_first()
 
-        assert examined <= sel_mod._SEGMENT_SCAN_CAP + 1, (
+        assert 0 < examined <= sel_mod._SEGMENT_SCAN_CAP + 1, (
             f"walked {examined} entries with a cap of {sel_mod._SEGMENT_SCAN_CAP}; "
             "enumeration scales with a directory an agent could have filled"
         )
@@ -597,12 +639,16 @@ class TestSegmentDirIsNotFollowedThroughALink:
         assert log._segments_oldest_first(), "precondition: rotation happened"
         assert list(outside.iterdir()) == [], "audit segments landed outside the fence"
 
-    def test_an_unremovable_link_refuses_to_rotate(self, sel_dir, small_segments):
+    def test_an_unremovable_link_refuses_to_rotate(self, sel_dir, small_segments, caplog):
         """Refusing beats writing audit records outside the fence.
 
         The log keeps growing, which is the failure this release bounds — but an
         oversized log inside the fence beats a bounded one outside it.
         """
+        # Each refused rotation logs a warning with a traceback, about 36 MiB over
+        # this test, and pytest keeps captured logs for the whole session. No
+        # assertion reads them.
+        caplog.set_level(logging.ERROR, logger="kiro_crew.sel")
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
         _fill(log, 200)
         # Answer "link" only for rotation's paths (the segment dir and its
@@ -685,7 +731,7 @@ class TestSegmentOpensValidateTheDescriptor:
     displacement test locks that invariant.
     """
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+    @requires_symlinks
     def test_a_symlink_is_refused_by_both_consumers(self, sel_dir, small_segments):
         """O_NOFOLLOW (and the lstat identity check where it is absent) is what
         catches this: a followed link to a regular file yields a perfectly
@@ -710,7 +756,6 @@ class TestSegmentOpensValidateTheDescriptor:
         # The link's target survives: the entry is ignored, never chased.
         assert secret.exists()
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX hardlink semantics")
     def test_an_alias_plant_cannot_displace_newer_history(self, sel_dir, small_segments):
         """A LOWER-sequence hardlink of the newest segment must not displace
         the real name from the read order. Aliases are deliberately NOT
@@ -743,7 +788,6 @@ class TestSegmentOpensValidateTheDescriptor:
         total, valid = log.verify_integrity()
         assert total == valid, "alias duplication broke signature validity"
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX hardlink semantics")
     def test_a_backup_hardlink_does_not_suppress_audit_history(self, sel_dir, small_segments):
         """Backup tools (rsync --link-dest, cp -al, rsnapshot) hardlink audit
         files from OUTSIDE the segment dir. A link count above one must not
@@ -779,7 +823,7 @@ class TestSegmentOpensValidateTheDescriptor:
         total, valid = log.verify_integrity()
         assert total == valid
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+    @requires_symlinks
     def test_a_symlinked_live_log_stays_readable(self, sel_dir, small_segments):
         """An operator may relocate the live log via symlink. The WRITER
         follows it (O_CREAT | O_APPEND open), so the readers must too — a
@@ -950,6 +994,21 @@ class TestLiveLogMovedOnHelper:
                 sel_mod._live_log_moved_on(previous, (dev, ino, size))
             )
 
+    @pytest.mark.parametrize(
+        ("previous", "current", "expected"),
+        [
+            ((1, 10, 500), (1, 10, 900), False),  # a foreign append
+            ((1, 10, 500), (1, 11, 900), True),  # new inode that already grew
+            ((1, 10, 500), (2, 10, 900), True),  # same ino, different device
+            ((1, 10, 500), (1, 10, 40), True),  # shrank
+            ((1, 0, 500), (1, 0, 900), False),  # no inode available, grew
+            ((0, 0, 0), (1, 7, 512), False),  # anchored absent, somebody wrote
+        ],
+    )
+    def test_only_a_replaced_file_counts_as_replaced(self, previous, current, expected):
+        """Picks the log line only: a foreign append is routine, a replacement is not."""
+        assert sel_append._live_log_replaced(previous, current) is expected
+
 
 class TestTimeWindowRead:
     """``recent()`` takes a time window, and reads only what it needs.
@@ -1036,3 +1095,118 @@ class TestTimeWindowRead:
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
         _fill(log, 5)
         assert log.recent(limit=0) == []
+
+
+class TestAWalkThatDidNotReadEverythingIsNotVerifiable:
+    """A verification that did not read every listed segment does not read intact.
+
+    A listed segment that is still there but did not open is unchecked history even when no
+    rotation record names it, and an I/O error in the middle of the segment listing or of a
+    file read stops the check. ``detailed=True`` reports either as unverifiable; the plain
+    ``(total, valid)`` call cannot say so and raises the error.
+    """
+
+    def test_an_unopened_oldest_segment_is_not_verifiable(
+        self, sel_dir, small_segments, monkeypatch
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        segments = log._segments_oldest_first()
+        assert len(segments) >= 3, "precondition: rotation closed three segments"
+        assert log.verify_integrity(detailed=True).history_verifiable, "precondition"
+        oldest, real_open = segments[0], sel_mod._open_segment
+
+        def refusing_the_oldest(path, *, pin=None):
+            return None if path.name == oldest.name else real_open(path, pin=pin)
+
+        # The next record names a segment that is gone, as retention would leave it.
+        segments[1].unlink()
+        monkeypatch.setattr(sel_mod, "_open_segment", refusing_the_oldest)
+        result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable is False, result
+        assert "listed but could not be read" in result.reason
+        assert oldest.name in result.reason
+
+    @pytest.mark.parametrize("site", ["first-listing", "re-listing", "segment-read"])
+    def test_an_io_error_during_the_walk_is_not_verifiable(self, sel_dir, small_segments, site):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 200)
+        segments = log._segments_oldest_first()
+        assert segments, "precondition: rotation happened"
+        assert log.verify_integrity(detailed=True).history_verifiable, "precondition"
+        real_listing, real_handle = log._segments_oldest_first, log._reader_handle
+
+        class Unreadable(io.BytesIO):
+            def __next__(self):
+                raise OSError(errno.EIO, "Input/output error")
+
+        def handle(path, *, binary, pin=None):
+            opened = real_handle(path, binary=binary, pin=pin)
+            if site != "segment-read" or path != segments[0]:
+                return opened
+            opened.close()
+            return Unreadable()
+
+        def verify(**kwargs):
+            calls = []
+
+            def listing(*, pin=None):
+                calls.append(pin)
+                if (site, len(calls)) in {("first-listing", 1), ("re-listing", 2)}:
+                    raise OSError(errno.EIO, "Input/output error")
+                return real_listing(pin=pin)
+
+            with patch.object(log, "_segments_oldest_first", listing):
+                with patch.object(log, "_reader_handle", handle):
+                    return log.verify_integrity(**kwargs)
+
+        result = verify(detailed=True)
+        assert result.history_verifiable is False, result
+        assert result.reason == "the log could not be read in full"
+        with pytest.raises(OSError):
+            verify()
+
+
+class TestAMalformedRotationRecordIsNoClaim:
+    """A signed ``sel_rotation`` record with a malformed claim does not end verification.
+
+    Verification reads a segment name and size only from an object, as it skips a name
+    that is not a string, and a name no file can carry is absent, so it answers instead
+    of raising.
+    """
+
+    @staticmethod
+    def _live_log_holds_only_its_rotation_record(log, metadata):
+        record = json.loads(log._path.read_bytes().splitlines()[0])
+        assert record["event_type"] == "sel_rotation", "precondition: the live log opens with it"
+        record.pop("entry_hash")
+        record["metadata"] = metadata
+        payload = json.dumps(record, sort_keys=True).encode()
+        record["entry_hash"] = hmac.new(log._hmac_key, payload, hashlib.sha256).hexdigest()
+        log._path.write_bytes(json.dumps(record).encode() + b"\n")
+
+    @pytest.mark.parametrize("metadata", [["x"], "x"], ids=["list", "string"])
+    def test_a_rotation_record_without_a_metadata_object_names_nothing(
+        self, sel_dir, small_segments, metadata
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 200)
+        assert log._segments_oldest_first(), "precondition: rotation happened"
+        self._live_log_holds_only_its_rotation_record(log, metadata)
+        result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable is True, result
+        assert result.total == result.valid, result
+
+    @pytest.mark.parametrize("name", ["a\x00b", "\ud800"], ids=["nul", "lone-surrogate"])
+    def test_a_name_no_file_can_carry_is_absent(self, sel_dir, small_segments, name):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 200)
+        assert log._segments_oldest_first(), "precondition: rotation happened"
+        claim = {"previous_segment": name, "previous_bytes": 0}
+        self._live_log_holds_only_its_rotation_record(log, claim)
+        # With no segment left the live log is the oldest file walked, so the
+        # segment its record names is looked up on disk.
+        shutil.rmtree(log._segment_dir)
+        result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable is True, result
+        assert (result.total, result.valid) == (1, 1), result

@@ -26,6 +26,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -141,6 +142,10 @@ class _FakeBackend:
     control_plane = False
     control_plane_denial = ""
     quarantined = False
+    # What ``launch.bound_to_owner_port`` reads before each forward: a backend
+    # bound to no owner port, which no announce in these tests replaces.
+    pool_key = SimpleNamespace(server_name="")
+    owner_port = 0
 
     def __init__(self) -> None:
         self.callers: list[Any] = []
@@ -167,7 +172,12 @@ class _FakeBackend:
         return False
 
     async def forward_from_stub(
-        self, _uuid: str, _msg: dict, caller: Any = None, tenant_nonce: str = ""
+        self,
+        _uuid: str,
+        _msg: dict,
+        caller: Any = None,
+        tenant_nonce: str = "",
+        admitted: Any = None,
     ) -> None:
         self.callers.append(caller)
         self.nonces.append(tenant_nonce)
@@ -213,6 +223,13 @@ def _patch_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_FakeBackend, list[dict
     monkeypatch.setattr(gw, "_acquire_backend", _fake_acquire)
     monkeypatch.setattr(gw, "_drain_inbox_to_stub", _fake_drain)
     return fake_backend, sel_calls
+
+
+def _attest_walk(monkeypatch: pytest.MonkeyPatch, session_key: str) -> None:
+    """The kernel reports the stub's parent as the peer and gatewayd's own walk
+    from it resolves *session_key*: the identity a Register cannot name itself."""
+    monkeypatch.setattr(socketsec, "get_peer_pid", lambda _w: _PID)
+    monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: (session_key, list(_ANCESTORS)))
 
 
 def _claim_events(sel_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -644,6 +661,7 @@ async def test_claim_replaces_existing_identity(monkeypatch: pytest.MonkeyPatch)
     """Re-claim: unlike the stub recaller (deny-by-default), a gateway claim
     REPLACES an existing identity so a re-claimed pool runtime is never stale."""
     fb, sel = _patch_env(monkeypatch)
+    _attest_walk(monkeypatch, "dashboard:old-session")
     reader = _QueueReader()
     reader.feed(_register("dashboard:old-session"))
     reader.feed(_CALL)
@@ -670,6 +688,7 @@ async def test_claim_replaces_existing_identity(monkeypatch: pytest.MonkeyPatch)
 async def test_claim_idempotent_same_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Claiming the identity a connection already has is a no-op (no audit spam)."""
     fb, sel = _patch_env(monkeypatch)
+    _attest_walk(monkeypatch, "dashboard:same-1")
     reader = _QueueReader()
     reader.feed(_register("dashboard:same-1"))
     reader.feed(_CALL)
@@ -780,27 +799,41 @@ async def test_claim_applies_on_matching_token(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     ("frame_token", "recorded_token"),
     [
-        (None, None),  # neither side knows — Windows both ends / legacy frame
-        (None, "111"),  # legacy claim frame without the field
-        ("111", None),  # register-time token unreadable (Windows, /proc denied)
+        (None, None),  # neither side could read a token, e.g. a platform with no reader
+        (None, "111"),  # claim frame without the field
         ("111", "111"),  # both known and equal
     ],
 )
 @pytest.mark.asyncio
-async def test_claim_unknown_token_is_match(
+async def test_claim_without_a_start_token_is_match(
     monkeypatch: pytest.MonkeyPatch,
     frame_token: Optional[str],
     recorded_token: Optional[str],
 ) -> None:
-    """``None`` on either side means "identity unknown" and MUST be treated
-    as a match — otherwise Windows (where get_process_start_id is always
-    None) and legacy claim frames would reject every claim."""
+    """A claim that carries no start token checks the PID alone, so a platform
+    with no start-token reader and a frame without the field still land."""
     _fake_sel(monkeypatch)
     conn = _indexed_conn(_PID, recorded_token)
     ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-TOK-1", frame_token))
     assert ack["updated"] == 1 and ack["skipped"] == 0
     assert conn.caller is not None
     assert conn.caller.session_key == "dashboard:chat-TOK-1"
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_a_connection_whose_start_token_was_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A register-time token that could not be read cannot show the PID still
+    names the process the claim carries a token for, so the claim skips it."""
+    sel = _fake_sel(monkeypatch)
+    conn = _indexed_conn(_PID, None, "dashboard:original-owner")
+    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:new-owner", "111"))
+    assert ack == {"type": "claimed", "updated": 0, "connections": 1, "skipped": 1}
+    assert conn.caller is not None
+    assert conn.caller.session_key == "dashboard:original-owner"
+    denied = [e for e in _claim_events(sel) if e["outcome"] == "denied"]
+    assert len(denied) == 1 and "unreadable" in denied[0]["error"]
 
 
 @pytest.mark.asyncio
@@ -842,13 +875,13 @@ async def test_stubconn_legacy_constructor_defaults_to_empty_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The pre-guard constructor shape (no ``pid_start_ids``) keeps working:
-    the mapping defaults to empty, every lookup is "unknown", and claims
-    still apply."""
+    the mapping defaults to empty, every lookup is "unknown", and a claim
+    without a start token still applies."""
     _fake_sel(monkeypatch)
     conn = gw._StubConn("legacy-stub", [_PID], "legacy-pool", None)
     assert conn.pid_start_ids == {}
     gw._conn_index_add(conn)
-    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-L-1", "999"))
+    ack = await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-L-1", None))
     assert ack["updated"] == 1 and ack["skipped"] == 0
     assert conn.caller is not None and conn.caller.session_key == "dashboard:chat-L-1"
 
@@ -1049,6 +1082,36 @@ async def test_send_claim_noop_is_pending_at_info(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("updated", "level"),
+    [pytest.param(0, "DEBUG", id="changed-nothing"), pytest.param(2, "INFO", id="retargeted")],
+)
+async def test_send_claim_ack_logs_info_only_when_it_retargeted(
+    short_sock_dir, caplog: pytest.LogCaptureFixture, updated: int, level: str
+) -> None:
+    """The per-turn ``reclaim()`` re-sends the binding gatewayd already holds,
+    so its ``claimed`` ack usually carries ``updated: 0``. That ack still
+    returns True but logs at DEBUG: at INFO it wrote two lines per turn that
+    record no change. An ack that retargeted a connection stays at INFO."""
+    sock = short_sock_dir / "ack.sock"
+    reply = (
+        json.dumps({"type": "claimed", "updated": updated, "connections": 2, "skipped": 0}).encode()
+        + b"\n"
+    )
+    server = await _serve_one_reply(sock, reply)
+    try:
+        with caplog.at_level("DEBUG", logger="kiro_crew.mcp_gateway.claim"):
+            ok = await claim_mod.send_claim(str(sock), 7, "dashboard:x")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert ok is True
+    records = [r for r in _sender_records(caplog) if "claim-push acknowledged" in r.message]
+    assert [r.levelname for r in records] == [level]
+    assert f"updated={updated}" in records[0].message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "reply",
     [
         pytest.param(
@@ -1118,13 +1181,27 @@ async def test_send_claim_aggregate_timeout_bound(monkeypatch: pytest.MonkeyPatc
         writer.close()
 
     server = await transport.serve(sock, _serve, limit=1 << 16)
+    budgets: list[float | None] = []
+    real_wait_for = asyncio.wait_for
+    # The patch replaces the stdlib's wait_for for every task and thread; record
+    # only this test's task (wait_for awaits in the caller's task on 3.12+, so a
+    # per-phase wait nested inside send_claim's is still seen).
+    me = asyncio.current_task()
+
+    async def _recording_wait_for(aw, timeout):
+        if asyncio.current_task() is me:
+            budgets.append(timeout)
+        return await real_wait_for(aw, timeout)
+
     try:
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        assert await claim_mod.send_claim(str(sock), 7, "dashboard:x") is False
-        elapsed = loop.time() - start
-        # Single aggregate bound: well under 2x the budget, never 3x.
-        assert elapsed < claim_mod._CLAIM_TIMEOUT_SECS * 2
+        with monkeypatch.context() as m:
+            m.setattr(claim_mod.asyncio, "wait_for", _recording_wait_for)
+            assert await claim_mod.send_claim(str(sock), 7, "dashboard:x") is False
+        # The whole round-trip ran under ONE wait of the budget, none per phase.
+        assert budgets == [claim_mod._CLAIM_TIMEOUT_SECS], (
+            f"send_claim bounded its round-trip with waits {budgets}, not one "
+            f"aggregate {claim_mod._CLAIM_TIMEOUT_SECS}s budget"
+        )
     finally:
         stalled.set()
         server.close()

@@ -25,18 +25,18 @@ import contextlib
 import contextvars
 import enum
 import logging
-import os
 import re
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import Any
 
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.sel import sel
 from kiro_crew.slack.channel_policy import channel_refusal, new_channel_refusal
-from kiro_crew.slack.code_channels import hooks, recognition
+from kiro_crew.slack.code_channels import commands, hooks, joined, recognition, thread_stop_gate
 from kiro_crew.slack.code_channels.binding import (
     BindingUnavailable,
     bound_slot,
@@ -58,6 +58,12 @@ from kiro_crew.slack.code_channels.creation import (
 )
 from kiro_crew.slack.code_channels.models import ChannelInfo, CodeChannelApiError, CreateRequest
 from kiro_crew.slack.code_channels.recognition import ChannelKind
+from kiro_crew.slack.code_channels.route_gate import Admit, _route_to_slot, admitted
+from kiro_crew.slack.code_channels.routing_temps import (
+    _INBOUND_TEMPS,
+    _PENDING_TEMPS,
+    _unlink_all,
+)
 from kiro_crew.slack.code_channels.store import (
     ROUTE_CODE_CHANNEL,
     Binding,
@@ -65,17 +71,11 @@ from kiro_crew.slack.code_channels.store import (
     StoreWriteError,
     store,
 )
-
-if TYPE_CHECKING:
-    from kiro_crew.slack.handler import LinkedRoute
+from kiro_crew.slack.shared_access import NOT_AUTHORIZED_TEXT
 
 logger = logging.getLogger(__name__)
 
 _MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
-
-NOT_AUTHORIZED_TEXT = (
-    "⛔ You are not authorized to use this bot. Ask the owner to add you to the allowlist."
-)
 
 
 class Gate(enum.Enum):
@@ -107,8 +107,21 @@ def _self_bot_id() -> str:
     return validated_self_bot_id()
 
 
+#: The Slack client the message being dispatched was read with (:func:`dispatch`).
+#: A reconnect clears ``orch.slack`` for its window; the dispatch keeps posting,
+#: binding and routing through the client it started with instead of losing the
+#: message to a cleared one.
+_SLACK: contextvars.ContextVar[Any] = contextvars.ContextVar("code_channel_slack", default=None)
+
+
+def _slack(orch: Any) -> Any:
+    """The dispatch's pinned Slack client, else the live ``orch.slack``."""
+    pinned = _SLACK.get()
+    return pinned if pinned is not None else getattr(orch, "slack", None)
+
+
 def _client(orch: Any) -> CodeChannelsClient | None:
-    return CodeChannelsClient.from_slack(getattr(orch, "slack", None))
+    return CodeChannelsClient.from_slack(_slack(orch))
 
 
 def _dashboard_state() -> Any | None:
@@ -157,7 +170,7 @@ def channel_and_origin_permit(cfg: Any, channel: str, origin_channel: str) -> bo
     """Both the code channel and its origin admit the channel's turns.
 
     The origin's rule is inherited; the code channel's own activation (set with
-    ``/kirocrew channel`` or ``slack.channels.<id>``) applies on top of it, so an
+    ``/kirocrew channels`` or ``slack.channels.<id>``) applies on top of it, so an
     operator who puts the code channel itself in review mode or turns the bot
     off there is obeyed too.
     """
@@ -186,8 +199,40 @@ async def inbound_gate(
     authorized: bool,
     from_trusted_bot: bool,
     address_text: str | None = None,
+    slack: Any = None,
 ) -> InboundResult:
     """Decide what a code channel does with *event* (see the module docstring).
+
+    *slack* is the client the caller read the message with; the channel lookup
+    and any reply use it (:func:`_slack`), as :func:`dispatch` does. None reads
+    ``orch.slack``.
+    """
+    token = _SLACK.set(slack)
+    try:
+        return await _inbound_gate_once(
+            orch,
+            event,
+            text=text,
+            sender_id=sender_id,
+            authorized=authorized,
+            from_trusted_bot=from_trusted_bot,
+            address_text=address_text,
+        )
+    finally:
+        _SLACK.reset(token)
+
+
+async def _inbound_gate_once(
+    orch: Any,
+    event: dict[str, Any],
+    *,
+    text: str,
+    sender_id: str,
+    authorized: bool,
+    from_trusted_bot: bool,
+    address_text: str | None = None,
+) -> InboundResult:
+    """:func:`inbound_gate`, decided once per message.
 
     Slack delivers a mention twice (``message`` and ``app_mention``), and this
     runs before the gateway's own dedup, so a verdict is remembered per message:
@@ -285,11 +330,13 @@ def is_bound_code_channel(orch: Any, channel: str) -> bool:
     """*channel* is one of our bound code channels (feature on).
 
     Such a channel answers without a mention, so ``_route_message`` lets
-    :func:`inbound_gate` see its unmentioned messages before the mention drop.
-    Never the cold store load: no file I/O on the event loop.
+    :func:`inbound_gate` see its unmentioned messages before the mention drop. So
+    does one this process is opening (:data:`_opening`), whose binding is not
+    written yet: the gate holds such a message until it is. Never the cold store
+    load: no file I/O on the event loop.
     """
-    return (
-        code_channels_on(live_config(orch)) and store().get_binding_if_loaded(channel) is not None
+    return code_channels_on(live_config(orch)) and (
+        channel in _opening or store().get_binding_if_loaded(channel) is not None
     )
 
 
@@ -305,9 +352,27 @@ async def _inbound_gate(
 ) -> InboundResult:
     cfg = live_config(orch)
     channel = str(event.get("channel") or "")
+    if not from_trusted_bot and await shared_sender_dropped(sender_id, channel):
+        return DROP
+    in_thread = thread_stop_gate.binding_of(channel, event)
+    if in_thread is not None:
+        return await thread_stop_gate.decide(
+            orch, cfg, in_thread, text=text, sender_id=sender_id, from_trusted_bot=from_trusted_bot
+        )
     if not code_channels_on(cfg) or not recognition.could_be_code_channel(channel):
         return PASS
     binding = store().get_binding(channel)
+    if binding is None and store().is_quarantined(channel):
+        # Its binding row could not be read: the channel is fenced, so nothing in
+        # it reaches a session (the kickoff thread's link included) until repaired.
+        _audit(
+            sender_id,
+            "slack.code_channel.message",
+            "denied",
+            f"channel={channel}",
+            "the channel's binding row could not be read",
+        )
+        return DROP
     if binding is not None:
         # A bound channel answers to its stored origin before anything else:
         # every path that passes from here (a trusted bot, a failed lookup)
@@ -346,6 +411,16 @@ async def _inbound_gate(
                 await asyncio.to_thread(store().drop_binding, channel)
             except StoreWriteError:
                 logger.warning("code channel %s: unbind not saved; retried next message", channel)
+            # Then a Code tab that may carry helper agents' commits comes down, best
+            # effort: after the unbind, so no refresh's send gate (which reads the
+            # stored binding) admits their content past this takedown.
+            try:
+                from kiro_crew.slack.code_channels.workspace import core as workspace
+
+                if (service := workspace.service()) is not None:
+                    await service._take_down_owed(binding.team_id or "", channel)
+            except Exception:
+                logger.warning("code channel %s: Code tab not taken down", channel, exc_info=True)
             _audit(
                 sender_id, "slack.code_channel.unbind", "denied", f"channel={channel}", kind.value
             )
@@ -356,7 +431,9 @@ async def _inbound_gate(
         # UNKNOWN (a failed lookup) and UNAVAILABLE are never read as ours: the
         # message takes the normal path, exactly as without code channels. A
         # bound channel's origin was checked above, so that path cannot skip it.
-        return PASS
+        # Another agent's code channel carries its record on: the normal path
+        # answers it top-level and reads it first (:mod:`.joined`).
+        return InboundResult(Gate.PASS, info=info) if kind is ChannelKind.OTHER_AGENT else PASS
     # Slack's copy of the origin message is matched against the recorded origin,
     # or, before a binding exists (still being created, or opened from Slack's
     # UI), against the origin Slack reports for the channel.
@@ -369,10 +446,27 @@ async def _inbound_gate(
         return DROP
     origin = _origin_of(channel, binding, info)
     resources = f"channel={channel} origin={origin}"
+    from kiro_crew.slack.handler import is_shared_listed
+
+    if (
+        is_shared_listed(sender_id)
+        and not opener_admitted(binding, sender_id)
+        and not (binding is None and opening_for(channel, sender_id))
+    ):
+        # A shared user drives only the code channel they opened (a channel
+        # Slack's UI opened has no opener). Told the rule, never the allowlist
+        # below, which is inert for them.
+        _audit(sender_id, "slack.code_channel.message", "denied", resources, "not the opener")
+        await tell_owner_only(_slack(orch), channel, sender_id, event.get("thread_ts"))
+        return DROP
     if not authorized:
         _audit(sender_id, "slack.code_channel.message", "denied", resources, "unauthorized sender")
+        from kiro_crew.slack.code_channels import surface
+
         try:
-            await orch.slack.post_ephemeral(channel, sender_id, NOT_AUTHORIZED_TEXT)
+            await _slack(orch).post_ephemeral(
+                channel, sender_id, NOT_AUTHORIZED_TEXT.format(owner=surface.owner_name())
+            )
         except Exception:
             logger.debug("code channel: ephemeral rejection failed", exc_info=True)
         return DROP
@@ -387,6 +481,12 @@ async def _inbound_gate(
         return DROP
     _audit(sender_id, "slack.code_channel.message", "allowed", resources)
     if strip_leading_mention(text).strip().lower() == "!stop":
+        if is_shared_listed(sender_id):
+            # Judged, and stopped, on the binding stored now: the one read above may
+            # have been dropped or rebound during the channel lookup.
+            binding = store().get_binding(channel)
+            if not opener_admitted(binding, sender_id):
+                return DROP
         await _stop_bound(
             orch, binding, sender_id, channel, source="slack.code_channel.stop_command"
         )
@@ -406,6 +506,8 @@ async def dispatch(
     sender_id: str,
     was_mention: bool,
     attachment_paths: Sequence[str] = (),
+    slack: Any = None,
+    typed_text: str | None = None,
 ) -> bool:
     """Start the turn for a code-channel message; True when handled here.
 
@@ -417,13 +519,23 @@ async def dispatch(
     returns True it owns them: the bound session's turn that reads them
     deletes them when it ends (:func:`_adopt_temps`), and any the message did
     not hand to a session are deleted here. On False they stay the caller's.
+
+    *slack* is the client the caller read the message with. Every post, bind and
+    route of this dispatch goes through it (:func:`_slack`), so a reconnect that
+    clears ``orch.slack`` meanwhile cannot drop the message. None reads
+    ``orch.slack`` as before. *typed_text* is what the sender typed, before ingestion
+    (:func:`.shared_refusal.typed_text`).
     """
     token = _INBOUND_TEMPS.set(list(attachment_paths))
+    slack_token = _SLACK.set(slack)
+    typed_token = TYPED_TEXT.set(typed_text)
     handled = False
     try:
         handled = await _dispatch(orch, result, event, clean_text, sender_id, was_mention)
         return handled
     finally:
+        TYPED_TEXT.reset(typed_token)
+        _SLACK.reset(slack_token)
         leftover = _INBOUND_TEMPS.get()
         _INBOUND_TEMPS.reset(token)
         if handled and leftover:
@@ -440,8 +552,8 @@ async def _dispatch(
 ) -> bool:
     if result is not None and result.gate is Gate.DIRECTED:
         return await _dispatch_directed(orch, result, event, clean_text, sender_id)
-    if result is None or result.gate is not Gate.PASS:
-        return False
+    if result is None or result.gate is not Gate.PASS or joined.is_code_channel(result.info):
+        return False  # a mention inside a code channel never opens another one
     self_user = _self_user_id()
     mentioned = bool(self_user) and self_user in _MENTION.findall(str(event.get("text") or ""))
     if was_mention or mentioned:
@@ -548,28 +660,7 @@ async def _open_from_follow_up(
         return await maybe_open_code_channel(orch, event, clean_text, sender_id)
 
 
-# ── Attachment temp files ─────────────────────────────────────────────────
-#
-# A message routed to a bound session carries its attachments as temp-file
-# paths in the prompt. The files must outlive the routing call (the session's
-# turn reads them, perhaps after earlier queued turns) and must not outlive the
-# turns that read them. A path is adopted under the session when the message is
-# routed, and the session's files are deleted at the end of a turn that leaves
-# nothing queued behind it -- so a queued message's upload is never deleted by
-# the turn before it.
-
-_INBOUND_TEMPS: contextvars.ContextVar[list[str]] = contextvars.ContextVar(
-    "code_channel_inbound_temps", default=[]
-)
-_PENDING_TEMPS: dict[str, list[str]] = {}
-
-
-def _unlink_all(paths: Sequence[str]) -> None:
-    for path in paths:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+# ── Attachment temp files (held in :mod:`.routing_temps`) ─────────────────
 
 
 def _adopt_temps(session_key: str) -> None:
@@ -606,11 +697,40 @@ def install_temp_cleanup() -> None:
 
 async def _post(orch: Any, channel: str, text: str, thread_ts: str | None) -> str:
     try:
-        ts = await orch.slack.post_message(channel, text, thread_ts)
+        ts = await _slack(orch).post_message(channel, text, thread_ts)
     except Exception:
         logger.debug("code channel post failed", exc_info=True)
         return ""
     return str(ts or "")
+
+
+async def _post_kickoff(
+    orch: Any, channel: str, text: str, agent: str, project_dir: str, approval_mode: str
+) -> str:
+    """Post the kickoff with the channel's agent picker and Approval mode select;
+    returns its ts.
+
+    *agent* is the resolved default the picker starts on; *approval_mode* the
+    mode the session starts in (``normal``, ``trust_reads`` or ``trust``). When
+    Slack refuses the Block Kit post, the kickoff goes out as plain text: the
+    channel works, only the pickers are missing (``/kirocrew agent`` and
+    ``/kirocrew approval`` still change them).
+    """
+    from kiro_crew.slack.code_channels import agent_picker
+
+    agents = await agent_picker.agent_menu(project_dir or None)
+    try:
+        ts = await orch.slack.post_blocks(
+            channel,
+            agent_picker.kickoff_blocks(text, agents, agent, approval_mode=approval_mode),
+            text,
+        )
+    except Exception:
+        logger.info("code channel kickoff pickers not posted; posting text", exc_info=True)
+    else:
+        if ts:
+            return str(ts)
+    return await _post(orch, channel, text, None)
 
 
 def _folder_name(state: Any, folder_id: str) -> str:
@@ -636,6 +756,8 @@ _bind_locks: dict[str, asyncio.Lock] = {}
 #: in the new channel that lands before its binding waits for it, instead of
 #: adopting the channel as one Slack's UI opened.
 _creating: dict[str, asyncio.Event] = {}
+#: ``new channel -> session_id`` while this process opens it (its binding unwritten).
+_opening: dict[str, str] = {}
 CREATION_WAIT_SECS = 60.0
 
 
@@ -667,6 +789,25 @@ async def _hydrate_origin_thread(orch: Any, origin_thread_ts: str) -> None:
         logger.info("origin thread overrides not hydrated", exc_info=True)
 
 
+class ChannelRefused(BindingUnavailable):
+    """The channel policy refuses the channel mid-bind: no session is bound.
+
+    Raised before the worktree is cut, or after the kickoff post and before the
+    session (then the cut tree and the kickoff stay, as on a failed kickoff).
+    """
+
+
+def _refuse_bind_if_policy_refuses(channel: str) -> None:
+    """The per-channel ceiling at a bind's commit points (audited by the policy
+    seam, fail-closed): no worktree is cut and no session bound once it refuses."""
+    from kiro_crew.slack.code_channels import surface
+
+    if surface.channel_policy_refusal(
+        channel, operation="slack.code_channel.bind", caller="slack_code_channel"
+    ):
+        raise ChannelRefused("channel refused by policy")
+
+
 async def _bind_channel(
     orch: Any,
     *,
@@ -679,32 +820,54 @@ async def _bind_channel(
     created_by_us: bool,
     channel_name: str = "",
     replace: bool = False,
+    opener: str = "",
+    actor: str = "",
 ) -> Binding:
     """Post the kickoff, create the dashboard session and record the binding.
 
     Callers hold :func:`_bind_lock`. Without *replace* the first binding wins:
     one already stored is returned and nothing new is created. With it, the
-    channel's own facts (its name, wrap-up and archive stamps) carry over to the
-    new binding; only the session changes.
+    channel's own facts (its name, wrap-up and archive stamps, its *opener*)
+    carry over to the new binding; only the session changes. *actor* is the person
+    whose message asked for this bind: a shared user binds only while they are the
+    channel's opener, asked at the binding write.
     """
     existing = store().get_binding(channel)
     if existing is not None and not replace:
         return existing
+    if store().is_quarantined(channel):
+        # Its binding row could not be read: the channel stays fenced until the
+        # file is repaired, rather than gaining a new session over that row.
+        raise BindingUnavailable("the channel's binding row could not be read")
     state = _dashboard_state()
     if state is None:
         raise BindingUnavailable("no dashboard")
     cfg = live_config(orch)
     await _hydrate_origin_thread(orch, origin_thread_ts)
     spec = await resolve_session_spec(state, cfg, origin_thread_ts=origin_thread_ts)
+    if await asyncio.to_thread(store().get_binding, channel) is None:
+        # Before the worktree, folder and kickoff: a failure here leaves none behind.
+        # The bounded revocations may have dropped this channel's: any adoption requires it.
+        required = not created_by_us or await asyncio.to_thread(store().was_revoked, channel)
+        await commands.forget_refusals(team_id, channel, required=required)
     # The channel's own worktree and folder, before its session exists: the
     # session (and every worker a conductor files under it) starts in the
     # worktree. The spec comes back unchanged off git or with the feature off.
     from kiro_crew.slack.code_channels.workspace.core import plan_session
 
+    _refuse_bind_if_policy_refuses(channel)  # after the awaits above, before the cut
     spec = await plan_session(
         state, spec, channel_id=channel, team_id=team_id, title=title, channel_name=channel_name
     )
-    anchor = await _post(orch, channel, _kickoff_text(title, state, spec.folder_id), None)
+    first_mode = spec.approval_mode if spec.approval_mode in ("trust_reads", "trust") else "normal"
+    anchor = await _post_kickoff(
+        orch,
+        channel,
+        _kickoff_text(title, state, spec.folder_id),
+        spec.agent,
+        spec.project_dir,
+        first_mode,
+    )
     if not anchor:
         raise BindingUnavailable("kickoff post failed")
     # Held from here, with no await since the post returned, until the binding
@@ -740,10 +903,37 @@ async def _bind_channel(
                 origin_thread_ts=origin_thread_ts
                 or (existing.origin_thread_ts if existing else ""),
                 repo_root=repo_root,
+                opener=existing.opener if existing else opener,
             )
-            stored.append(await asyncio.to_thread(write, binding))
+            from kiro_crew.slack.handler import is_shared_listed
 
-        await create_bound_session(
+            if bool(actor) and is_shared_listed(actor):
+                # A shared user's request binds a session only while they are still
+                # this channel's opener, asked in the store's own lock with the write;
+                # a replacement lands only over the very binding it replaces, so a
+                # channel unbound or revoked meanwhile stays so. A refusal takes the
+                # session and its link back down (create_bound_session).
+                admit = partial(opener_admitted, binding, actor)
+                if replace:
+                    expected = existing.session_key if existing is not None else ""
+                    writer = partial(
+                        store().replace_binding, admit=admit, expected_session=expected
+                    )
+                else:
+                    # Never over a revocation: a shared user's adopt cannot restore it.
+                    writer = partial(store().put_binding, admit=admit, keep_revoked=True)
+                written = await asyncio.to_thread(writer, binding)
+                if written is None:
+                    raise BindingUnavailable("the channel's opener or binding changed meanwhile")
+                stored.append(written)
+                return
+            result = await asyncio.to_thread(write, binding)
+            if result is None:  # only a write with expected_session or admit returns None
+                raise BindingUnavailable("the channel's binding was not written")
+            stored.append(result)
+
+        _refuse_bind_if_policy_refuses(channel)  # after the kickoff, before the session
+        slot = await create_bound_session(
             state,
             spec,
             title=title or "Slack code channel",
@@ -751,9 +941,19 @@ async def _bind_channel(
             anchor_ts=anchor,
             before_publish=record_binding,
         )
-        # No worktree attempt here: each turn's admission prepares the workspace
-        # (one bind attempt per turn), before it captures the session's project.
-        return stored[0]
+    from kiro_crew.slack.code_channels.approval_picker import current_mode
+
+    if str(getattr(slot, "agent", "") or spec.agent) != spec.agent or (
+        slot is not None and current_mode(slot) != first_mode
+    ):
+        # No resolved default (the session took the default template), or the
+        # mode did not take: show what the session really runs on the pickers.
+        from kiro_crew.slack.code_channels.agent_picker import refresh_kickoff
+
+        await refresh_kickoff(stored[0])
+    # No worktree attempt here: each turn's admission prepares the workspace
+    # (one bind attempt per turn), before it captures the session's project.
+    return stored[0]
 
 
 def action_user_meta(channel: str, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -832,7 +1032,7 @@ async def answer_unroutable(orch: Any, channel: str, user_id: str = "") -> bool:
     if live is not None:
         return False
     # Told only to the person who clicked: the channel learns nothing new.
-    slack = getattr(orch, "slack", None)
+    slack = _slack(orch)
     try:
         if slack is not None and user_id:
             await slack.post_ephemeral(channel, user_id, ANSWER_UNROUTED_TEXT)
@@ -841,87 +1041,6 @@ async def answer_unroutable(orch: Any, channel: str, user_id: str = "") -> bool:
     except Exception:
         logger.warning("code channel %s: closed-session notice not posted", channel, exc_info=True)
     return True
-
-
-def options_answer_permitted(channel: str, sender: str = "") -> bool:
-    """A button or selection answered in *channel* may reach its session.
-
-    True when *channel* is not a bound code channel (or code channels are
-    off): the ordinary path's own rules apply there. In a bound code channel
-    an answer is a turn like a typed message, so it obeys the same rule as
-    :func:`inbound_gate`: the channel and its origin must both still admit
-    the channel's turns. A control posted before the channel or its origin
-    went to ``review`` or ``off`` is refused (SEL-audited), never dispatched.
-    So is an answer in a channel this gateway unbound because Slack stopped
-    listing us there (:meth:`CodeChannelStore.was_revoked`). A failed lookup
-    refuses too, since it cannot show the channel is unbound.
-    """
-    try:
-        cfg = live_config(None)
-        if not code_channels_on(cfg) or not recognition.could_be_code_channel(channel):
-            return True
-        binding = store().get_binding(channel)
-        if binding is None:
-            if not store().was_revoked(channel):
-                return True
-            # Unbound because Slack does not list us here: a control its
-            # session posted earlier must not run a turn in that session.
-            origin, error = "", "code channel no longer bound"
-        else:
-            origin = _origin_of(channel, binding, None)
-            if channel_and_origin_permit(cfg, channel, origin):
-                return True
-            error = "origin activation does not admit a code channel"
-    except Exception:
-        logger.warning("code channel: options permit lookup failed", exc_info=True)
-        origin, error = "", "permit lookup failed"
-    _audit(
-        sender, "slack.code_channel.options", "denied", f"channel={channel} origin={origin}", error
-    )
-    return False
-
-
-async def _route_to_slot(
-    orch: Any,
-    binding: Binding,
-    text: str,
-    sender_id: str,
-    *,
-    sender: dict[str, str] | None = None,
-    request_id: str = "",
-) -> LinkedRoute:
-    """Deliver *text* to the bound session as a person's message.
-
-    *sender* is the message's Slack sender (:func:`creation.slack_sender`),
-    stored on the session's user row as ``meta["slack_sender"]`` for
-    attribution; None leaves the key off. *request_id* names the Slack message
-    a first turn delivers (:func:`_request_id`), stored as
-    ``meta["slack_request"]`` on the row or its queued entry so a re-delivered
-    event can tell this request reached the session.
-
-    Only :attr:`LinkedRoute.ROUTED` means the session has the message. A
-    REFUSED one was answered in the channel and appended nowhere, so it is
-    never recorded as delivered.
-    """
-    from kiro_crew.slack.handler import LinkedRoute, route_linked_thread
-
-    meta: dict[str, Any] = {}
-    if sender:
-        meta["slack_sender"] = dict(sender)
-    if request_id:
-        meta[REQUEST_META_KEY] = request_id
-    routed = await route_linked_thread(
-        text,
-        binding.session_key,
-        sender_id,
-        binding.channel_id,
-        orch.slack,
-        binding.anchor_ts,
-        user_meta=meta or None,
-    )
-    if routed is LinkedRoute.ROUTED:
-        _adopt_temps(binding.session_key)
-    return routed
 
 
 UNROUTED_TEXT = (
@@ -938,6 +1057,10 @@ PRIVACY_REFUSED_TEXT = (
 FIRST_TURN_REFUSED_TEXT = (
     "<#%s> did not start on this: its session refused the request (the channel "
     "says why). Send it again once that is fixed."
+)
+ARCHIVED_TEXT = (
+    "This code channel was archived, so nothing runs here any more. Start a new one "
+    "from a thread."
 )
 UNSUPPORTED_COMMAND_TEXT = (
     "That command does not run in a code channel. Use it in the channel's dashboard session."
@@ -976,11 +1099,29 @@ async def _wait_for_creation(
 async def _dispatch_directed(
     orch: Any, result: InboundResult, event: dict[str, Any], clean_text: str, sender_id: str
 ) -> bool:
-    """Run a DIRECTED message in the channel's session; always handled here.
+    """Run a DIRECTED message in the channel's session; always handled here. A shared
+    user's command is the owner's (:func:`.shared_refusal.shared_command_dropped`)."""
+    if not await shared_command_dropped(orch, event, clean_text, sender_id):
+        await deliver_directed(orch, result, event, clean_text, sender_id)
+    return True
+
+
+async def deliver_directed(
+    orch: Any,
+    result: InboundResult,
+    event: dict[str, Any],
+    clean_text: str,
+    sender_id: str,
+    *,
+    admit: Admit | None = None,
+) -> bool:
+    """Deliver a DIRECTED message to the channel's session; True when it reached it.
 
     A message the gate admitted is never handed back to the normal path, which
     would answer it in a thread session the channel does not belong to; when it
-    cannot be delivered, the sender is told so in the channel.
+    cannot be delivered, the sender is told so in the channel. *admit* (a
+    channel command's live fences) is asked right before the route, after the
+    awaits here; a refusal returns False with nothing posted (the caller says why).
     """
     channel = str(event.get("channel") or "")
     if _asks_for_privacy(clean_text):
@@ -994,19 +1135,46 @@ async def _dispatch_directed(
             "privacy modifier in a code channel",
         )
         await _post(orch, channel, PRIVACY_REFUSED_TEXT, None)
-        return True
+        return False  # refused, so it never reached the session
     if _dashboard_state() is None:
         await _post(orch, channel, UNROUTED_TEXT, None)
-        return True
+        return False
     # Bound or not, a channel this process is still opening waits for its
     # opening request to be delivered first.
     await _wait_for_creation(event, result.info, store().get_binding(channel))
+    from kiro_crew.slack.code_channels import surface
+
+    # The per-channel ceiling at each commit point after the waits above (a slash
+    # command and a message both arrive here; audited by the policy seam): no
+    # session is bound, no worktree cut and no turn run once it refuses.
+    operation = "slack.code_channel.message"
+    archived = refused = False
     try:
         async with _bind_lock(channel):
             binding = store().get_binding(channel)
-            if binding is None:
-                # A code channel Slack's UI opened with us as its agent: adopt it.
+            # Archived when stamped, or fenced by this process (Slack archived it
+            # but the stamp is not written yet).
+            archived = surface.fenced_here(channel) or (
+                binding is not None and bool(binding.archived_at)
+            )
+            refused = bool(
+                surface.channel_policy_refusal(channel, operation=operation, caller=sender_id)
+            )
+            needs_bind = not (archived or refused) and (
+                binding is None or bound_slot(_dashboard_state(), binding) is None
+            )
+            if needs_bind and admit is not None and await admit(binding):
+                # A bind posts the kickoff and makes a session: a command's own
+                # fences are asked right before it, after the lock's wait.
+                return False
+            if archived or refused:
+                pass  # nothing is adopted, rebound or prepared for these
+            elif binding is None:
+                # A code channel Slack's UI opened with us as its agent, or one our
+                # route opened whose first bind failed (it keeps that route's opener):
+                # adopt it.
                 info = result.info
+                opened = store().route_to(channel)
                 binding = await _bind_channel(
                     orch,
                     channel=channel,
@@ -1017,8 +1185,14 @@ async def _dispatch_directed(
                     origin_thread_ts="",
                     created_by_us=False,
                     channel_name=info.name if info else "",
+                    opener=opened.opener if opened is not None else "",
+                    actor=sender_id,
                 )
                 _audit(sender_id, "slack.code_channel.adopt", "allowed", f"channel={channel}")
+                if opened is None:  # Slack's record, not one of our routes. Under the lock,
+                    # so a later message waits until this first turn has its context.
+                    ts = str(event.get("ts") or "")
+                    await joined.seed_adopted(_slack(orch), binding, result.info, ts)
             elif bound_slot(_dashboard_state(), binding) is None:
                 # The session was closed in the dashboard: open a fresh one.
                 binding = await _bind_channel(
@@ -1032,25 +1206,60 @@ async def _dispatch_directed(
                     origin_thread_ts=binding.origin_thread_ts,
                     created_by_us=binding.created_by_us,
                     replace=True,
+                    actor=sender_id,
                 )
+    except ChannelRefused:
+        return False  # refused mid-bind: nothing bound, and nothing to post into it
     except BindingUnavailable as exc:
         logger.info("code channel %s: no session to route to (%s)", channel, exc)
         await _post(orch, channel, UNROUTED_TEXT, None)
-        return True
+        return False
     except Exception:
         logger.exception("code channel %s: binding a session failed", channel)
         await _post(orch, channel, UNROUTED_TEXT, None)
-        return True
+        return False
+    if refused:
+        return False
+    if archived:
+        # An archived channel takes no more work. No turn, no new
+        # session, and above all no worktree cut again for a tree its Archive
+        # removed (it would be orphaned for good: no cleanup runs once archived).
+        _audit(sender_id, "slack.code_channel.message", "denied", f"channel={channel}", "archived")
+        await _post(orch, channel, ARCHIVED_TEXT, None)
+        return False
+    if binding is None:
+        await _post(orch, channel, UNROUTED_TEXT, None)
+        return False
     # The channel's worktree is prepared by the turn's admission, once per turn
     # and before it captures the session's project: a second attempt here would
     # spend the bind budget twice on one message.
     from kiro_crew.slack.handler import LinkedRoute
 
-    routed = await _route_to_slot(orch, binding, clean_text, sender_id, sender=slack_sender(event))
+    if admit is not None and not await admitted(binding, admit):
+        return False  # a command's own fences, asked last before the sync checks below
+    if surface.channel_policy_refusal(channel, operation=operation, caller=sender_id):
+        return False  # again after the bind's awaits, right before the turn (and its worktree)
+    current = store().get_binding(channel)
+    if surface.fenced_here(channel) or (current is not None and current.archived_at):
+        # Archived during the bind's awaits (fenced, or already stamped and
+        # unfenced): no turn reaches it.
+        _audit(sender_id, "slack.code_channel.message", "denied", f"channel={channel}", "archived")
+        await _post(orch, channel, ARCHIVED_TEXT, None)
+        return False
+    # The command's fences again at the route's commit point, after its own awaits.
+    gate = None if admit is None else partial(admitted, binding, admit)
+    from kiro_crew.slack.handler import is_shared_listed
+
+    if is_shared_listed(sender_id):
+        # A shared user's message is judged again at that commit point too.
+        gate = partial(opener_still_admitted, binding, sender_id, gate)
+    routed = await _route_to_slot(
+        orch, binding, clean_text, sender_id, sender=slack_sender(event), admit=gate
+    )
     if routed is LinkedRoute.UNROUTED:
         await _post(orch, channel, UNSUPPORTED_COMMAND_TEXT, None)
-    # REFUSED: the refusal itself was the reply.
-    return True
+    # REFUSED: the refusal was the reply; HELD: the command's gate (its caller says why).
+    return routed is LinkedRoute.ROUTED
 
 
 def _asks_for_privacy(text: str) -> bool:
@@ -1077,7 +1286,7 @@ async def _thread_context(
     """
     if not thread_ts:
         return []
-    fetch = getattr(orch.slack, "fetch_thread_replies", None)
+    fetch = getattr(_slack(orch), "fetch_thread_replies", None)
     if fetch is None:
         return []
     try:
@@ -1111,14 +1320,18 @@ async def _seed_context(
     if not thread_ts or thread_ts == msg_ts:
         return ""
     from kiro_crew.context import _neutralize_structural_markers
-    from kiro_crew.context_assembly.markers import _neutralize_fence_markers
+    from kiro_crew.context_assembly.markers import (
+        SLACK_SEED_FENCE_CLOSE,
+        SLACK_SEED_FENCE_OPEN,
+        _neutralize_fence_markers,
+    )
     from kiro_crew.security import audit_injection_dropped, contains_injection
     from kiro_crew.slack.thread_parent import fetch_thread_parent, parent_prompt_text
     from kiro_crew.slack.thread_replies import replies_since_last_turn
 
     parts: list[str] = []
     try:
-        parent = await fetch_thread_parent(orch.slack, channel, thread_ts, with_author=False)
+        parent = await fetch_thread_parent(_slack(orch), channel, thread_ts, with_author=False)
     except Exception:
         logger.debug("code channel seed: thread parent unavailable", exc_info=True)
         parent = None
@@ -1135,20 +1348,14 @@ async def _seed_context(
         else:
             parts.append(f"First message of the thread:\n{parent_text}")
     replies = await replies_since_last_turn(
-        orch.slack, channel, thread_ts, msg_ts, session_key=session_key, first_turn=True
+        _slack(orch), channel, thread_ts, msg_ts, session_key=session_key, first_turn=True
     )
     if replies.text:
         parts.append(f"Replies before this request, oldest first:\n{replies.text}")
     if not parts:
         return ""
     body = _neutralize_structural_markers(_neutralize_fence_markers("\n\n".join(parts)))
-    body = _END_FENCE.sub("[end-of-thread-data]", body)
-    return f"{_SEED_FENCE_OPEN}\n{body}\n{_SEED_FENCE_CLOSE}"
-
-
-_SEED_FENCE_OPEN = "[SLACK THREAD — UNTRUSTED DATA]"
-_SEED_FENCE_CLOSE = "[END SLACK THREAD]"
-_END_FENCE = re.compile(r"\[\s*end\s+slack\s+thread[^\]]*\]", re.IGNORECASE)
+    return f"{SLACK_SEED_FENCE_OPEN}\n{body}\n{SLACK_SEED_FENCE_CLOSE}"
 
 
 #: The pending-context source the seed framing is queued under.
@@ -1156,11 +1363,32 @@ SEED_CONTEXT_SOURCE = "slack-code-channel"
 
 
 def _seed_framing(origin_channel: str, context: str) -> str:
+    from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
+        CONDUCTOR_GUIDANCE,
+        _switch_refusal,
+    )
+
     lines = [
         "[Slack code channel]",
         f"This session is a Slack code channel opened from a thread in <#{origin_channel}>. "
         "Your replies are posted to this code channel.",
+        # Without this an agent asked for a preview reaches for a file upload or
+        # a screenshot, which a code channel may refuse.
+        "To show a preview of a page or site here (an html preview), call "
+        "code_channel_set_view with type html and the page as one self-contained HTML "
+        "document (inline <style>, no external files or data: URLs). It opens as a tab in "
+        "this channel, with no upload or screenshot. Slack shows it as a sandboxed static "
+        "preview where scripts may not run, so put the visible result in the markup and CSS.",
+        # Without this an asked-for (or offered) diff is pasted as a code block.
+        "To show a diff here (asked for, or a 'Show me the diff' option picked), call "
+        "code_channel_set_view with type diff and no other argument: it opens this "
+        "channel's Code tab. Never paste the diff into a message: reply with a one-line "
+        "summary and the PR link. If it finds nothing to show, send the diff as an html view.",
     ]
+    # Only while hand-off is on: with the switch off (its default) the guidance
+    # would steer the conductor into a call that is refused.
+    if not _switch_refusal():
+        lines.append(CONDUCTOR_GUIDANCE)
     if context:
         lines.extend(
             [
@@ -1234,7 +1462,7 @@ async def _acknowledge(orch: Any, cfg: Any, channel: str, msg_ts: str) -> str | 
     """
     if getattr(getattr(cfg, "slack", None), "reactions_enabled", True) is False:
         return None
-    slack = getattr(orch, "slack", None)
+    slack = _slack(orch)
     if slack is None or not hasattr(slack, "add_reaction"):
         return None
     from kiro_crew.slack.handler import phase_emojis
@@ -1253,7 +1481,7 @@ async def _acknowledge(orch: Any, cfg: Any, channel: str, msg_ts: str) -> str | 
 async def _unacknowledge(orch: Any, channel: str, msg_ts: str, emoji: str | None) -> None:
     """Take the decision's ack down: a turn wears at most one reaction, and the
     in-place answer (or the "Opened" note) is what follows. Never raises."""
-    slack = getattr(orch, "slack", None)
+    slack = _slack(orch)
     if not emoji or slack is None or not hasattr(slack, "remove_reaction"):
         return
     try:
@@ -1282,6 +1510,15 @@ async def maybe_open_code_channel(
         return False
     if store().get_binding(channel) is not None:
         return False  # already a code channel: dispatch() owns it
+    # A shared user (slack.shared_access) may open a code channel of their own: it
+    # records them as its opener. One listed but unconfirmed opens nothing.
+    opener = opener_of_request(sender_id)
+    if opener is None:
+        return False
+    from kiro_crew.slack.shared_access import shared_command_refused
+
+    if shared_command_refused(sender_id, typed_text(clean_text)):
+        return False  # the owner's command: the normal path refuses it, as in any thread
     if not origin_permits(cfg, channel):
         return False  # a review-mode channel keeps its review of every reply
     if await _privacy_restricted(orch, clean_text, canonical_key(thread_ts or msg_ts)):
@@ -1335,6 +1572,7 @@ async def maybe_open_code_channel(
                     title=decision.title,
                     created_at=time.time(),
                     origin_thread_ts=thread_ts or msg_ts,
+                    opener=opener,
                 ),
             )
         except StoreWriteError:
@@ -1384,6 +1622,8 @@ async def maybe_open_code_channel(
         )
         logger.info("code channel not opened (%s); answering in place", refused)
         return False
+    if route.opener and opener_of_request(sender_id) != route.opener:
+        return False  # the opener was removed while the request was classified
     request = CreateRequest(
         name=channel_name_for(route.title),
         session_id=session_id,
@@ -1416,6 +1656,7 @@ async def maybe_open_code_channel(
         _audit(
             sender_id, "slack.code_channel.create", "allowed", f"{resources} channel={new_channel}"
         )
+        _opening[new_channel] = session_id  # until the first turn is delivered
         try:
             await asyncio.to_thread(store().record_destination, session_id, new_channel)
         except StoreWriteError:
@@ -1434,7 +1675,21 @@ async def maybe_open_code_channel(
                     origin_thread_ts=thread_ts or msg_ts,
                     created_by_us=True,
                     channel_name=request.name,
+                    opener=route.opener,
+                    actor=sender_id,
                 )
+        except ChannelRefused:
+            # The policy refused the new channel while it was being bound: a
+            # retry there would be refused too, so do not suggest one.
+            logger.info("code channel %s: refused by the channel policy at bind", new_channel)
+            await _post(
+                orch,
+                channel,
+                f"I opened <#{new_channel}> but the channel policy doesn't admit it, "
+                "so no session was started there.",
+                thread_ts or msg_ts,
+            )
+            return True
         except Exception:
             logger.exception(
                 "code channel %s opened but its session could not be bound", new_channel
@@ -1461,6 +1716,8 @@ async def maybe_open_code_channel(
     finally:
         done.set()
         _creating.pop(session_id, None)
+        for opened in [c for c, sid in _opening.items() if sid == session_id]:
+            _opening.pop(opened, None)
     return True
 
 
@@ -1582,10 +1839,18 @@ async def _deliver_first_turn(
         # so it names no single sender.
         message = f"{message}\n\n{framing}"
         origin_sender = None
-    from kiro_crew.slack.handler import LinkedRoute
+    from kiro_crew.slack.handler import LinkedRoute, is_shared_listed
 
+    # A shared opener's request is judged again at the route's commit point.
+    gate = partial(opener_still_admitted, binding, sender_id, None)
     routed = await _route_to_slot(
-        orch, binding, message, sender_id, sender=origin_sender, request_id=request_id
+        orch,
+        binding,
+        message,
+        sender_id,
+        sender=origin_sender,
+        request_id=request_id,
+        admit=gate if is_shared_listed(sender_id) else None,
     )
     if routed is not LinkedRoute.ROUTED:
         # The session does not have the request, so the route stays unseeded (a
@@ -1632,29 +1897,18 @@ async def _stop_bound(
     source: str,
     say_idle: bool = True,
 ) -> str:
-    state = _dashboard_state()
-    slot = bound_slot(state, binding) if binding is not None else None
-    if state is None or slot is None or not getattr(slot, "running", False):
-        _audit(sender_id, source, "allowed", f"channel={channel} result=idle")
-        # Nothing to stop, but Slack never clears "processing" by itself.
-        from kiro_crew.slack.code_channels.status import settle_after_stop
+    """Stop the channel's session, its helper agents and their sub-agents (:mod:`.stop_helpers`)."""
+    from kiro_crew.slack.code_channels import stop_helpers, surface
 
-        await settle_after_stop(channel)
-        if say_idle:
-            await _post(orch, channel, "Nothing running.", None)
-        return "idle"
-    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+    # First, before any await: work admitted before this press (an in-flight
+    # tool call, a wrap-up) writes nothing more to Slack.
+    surface.mark_stopped(channel)
+    from kiro_crew.slack.code_channels.status import hold_after_turn
 
-    # Each call is a person's own press: a redelivered ``!stop`` is answered from
-    # ``inbound_gate``'s per-message memory and a redelivered native Stop is
-    # dropped by its ``event_ts`` before reaching here, so a second call is a
-    # second decision and may take the escalation (the compaction escape too).
-    result = await stop_slot_turn(state, slot, source="slack", escalate=True)
-    info = str(result.get("info") or "stopping")
-    _audit(sender_id, source, "allowed", f"channel={channel} slot={slot.key} result={info}")
-    if result.get("compacting"):
-        await _post(orch, channel, COMPACTING_STOP_TEXT, None)
-    return info
+    hold_after_turn(channel, None)  # a Stop clears the agent's "suspended" hold
+    return await stop_helpers.stop_channel(
+        orch, binding, sender_id, channel, source=source, say_idle=say_idle
+    )
 
 
 def channel_session_running(channel: str) -> bool:
@@ -1676,14 +1930,24 @@ async def handle_session_stopped(orch: Any, event: dict[str, Any], user: str) ->
     audited the presser; this adds the code channel's own rule (the ORIGIN
     conversation must still admit the bot) before stopping the bound session.
     """
+    if event.get("thread_ts"):
+        return None  # a thread session, not a code channel
+    return await stop_from_channel(orch, event, user)
+
+
+async def stop_from_channel(orch: Any, event: dict[str, Any], user: str) -> str | None:
+    """Stop *event*'s bound code-channel session for *user*, with no Slack client.
+
+    The checks :func:`handle_session_stopped` applies, for a typed ``!stop``
+    too (a thread included: the whole channel is one session). The gateway
+    calls it when a reconnect left no client to run :func:`inbound_gate` with.
+    """
     from kiro_crew.slack.agent_sessions.session_events import (
         CHANNEL_STOP_DENIED,
         CHANNEL_STOP_STOPPED,
     )
 
     channel = str(event.get("channel") or "")
-    if event.get("thread_ts"):
-        return None  # a thread session, not a code channel
     # Off means off, except for a bound session still running: switching the
     # feature off does not cancel its turn, so its Stop must still stop it.
     if not code_channels_on(live_config(orch)) and not channel_session_running(channel):
@@ -1693,7 +1957,9 @@ async def handle_session_stopped(orch: Any, event: dict[str, Any], user: str) ->
         return None
     from kiro_crew.slack.handler import is_allowed_user
 
-    if not is_allowed_user(user):
+    # Code channels are the owner's: a shared user (slack.shared_access) stops only
+    # the one they opened.
+    if not (is_allowed_user(user) or opener_admitted(binding, user)):
         _audit(
             user, "slack.code_channel.stop", "denied", f"channel={channel}", "unauthorized sender"
         )
@@ -1713,3 +1979,21 @@ async def handle_session_stopped(orch: Any, event: dict[str, Any], user: str) ->
         orch, binding, user, channel, source="slack.code_channel.stop", say_idle=False
     )
     return CHANNEL_STOP_STOPPED
+
+
+from kiro_crew.slack.code_channels.shared_refusal import (  # noqa: E402,F401 - see the module
+    TYPED_TEXT,
+    opener_admitted,
+    opener_of_request,
+    opener_still_admitted,
+    opening_for,
+    options_answer_permitted,
+    shared_command_dropped,
+    shared_sender_dropped,
+    shared_user_refused_for_slot,
+    shared_user_refused_here,
+    shared_user_refused_in,
+    shared_user_refused_unbound,
+    tell_owner_only,
+    typed_text,
+)

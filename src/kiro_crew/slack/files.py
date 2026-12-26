@@ -21,7 +21,8 @@ Behaviour:
 - opaque files are preserved byte-for-byte with path and metadata, but are not
   automatically parsed or executed
 - text and documents are redacted, then truncated, then wrapped in
-  ``[File: …]`` / ``[Document: …]`` markers
+  ``[File: …]`` / ``[Document: …]`` markers; a cut one also lands its whole
+  redacted text in a temp ``.txt`` the caller must delete
 - size is re-checked AFTER download, so an absent or dishonest Slack ``size``
   (which defaults to 0) cannot bypass the cap
 - image bytes must match the declared mimetype's signature
@@ -39,16 +40,14 @@ is.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import logging
 import os
 import re
-import shutil
-import tempfile
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from kiro_crew import redaction_seams
 from kiro_crew.messaging.attachments import (
     Attachment,
     IngestLimits,
@@ -63,8 +62,7 @@ from kiro_crew.messaging.outbound_files import (
     Rejection,
     extract_local_refs_off_loop,
 )
-from kiro_crew.platform_compat import restrict_dir_to_owner
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls, refuses
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
@@ -199,6 +197,7 @@ def _redact(text: str) -> str:
 _MAX_REJECTION_LINES = 3
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def _display_safe(text: str) -> str:
     """Redact against what Slack RENDERS, not only the literal bytes.
 
@@ -338,11 +337,16 @@ def upload_filename(file: OutboundFile, index: int) -> str:
     stem = _UNSAFE_FILENAME_RE.sub("_", os.path.basename(file.path))
     stem = os.path.splitext(stem)[0].strip("._")[:_STEM_CHARS]
     name = f"{stem or f'image_{index}'}{ext}"
-    return name if _redact(name) == name else f"image_{index}{ext}"
+    return f"image_{index}{ext}" if refuses(name, _redact) else name
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def upload_title(file: OutboundFile, filename: str) -> str:
-    """The title Slack shows above the file: the alt text, redacted and capped."""
+    """The title Slack shows above the file: the alt text, redacted and capped.
+
+    Every channel member sees it, so it is redacted whatever seam the upload is
+    called from (the dashboard's linked-thread mirror runs inside CHAT).
+    """
     alt = _redact(file.alt or "").strip()
     return alt[:_TITLE_CHARS] or filename
 
@@ -363,16 +367,17 @@ async def upload_outbound_files(
 
     **The bytes travel, not the path.** ``OutboundFile.data`` is what every gate
     in :mod:`kiro_crew.messaging.outbound_files` was applied to, and the
-    agent-authored path is never re-opened. Slack's verb reads a path, so the
-    validated bytes are staged into an owner-only directory this process just
-    created and removed as soon as the call returns: the name handed to Slack
-    exists for one upload and nothing else can write it.
+    agent-authored path is never re-opened. Slack's SDK reads a path it is
+    handed with a blocking ``open().read()`` on the event loop, so no path is
+    handed to it.
     """
     rejections: list[Rejection] = []
     for index, file in enumerate(files):
         filename = upload_filename(file, index)
         try:
-            await _upload_one(client, channel, thread_ts, file, filename)
+            await client.upload_file(
+                channel, thread_ts, file.data, filename, upload_title(file, filename)
+            )
         except Exception:
             logger.warning("slack: uploading %s failed", filename, exc_info=True)
             rejections.append(
@@ -381,41 +386,35 @@ async def upload_outbound_files(
     return rejections
 
 
-async def _upload_one(
-    client: SlackClientOps,
-    channel: str,
-    thread_ts: str,
-    file: OutboundFile,
-    filename: str,
-) -> None:
-    """Stage one file's validated bytes and hand Slack the path it wants.
+async def resolve_file_references(client: SlackClientOps, files: list[dict]) -> list[dict]:
+    """*files* with each Slack Connect reference replaced by the file's own entry.
 
-    Every filesystem step runs off the event loop: this is the gateway's only
-    thread, and a 10 MiB write on it stalls every other session.
+    A file shared in a Slack Connect conversation arrives as its id and
+    ``"file_access": "check_file_info"`` alone: no name, type or download URL, and
+    the app is to ask ``files.info`` for them. A reference Slack will not describe
+    stays as it came, which the ingest reports as a file with no download URL.
+    Only the entries the ingest's per-message cap admits are looked up, so one
+    message costs at most that many calls.
     """
-    staging = await asyncio.to_thread(tempfile.mkdtemp, prefix="kirocrew-slack-upload-")
-    try:
-        # mkdtemp is already 0700 on POSIX; this adds the Windows DACL (where a
-        # mode is inert) and is fail-loud, so a directory that could not be
-        # locked down becomes a reported rejection rather than a world-readable
-        # copy of whatever the agent rendered.
-        await asyncio.to_thread(restrict_dir_to_owner, staging)
-        staged = os.path.join(staging, filename)
-        await asyncio.to_thread(_write_bytes, staged, file.data)
-        await client.upload_file(
-            channel,
-            thread_ts,
-            staged,
-            filename,
-            upload_title(file, filename),
-        )
-    finally:
-        await asyncio.to_thread(shutil.rmtree, staging, True)
-
-
-def _write_bytes(path: str, data: bytes) -> None:
-    with open(path, "wb") as fh:
-        fh.write(data)
+    resolved: list[dict] = []
+    for index, entry in enumerate(files):
+        file_id = entry.get("id")
+        if (
+            index < _LIMITS.max_attachments
+            and entry.get("file_access") == "check_file_info"
+            and file_id
+        ):
+            try:
+                entry = await client.file_info(str(file_id)) or entry
+            except Exception as exc:
+                # The type only: an API error's text can quote the request.
+                logger.warning(
+                    "slack: files.info failed for Slack Connect file %s (%s)",
+                    file_id,
+                    type(exc).__name__,
+                )
+        resolved.append(entry)
+    return resolved
 
 
 def _to_attachment(f: dict) -> Attachment:
@@ -434,17 +433,24 @@ def _to_attachment(f: dict) -> Attachment:
 async def process_slack_files(
     orch: GatewayOrchestrator,
     files: list[dict],
+    *,
+    slack: SlackClientOps | None = None,
 ) -> tuple[list[str], list[str]]:
     """Process non-audio file attachments from a Slack message.
 
-    Returns:
-        (attachment_paths, text_blocks) — local paths for images and opaque
-        files (caller must clean up), plus prompt-ready text and metadata.
-    """
-    if not orch.slack:
-        return [], []
+    *slack* is the client the route read before ingestion, so a reconnect
+    clearing ``orch.slack`` mid-message cannot drop the attachments. Omitted,
+    ``orch.slack`` is read once.
 
-    client = orch.slack
+    Returns:
+        (attachment_paths, text_blocks) — local paths for images, opaque
+        files and the whole text of a cut text file or document (caller must
+        clean up), plus prompt-ready text and metadata.
+    """
+    resolved = slack if slack is not None else orch.slack
+    if not resolved:
+        return [], []
+    client: SlackClientOps = resolved
 
     async def _download(url: str, dest: str) -> None:
         # Slack's downloader attaches the bot bearer token; only Slack knows

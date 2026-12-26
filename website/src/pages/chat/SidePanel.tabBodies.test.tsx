@@ -1,13 +1,15 @@
 import { forwardRef, useImperativeHandle, type ReactNode, type Ref } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { createTestStore } from '../../test/helpers'
 import { sseMcpAppRender } from '../../store/chatSlice'
+import { sseDisconnected } from '../../store/dashboardSlice'
 import { i18nT } from '../../i18n/t'
 import type { PanelTab } from '../../hooks/usePanelTabs'
+import { api } from '../../api/client'
 
 /* ── The kept-mounted tab bodies, rendered from their own module with the viewers
  *    stubbed: the cases the panel specs do not reach through `SidePanel` (an MCP
@@ -25,6 +27,13 @@ vi.mock('../../components/DiffPanel', () => ({
     <div data-testid="diff-panel" data-line-numbers={String(lineNumbers)} data-side-by-side={String(sideBySide)} />
   ),
 }))
+// The gateway's paged diff; its own reads and drawing are pinned in PagedFileDiff.test.tsx.
+vi.mock('../../components/largeDiff/PagedFileDiff', () => ({
+  default: (p: { path: string; slot?: string | null; initialBase?: string; options?: { diffStyle?: string; disableLineNumbers?: boolean } }) => (
+    <div data-testid="paged-diff" data-path={p.path} data-slot={p.slot ?? ''} data-base={p.initialBase ?? ''}
+      data-style={p.options?.diffStyle ?? ''} data-no-line-numbers={String(!!p.options?.disableLineNumbers)} />
+  ),
+}))
 vi.mock('../../components/DetailPanel', () => ({
   default: ({ customHeader, children }: { customHeader: ReactNode; children: ReactNode }) => (
     <div data-testid="detail-panel">{customHeader}{children}</div>
@@ -32,16 +41,22 @@ vi.mock('../../components/DetailPanel', () => ({
 }))
 vi.mock('../../components/MarkdownPanel', () => ({
   default: forwardRef(function MockMarkdownPanel(
-    { browserRail }: { browserRail?: ReactNode },
+    { browserRail, onPopout, connecting }: { browserRail?: ReactNode; onPopout?: () => void; connecting?: boolean },
     ref: Ref<{ requestNavigate: (go: (stillClean?: () => boolean) => void) => void }>,
   ) {
     useImperativeHandle(ref, () => ({
       requestNavigate: (go) => { rail.navigated += 1; go(() => true) },
     }))
-    return <div data-testid="markdown-panel">{browserRail}</div>
+    return <div data-testid="markdown-panel" data-connecting={String(connecting)}>{browserRail}{onPopout && <button type="button" onClick={onPopout}>pop out</button>}</div>
   }),
 }))
-vi.mock('./FileBrowserRail', () => ({
+vi.mock('../../components/ArtifactPanel', () => ({
+  default: forwardRef(function MockArtifactPanel({ connecting }: { connecting?: boolean }, _ref: Ref<unknown>) {
+    return <div data-testid="artifact-panel" data-connecting={String(connecting)} />
+  }),
+}))
+vi.mock('./FileBrowserRail', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./FileBrowserRail')>()),
   default: ({ onFileOpen }: { onFileOpen: (abs: string, diff: boolean, opts?: { line?: number }) => void }) => (
     <button type="button" onClick={() => onFileOpen('/repo/b.ts', false, { line: 3 })}>rail row</button>
   ),
@@ -89,6 +104,15 @@ describe('McpAppTabBody', () => {
   it('says the render is gone when the slot no longer holds its payload', () => {
     renderWith(<McpAppTabBody tab={tab} slot="s1" />)
     expect(screen.getByText(i18nT('pages.chat.sidePanel.this_app_render_is_no_longer_available'))).toBeTruthy()
+    expect(screen.queryByTestId('mcp-app-frame')).toBeNull()
+  })
+
+  it('runs only the render the tab was opened on', () => {
+    const store = createTestStore()
+    store.dispatch(sseMcpAppRender({ session_key: 's1', tool_call_id: 'tc-1', spool_id: 'first' } as Parameters<typeof sseMcpAppRender>[0]))
+    renderWith(<McpAppTabBody tab={{ ...tab, appSpoolId: 'first' }} slot="s1" mayStart />, store)
+    expect(screen.getByTestId('mcp-app-frame')).toBeTruthy()
+    act(() => { store.dispatch(sseMcpAppRender({ session_key: 's1', tool_call_id: 'tc-1', spool_id: 'later' } as Parameters<typeof sseMcpAppRender>[0])) })
     expect(screen.queryByTestId('mcp-app-frame')).toBeNull()
   })
 
@@ -149,6 +173,14 @@ describe('TabBody', () => {
     expect(screen.getByText('we\\ird.md')).toBeTruthy()
   })
 
+  it("draws a diff tab of stored sides as the paged diff against its chat's snapshot, never as an empty pair", () => {
+    const tab: PanelTab = { id: 'diff:/repo/big.ts', kind: 'diff', title: 'big.ts - Diff', path: '/repo/big.ts', snapshotSlot: 'chat-7' }
+    renderWith(<TabBody {...bodyProps(tab, { diffSideBySide: true, diffLineNumbers: false })} />)
+    const paged = screen.getByTestId('paged-diff')
+    expect(paged.dataset).toMatchObject({ path: '/repo/big.ts', slot: 'chat-7', base: 'snapshot', style: 'split', noLineNumbers: 'true' })
+    expect(screen.queryByTestId('diff-panel')).toBeNull()
+  })
+
   it('renders nothing for a kind that has no kept-mounted body', () => {
     const tab: PanelTab = { id: 'changes', kind: 'changes', title: 'Changes' }
     const { container } = renderWith(<TabBody {...bodyProps(tab)} />)
@@ -166,6 +198,57 @@ describe('TabBody', () => {
     expect(abs).toBe('/repo/b.ts')
     expect(opts).toMatchObject({ diffMode: false, line: 3, replaceId: 'file:/repo/a.ts' })
     expect(opts.canReplace()).toBe(true)
+  })
+
+  it("offers a file tab's pop-out for its own chat or else the panel's, and none on a working-tree diff tab", () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => ({ focus: vi.fn(), closed: false }) as unknown as Window)
+    onTestFinished(() => open.mockRestore())
+    const file: PanelTab = { id: 'file:/repo/p.ts', kind: 'file', title: 'p.ts', path: '/repo/p.ts', content: 'x', slot: 'chat-9' }
+    const { unmount } = renderWith(<TabBody {...bodyProps(file)} />)
+    fireEvent.click(screen.getByText('pop out'))
+    expect(open.mock.calls.map(c => c[0])).toEqual([`${window.location.origin}/popout/file?path=%2Frepo%2Fp.ts&sid=chat-9`])
+    unmount()
+    const bare = renderWith(<TabBody {...bodyProps({ ...file, slot: null })} />)
+    fireEvent.click(screen.getByText('pop out'))
+    expect(open.mock.calls[1][0]).toBe(`${window.location.origin}/popout/file?path=%2Frepo%2Fp.ts&sid=s1`)
+    bare.unmount()
+    const diff: PanelTab = { ...file, id: 'wtdiff:/repo/p.ts', kind: 'wtdiff' }
+    renderWith(<TabBody {...bodyProps(diff)} />)
+    expect(screen.queryByText('pop out')).toBeNull()
+  })
+
+  it("starts a folder tab's Back list fresh in another chat that has a tab with the same id", async () => {
+    vi.spyOn(api, 'browseFiles').mockImplementation(async (p: string) => (
+      { path: p, parent: p === '/repo/docs' ? '/repo' : '/', dirs: [], files: [] }
+    ))
+    onTestFinished(() => vi.restoreAllMocks())
+    const tab: PanelTab = { id: 'folder:/repo/docs', kind: 'folder', title: 'docs', path: '/repo/docs' }
+    // Same providers across both renders, so only the slot differs. No project dir keeps the listing.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore()
+    const inChat = (slot: string) => (
+      <QueryClientProvider client={client}>
+        <Provider store={store}><TabBody {...bodyProps(tab, { slot, projectDir: undefined })} /></Provider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(inChat('chat-a'))
+    fireEvent.click(await screen.findByText(i18nT('pages.chat.folderPanel.parent_folder')))
+    const backLabel = i18nT('pages.chat.folderPanel.back')
+    expect(screen.getByRole('button', { name: backLabel })).toHaveAttribute('aria-disabled', 'false')
+
+    rerender(inChat('chat-b'))
+    expect(screen.getByRole('button', { name: backLabel })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it("hands the page's first-socket phase to a file tab's and an artifact tab's comment submit (#53269)", () => {
+    const store = createTestStore()
+    const file: PanelTab = { id: 'file:/repo/a.md', kind: 'file', title: 'a.md', path: '/repo/a.md', content: 'x', savedContent: 'x' }
+    const artifact: PanelTab = { id: 'artifact:r1', kind: 'artifact', title: 'Report', artifactSlug: 'r1', artifactKind: 'markdown' }
+    renderWith(<><TabBody {...bodyProps(file, { connected: false })} /><TabBody {...bodyProps(artifact, { connected: false })} /></>, store)
+    const phase = () => [screen.getByTestId('markdown-panel'), screen.getByTestId('artifact-panel')].map(p => p.dataset.connecting)
+    expect(phase()).toEqual(['true', 'true'])
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(phase()).toEqual(['false', 'false'])
   })
 
   it('reports a restored file whose read throws, naming the file and the reason', async () => {

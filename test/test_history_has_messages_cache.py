@@ -189,6 +189,7 @@ def test_has_messages_lru_cliff_is_the_documented_limit(tmp_path):
         assert read.call_count == 8
         _listed(log)
         assert read.call_count == 16
+    assert len(log._has_messages_cache) == 4
 
 
 def test_memory_gates_read_has_messages_uncached(tmp_path):
@@ -208,10 +209,11 @@ def test_only_the_listing_calls_the_memoized_reader():
         for path in _SRC.rglob("*.py")
         if ".listing_has_messages(" in path.read_text(encoding="utf-8")
     }
-    assert callers == {"dashboard/handlers/sessions_parts/history_reads.py"}
+    # One shared display predicate (Older Sessions and search), not a memory gate.
+    assert callers == {"history_search_listing.py"}
     indexed_callers = {
         path.relative_to(_SRC).as_posix()
         for path in _SRC.rglob("*.py")
         if ".indexed_has_messages(" in path.read_text(encoding="utf-8")
     }
-    assert indexed_callers == {"dashboard/handlers/sessions_parts/history_reads.py"}
+    assert indexed_callers == {"history_search_listing.py"}

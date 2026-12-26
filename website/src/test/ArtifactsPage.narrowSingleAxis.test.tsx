@@ -108,13 +108,13 @@ function setViewport(width: number) {
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
 }
 
-async function renderWith(count: number) {
-  vi.mocked(api).artifacts = vi.fn().mockResolvedValue({
+async function renderWith(count: number, route?: string) {
+  vi.mocked(api.artifacts).mockResolvedValue({
     artifacts: Array.from({ length: count }, (_, i) => artifact(i)),
   })
   vi.mocked(api).artifactSessionDocs = vi.fn().mockResolvedValue({ docs: [] })
   vi.mocked(api).artifact = vi.fn().mockResolvedValue(artifact(0))
-  renderWithProviders(<ArtifactsPage />)
+  renderWithProviders(<ArtifactsPage />, route ? { route } : {})
   await waitFor(() => expect(contentColumn()).toBeTruthy())
 }
 
@@ -122,13 +122,14 @@ async function renderWith(count: number) {
 // ArtifactsPageGallery.tsx.
 const src = () => readPageFamily('ArtifactsPage')
 // WidgetThumb and its THUMB_HEIGHT_SPACE key space were extracted into the
-// shared components/library/ArtifactThumbs.tsx module (so DrivePage can render
+// shared components/library/ArtifactThumbs.tsx module (so another page can render
 // identical previews); the thumbnail-height assertions below read it there.
 const thumbsSrc = () => readFileSync(join(__dirname, '..', 'components', 'library', 'ArtifactThumbs.tsx'), 'utf8')
 
 describe('ArtifactsPage keeps the axis on the page at one column', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.artifacts).mockReset()
     listProps.scrollerRef = undefined
     mobile = true
     // Cleared first: the page reads four `mc-artifacts-*` keys (`view`,
@@ -192,18 +193,19 @@ describe('ArtifactsPage keeps the axis on the page at one column', () => {
     expect(document.querySelector('[class*="max-h-["]')).toBeNull()
   })
 
-  it('keeps the masonry, and its scroller, once there are real columns', async () => {
+  it('gives a desktop the card grid in page flow, with one scroller', async () => {
     setViewport(1280)
     mobile = false
-    await renderWith(VIRTUALIZE_AT + 5)
-    await waitFor(() => expect(screen.getByTestId('masonry')).toBeTruthy())
-    // The waterfall is real from two columns up, so nothing changes there: the
-    // masonry owns its scroller and the page column yields, exactly as before.
-    expect(screen.queryByTestId('artifacts-gallery-list')).toBeNull()
+    // A desktop opens on Home; the gallery is the "All artifacts" view.
+    await renderWith(VIRTUALIZE_AT + 5, '/artifacts?scope=all')
+    await waitFor(() => expect(screen.getByTestId('artifacts-card-grid')).toBeTruthy())
+    // The equal-height grid is not virtualized, so it never owns a scroller:
+    // the page column scrolls and nothing above the cards is capped.
+    expect(screen.queryByTestId('masonry')).toBeNull()
     const col = contentColumn()
-    expect(col.className).toMatch(/overflow-hidden/)
-    expect(col.className).not.toMatch(/overflow-y-auto/)
-    expect(document.querySelector('[class*="max-h-["]')).toBeTruthy()
+    expect(col.className).toMatch(/overflow-y-auto/)
+    expect(col.className).not.toMatch(/overflow-hidden/)
+    expect(document.querySelector('[class*="max-h-["]')).toBeNull()
   })
 
   it('puts the page header inside the scroller, without doubling the gutter', async () => {
@@ -219,7 +221,7 @@ describe('ArtifactsPage keeps the axis on the page at one column', () => {
     // `PageHeader` carries the page gutter itself, so the scroll host must not:
     // nested paddings put the title 32px in while the cards it labels stay at 16.
     expect(host.className).not.toMatch(/px-4/)
-    expect(header.className).toMatch(/px-4/)
+    expect(header).toHaveClass('pl-rail-offset-4', 'pr-rail-offset-4')
   })
 
   it('reserves the cached height for a thumbnail instead of the ceiling', async () => {

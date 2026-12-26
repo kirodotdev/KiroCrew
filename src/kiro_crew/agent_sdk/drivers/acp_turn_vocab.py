@@ -21,8 +21,14 @@ that no module outside ``kiro_crew.llm_helpers_parts`` imports this one.
 
 from __future__ import annotations
 
-from kiro_crew.acp.client import AcpError, AcpPromptBusy, advertised_model_ids
-from kiro_crew.acp.types import EVENT_STEER_CONSUMED, PROVIDER_LABEL_DEFAULT, TurnUsage
+from kiro_crew.acp.runtime_models import advertised_model_ids
+from kiro_crew.acp.transport_errors import AcpAuthRequired, AcpError, AcpPromptBusy
+from kiro_crew.acp.types import (
+    EVENT_STEER_CONSUMED,
+    PROVIDER_LABEL_DEFAULT,
+    TurnUsage,
+    merge_request_ids,
+)
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -42,11 +48,13 @@ __all__ = [
     "EVENT_TOOL_CALL",
     "EVENT_TOOL_RESULT",
     "PROVIDER_LABEL_DEFAULT",
+    "AcpAuthRequired",
     "AcpError",
     "AcpPromptBusy",
     "LLMEvent",
     "LLMProvider",
     "TurnUsage",
     "advertised_model_ids",
+    "merge_request_ids",
     "resolve_billing_stats",
 ]

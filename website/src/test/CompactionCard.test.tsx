@@ -13,7 +13,8 @@ import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
-import CompactionCard, { SystemNoticeRow, isSystemNoticeRow, parseCompactionNotice } from '../pages/chat/CompactionCard'
+import CompactionCard, { SystemNoticeRow, parseCompactionNotice } from '../pages/chat/CompactionCard'
+import { isSystemNoticeRow } from '../lib/systemNotice'
 import { defaultMessageRenderers, mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import type { ChatMessage } from '../types'
@@ -52,7 +53,7 @@ describe('parseCompactionNotice', () => {
   })
 
   it('classifies every failure shape as failed, whichever glyph the writer used', () => {
-    // ❌ from chat_utils / chat_runner; ⚠ from the manual /compact timeout and
+    // ❌ from chat_utils / chat_turn/slash_commands.py; ⚠ from the manual /compact timeout and
     // state.py's threshold path. The rule classifies by origin (a failed
     // outcome), not by glyph — so all four reach the error surface.
     expect(parseCompactionNotice('\u274C Compaction failed: context too large')).toMatchObject({
@@ -119,6 +120,17 @@ describe('the stop-caused notice', () => {
     )
     const appIcon = app.container.querySelector('[data-testid="notice-card"] svg')!
     expect(appIcon.classList.contains('lucide-info')).toBe(true)
+  })
+})
+
+describe('the rotation waiting-for-sub-agents notice', () => {
+  it('renders as an info card', () => {
+    const content = 'Auto-compacting at 82%. The session is waiting for its sub-agents to finish before it rotates (soft). Your messages are kept.'
+    expect(parseCompactionNotice(content).text.startsWith('Auto-compacting at 82%.')).toBe(true)
+    const { container } = render(<CompactionCard content={content} />)
+    const card = container.querySelector('[data-testid="notice-card"]')!
+    expect(card.textContent).toContain('Auto-compacting at 82%.')
+    expect(card.getAttribute('data-tone')).toBe('info')
   })
 })
 
@@ -241,6 +253,27 @@ describe('CompactionCard', () => {
       expect(screen.getByText('上下文已达 47%，超过 40% 自动压缩阈值，本轮次结束后将汇总对话')).toBeInTheDocument()
     } finally {
       await i18next.changeLanguage('en')
+    }
+  })
+
+  it('says "compacted", not "summarized", when the row names a rotation method', () => {
+    // A rotation (soft) keeps recent turns and writes no summary, and when it
+    // cannot run, native runs: "compacted" is true for both. The method rides on the
+    // row (`meta.compaction_method`), read through SystemNoticeRow as the registries do.
+    const content = '\u{1F504} Context at 47% (limit 40%) \u2014 will compact after this turn.'
+    const compacted = 'Context at 47%, past the 40% auto-compact threshold — the chat will be compacted when this turn ends'
+    const summarized = 'Context at 47%, past the 40% auto-compact threshold — the chat will be summarized when this turn ends'
+    const row = (meta: Record<string, unknown>) =>
+      msg('assistant', { content, meta: { kind: 'compaction', notice: 'compact_after_turn', ...meta } })
+    const { unmount } = render(<SystemNoticeRow message={row({ compaction_method: 'soft' })} />)
+    expect(screen.getByText(compacted)).toBeInTheDocument()
+    expect(screen.queryByText(summarized)).toBeNull()
+    unmount()
+    // Native, and a row written before the key existed, keep main's wording.
+    for (const meta of [{ compaction_method: 'native' }, {}]) {
+      const { unmount } = render(<SystemNoticeRow message={row(meta)} />)
+      expect(screen.getByText(summarized), JSON.stringify(meta)).toBeInTheDocument()
+      unmount()
     }
   })
 

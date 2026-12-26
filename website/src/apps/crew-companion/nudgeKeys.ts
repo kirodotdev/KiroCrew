@@ -18,8 +18,8 @@
  * written out at its call site. Verbose, and verbose is the point: this list is the
  * contract with the backend, and a reader can see all of it at once.
  *
- * Keep in sync with `BREAK_NUDGES` in
- * `src/kiro_crew/apps/builtins/crew_companion/reminders.py` — four kinds, five
+ * Keep in sync with `BREAK_NUDGES` in the app repository's
+ * `backend/reminders.py` (kirocrew-app-crew-companion) — four kinds, five
  * phrasings each. The variety is deliberate: one fixed sentence per kind becomes
  * wallpaper within a day, so the backend rotates and avoids the previous one.
  */

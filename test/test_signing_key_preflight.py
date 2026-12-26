@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import sandbox as kc_sandbox
 from kiro_crew.dashboard import token_secret as ts
 from kiro_crew.doctor_checks import access as doctor_access
@@ -91,7 +92,7 @@ class TestSigningKeyHealth:
         key.mkdir()
         assert ts.signing_key_health(key) == ("other", key)
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink")
+    @requires_symlinks
     def test_a_symlink_is_judged_by_itself_not_its_target(self, tmp_path: Path) -> None:
         """``lstat``: a link to a full key is still not a regular key file."""
         real = tmp_path / "elsewhere"
@@ -228,6 +229,23 @@ class TestSigningKeyHealth:
         assert ts.signing_key_health(key) == ("short", key)
 
 
+#: Each kind of name a group's path can hold. The kernel prints the path raw, so a
+#: newline, which would end the line, is left out.
+_GROUP_NAMES = {
+    "plain": b"ab",
+    "space": b"a b",
+    "tab": b"a\tb",
+    "backslash": b"a\\b",
+    "carriage return": b"a\rb",
+    "vertical tab": b"a\x0bb",
+    "form feed": b"a\x0cb",
+    "next line": "a\u0085b".encode(),
+    "no-break space": "a\u00a0b".encode(),
+    "line separator": "a\u2028b".encode(),
+    "not UTF-8": b"a\xffb",
+}
+
+
 class TestConfinementProbes:
     """The single confinement probe behind ``"masked"``: the launcher marker and
     the Linux ``kirocrew-agents.slice`` cgroup an in-sandbox process cannot scrub."""
@@ -301,6 +319,24 @@ class TestConfinementProbes:
         """Fail-safe: an unreadable/absent cgroup withholds the stronger 'ours' claim."""
         monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
         assert _REAL_OWN(cgroup_path=str(tmp_path / "missing")) is False
+
+    @pytest.mark.parametrize("in_slice", [True, False], ids=["agents slice", "plain session"])
+    @pytest.mark.parametrize("kind", list(_GROUP_NAMES))
+    def test_a_group_path_holding_each_kind_of_byte_is_read(
+        self, monkeypatch, tmp_path: Path, kind: str, in_slice: bool
+    ) -> None:
+        """The kernel prints a group's path raw, in any bytes; both probes still answer."""
+        monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+        leaf = b"kirocrew-agents.slice/run-1.scope" if in_slice else b"session-1.scope"
+        cg = tmp_path / "cgroup"
+        cg.write_bytes(b"0::/user.slice/" + _GROUP_NAMES[kind] + b"/" + leaf + b"\n")
+        try:
+            evidence = _REAL_EVIDENCE(cgroup_path=str(cg))
+            own = _REAL_OWN(cgroup_path=str(cg))
+        except UnicodeError as exc:
+            pytest.fail(f"a probe raised {exc!r} instead of answering")
+        assert (evidence is not None) is in_slice
+        assert own is in_slice
 
 
 class TestBootSecretLoad:
@@ -610,6 +646,8 @@ class TestPreflightNeverRunsOnTheEventLoop:
         from unittest.mock import MagicMock
 
         orch = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+        orch._background_tasks = set()
+        orch._headless = False
         monkeypatch.setattr(gateway.crash_guard, "install_loop_handler", MagicMock())
         monkeypatch.setattr(gateway.platform_compat, "raise_nofile_soft_limit", MagicMock())
         monkeypatch.setattr(gateway, "data_home", lambda: tmp_path)
@@ -639,6 +677,8 @@ class TestPreflightHasABootDeadline:
         from unittest.mock import MagicMock
 
         orch = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+        orch._background_tasks = set()
+        orch._headless = False
         monkeypatch.setattr(gateway.crash_guard, "install_loop_handler", MagicMock())
         monkeypatch.setattr(gateway.platform_compat, "raise_nofile_soft_limit", MagicMock())
         monkeypatch.setattr(gateway, "data_home", lambda: tmp_path)
@@ -765,7 +805,7 @@ class TestSigningKeyRemedy:
         def _probe(*_a, **_kw):
             raise AssertionError("boot preflight must not probe the service install")
 
-        monkeypatch.setattr(gateway, "restart_command_hint", _probe)
+        monkeypatch.setattr("kiro_crew.service.common.restart_command_hint", _probe)
         key = tmp_path / ts._SECRET_KEY_FILE
         key.write_bytes(b"")
         monkeypatch.setattr(gateway.token_secret, "signing_key_health", lambda **kw: ("short", key))

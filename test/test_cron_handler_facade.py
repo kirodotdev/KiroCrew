@@ -6,14 +6,14 @@ still reach every name as ``kiro_crew.dashboard.handlers.cron.<name>``, and the 
 reads its names as plain module globals, so a patch through the facade reaches that code
 only because the mirror writes it into every module holding the name.
 
-``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules
-(one object per name, the manifest, owners never importing their facade, no shared
-global rebound). These tests pin what is particular to this facade: every name the test
-trees patch through it reaches every module holding it; the owners are exactly the
-``cron_*.py`` siblings, loaded lowest layer first; the facade keeps no code of its own;
-every route keeps the owner-surface guard it had, and the four member-scoped routes stay
-unwrapped; the family logs under the facade's name; the moved exception class keeps the
-facade's module; and the facade still runs as ``python -m``.
+``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules (one
+object per name, the manifest, owners never importing their facade, no shared global
+rebound). These tests pin what is particular to this facade: every name the test trees
+patch through it reaches every module holding it; the owners are exactly the ``cron_*.py``
+siblings, loaded lowest layer first, and no module outside the family imports one; the
+facade keeps no code of its own; every route keeps the owner-surface guard it had, and the
+member-scoped routes stay unwrapped; the family logs under the facade's name; the moved
+exception class keeps the facade's module; and the facade still runs as ``python -m``.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -74,10 +75,17 @@ _KNOWN_SEAMS = frozenset(
 #: The routes that verify and scope their own caller, so the route guard leaves them
 #: unwrapped; every other route is an owner surface.
 _MEMBER_SCOPED = frozenset(
-    {"api_cron_tools", "api_lessons", "api_lessons_create", "api_lessons_delete"}
+    {
+        "api_cron_tools",
+        "api_lessons",
+        "api_lessons_create",
+        "api_lessons_delete",
+        "api_lessons_trigger",
+        "api_lessons_update",
+    }
 )
 
-#: Every route the module served before its split.
+#: Every route the family serves.
 _ROUTES = frozenset(
     {
         "api_cron_ack",
@@ -89,6 +97,7 @@ _ROUTES = frozenset(
         "api_cron_folders_create",
         "api_cron_folders_delete",
         "api_cron_folders_update",
+        "api_cron_get",
         "api_cron_history",
         "api_cron_history_all",
         "api_cron_history_detail",
@@ -103,6 +112,8 @@ _ROUTES = frozenset(
         "api_lessons",
         "api_lessons_create",
         "api_lessons_delete",
+        "api_lessons_trigger",
+        "api_lessons_update",
     }
 )
 
@@ -186,6 +197,24 @@ def test_the_owners_are_every_cron_sibling_in_layer_order() -> None:
     assert late == {}
 
 
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "dashboard/handlers/cron.py" in importers
+    assert importers - family == set()
+
+
 def test_the_facade_keeps_the_default_read_path_and_no_code_of_its_own() -> None:
     """``cron.py`` was a plain module, so no reader fetched a name of it through
     ``importlib.import_module``: the facade forwards no legacy table, keeps the default
@@ -206,7 +235,7 @@ def test_the_facade_keeps_the_default_read_path_and_no_code_of_its_own() -> None
 
 def test_every_route_keeps_the_guard_it_had() -> None:
     """At BASE one ``guard_owner_surface_routes`` call wrapped every route as an owner
-    surface except the four that scope their own caller. Each owner now makes that call
+    surface except the ones that scope their own caller. Each owner now makes that call
     over its own routes: a route is wrapped exactly once, and only when it was before."""
     routes = {
         name: getattr(cron, name)

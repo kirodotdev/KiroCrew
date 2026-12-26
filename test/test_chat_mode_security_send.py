@@ -36,7 +36,10 @@ from chat_mode_security_helpers import (  # noqa: F401 -- fixtures are requested
     state_fixture,
 )
 
+from kiro_crew.acp.client_transport import bounded_commands
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_persistence, chat_runner, session_control
 from kiro_crew.dashboard.chat_delivery import (
@@ -277,6 +280,12 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "send_now",
         # A display label for this send's row; the slot keeps nothing.
         "banner",
+        # Read only on a person's send, for a conversation the send begins.
+        "embed_app",
+        # Sends this turn's text as context; the slot keeps nothing.
+        "launch_origin",
+        # Names the wait this send answers; it can only have the send refused.
+        "answers",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {
@@ -322,10 +331,11 @@ def test_every_api_chat_body_key_is_classified() -> None:
     """
     from kiro_crew.dashboard import chat_handlers
 
-    tree = ast.parse(inspect.getsource(chat_handlers._owner_chat_send))
+    # The send race that reads ``base_revision`` lives in the send path's gates owner.
     functions = {
         node.name: node
-        for node in tree.body
+        for owner in (chat_handlers._owner_chat_send, chat_handlers._owner_send_gates)
+        for node in ast.parse(inspect.getsource(owner)).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     # The body is read by ``_api_chat_send``; ``api_chat`` wraps it (Crew Mode steer).
@@ -395,6 +405,62 @@ async def test_app_text_that_is_not_a_harness_command_is_a_plain_send(state, mes
     _user_slot(state, agent="researcher")
 
     sent = await _app_send(state, {"slot": "s1", "message": message})
+
+    assert sent.status == 200, sent.data
+    sent.run_chat.assert_called_once()
+
+
+def _kas_session_advertising_a_prompt(state) -> None:
+    """The slot's live KAS session advertised the agent SOP prompt ``/agent-sop:canary``."""
+    row = {
+        "name": "agent-sopcanary",
+        "description": "Reply with one canary word",
+        "_meta": {"kiro": {"type": "prompt", "originalName": "agent-sop:canary"}},
+    }
+    provider = MagicMock()
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+    provider.advertised_commands.return_value = bounded_commands("kas-session-1", [row])
+    state.sessions.get_provider = MagicMock(return_value=provider)
+    state.sessions.is_provider_alive = AsyncMock(return_value=True)
+
+
+@pytest.mark.asyncio
+async def test_app_on_user_slot_cannot_run_an_advertised_kas_prompt(state) -> None:
+    """A KAS prompt the slot forwards as a command is refused like claude's commands."""
+    slot = _user_slot(state, agent="researcher")
+    _kas_session_advertising_a_prompt(state)
+    audit = MagicMock()
+
+    with patch("kiro_crew.dashboard.chat_handlers.sel", return_value=audit):
+        sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary"})
+
+    assert sent.status == 403
+    assert sent.data["code"] == "app_session_settings_forbidden"
+    sent.run_chat.assert_not_called()
+    assert _user_rows(slot) == []
+    _assert_refused(audit, "command=/agent-sop:canary")
+
+
+@pytest.mark.asyncio
+async def test_app_prompt_command_on_a_cold_session_runs_as_an_app_turn(state) -> None:
+    """With no live session the send has no list to refuse by, so it is admitted, and
+    its turn is the app's: that turn keeps the words as text once the session is live
+    (``test_kas_advertised_prompt_command.py``, ``test_an_apps_turn_keeps_it_as_text``)."""
+    _user_slot(state, agent="researcher")
+
+    sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary"})
+
+    assert sent.status == 200, sent.data
+    sent.run_chat.assert_called_once()
+    assert sent.run_chat.call_args.kwargs.get("_turn_actor") == "app"
+
+
+@pytest.mark.asyncio
+async def test_app_text_after_an_advertised_kas_prompt_is_a_plain_send(state) -> None:
+    _user_slot(state, agent="researcher")
+    _kas_session_advertising_a_prompt(state)
+
+    sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary fix the build"})
 
     assert sent.status == 200, sent.data
     sent.run_chat.assert_called_once()
@@ -514,6 +580,8 @@ async def test_app_turn_on_its_own_slot_still_titles(state) -> None:
 
     assert sent.status == 200, sent.data
     sent.title.assert_called_once()
+    # The send-time trigger: only it may hold back a greeting.
+    assert sent.title.call_args.kwargs == {"on_send": True}
 
 
 def test_title_counts_an_app_row_only_on_the_apps_own_slot(state) -> None:
@@ -668,7 +736,7 @@ async def test_app_send_refused_when_the_slot_closes_during_the_permission_read(
     reading = threading.Event()
     release = threading.Event()
 
-    def gated_grant(_app: str) -> bool:
+    def gated_grant(_app: str, **_kw: object) -> bool:
         reading.set()
         assert release.wait(5)
         return True
@@ -945,14 +1013,17 @@ def _scripted_turns(state, monkeypatch, *turns) -> None:
 
 
 async def _run_app_turn_and_successors(state, slot) -> list[tuple[str, str]]:
-    await chat_runner._run_chat(state, slot, "from the app", _turn_actor="app")
-    for _ in range(5):
-        successor = slot.task
-        if successor is None or successor.done():
-            break
-        await await_until(successor, what="the successor turn finishing")
-    assert slot.task is None or slot.task.done()
-    return [(m["role"], m["content"]) for m in slot.drain()]
+    # The app's stream reads the queue, so it holds it for the whole cycle, as
+    # the Crew API does; with no reader a turn's end empties the queue.
+    with slot.pending_consumer():
+        await chat_runner._run_chat(state, slot, "from the app", _turn_actor="app")
+        for _ in range(5):
+            successor = slot.task
+            if successor is None or successor.done():
+                break
+            await await_until(successor, what="the successor turn finishing")
+        assert slot.task is None or slot.task.done()
+        return [(m["role"], m["content"]) for m in slot.drain()]
 
 
 @pytest.mark.asyncio
@@ -1012,6 +1083,23 @@ async def test_only_the_ending_turns_own_recovery_continues_its_turn(
     await _drain_once(state, slot, predecessor_actor=predecessor, predecessor_turn_id=ending_id)
 
     assert ((TURN_END_WIRE_CLS, "") in [(m["cls"], m["content"]) for m in slot.drain()]) is marked
+
+
+@pytest.mark.parametrize(("own", "recovery_id"), [(True, "turn-a"), (False, "turn-b")])
+@pytest.mark.asyncio
+async def test_an_own_retry_keeps_its_turns_lineage(state, own: bool, recovery_id: str) -> None:
+    """The ending turn's own retry is that turn again under a new generation; any
+    other dispatch starts a turn of its own."""
+    slot = _user_slot(state)
+    slot.queue_append("first", directive_user_origin=True)
+    await _drain_once(state, slot)
+    first = slot._turn_generation
+    assert slot._turn_lineage_generation() == first
+    meta = {TURN_ACTOR_META_KEY: "app", chat_runner._RECOVERY_TURN_META_KEY: recovery_id}
+    slot.queue_insert(0, "retry", kind=SYNTHETIC_RECOVERY_KIND, meta=meta)
+    await _drain_once(state, slot, predecessor_actor="app", predecessor_turn_id="turn-a")
+    assert slot._turn_generation == first + 1
+    assert slot._turn_lineage_generation() == (first if own else first + 1)
 
 
 def _held_note(slot, text: str) -> None:
@@ -1156,6 +1244,28 @@ async def test_a_held_app_recovery_cannot_extend_a_later_apps_stream(state, monk
     assert any("later app reply" in content for _, content in pending[:boundary])
     assert any("older recovered reply" in content for _, content in pending[boundary:])
     assert all("older recovered reply" not in content for _, content in pending[:boundary])
+
+
+@pytest.mark.asyncio
+async def test_a_restored_turns_retry_keeps_its_restored_provenance(state, monkeypatch) -> None:
+    # The retry is stamped with the `user` fallback the restored turn ran under, so
+    # without its own mark it would drain as the person's turn.
+    _scripted_turns(state, monkeypatch, "")
+    slot = _user_slot(state)
+    slot._titled = True
+    with patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=False)):
+        await chat_runner._run_chat(state, slot, "restored request", _turn_provenance_restored=True)
+    [retry] = slot._queue
+    assert retry["meta"][TURN_ACTOR_META_KEY] == "user"
+    run_chat = MagicMock()
+
+    with (
+        patch.object(chat_runner, "spawn_guarded_turn", side_effect=_spawn_closing_the_turn),
+        patch.object(chat_runner, "_run_chat", new=run_chat),
+    ):
+        assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+    assert run_chat.call_args.kwargs.get("_turn_provenance_restored") is True
 
 
 @pytest.mark.asyncio

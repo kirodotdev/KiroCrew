@@ -1,10 +1,11 @@
-import { Component, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
-import CommandPalette from './CommandPalette'
+import { lazyRetry } from './lazyRetry'
 import { OverlayPortal } from './overlayRoot'
-import { getBuiltinOverlay } from '../apps/overlayRegistry'
+import { getBuiltinOverlay, type LazyOverlay } from '../apps/overlayRegistry'
 import type { SlotOwners } from '../apps/overlaySlots'
-import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { useVisualViewport } from '../hooks/useVisualViewport'
 import { i18nT } from '../i18n/t'
 
@@ -59,10 +60,11 @@ class OverlayBoundary extends Component<
  * being composed is never handed over: the composition dies when this field unmounts,
  * so only text the IME has committed counts as typed.
  *
- * Focus goes back to where the gesture started when the field unmounts. The surface
- * that replaces it records `document.activeElement` as its restore target after this
- * field is gone, so without the hand-back it would record `<body>`, and closing the
- * bar would leave the keyboard user nowhere.
+ * Focus goes back to where the gesture started when the field unmounts. An Escape
+ * here then leaves the keyboard user where they were, and the shell palette that
+ * replaces this field when the chunk fails records `document.activeElement` as its
+ * restore target after the field is gone, so without the hand-back it would record
+ * `<body>`. The overlay gets its opener from the host instead (`opener`).
  */
 function TypeAheadInput({
   onCommit,
@@ -96,6 +98,8 @@ function TypeAheadInput({
   return (
     <OverlayPortal>
       <div
+        // No dialog role here (the loaded bar has one), so a relay Crew tab's pane hides by this marker.
+        data-relay-pane-overlay=""
         className="fixed left-safe right-safe z-[9999] flex items-start justify-center pointer-events-none"
         style={{ top: vv.offsetTop, height: vv.height }}
       >
@@ -144,12 +148,75 @@ function TypeAheadInput({
 }
 
 /**
+ * The shell's own launcher, a chunk of its own so a palette user never loads it.
+ * Same file, so the same chunk name, as when it was the Command Bar app's overlay.
+ */
+const CommandBarOverlay: LazyOverlay = lazy(() => import('./commandBar/CommandBarOverlay'))
+
+/**
+ * The shell's palette and its providers (the settings registry among them), a
+ * chunk that loads on the first open. Keys typed before it lands go to the
+ * type-ahead field and become its opening query, as for an overlay.
+ */
+const CommandPalette = lazyRetry(() => import('./CommandPalette'), {
+  layout: 'block',
+  title: () => i18nT('components.chatHistorySearch.load_failed'),
+  scope: 'command-palette',
+})
+
+/**
+ * Where the palette's chunk-failure notice shows: over the page, at the place the
+ * bar opens, as the type-ahead field does. lazyRetry draws the notice where the
+ * palette would have been, which here is the page flow after the shell, and the
+ * shell's full-height `overflow-hidden` layout would hide it. The loaded palette
+ * and the type-ahead field portal themselves elsewhere, so the panel is empty and
+ * hidden until a failure notice is in it.
+ */
+function PaletteFrame({ children }: { children: ReactNode }) {
+  const vv = useVisualViewport()
+  return (
+    <OverlayPortal>
+      <div
+        data-relay-pane-overlay=""
+        className="fixed left-safe right-safe z-[9999] flex items-start justify-center pointer-events-none"
+        style={{ top: vv.offsetTop, height: vv.height }}
+      >
+        <div
+          data-testid="palette-failure-frame"
+          className="pointer-events-auto w-full max-w-[680px] mx-4 bg-card border border-border rounded-xl shadow-xl pb-2 empty:hidden"
+          style={{ marginTop: Math.round(vv.height * 0.12) }}
+        >
+          {children}
+        </div>
+      </div>
+    </OverlayPortal>
+  )
+}
+
+/**
+ * Mounted only beside the palette's failure notice: Escape closes the bar there as
+ * it does in the palette and the type-ahead field. Answered on the Escape stack,
+ * because focus went back to the opener when the type-ahead field unmounted; the
+ * stack also stands the layer down while the local Crew is hidden.
+ */
+function CloseOnEscape({ onClose }: { onClose: () => void }) {
+  const ime = useDocumentImeLatch()
+  useEscapeLayer(true, e => {
+    // An Escape that cancels an IME candidate list is the IME's.
+    if (!ime.claimKey(e)) return 'yield'
+    onClose()
+  }, ESCAPE_PRIORITY.dialog)
+  return null
+}
+
+/**
  * What the quick-search gesture opens.
  *
  * The gesture itself stays in the shell; the surface behind it is a table read. While
- * an enabled app owns the `quick-search` slot its overlay serves the gesture; with no
- * owner the shell's own palette renders exactly as before, untouched. The shell never
- * names a specific app, so a second overlay-contributing app needs no change here.
+ * an enabled app owns the `quick-search` slot its overlay serves the gesture. With no
+ * owner, `commandBar` (the `dashboard.command_bar_enabled` setting) picks the
+ * Command Bar launcher; off, or before the setting has loaded, the shell's own
+ * palette renders exactly as before, untouched.
  *
  * The overlay is mounted only while open. Its chunk therefore loads on first use, and
  * -- more importantly -- a closed bar holds no live subscriptions: the scoped session
@@ -158,17 +225,23 @@ function TypeAheadInput({
  */
 export default function QuickSearchSurface({
   owners,
+  commandBar = false,
   open,
   onClose,
+  opener,
   openShortcuts,
 }: {
   owners: SlotOwners
+  /** `dashboard.command_bar_enabled`; false until the setting has loaded. */
+  commandBar?: boolean
   open: boolean
   onClose: () => void
+  /** The control the gesture came from; see `OverlayProps.opener`. */
+  opener?: HTMLElement | null
   openShortcuts?: () => void
 }) {
   const owner = owners['quick-search']
-  const Overlay = owner ? getBuiltinOverlay(owner.overlayId) : undefined
+  const Overlay = owner ? getBuiltinOverlay(owner.overlayId) : commandBar ? CommandBarOverlay : undefined
   const [typeAhead, setTypeAhead] = useState('')
   // Type-ahead belongs to one open. Cleared on the close edge so the next open
   // starts empty, the same as the overlay's own query.
@@ -177,15 +250,27 @@ export default function QuickSearchSurface({
   }, [open])
   // The palette also renders when the overlay's chunk fails to load, and keys caught
   // before that failure belong to it just as they would to the overlay.
-  const palette = (
-    <CommandPalette open={open} onClose={onClose} openShortcuts={openShortcuts} initialQuery={typeAhead} />
-  )
+  // Mounted only while open, like the overlay: each open starts from its own query.
+  const palette = open ? (
+    <PaletteFrame>
+      <CommandPalette
+        open
+        onClose={onClose}
+        openShortcuts={openShortcuts}
+        initialQuery={typeAhead}
+        loading={<TypeAheadInput onCommit={setTypeAhead} onClose={onClose} />}
+        keepOnFailure={<CloseOnEscape onClose={onClose} />}
+        // The hand-off opens a chat, which this card would otherwise stay over.
+        onHandoff={onClose}
+      />
+    </PaletteFrame>
+  ) : null
   if (!Overlay) return palette
   if (!open) return null
   return (
     <OverlayBoundary fallback={palette}>
       <Suspense fallback={<TypeAheadInput onCommit={setTypeAhead} onClose={onClose} />}>
-        <Overlay open={open} onClose={onClose} initialQuery={typeAhead} />
+        <Overlay open={open} onClose={onClose} initialQuery={typeAhead} opener={opener} />
       </Suspense>
     </OverlayBoundary>
   )

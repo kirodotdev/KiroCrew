@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """A crewmate's conductor keeps what the root conductor has, or says why not.
 
-Two agents conduct work through a work ledger: ``kirocrew-conductor`` (Crew Mode,
-Ultra chats) and ``kirocrew-mate-conductor`` (every crewmate's own chat). They are
+Two agents conduct work through a work ledger: the agent conductor mode runs
+(``crew_mode.crew_mode_agent()``, by default ``kirocrew-conductor``, the plain and
+child conductor) and ``kirocrew-mate-conductor`` (every crewmate's own chat). They are
 built by different installers (``agent_materialization/conductor_agents.py`` and
 ``agent_materialization/service_agents.py``) and prompted from different files, so
 a change that lands on one is easy to leave off the other. These tests fail when
@@ -12,7 +13,8 @@ grant or a mapped skill that the crewmate's conductor does not carry and that
 
 The rule they hold (``docs/system-specs/modules/crew-mode.md``, Keeping the two
 conductors in step): a conductor change lands on both, or it lands here with a
-reason.
+reason. The ask policy is the one exception to the placeholder route: both get
+the same ``output_contract`` constants (crew-mode.md, Ask cases and reroute).
 
 * A prompt rule both need is written ONCE, in ``agent_parts/spec_prompts.py``
   ``_LEDGER_CONDUCTOR_RULES``. The root charter is assembled from it
@@ -27,6 +29,16 @@ reason.
 The direction is one way: the crewmate's conductor carries much the root one does
 not (cron, guide and mate servers, the default built-ins, its front-desk wording),
 and that is not drift.
+
+Conductor mode runs ``kirocrew-conductor`` by default
+(``crew_mode.DEFAULT_CREW_MODE_AGENT``), the root conductor compared above. A person
+can still set ``agent.crew_mode_agent`` to a third agent, ``kirocrew-team-lead``.
+``goal-conductor/SKILL.md`` points at the shared rules instead of restating them,
+so the team lead carries them in its prompt (``_SHARED_CONDUCTOR_RULES_BLOCK``);
+one section holds that, the prompt -> ``team-lead`` -> ``goal-conductor``
+chain, and the skill's pointers (:data:`SKILL_POINTERS`). A Bot's conducting
+worker (``worker.conducts``, rendered by ``mate_worker_conducts`` when the Bot's
+owner set ``worker_conducts``) is the fourth agent held to the same copy.
 """
 
 from __future__ import annotations
@@ -37,8 +49,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from skill_script_helpers import skill_text as whole_skill_text
 
-from kiro_crew import agent, crewmate_prompts
+from kiro_crew import agent, crew_mode, crewmate_prompts
 from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, MATE_CONDUCTOR_AGENT_FILENAME
 from kiro_crew.agent_materialization import service_agents
 from kiro_crew.config import paths as paths_mod
@@ -61,15 +74,18 @@ ALLOWLIST: dict[str, str] = {
     "prompt:patrol_refused": "a crewmate whose arm is refused keeps its [Worker report] turns as the patrol instead of a blocking `wait`, worded in conductor.patrol",
     "prompt:rounds_back_to_back": "a crewmate's thread is driven by the user and its Heartbeat, not by a round loop",
     "prompt:round_close_reset": "a crewmate's DM thread lives for years and is never reset at a round close",
-    "prompt:spend_bounded": "the item caps and item_cap_notice ride the round-close session ledger a crewmate does not keep; a refused create names its own cap",
-    "prompt:ask_only_when_needed": "a crewmate's Bot prompt keeps its own ask cases (irreversible steps, the user's goals) and escalates through [HOW YOU WORK] item 3",
+    "prompt:spend_bounded": "a crewmate is not driven by a round loop; a refused create names its own concurrency cap",
     "prompt:patrol_ends": "a crewmate stops a loop with monitor_stop when no item is open, and escalates through its own ladder ([HOW YOU WORK] item 3)",
     "prompt:steer": "steer events come from the Crew panel, which shows Crew Mode trees and not a crewmate's workers",
     "prompt:own_session_ledger": "names session_ledger goal/phase/next, the root conductor's round state; a crewmate keeps its state in its briefing and goal",
     "prompt:talking_to_the_person": "the Crew Mode introduction, board widget and task-dashboard artifact; a crewmate talks and reports through its own member pieces",
     "prompt:dispatched_by_a_conductor": "a crewmate's conductor is never dispatched onto a parent's ledger item",
+    "prompt:sealed_crew_paths": "a crewmate's conductor runs on the default contract, config/prompt.md, which states the same sealed-path rule",
     "prompt:tool_inventory": "lists the root conductor's narrowed tool set; a crewmate has the default tools and its member pieces name the crewmate-only ones",
+    "prompt:first_step": "the four calls share a step because they are in the root conductor's tool list (tool_search.JOB_TOOLS); a crewmate's are behind a load, a single task of its needs no goal, and its thread keeps its ledger for years",
     "prompt:goal_changes": "round-boundary goal changes; a crewmate's goal is set through set_goal (member pieces)",
+    "prompt:patrol_reply": "a person watches a conductor-mode chat live, so a patrol wake there gets one line; a Bot's thread is read once or twice a day, so conductor.patrol carries its own rule: a wake with no news says nothing",
+    "prompt:tracker": "a tracker is for a fleet one compact read cannot hold; a crewmate's ledger is one level on one machine and its [Worker report] turns carry each worker's state",
 }
 
 #: Where a new rule or mount goes, quoted by every failure below.
@@ -187,9 +203,10 @@ def test_the_copy_check_sees_a_reworded_copy() -> None:
     """Positive control: the band copied into a piece with its code marks dropped
     and its line breaks moved is still caught."""
     planted = (
-        "Keep interval_secs within 300..900 seconds, whatever the round waits on. Take "
-        "the bounds from the goal-conductor skill's patrol_budget.py check (it never "
-        "raises the user's runtime; on exit 21 arm with a 3000-second runtime and say so)."
+        "Pass no interval_secs, no max_cycles and no max_runtime_secs: a work-ledger loop "
+        "runs every 300 seconds with no cycle cap, and its one bound is the gateway's "
+        "runaway backstop, which ends it only after 7 days with no ledger activity, so it "
+        "runs until you stop it."
     )
     assert _copies({"planted": planted})
 
@@ -197,12 +214,21 @@ def test_the_copy_check_sees_a_reworded_copy() -> None:
 # -- the effective agents ------------------------------------------------------ #
 
 
+#: The agent conductor mode runs, the root every comparison here starts from.
+_ROOT = crew_mode.crew_mode_agent()
+
+#: The installer of each agent conductor mode can run whose charter is
+#: ``_CONDUCTOR_PROMPT_SECTIONS``. A root outside it fails
+#: :func:`test_conductor_mode_runs_the_charter_this_file_compares`.
+_ROOT_INSTALLERS = {CONDUCTOR_AGENT_FILENAME.removesuffix(".json"): "_install_conductor_agent"}
+
+
 def _install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
     """Both spec files as their installers write them on this machine."""
     monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
-    agent._install_conductor_agent()
+    getattr(agent, _ROOT_INSTALLERS[_ROOT])()
     service_agents._install_mate_conductor_agent()
-    root = json.loads((tmp_path / CONDUCTOR_AGENT_FILENAME).read_text(encoding="utf-8"))
+    root = json.loads((tmp_path / f"{_ROOT}.json").read_text(encoding="utf-8"))
     mate_path = paths_mod.mate_agents_dir() / MATE_CONDUCTOR_AGENT_FILENAME
     return root, json.loads(mate_path.read_text(encoding="utf-8"))
 
@@ -212,10 +238,18 @@ def _effective(agent_id: str, spec: dict, *, member: bool) -> dict:
     (``acp.kas_agents.to_client_custom_agent``). For a crewmate's DM thread that
     projection adds the session-level ``@kirocrew-dashboard`` with
     ``agent._MEMBER_DASHBOARD_GRANTS`` and ``@kirocrew-panel`` with its grants, which
-    the spec file never holds; the root conductor runs its spec as written."""
+    the spec file never holds, picked by the thread's key; the root conductor runs
+    its spec as written."""
     from kiro_crew.acp.kas_agents import to_client_custom_agent
 
-    return to_client_custom_agent(agent_id, spec, "", member_dispatch=member, crew_panel=member)
+    return to_client_custom_agent(
+        agent_id,
+        spec,
+        "",
+        member_dispatch=member,
+        crew_panel=member,
+        session_key="dashboard_member-pixel" if member else "",
+    )
 
 
 def _rules(projected: dict, effect: str) -> set[str]:
@@ -270,7 +304,7 @@ def _view(projected: dict) -> dict[str, Any]:
 def _differences(root_spec: dict, mate_spec: dict) -> dict[str, list[str]]:
     """What the effective root conductor mounts, grants or maps that the effective
     crewmate conductor does not, per kind."""
-    root = _view(_effective("kirocrew-conductor", root_spec, member=False))
+    root = _view(_effective(_ROOT, root_spec, member=False))
     mate = _view(_effective("kirocrew-mate-conductor", mate_spec, member=True))
 
     def withheld(resource: str) -> bool:
@@ -336,7 +370,7 @@ def test_a_mapped_crewmate_conductor_loads_only_its_mapped_skills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A crewmate's chat maps ``goal-conductor`` for the ledger, and that mapping is
-    its whole skill scope, as on the Ultra Mode conductor: the user's
+    its whole skill scope, as on the conductor in conductor mode: the user's
     ``~/.kiro/skills`` and the workspace's ``.kiro/skills`` are not added
     (the decision entry ``conductors-stay-simple-and-new-abilities-go-to-workers``).
     Both trees exist here, so the inherited set is not empty and the check cannot
@@ -427,7 +461,7 @@ def test_the_root_conductors_surface_is_on_the_crewmates(specs, kind: str) -> No
 
 def test_both_effective_agents_run_the_ledger_and_goal_conductor(specs) -> None:
     root_spec, mate_spec = specs
-    root = _view(_effective("kirocrew-conductor", root_spec, member=False))
+    root = _view(_effective(_ROOT, root_spec, member=False))
     mate = _view(_effective("kirocrew-mate-conductor", mate_spec, member=True))
     for view in (root, mate):
         assert {"kirocrew-work", "kirocrew-dashboard"} <= view["servers"]
@@ -435,6 +469,175 @@ def test_both_effective_agents_run_the_ledger_and_goal_conductor(specs) -> None:
             view["allow"]
         )
         assert "goal-conductor" in view["skills"]
+
+
+def test_conductor_mode_runs_the_charter_this_file_compares() -> None:
+    """The root is what conductor mode runs, and its prompt is the sectioned charter
+    the prompt checks above read; a default moved to an agent with another prompt
+    must bring its own comparison here first."""
+    assert _ROOT in _ROOT_INSTALLERS, (
+        f"conductor mode runs {_ROOT!r}, whose prompt is not _CONDUCTOR_PROMPT_SECTIONS; "
+        f"compare its rules against kirocrew-mate-conductor before moving the default."
+    )
+
+
+def test_every_shared_rule_renders_on_both_installed_conductors(specs) -> None:
+    """Each shared rule is in the prompt the root's spec file carries AND in the text
+    the crewmate's chat is given, so neither side can lose one alone."""
+    root_spec, _mate = specs
+    mate_text = _mate_ledger_text()
+    missing = sorted(
+        f"{side}: {name}"
+        for name, rule in agent._LEDGER_CONDUCTOR_RULES.items()
+        for side, text in ((_ROOT, root_spec["prompt"]), ("kirocrew-mate-conductor", mate_text))
+        if rule.strip() not in text
+    )
+    assert missing == [], f"shared rules missing from a conductor: {missing}. {_WHERE}"
+
+
+def test_both_conductors_leave_the_finished_patrol_to_the_gateway(specs) -> None:
+    """The final report goes out in the turn that closes the last item and the
+    gateway ends the patrol; neither side is told to stop it as its own step."""
+    root_spec, _mate = specs
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["patrol_final_report"])
+    assert "the gateway ends your patrol itself" in rule
+    assert "create its next item in that same turn" in rule
+    assert "end the patrol in two steps" not in rule
+    # autonudge_stop is left only for a user's stop while items are open.
+    assert rule.count("autonudge_stop") == 1
+    assert "when the user says stop while items are open" in rule
+    for side, text in (
+        (_ROOT, _words(root_spec["prompt"])),
+        ("kirocrew-mate-conductor", _words(_mate_ledger_text())),
+    ):
+        assert rule in text, side
+        assert "end the patrol in two steps" not in text, side
+    # A Bot's patrol-wake rule names no separate stop step.
+    assert "before you close its item or call autonudge_stop" not in _words(_mate_ledger_text())
+    assert "before you close its item." in _words(_mate_ledger_text())
+
+
+def test_both_conductors_give_a_one_item_goal_no_review_item(specs) -> None:
+    root_spec, _mate = specs
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["plan_reviewer"])
+    assert "for a goal of more than one item" in rule
+    assert "a goal of one item gets no reviewer and no separate review item" in rule
+    assert "unless the person asks for one" in rule
+    # A one-item goal nothing else exercises still gets its check item.
+    assert "it still gets a check item when nothing else exercises its result" in rule
+    assert "review or test item" not in rule
+    for side, text in (
+        (_ROOT, _words(root_spec["prompt"])),
+        ("kirocrew-mate-conductor", _words(_mate_ledger_text())),
+    ):
+        assert rule in text, side
+    assert "a one-item goal gets no reviewer or review item" in _words(
+        (_SKILLS_DIR / "goal-conductor" / "references" / "verify-done.md").read_text("utf-8")
+    )
+
+
+def test_both_conductors_give_an_unexercised_result_a_check_by_a_non_author(specs) -> None:
+    """The check rule's hard bounds, on every conductor: someone other than the
+    author uses the result for real, no mock or pasted output counts, a fail goes
+    back into the plan the same turn, and AWS only under the owner's bounds."""
+    root_spec, _mate = specs
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["check_item"])
+    for phrase in (
+        "when nothing that already runs (ci that exercises the change) shows the result works",
+        "for a session that wrote none of the work",
+        "uses the result for real",
+        "first line verdict: pass or verdict: fail",
+        "a mock, a skip or the author's pasted output is not a check",
+        "tell the person in your next report that the check cannot start until a seat frees",
+        "keep the author's item open while its check runs and read that line yourself: only verdict: pass passes",
+        "re-plan, steer or replace the item yourself in that turn; nothing waits on the author",
+        "never report a fail, or a check that could not run, as success",
+        "a dev account the owner confirmed, under a spend cap they approved",
+    ):
+        assert phrase in rule, phrase
+    assert "check_item" in crewmate_prompts.placeholders(_MATE_PIECE)
+    # The one-write settle defers to the verdict line for a check item.
+    settle = _words(agent._LEDGER_CONDUCTOR_RULES["act_by_status"])
+    assert (
+        "except that a check item and the item it checks pass only once the check "
+        "file's first line reads verdict: pass" in settle
+    )
+    for side, text in (
+        (_ROOT, _words(root_spec["prompt"])),
+        ("kirocrew-mate-conductor", _words(_mate_ledger_text())),
+    ):
+        assert rule in text, side
+
+
+#: Rules this change made shared, from the team lead and the long-task conductor.
+_NEW_SHARED = (
+    "item_budget",
+    "own_files",
+    "merge_lines",
+    "plan_reviewer",
+    "bar_pr_merged",
+    "wake_check",
+    "routine_incidents",
+    "report_before_park",
+)
+
+
+def test_the_long_task_and_team_rules_are_shared() -> None:
+    assert set(_NEW_SHARED) <= set(agent._LEDGER_CONDUCTOR_RULES)
+    assert set(_NEW_SHARED) <= crewmate_prompts.placeholders(_MATE_PIECE)
+
+
+def test_a_patrol_wake_gets_one_line_in_conductor_mode_and_none_on_a_bot(specs) -> None:
+    """Each conductor replies to a patrol wake its own way: conductor mode, watched
+    live, gets one line; a Bot, whose thread is read once or twice a day, says
+    nothing unless there is news. Neither carries the other's rule."""
+    root_spec, _mate = specs
+    root_rule = agent._CONDUCTOR_PATROL_REPLY.strip()
+    assert "patrol_reply" not in agent._LEDGER_CONDUCTOR_RULES
+    assert "patrol_reply" not in crewmate_prompts.placeholders(_MATE_PIECE)
+    assert root_rule in root_spec["prompt"]
+    assert root_rule in agent._SHARED_CONDUCTOR_RULES_BLOCK
+    mate_text = _mate_ledger_text()
+    assert root_rule not in mate_text
+    mate_words = _words(mate_text)
+    assert "on a patrol wake, speak only for news." in mate_words
+    assert "on their behalf that they need to know" in mate_words
+    assert "a finished task is always reported in that same turn" in mate_words
+    assert "report it with its evidence" in mate_words
+    assert "reported in full" not in mate_words
+    assert "then write no text at all and end with nothing_to_do." in mate_words
+    assert "its wakes are the one exception" not in _words(
+        crewmate_prompts.text("conductor.how_you_work")
+    )
+    # Both rule sets point at "your patrol-reply rule", so one shared wake check
+    # and one skill step serve both.
+    assert "reply as your patrol-reply rule says" in _words(
+        agent._LEDGER_CONDUCTOR_RULES["wake_check"]
+    )
+    assert "as your prompt's patrol-reply rule says" in _skill_text("goal-conductor")
+    words = _words(root_rule)
+    assert "on their behalf that they need to know" in words
+    assert "a task starting, finishing or getting stuck is reported with its evidence" in words
+    assert "reported in full" not in words
+    assert "a heartbeat or [worker report] turn keeps its own quiet end" in words
+    talking = dict(agent._CONDUCTOR_PROMPT_SECTIONS)["talking_to_the_person"]
+    assert "patrol wake with no milestone" in _words(talking)
+
+
+def test_the_render_check_sees_a_rule_lost_on_one_side(
+    specs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positive control: a shared rule the crewmate piece stops naming is reported."""
+    from kiro_crew.context_assembly import member
+
+    real = member.ledger_rules_block
+
+    def dropped(key: str) -> str:
+        return real(key).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
+
+    monkeypatch.setattr(member, "ledger_rules_block", dropped)
+    with pytest.raises(AssertionError, match="kirocrew-mate-conductor: wake_check"):
+        test_every_shared_rule_renders_on_both_installed_conductors(specs)
 
 
 def test_the_crewmates_dashboard_comes_from_the_projection_not_the_file(specs) -> None:
@@ -488,3 +691,301 @@ def test_every_allowlist_entry_is_still_a_difference(specs) -> None:
         live |= {f"{kind}:{n}" for n in names}
     stale = sorted(set(ALLOWLIST) - live)
     assert stale == [], f"ALLOWLIST entries that name no difference: {stale}"
+
+
+# -- Conductor mode's team lead ------------------------------------------------ #
+
+_SKILLS_DIR = Path(agent.__file__).parent / "builtin_skills"
+
+
+def _skill_text(name: str) -> str:
+    return _words(whole_skill_text(_SKILLS_DIR / name / "SKILL.md"))
+
+
+def _team_lead_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from kiro_crew.agent_files import TEAM_LEAD_AGENT_FILENAME
+
+    monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
+    service_agents._install_team_lead_agent()
+    spec = json.loads((tmp_path / TEAM_LEAD_AGENT_FILENAME).read_text(encoding="utf-8"))
+    return spec["prompt"]
+
+
+def test_a_team_lead_carries_every_shared_rule_in_its_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``goal-conductor/SKILL.md`` points at "your prompt's" shared rules instead of
+    restating them, so every agent that conducts from it carries them in its prompt:
+    the root charter and a Bot's ``conductor.patrol`` (above), and a team lead set as
+    ``agent.crew_mode_agent``, through ``_SHARED_CONDUCTOR_RULES_BLOCK``."""
+    prompt = _team_lead_prompt(tmp_path, monkeypatch)
+    missing = sorted(
+        name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in prompt
+    )
+    assert missing == [], f"shared rules the team lead's prompt lacks: {missing}"
+
+
+def test_the_team_lead_check_sees_a_lost_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positive control: a block missing one rule is reported by key."""
+    rule = agent._LEDGER_CONDUCTOR_RULES["close_item"].strip()
+    monkeypatch.setattr(
+        agent,
+        "_SHARED_CONDUCTOR_RULES_BLOCK",
+        agent._SHARED_CONDUCTOR_RULES_BLOCK.replace(rule, ""),
+    )
+    with pytest.raises(AssertionError, match="close_item"):
+        test_a_team_lead_carries_every_shared_rule_in_its_prompt(tmp_path, monkeypatch)
+
+
+#: Shared rules goal-conductor/SKILL.md names by a pointer instead of restating:
+#: the phrase that points at each. A pointer the skill drops leaves a reader who
+#: only skims the skill with no hint the rule exists.
+SKILL_POINTERS: dict[str, str] = {
+    "dependent_calls": "your prompt's rule on dependent calls",
+    "goal_plan": "the five parts your prompt's goal-plan rule names",
+    "own_files": "your prompt's rules on one owner per shared artifact",
+    "split_items": "split as your prompt's split rule says",
+    "item_budget": "your prompt's item-budget rule",
+    "bind_before_seed": "bind before you seed, as your prompt's rule says",
+    "send_files": "as your prompt's send-files rule says",
+    "name_deliverable": "as your prompt's deliverable rule says",
+    "patrol_watch": "exactly as your prompt's patrol rules say",
+    "routine_incidents": "your prompt's routine-incidents rule lists them",
+    "report_before_park": "report before you park, as your prompt's rule says",
+    "claimed_pr": "your prompt's claimed-pr rule",
+    "bar_pr_merged": "as your prompt's rule on landed code says",
+    "plan_reviewer": "as your prompt's plan-reviewer rule says",
+    "check_item": "your prompt's check-item rule",
+    "wake_check": "a wake with no news is a check, as your prompt's rule says",
+    "host_health": "keep the host healthy, as your prompt's host-health rule says",
+    "reuse_worker": "your prompt's worker-reuse rule",
+    "read_message_detail": "as your prompt's read-message rule says",
+    "patrol_final_report": "end the patrol as your prompt's patrol rules say",
+}
+
+
+def test_the_host_health_rule_has_one_source_and_the_skill_points_at_it() -> None:
+    """rfc-host-memory-guard.md §8 test 14, with one deviation: the §5.4 rule is the
+    same text in ``spec_prompts.py`` and the crewmate piece (its ``{host_health}``
+    placeholder), and the goal-conductor skill POINTS at it instead of restating it,
+    so the rule has one source and the anti-copy check stays universal."""
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["host_health"])
+    assert "host_health" in crewmate_prompts.placeholders(_MATE_PIECE)
+    assert rule in _words(_mate_ledger_text())
+    assert SKILL_POINTERS["host_health"] in _skill_text("goal-conductor")
+    assert rule not in _skill_text("goal-conductor")
+
+
+def test_the_host_health_rule_keeps_its_bounds_and_stays_task_agnostic() -> None:
+    """The owner's ruling: a goal, the facts, hard bounds; actions only as examples."""
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["host_health"])
+    for phrase in (
+        "never stop or slow the gateway",
+        "without asking the owner",
+        "tell the affected worker",
+        "examples only, not a rulebook",
+    ):
+        assert phrase in rule
+    for recipe in ("pytest", "-n ", "xdist", "browser tab"):
+        assert recipe not in rule
+
+
+def test_every_reference_the_goal_conductor_skill_names_exists() -> None:
+    """Rare paths live in ``references/``, read on demand by the root conductor and a
+    Bot's conductor alike (both mount ``fs_read``); a pointer to a file that is not
+    shipped leaves that path with no instructions at all."""
+    base = _SKILLS_DIR / "goal-conductor"
+    pages = [base / "SKILL.md", *sorted((base / "references").glob("*.md"))]
+    text = "\n".join(p.read_text(encoding="utf-8") for p in pages)
+    named = sorted(set(re.findall(r"references/([a-z0-9-]+\.md)", text)))
+    assert named, "the skill names no reference file"
+    missing = [n for n in named if not (base / "references" / n).is_file()]
+    assert missing == [], f"reference files the skill names but does not ship: {missing}"
+
+
+def test_goal_conductor_points_at_each_shared_rule_it_no_longer_restates() -> None:
+    skill = _skill_text("goal-conductor")
+    assert set(SKILL_POINTERS) <= set(agent._LEDGER_CONDUCTOR_RULES)
+    missing = sorted(key for key, phrase in SKILL_POINTERS.items() if phrase not in skill)
+    assert missing == [], f"goal-conductor/SKILL.md lost its pointer to shared rules: {missing}"
+
+
+def test_conductor_mode_runs_the_root_conductor_by_default() -> None:
+    """The agent conductor mode runs while the key is unset is the root conductor this
+    file holds the shared rules against."""
+    from kiro_crew import crew_mode
+    from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME
+
+    assert crew_mode.DEFAULT_CREW_MODE_AGENT == CONDUCTOR_AGENT_FILENAME.removesuffix(".json")
+
+
+def test_a_team_lead_set_as_the_conductor_reaches_goal_conductor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team lead set as ``agent.crew_mode_agent``: its prompt sends it to ``team-lead``,
+    that skill sends it to ``goal-conductor``, and its spec maps both."""
+    from kiro_crew.agent_files import TEAM_LEAD_AGENT_FILENAME
+
+    prompt = _words(agent._TEAM_LEAD_SYSTEM_PROMPT)
+    assert "read the team-lead skill" in prompt
+    assert "procedure is goal-conductor" in prompt
+    assert "read goal-conductor first" in _skill_text("team-lead")
+
+    monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
+    service_agents._install_team_lead_agent()
+    spec = json.loads((tmp_path / TEAM_LEAD_AGENT_FILENAME).read_text(encoding="utf-8"))
+    assert {"team-lead", "goal-conductor"} <= _skill_keys(spec)
+
+
+# -- A Bot's conducting worker ------------------------------------------------------ #
+
+#: The piece a Bot's worker is given when it conducts (rfc-bot-workers-conduct.md,
+#: section 5.3): rendered from the shared rules exactly as ``conductor.patrol`` is,
+#: by ``mate_worker_conducts.conducting_worker_kit``.
+_WORKER_PIECE = "worker.conducts"
+
+
+def _worker_conducts_text() -> str:
+    from kiro_crew.context_assembly import member
+
+    return member.ledger_rules_block(_WORKER_PIECE)
+
+
+def test_a_conducting_worker_carries_every_shared_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The piece renders every shared rule the team lead carries, so the three agents
+    that conduct from ``goal-conductor`` (the root conductor, a Bot's thread and a
+    Bot's conducting worker) are held to one copy of each rule."""
+    text = _worker_conducts_text()
+    missing = sorted(
+        name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text
+    )
+    assert missing == [], (
+        f"shared conductor rules a conducting worker is not told: {missing}. Add each as a "
+        f"{{placeholder}} to {_WORKER_PIECE} in src/kiro_crew/crewmate_prompts.json. {_WHERE}"
+    )
+    lead = _team_lead_prompt(tmp_path, monkeypatch)
+    assert all(rule.strip() in lead for rule in agent._LEDGER_CONDUCTOR_RULES.values())
+
+
+def test_the_conducting_worker_piece_names_only_shared_rules() -> None:
+    unknown = sorted(
+        crewmate_prompts.placeholders(_WORKER_PIECE) - set(agent._LEDGER_CONDUCTOR_RULES)
+    )
+    assert unknown == [], f"{_WORKER_PIECE} placeholders that name no shared rule: {unknown}"
+
+
+def test_the_conducting_worker_piece_copies_no_charter_sentence() -> None:
+    """The universal copy check above already scans every piece; pinned by name here
+    so the piece's own wording (the worker's reading of the skill, the forced
+    ``agent``, the quiet patrol wake) is known to be its own."""
+    assert _copies({_WORKER_PIECE: crewmate_prompts.text(_WORKER_PIECE)}) == []
+    assert _shared_rule_copies_outside_placeholders() == []
+
+
+def _shared_rule_copies_outside_placeholders() -> list[str]:
+    """Shared-rule sentences the piece restates in its own words, outside a placeholder."""
+    own = re.sub(r"\{[^{}]*\}", "", crewmate_prompts.text(_WORKER_PIECE))
+    return _shared_rule_copies(own)
+
+
+def test_the_conducting_worker_render_check_sees_a_lost_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Positive control: a shared rule the worker piece stops naming is reported."""
+    from kiro_crew.context_assembly import member
+
+    real = member.ledger_rules_block
+
+    def dropped(key: str) -> str:
+        return real(key).replace(agent._LEDGER_CONDUCTOR_RULES["wake_check"].strip(), "")
+
+    monkeypatch.setattr(member, "ledger_rules_block", dropped)
+    with pytest.raises(AssertionError, match="wake_check"):
+        test_a_conducting_worker_carries_every_shared_rule(tmp_path, monkeypatch)
+
+
+def test_the_conducting_worker_piece_says_what_only_a_worker_needs() -> None:
+    """The worker's own wording: the forced ``agent``, the last-level refusal, the
+    unchanged report and the quiet wake, none of which is a shared rule."""
+    words = _words(crewmate_prompts.text(_WORKER_PIECE))
+    for phrase in (
+        "pass no agent: every child you open is your bot's own worker",
+        "a depth_exceeded on that first goal or create means you are at the last conducting level",
+        "your work_report to your bot is unchanged.",
+        "a patrol wake with no news ends with nothing_to_do and no text.",
+        "if session_create is not in your tool list",
+    ):
+        assert phrase in words, phrase
+
+
+# -- Worker reuse ---------------------------------------------------------------- #
+
+
+def test_the_worker_reuse_rule_reaches_every_conductor(
+    specs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a finished worker gets the next item is one shared rule: the root
+    conductor's spec, a Bot's ledger patrol and the team lead all carry it, and
+    no Bot piece or skill still tells the conductor to reuse a worker without
+    its limits."""
+    root_spec, _mate = specs
+    rule = agent._LEDGER_CONDUCTOR_RULES["reuse_worker"].strip()
+    assert "reuse_worker" in crewmate_prompts.placeholders(_MATE_PIECE)
+    for side, text in (
+        (_ROOT, root_spec["prompt"]),
+        ("kirocrew-mate-conductor", _mate_ledger_text()),
+        ("kirocrew-team-lead", _team_lead_prompt(tmp_path, monkeypatch)),
+    ):
+        assert rule in text, f"{side} lacks the reuse_worker rule"
+    # The unconditional reuse lines the rule replaced.
+    assert "bind it to the same session" not in _skill_text("goal-conductor")
+    assert "give the worker its next step," not in _words(
+        crewmate_prompts.text("conductor.operating_mode")
+    )
+    assert "when a worker needs its next step," not in _words(
+        crewmate_prompts.text("worker_report.guidance")
+    )
+    assert "keep open only a worker you will send to again" not in _words(
+        crewmate_prompts.text("conductor.how_you_work")
+    )
+
+
+def test_the_worker_reuse_check_sees_a_bot_without_the_rule(
+    specs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positive control: a Bot patrol that stops naming the rule is reported."""
+    from kiro_crew.context_assembly import member
+
+    real = member.ledger_rules_block
+    rule = agent._LEDGER_CONDUCTOR_RULES["reuse_worker"].strip()
+    monkeypatch.setattr(member, "ledger_rules_block", lambda key: real(key).replace(rule, ""))
+    with pytest.raises(AssertionError, match="kirocrew-mate-conductor lacks the reuse_worker"):
+        test_the_worker_reuse_rule_reaches_every_conductor(specs, tmp_path, monkeypatch)
+
+
+def _shared_rule_copies(text: str) -> list[str]:
+    flat = _words(text)
+    return sorted(
+        f"{name}: {sentence[:60]!r}"
+        for name, rule in agent._LEDGER_CONDUCTOR_RULES.items()
+        for sentence in _sentences(rule)
+        if sentence in flat
+    )
+
+
+@pytest.mark.parametrize("skill", ["goal-conductor", "team-lead"])
+def test_no_conductor_skill_restates_a_shared_rule(skill: str) -> None:
+    """Every agent that reads these skills carries the shared rules in its prompt,
+    so a sentence copied into a skill is a second copy that can drift. The skill
+    points at the rule instead."""
+    text = (_SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert _shared_rule_copies(text) == []
+
+
+def test_the_skill_copy_check_sees_a_copied_rule() -> None:
+    """Positive control."""
+    assert _shared_rule_copies(agent._LEDGER_CONDUCTOR_RULES["own_files"])

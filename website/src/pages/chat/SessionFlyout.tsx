@@ -3,10 +3,10 @@ import type { MutableRefObject } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { Plus } from 'lucide-react'
 import type { ChatSlot } from '../../types'
-import { compareBySort, comparePinnedThenSort } from './sessionOrder'
+import { comparePinnedThenSort } from './sessionOrder'
 import { i18nT } from '../../i18n/t'
-import { rankedPinnedKeys, reconcilePinnedSessionOrder } from '../../utils/pinnedSessionOrder'
 import { LIST_TITLE_CLS } from '../../components/listShell'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 
 /** Rows shown before the list defers to "show all". Sized so the flyout stays
  *  a glance rather than a panel: past ~8 rows the eye has to scan, at which
@@ -126,24 +126,14 @@ const SessionFlyout = forwardRef<HTMLDivElement, Props>(function SessionFlyout({
 
   const unread = useMemo(() => new Set(unreadSlots), [unreadSlots])
   const pinned = useMemo(() => new Set(slots.filter(s => s.pinned).map(s => s.key)), [slots])
-  const storedPinnedOrder = useMemo(() => rankedPinnedKeys(slots), [slots])
-  const naturalPinnedOrder = useMemo(
-    () => slots.filter(s => s.pinned).sort((a, b) => compareBySort(a, b, 'date-desc')).map(s => s.key),
-    [slots],
-  )
-  const pinnedOrder = useMemo(
-    () => reconcilePinnedSessionOrder(storedPinnedOrder, naturalPinnedOrder),
-    [storedPinnedOrder, naturalPinnedOrder],
-  )
-  const pinnedRank = useMemo(() => new Map(pinnedOrder.map((key, index) => [key, index])), [pinnedOrder])
-
   // Always date-desc, regardless of the sidebar's saved sort. This surface is
   // "what was I just doing" — a name-sorted flyout would answer a different
-  // question than the one hovering it asks. Pin-first still applies so a row
-  // does not change position between the two surfaces.
+  // question than the one hovering it asks. Pin-first still applies, and the
+  // pinned rows are newest first too: the person's own pinned order is read
+  // only under the Manual sort, which this surface never uses.
   const ordered = useMemo(
-    () => [...slots].sort((a, b) => comparePinnedThenSort(a, b, 'date-desc', pinned, pinnedRank)),
-    [slots, pinned, pinnedRank],
+    () => [...slots].sort((a, b) => comparePinnedThenSort(a, b, 'date-desc', pinned)),
+    [slots, pinned],
   )
   const rows = ordered.slice(0, FLYOUT_MAX_ROWS)
   const hidden = ordered.length - rows.length
@@ -286,7 +276,7 @@ const SessionFlyout = forwardRef<HTMLDivElement, Props>(function SessionFlyout({
           const isActive = slot.key === activeSlot
           const status = statusOf(slot)
           const isUnread = !status && unread.has(slot.key)
-          const label = slot.title && slot.title !== slot.key ? slot.title : slot.key
+          const label = sessionDisplayTitle(slot)
           return (
             <button
               key={slot.key}

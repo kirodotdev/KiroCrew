@@ -16,6 +16,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import session_handle_mcp
 from kiro_crew.acp.mcp_session_report import KasMcpReadiness, McpSessionReport
@@ -33,6 +34,7 @@ from kiro_crew.acp.types import (
     METHOD_KAS_TOOLS_CHANGED,
     JsonRpcMessage,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SID = "sess-governed"
 _REQUIRED = ("kirocrew-core", "kirocrew-cron")
@@ -55,14 +57,21 @@ def _entry(name: str, status: str, meta: dict | None = _CLIENT) -> dict:
     return entry
 
 
+def _deliver(handle: AcpSessionHandle, frame: JsonRpcMessage | None) -> None:
+    """Hand *frame* to the session the way the runtime does: report, then queue."""
+    if frame is not None:
+        handle._mcp_report.fold_frame(frame)
+    handle._queue.put_nowait(frame)
+
+
 def _handle(*frames: JsonRpcMessage) -> AcpSessionHandle:
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
+    handle = bare_session_handle(runtime=None)
     handle._session_id = _SID
-    handle._mcp_report = McpSessionReport()
+    handle._mcp_report = McpSessionReport(folded_on_arrival=True)
     handle._mcp_report.begin_session([])
     handle._queue = asyncio.Queue()
     for frame in frames:
-        handle._queue.put_nowait(frame)
+        _deliver(handle, frame)
     handle._apply_init_notification = lambda *_a, **_k: None  # type: ignore[method-assign]
     return handle
 
@@ -208,15 +217,22 @@ class TestGovernedStart:
         await handle.wait_mcp_ready(("kirocrew-core",), 30.0, governed=True)
         assert handle._mcp_report._failed == ["kirocrew-core"]
 
+    def test_a_drop_on_a_host_that_sent_nothing_calls_no_other_server_starting(self):
+        """The drop is Kiro Crew's own finding. It is not the host reporting."""
+        report = McpSessionReport(folded_on_arrival=True)
+        report.begin_session([{"name": "github"}])
+
+        session_handle_mcp._record_drops(report, ("kirocrew-core",))
+
+        assert report.not_ready() == {"failed": ("kirocrew-core",)}
+
     @pytest.mark.asyncio
     async def test_a_named_server_keeps_the_full_budget_past_the_settle(self, monkeypatch):
         # A cold server the host named before the settle is not cut short.
         monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", 0.1)
         handle = _handle(_status(_entry("kirocrew-core", "connecting")))
         loop = asyncio.get_running_loop()
-        loop.call_later(
-            0.3, handle._queue.put_nowait, _status(_entry("kirocrew-core", "connected"))
-        )
+        loop.call_later(0.3, _deliver, handle, _status(_entry("kirocrew-core", "connected")))
         await handle.wait_mcp_ready(("kirocrew-core",), 30.0, governed=True)
         assert handle._mcp_report._failed == []
         assert "kirocrew-core" in handle._mcp_report._ready
@@ -232,6 +248,28 @@ class TestGovernedStart:
         handle = _handle(None)
         with pytest.raises(AcpRuntimeDead):
             await handle.wait_mcp_ready(_REQUIRED, 0.2, governed=True)
+
+    @pytest.mark.asyncio
+    async def test_the_barrier_writes_no_older_success_over_a_newer_failure(self):
+        # Both snapshots were folded as they arrived. The barrier reads the queue
+        # behind them and is satisfied by the older one; the report keeps the newer.
+        handle = _handle(
+            _status(_entry("kirocrew-core", "connected")),
+            _status(_entry("kirocrew-core", "failed")),
+        )
+        await handle.wait_mcp_ready(("kirocrew-core",), 5.0)
+        assert handle._mcp_report._failed == ["kirocrew-core"]
+        assert handle._mcp_report._ready == []
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_reported_while_read_as_absent_keeps_its_report(self):
+        # Its frame has arrived and is in the report; the barrier gives up before
+        # reading it and must not record the server as dropped.
+        handle = _handle()
+        handle._mcp_report.fold_frame(_status(_entry("kirocrew-core", "connected")))
+        await handle.wait_mcp_ready(("kirocrew-core",), 0.2, governed=True)
+        assert handle._mcp_report._failed == []
+        assert handle._mcp_report._ready == ["kirocrew-core"]
 
     @pytest.mark.asyncio
     async def test_a_later_frame_still_moves_a_dropped_server_to_ready(self):
@@ -311,6 +349,45 @@ class TestRegistryFilteredSnapshot:
         ready = KasMcpReadiness(_SID, ("kirocrew-core",))
         ready.record(_filtered("kirocrew-core", key="unresolvedRegistryServers"))
         assert ready.filtered == {}
+
+    def test_an_unresolved_pointer_is_decided_once_the_catalog_is_listed_without_it(self):
+        """Where Crew's own servers land once they go out as registry pointers."""
+        ready = KasMcpReadiness(_SID, _REQUIRED)
+        msg = _filtered("kirocrew-core", key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        ready.record(msg)
+        assert ready.filtered == {"kirocrew-core": "unresolvedRegistryServers"}
+        # The catalog holds the name: the entry is there, so the server may still come.
+        msg.params["registryServers"] = [{"name": "kirocrew-core", "enabled": False}]
+        ready.record(msg)
+        assert ready.filtered == {}
+
+    @pytest.mark.asyncio
+    async def test_governed_starts_at_once_when_the_catalog_lacks_the_pointers(self, monkeypatch):
+        monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+        msg = _filtered(*_REQUIRED, key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        handle = _handle(msg)
+        await handle.wait_mcp_ready(_REQUIRED, 30.0, governed=True)
+        assert handle._mcp_report._failed == list(_REQUIRED)
+
+    @pytest.mark.asyncio
+    async def test_a_drop_after_the_host_said_its_read_failed_records_that(self, monkeypatch):
+        """The start goes on as before; only the reason it records differs."""
+        from kiro_crew.acp.session_handle_mcp import GOVERNANCE_UNREAD_DROP_REASON
+        from kiro_crew.acp.types import METHOD_KAS_MCP_GOVERNANCE_DISABLED
+
+        monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+        unread = JsonRpcMessage(
+            method=METHOD_KAS_MCP_GOVERNANCE_DISABLED,
+            params={"sessionId": _SID, "reason": "api_failure"},
+        )
+        msg = _filtered(*_REQUIRED, key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        handle = _handle(unread, msg)
+        await handle.wait_mcp_ready(_REQUIRED, 30.0, governed=True)
+        failures = handle._mcp_report._failures
+        assert all(failures[n] == GOVERNANCE_UNREAD_DROP_REASON for n in _REQUIRED)
 
     def test_the_sessions_own_entry_wins_over_the_list(self):
         ready = KasMcpReadiness(_SID, ("kirocrew-core",))

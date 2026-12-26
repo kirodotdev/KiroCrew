@@ -1,6 +1,7 @@
 # Running the agent on an Anthropic-compatible LLM endpoint
 
-Kiro Crew's model requests normally follow your kiro-cli account. If you have
+Kiro Crew's model requests normally go to your Kiro account (the default
+harness is KAS). If you have
 your own endpoint that speaks the Anthropic API — DeepSeek, a self-hosted
 gateway, or another provider's Anthropic-compatible surface — you can point the
 agent at it by selecting the `claude` harness. The harness is
@@ -12,11 +13,12 @@ With this backend selected, your chat and worker model turns go to **your**
 endpoint with **your** credentials. The dashboard keeps its own token
 authentication, messaging channels keep their own bot or channel credentials,
 and the kiro-cli sign-in remains for kiro-cli-specific features. Some
-agent-internal and background paths still run on the kiro-cli sign-in —
-crew-member DM threads follow `agent.member_acp_backend` (default `"kas"`)
-rather than `acp_backend`, and other internal pools may too; anything pinned
-to the kiro harness always does. Set `agent.member_acp_backend` as well if
-members should use your endpoint.
+agent-internal and background paths still run on the Kiro account — Bot DM
+threads follow a stored `agent.member_acp_backend` rather than `acp_backend`
+(with the field unset or `""` they follow `acp_backend`, so `claude` carries
+them too), and other internal pools may too; anything pinned to a Kiro harness
+always does. If `agent.member_acp_backend` holds a value, set it to `"claude"`
+as well if Bots should use your endpoint.
 
 The contract this guide describes is
 [claude-code-provider.md](../system-specs/modules/claude-code-provider.md);
@@ -38,8 +40,9 @@ In `~/.kiro/crew/config.json`, under `agent`:
 ```
 
 `acp_backend` selects the harness *inside* the ACP provider — `agent.provider`
-stays `"acp"`. An unrecognized value degrades to the kiro harness
-(the empty string) at config load, so a typo cannot brick the gateway.
+stays `"acp"`. An unrecognized or unselectable value logs a warning at config
+load and degrades to the build's floor backend (`"kiro"`, or `"kas"` in an LTS
+build), so a typo cannot brick the gateway.
 
 New chat sessions spawn `claude-agent-acp` as their subprocess. Background
 workers (title generation, suggestions, memory consolidation) follow the same
@@ -53,7 +56,7 @@ one is absent and, when the adapter is the missing half, the command that
 installs it.
 
 ```bash
-npm install -g @agentclientprotocol/claude-agent-acp
+npm i -g @agentclientprotocol/claude-agent-acp@0.115.0
 ```
 
 The harness also needs a `claude` CLI on `PATH` — `claude-agent-acp`'s SDK
@@ -207,9 +210,19 @@ is what the SDK resolves when Kiro Crew does not pin a model.
   `settings.json` env and plugins and its `CLAUDE.md` do not load. The array
   is withheld only when the adapter is older or reports no version, a project
   settings file cannot be examined or sets `hooks` or `sandbox`, or the session
-  asked for a permission mode of its own. See "A project-owned settings file"
+  asked for a permission mode other than `default` or `auto` (an `auto` session
+  keeps Crew's tools but runs in `default` there). See "A project-owned settings file"
   in [claude-code-provider.md](../system-specs/modules/claude-code-provider.md).
   Tool calls pre-approved in your own `~/.claude`
-  settings (including a `.claude/settings.json` inside a cloned project) never
-  reach Crew's approval path, so Crew's deny rules and audit log do not see
-  them.
+  settings never reach Crew's approval path, so Crew's deny rules and audit log
+  do not see them.
+- A folder's own `.claude/settings.json` and `.claude/settings.local.json` wait
+  for your yes when they set anything that runs something (`hooks`, `env`,
+  `apiKeyHelper` and the like): until you turn them on for that folder, the
+  session leaves that settings tier out and keeps only its deny and ask rules.
+  A file with only inert keys (`model`, `$schema` and the like) loads as before.
+  Turn a folder on from the chat's **Turn on** row or with
+  `kirocrew project-settings allow <folder>`; `status` shows what waits and
+  `hold` takes the yes back. A change to a held key asks again. See "A folder's
+  own settings files wait for the owner's yes" in
+  [claude-code-provider.md](../system-specs/modules/claude-code-provider.md).

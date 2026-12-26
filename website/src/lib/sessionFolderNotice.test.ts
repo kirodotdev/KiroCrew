@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SESSION_FOLDER_UNAVAILABLE_EVENT, takeSessionFolderNotice } from './sessionFolderNotice'
+import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT, takeSessionFolderNotice } from './sessionFolderNotice'
 import { api } from '../api/client'
 
 /* The create response's `session_folder_notice` is a one-off signal for that
@@ -20,6 +20,14 @@ describe('takeSessionFolderNotice', () => {
     stop()
     expect(slot).toEqual({ key: 'NEW', project: '/ws' })
     expect(seen).toHaveBeenCalledTimes(1)
+    expect((seen.mock.calls[0][0] as CustomEvent).detail).toBe('session_folder_unavailable')
+  })
+
+  it('announces the value, so the previous chat\'s directory notice is told apart', () => {
+    const { seen, stop } = listen()
+    takeSessionFolderNotice({ key: 'NEW', session_folder_notice: PREVIOUS_PROJECT_UNAVAILABLE })
+    stop()
+    expect((seen.mock.calls[0][0] as CustomEvent).detail).toBe('previous_project_unavailable')
   })
 
   it('passes a slot without a notice through unchanged and silently', () => {
@@ -49,5 +57,13 @@ describe('api.createChatSlot', () => {
     expect(seen).toHaveBeenCalledTimes(1)
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(String(init.body))).toEqual({ memory_mode: 'persistent', no_session_folder: true })
+  })
+
+  it('sends the previous chat beside the create only when asked', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ key: 'NEW' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await api.createChatSlot(undefined, undefined, undefined, undefined, 'persistent', undefined, undefined, undefined, undefined, false, undefined, true, undefined, true, undefined, 'OLD')
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ memory_mode: 'persistent', default_folder: true, start_mode_default: true, previous_slot: 'OLD' })
   })
 })

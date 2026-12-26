@@ -44,8 +44,11 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
+    from kiro_crew.session_rss_rebound import RssHold
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import model_registry, model_scope, platform_compat, shutdown_event  # noqa: F401
@@ -59,7 +62,7 @@ from kiro_crew.acp_backends import selectable_backends  # noqa: F401
 from kiro_crew.agent import kiro_agents_dir_path
 from kiro_crew.agent_discovery import _read_agent_spec, spec_model
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
-from kiro_crew.agent_sdk.backends import model_registry_namespace
+from kiro_crew.agent_sdk.backends import model_registry_namespace  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.cold_start_sizing import (
@@ -172,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -270,6 +274,19 @@ def _is_claude_backend(provider: Any) -> bool:
         return False
     backend = getattr(provider.client, "backend", "")
     return is_claude_backend_name(backend)
+
+
+def _provider_model_id_namespace(provider: Any) -> str:
+    """The model-id namespace of the harness *provider* drives.
+
+    Read as ``SessionCapabilities.model_id_namespace`` of the backend id the
+    provider's client carries, so a provider with no client, or a client naming
+    no backend, answers the native ``acp`` namespace.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    backend = getattr(getattr(provider, "client", provider), "backend", "") or ""
+    return capabilities_for(backend).model_id_namespace
 
 
 def _provider_label(provider: Any) -> str:
@@ -458,9 +475,7 @@ class SessionManager:
                 namespace,
                 advertised=advertised,
             ),
-            provider_model_namespace=lambda provider: model_registry_namespace(
-                getattr(getattr(provider, "client", provider), "backend", "") or ""
-            ),
+            provider_model_namespace=lambda provider: _provider_model_id_namespace(provider),
             resolve_pin_spelling=lambda model, advertised, provider: resolve_pin_spelling_on(
                 model,
                 advertised,
@@ -555,6 +570,7 @@ class SessionManager:
     _continuable_fallback = _views._continuable_fallback
     _compacting = _views._compacting
     _compact_cooldown_until = _views._compact_cooldown_until
+    _compact_timeout_backoff = _views._compact_timeout_backoff
     _compact_pending_verdict = _views._compact_pending_verdict
     _on_compacted = _views._on_compacted
     _pool_started = _views._pool_started
@@ -582,18 +598,24 @@ class SessionManager:
     _advance_session_generation = _claims._advance_session_generation
     session_keys = _claims.session_keys
     _has_allocation_reservation = _claims._has_allocation_reservation
+    restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
     try_acquire = _claims.try_acquire
+    is_retiring = _claims.is_retiring
+    run_identity_check = _claims.run_identity_check
+    _acquire_after_identity_check = _claims._acquire_after_identity_check
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
     get_pid = _claims.get_pid
     _reacquire_and_validate = _claims._reacquire_and_validate
     _evict_stale_session = _claims._evict_stale_session
+    recycle_if_sandbox_tightened = _claims.recycle_if_sandbox_tightened
     _get_session_agent = _claims._get_session_agent
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -601,8 +623,10 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
+    rearm_first_turn = _claims.rearm_first_turn
     record_effort_override = _claims.record_effort_override
     record_success = _claims.record_success
     record_failure = _claims.record_failure
@@ -635,6 +659,8 @@ class SessionManager:
     is_busy = _claims.is_busy
     touch = _claims.touch
     enqueue = _claims.enqueue
+    has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -645,13 +671,16 @@ class SessionManager:
     get_approval_policy = _claims.get_approval_policy
     approval_revocation = _claims.approval_revocation
     get_agent = _claims.get_agent
+    starting_agent = _claims.starting_agent
     get_agent_selection = _claims.get_agent_selection
     set_approval_policy = _claims.set_approval_policy
     # -- Background, warm-pool and companion runtimes (session_parts.runtimes).
     start_pool = _runtimes.start_pool
     _ensure_background = _runtimes._ensure_background
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
+    _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -692,6 +721,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -701,14 +731,25 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
+    note_reinjection_landed = _turn_context.note_reinjection_landed
+    remember_agent_spawn_context = _turn_context.remember_agent_spawn_context
+    agent_spawn_context = _turn_context.agent_spawn_context
+    mark_agent_spawn_context_owed = _turn_context.mark_agent_spawn_context_owed
+    agent_spawn_context_owed_pending = _turn_context.agent_spawn_context_owed_pending
+    consume_agent_spawn_context_owed = _turn_context.consume_agent_spawn_context_owed
     provider_switch_replay_pending = _turn_context.provider_switch_replay_pending
     mark_provider_switch_replay = _turn_context.mark_provider_switch_replay
+    provider_switch_replay_delivered = _turn_context.provider_switch_replay_delivered
+    note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
+    note_session_head = _turn_context.note_session_head
     consume_replay_suppression = _turn_context.consume_replay_suppression
     _consume_persisted_replay_suppression = _turn_context._consume_persisted_replay_suppression
     suppress_replay_persistently = _turn_context.suppress_replay_persistently
@@ -725,16 +766,22 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     channel_key_for_stem = _links.channel_key_for_stem
     set_mirror_link = _links.set_mirror_link
     get_mirror_link = _links.get_mirror_link
     mirror_accepts_inbound = _links.mirror_accepts_inbound
     has_mirror_row = _links.has_mirror_row
     mirror_link_nonce = _links.mirror_link_nonce
+    session_map_generation = _links.session_map_generation
     slack_link_nonce = _links.slack_link_nonce
     set_mirror_opt_out = _links.set_mirror_opt_out
     mirror_opt_out = _links.mirror_opt_out
@@ -772,11 +819,13 @@ class SessionManager:
     teardown_scope = _teardown.teardown_scope
     tearing_down = _teardown.tearing_down
     set_child_teardown_handler = _teardown.set_child_teardown_handler
+    shared_session_keys_on_pid = _teardown.shared_session_keys_on_pid
     set_recycle_callback = _teardown.set_recycle_callback
     _fire_recycle_callback = _teardown._fire_recycle_callback
     remove = _teardown.remove
     retire_kiro_identity_sessions = _teardown.retire_kiro_identity_sessions
     flag_identity_stamp_mismatches = _teardown.flag_identity_stamp_mismatches
+    holds_kiro_process_of_unknown_account = _teardown.holds_kiro_process_of_unknown_account
     _retire_kiro_subagent_runtimes = _teardown._retire_kiro_subagent_runtimes
     _retire_kiro_bg_runtime = _teardown._retire_kiro_bg_runtime
     remove_if_unclaimed = _teardown.remove_if_unclaimed
@@ -784,6 +833,7 @@ class SessionManager:
     destroy = _teardown.destroy
     destroy_if = _teardown.destroy_if
     discard_conversation = _teardown.discard_conversation
+    swap_conversation = _teardown.swap_conversation
     drain_active_turns = _teardown.drain_active_turns
     close_all = _teardown.close_all
     absorb_orphaned_release = _teardown.absorb_orphaned_release
@@ -795,11 +845,13 @@ class SessionManager:
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
     open_replay_gap = _teardown.open_replay_gap
+    has_open_replay_gap = _teardown.has_open_replay_gap
     close_replay_gap = _teardown.close_replay_gap
     await_replay_gap = _teardown.await_replay_gap
     _send_abort_for_session = _teardown._send_abort_for_session
     _eager_respawn = _teardown._eager_respawn
     drain_all_providers = _teardown.drain_all_providers
+    reset_after_turns = _teardown.reset_after_turns
     # -- The cleanup loop and its watchdog hooks (session_parts.sweeps).
     runtime_reconciler = _sweeps.runtime_reconciler
     _cleanup_deps = _sweeps._cleanup_deps
@@ -809,6 +861,10 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
+    set_rss_job_relief = _sweeps.set_rss_job_relief
+    _rss_job_relief_for = _sweeps._rss_job_relief_for
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -844,6 +900,7 @@ class SessionManager:
         self,
         cfg: KiroCrewConfig,
         provider_factory: ProviderFactory | None = None,
+        session_map: SessionMap | None = None,
     ):
         self._cfg = cfg
         # Baseline for adopt-on-change (see _sync_autocompact_pct). Captured here
@@ -853,39 +910,66 @@ class SessionManager:
         # whatever the last load in this process happened to publish.
         self._adopted_autocompact_pct = published_autocompact_pct()
         self._provider_factory = provider_factory
+        # The config the factory was built from. A change outside the factory's
+        # paths adopts ``_cfg`` alone, so a check of where a new session starts
+        # reads this one (``_live_session_off_slot_backend``).
+        self._factory_cfg = cfg
         # Installed by the dashboard once its state exists (set_subagent_probe);
         # None means "no dashboard, so no children can be attached".
         self._subagent_probe: "Callable[[str], bool | Awaitable[bool]] | None" = None
         # Installed by the dashboard once the Kiro prerequisite service exists
         # (its ``read_spawn_identity``); None means "no identity store to stamp
-        # from" -- CLI entry points and tests -- and every spawn stays unstamped,
-        # which is the pre-stamping status quo. When wired, each kiro-backed
+        # from" -- CLI entry points and tests -- and every spawn stays unstamped.
+        # When wired, each kiro-backed
         # provider records the account the store held as its process started,
         # so the turn gate can retire a child that provably spawned under a
         # different account than the live one even when no read ever observed
         # the interim (see ``flag_identity_stamp_mismatches``).
         self.spawn_identity_reader: "Callable[[], Awaitable[str]] | None" = None
+        # Installed by the dashboard next to ``spawn_identity_reader``: the Kiro
+        # account check (``account_identity._retire_sessions_on_identity_change``
+        # in ``dashboard/chat_turn``, as its unattended caller) that
+        # ``get_or_create``, ``open_task_session`` and ``try_acquire`` await before
+        # they hand out a session, so no acquire path can skip it.
+        # None means no identity store to check against -- CLI entry points and
+        # tests -- and acquires run unchecked.
+        self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
+        # The named sources the idle hold unions (set_idle_hold).
+        self._idle_holds: "dict[str, Callable[[], Iterable[str]]]" = {}
+        # Installed by the dashboard (set_rss_job_relief); None recycles as before.
+        self._rss_job_relief: "Callable[[str, int, int, int], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
-        self._idle_compaction_probe: "Callable[[str], str | None] | None" = None
+        self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
         # Both cold-start widths are restart settings. Built on the gateway boot
         # path and the event loop, so "auto" is sized from the cached host
         # reading only (the floors until it exists); widen_cold_start_queues
         # grows both once the gateway's post-bind sizing has read the host.
-        configure_runtime_spawn_width(getattr(cfg, "agent", None))
+        # Kept so a later widening sizes from the settings this manager was built
+        # with: a config change replaces ``_cfg`` before a restart applies them.
+        self._cold_start_agent = getattr(cfg, "agent", None)
+        configure_runtime_spawn_width(self._cold_start_agent)
         self._allocation_state = SessionRegistryState(
             start_sem=new_cold_start_semaphore(
-                cached_cold_start_concurrency(getattr(cfg, "agent", None))
+                cached_cold_start_concurrency(self._cold_start_agent)
             )
         )
         self._allocation_boundary()
         self._lifecycle_state = SessionLifecycleState()
         self._compaction_state = CompactionState()
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
-        self._session_map = SessionMap()
+        self._deferred_resets: dict[str, tuple[Any, asyncio.Task[Any]]] = {}
+        # A caller on the event loop builds the map in a worker thread and hands
+        # it in: its startup read retries a Windows sharing violation only off
+        # the loop (``read_bytes_with_retry``), and the map holds no asyncio
+        # primitives, so building it there is safe.
+        self._session_map = session_map if session_map is not None else SessionMap()
         # What each turn-permit holding owes at its release: whether its engine
         # noted that it landed, and the inline marks that release confirms or
         # revokes (``kiro_crew.parent_turns``).
@@ -916,16 +1000,39 @@ class SessionManager:
         # surface that can reach the user (a dashboard notification, a Slack DM)
         # decides what to do with it. Args: (session_key, parked_secs).
         self.on_stuck_turn: Callable[[str, float], None] | None = None
+        # Fired by the idle sweep after it reset a session on the idle clock
+        # (not an orphan reap). The same kind of seam as ``on_stuck_turn``: the
+        # dashboard checks the chat for a message whose turn never took the
+        # session. Args: (session_key,).
+        self.on_idle_expired: Callable[[str], None] | None = None
+        # Fired once per turn by the RSS tick for a session over the ceiling whose
+        # memory is held by processes outside its runtime's tree. Args: (key, notice).
+        self.on_leftover_memory: Callable[[str, str], None] | None = None
+        # Fired by the host memory guard (``session_memory_guard``) for the tree it
+        # stopped, or could not stop, at critical memory. Args: (key, notice,
+        # ledger summary or None when nothing was stopped).
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
+        from kiro_crew.session_memory_guard import MemoryGuardState
+
+        self._memory_guard = MemoryGuardState()
+        # Fired once when the RSS recycle stops recycling a session whose fresh
+        # processes keep climbing straight back over the ceiling
+        # (``session_rss_rebound``), so the chat can say which setting to raise.
+        # The same kind of seam as ``on_stuck_turn``. Args: (session_key, hold).
+        self.on_rss_hold: Callable[[str, RssHold], None] | None = None
         # Fired after a turn lease is released (``release``), with the folded
         # key. Also a seam: the dashboard uses it to land a model pick at a
-        # channel turn's end, which no dashboard turn boundary sees.
+        # channel turn's end, which no dashboard turn boundary sees, and to push
+        # the row of a tab linked to that session.
         self.on_session_released: Callable[[str], None] | None = None
 
         self._compaction = CompactionCoordinator(
             self,
             CompactionDeps(
                 logger=logger,
-                is_claude_backend=lambda provider: _is_claude_backend(provider),
                 is_cc_managed=lambda provider: bool(
                     ClaudeCodeProvider is not None
                     and isinstance(provider, ClaudeCodeProvider)
@@ -964,6 +1071,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),
@@ -993,8 +1101,10 @@ class SessionManager:
     async def _rebind_live_watchdogs(self, cfg: KiroCrewConfig) -> None:
         """Re-snapshot ``watchdog.*`` on every live session handle.
 
-        New sessions resolve the windows at spawn; a live handle keeps the
-        snapshot it was built with. The rebind runs ``_load_watchdog_settings``
+        That is each registered session's handle and each running shared
+        sub-agent's, a handle reachable both ways rebound once. New sessions
+        resolve the windows at spawn; a live handle keeps the snapshot it was
+        built with. The rebind runs ``_load_watchdog_settings``
         again for the handle's own crew identity -- override overlay and
         prompt-ceiling clamp included -- rather than copying raw values, and it
         reads the config the watcher already loaded, so nothing touches disk on
@@ -1002,12 +1112,22 @@ class SessionManager:
         windows govern the next check.
         """
         async with self._lock:
-            handles = [
-                handle
-                for handle in (_watchdog_handle_of(s.provider) for s in self._sessions.values())
-                if handle is not None
-            ]
-        for handle in handles:
+            providers = [s.provider for s in self._sessions.values()]
+        # A running sub-agent that shares its parent's runtime keeps its provider
+        # on its run record, outside this registry.
+        runs = self._lifecycle_boundary()._child_teardown
+        if runs is not None:
+            try:
+                providers.extend(runs.running_shared_providers())
+            except Exception:
+                # Visible: without this list the shared runs keep their old windows.
+                logger.warning("listing the shared sub-agent providers failed", exc_info=True)
+        handles: dict[int, Any] = {}
+        for provider in providers:
+            handle = _watchdog_handle_of(provider)
+            if handle is not None:
+                handles.setdefault(id(handle), handle)
+        for handle in handles.values():
             try:
                 crew = getattr(handle, "_crew_agent", "") or ""
                 handle.rebind_watchdog(crew, _load_allocation_watchdog_settings(crew, cfg))
@@ -1054,8 +1174,8 @@ class SessionManager:
 
         model = "auto"
         try:
-            # Use the SAME directory as the cache stamp and preserve the former
-            # native-order, first-match scan. The async caller hands this to a
+            # Use the SAME directory as the cache stamp and keep the native-order,
+            # first-match scan. The async caller hands this to a
             # thread (the walk and the reads are filesystem work), and a match
             # still stops all later spec reads rather than building a full map
             # on every cache miss / TTL expiry.
@@ -1076,9 +1196,34 @@ class SessionManager:
             if picked is not None:
                 model = spec_model(picked)
         except Exception:
+            # Any failure here leaves the "auto" default, cached like any other miss.
             pass
         cache[cache_key] = (model, dir_mtime, now)
         return model
+
+    def retract_cwd(self, key: str) -> None:
+        """Forget *key*'s directory after its project was cleared, keeping the conversation.
+
+        Drops the stored cwd, and flags a live session so no later write stores it again.
+        """
+        folded = self._fold_key(key)
+        self._session_map.clear_cwd(folded)
+        self._allocation_boundary().retract_reservation_cwds(folded)
+        session = self._sessions.get(folded)
+        if session is not None:
+            session.cwd_retracted = True
+
+    async def aprepare_cwd_clear(self) -> None:
+        """Make the session map writable before a project clear changes anything.
+
+        After a failed load the map holds none of the file's entries, so a clear would
+        drop nothing and the next save would adopt the old cwd from the file. This
+        retries that read and lands any owed write, and raises when either fails, so a
+        clear whose earlier save failed is not acknowledged until it is on disk.
+        """
+        await self._session_map.aflush()
+        if self._session_map.writes_refused():
+            raise OSError("the session map is unreadable, so a project clear would not hold")
 
     def commit_provider_switch_replay_sid(self, key: str) -> bool:
         """Settle replay, promoting the live ACP SID when one was deferred.
@@ -1107,7 +1252,8 @@ class SessionManager:
             folded,
             sid,
             provider=_provider_label(session.provider),
-            cwd=session.provider.cwd,
+            cwd="" if session.cwd_retracted else session.provider.cwd,
+            kas_memory=getattr(session.provider, "kas_memory_mode", ""),
         )
         session.provider_switch_replay = False
         return True
@@ -1147,7 +1293,7 @@ class SessionManager:
         return True
 
 
-# The ``session_parts`` owners hold code that was this module's own. This module binds every
+# The ``session_parts`` owners hold ``SessionManager``'s code. This module binds every
 # name its own code reads and serves the other moved names from their owners; through
 # ``_facade_mirror`` a write of either reaches every owner binding the same object. No
 # owner imports this module. ``test/test_session_bindings.py`` pins the binding and reach.

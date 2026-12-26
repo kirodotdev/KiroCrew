@@ -27,14 +27,14 @@ from kiro_crew.apps.manager import (
     registry_source_repository,
     update_app,
 )
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, finished, wait_until
 
 #: The update's refusal for an installed `.app_secret` that is a symlink; the
 #: test pins the full sentence so a wording change is visible.
 _APP_SECRET_IS_A_LINK = (
-    "`.app_secret` in the app directory is a link; moving it aside for "
-    "the update places it outside its tree where a relative target does not "
-    "resolve and the secret is lost. Replace the link with a regular "
+    "`.app_secret` in the app directory is a link; the update replaces "
+    "the app files it can point into and the secret is lost. Replace the link with a regular "
     "`.app_secret` file holding the same secret, then retry the update."
 )
 
@@ -54,7 +54,7 @@ class TestCopyAppTree:
         big.mkdir()
         for i in range(20):
             (big / f"file{i}.bin").write_text("x" * 1024)
-        (src / "assets-link").symlink_to(big)
+        make_dir_link(src / "assets-link", big)
 
         result = install_app(src)
         assert result.ok, result.error
@@ -673,6 +673,33 @@ class TestCopyAppTree:
         # The source of the refused update is not the app's business: untouched too.
         assert (v2 / APP_MANIFEST_FILENAME).is_file()
 
+    def test_an_app_folder_that_is_a_git_checkout_refuses_the_update_before_the_transaction(
+        self, tmp_path, app_home
+    ):
+        """A `.git` link file at the app folder's root keeps the folder whole.
+
+        Every caller that reaches the swap is refused here: the checkout's link
+        file, its own files and the installed record are untouched."""
+        from kiro_crew.apps.manager import app_dir
+
+        assert install_app(_make_app_source(tmp_path)).ok
+        dest = app_dir("test-app")
+        (dest / ".git").write_text("gitdir: ../checkout/.git/worktrees/app\n", encoding="utf-8")
+        (dest / "tracked.py").write_text("VERSION = 2\n", encoding="utf-8")
+        before = _read_installed("test-app")
+        files_before = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+        result = update_app(_make_app_source(tmp_path / "v2", version="2.0.0"))
+
+        assert not result.ok
+        assert result.error_code == "app_update_git_checkout", result.error
+        files_after = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        assert files_after == files_before
+        assert _read_installed("test-app") == before
+        assert [
+            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
+        ] == []
+
     @requires_symlinks
     def test_a_link_planted_at_the_temp_name_refuses_the_update_before_the_transaction(
         self, tmp_path, app_home
@@ -705,6 +732,40 @@ class TestCopyAppTree:
             p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
         ] == []
 
+    def test_data_in_two_places_refuses_the_update_and_deletes_neither_copy(
+        self, tmp_path, app_home, monkeypatch
+    ):
+        """An update that failed part-way can leave `data/` partial and the only
+        complete copy in `.<name>-data-tmp`. The next update refuses
+        before the transaction opens, names both paths and writes an audit
+        record, instead of deleting that copy as stale."""
+        from kiro_crew.apps.manager import app_dir
+
+        assert install_app(_make_app_source(tmp_path)).ok
+        dest = app_dir("test-app")
+        (dest / "data" / "a_state.json").write_text("a", encoding="utf-8")
+        tmp_data = dest.parent / ".test-app-data-tmp"
+        (tmp_data / "db").mkdir(parents=True)
+        (tmp_data / "a_state.json").write_text("a", encoding="utf-8")
+        (tmp_data / "db" / "app.sqlite").write_bytes(b"only copy")
+        before = _read_installed("test-app")
+        audit: list[dict] = []
+        monkeypatch.setattr(
+            "kiro_crew.apps.manager.sel",
+            lambda: type("FakeSel", (), {"log_api_access": lambda self, **kw: audit.append(kw)})(),
+        )
+
+        result = update_app(_make_app_source(tmp_path / "v2", version="2.0.0"))
+
+        assert not result.ok
+        assert str(tmp_data) in result.error and str(dest / "data") in result.error, result.error
+        assert (tmp_data / "db" / "app.sqlite").read_bytes() == b"only copy"
+        assert (dest / "data" / "a_state.json").read_text(encoding="utf-8") == "a"
+        assert _read_installed("test-app") == before
+        assert [(e["operation"], e["outcome"]) for e in audit] == [
+            ("data_in_two_places", "rejected")
+        ]
+
     @requires_symlinks
     @pytest.mark.parametrize("secret_installed", [True, False])
     def test_update_never_keeps_a_shipped_app_secret_link(
@@ -720,9 +781,10 @@ class TestCopyAppTree:
         dest = app_dir("test-app")
         secret = dest / ".app_secret"
         if secret_installed:
+            # A copy an older version left in the folder.
             secret.write_text("s3cret", encoding="utf-8")
         else:
-            secret.unlink()
+            assert not os.path.lexists(secret)  # an install keeps none there
 
         v2 = _make_app_source(tmp_path / "v2", version="2.0.0")
         (v2 / "ui").mkdir()
@@ -1045,13 +1107,13 @@ class TestCopyAppTree:
         real_atomic_write = manager_mod.atomic_write
         manifest_writes = 0
 
-        def _fail_manifest_once(path, data):
+        def _fail_manifest_once(path, data, **kwargs):
             nonlocal manifest_writes
             if Path(path).name == APP_MANIFEST_FILENAME:
                 manifest_writes += 1
                 if manifest_writes == 1:
                     raise OSError("manifest write failed")
-            real_atomic_write(path, data)
+            real_atomic_write(path, data, **kwargs)
 
         monkeypatch.setattr(manager_mod, "atomic_write", _fail_manifest_once)
         result = register_external_app(

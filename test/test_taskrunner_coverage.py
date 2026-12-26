@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -488,6 +489,13 @@ class TestPlan:
             run = await runner.plan(input_text=_YAML_SPEC, source="yaml")
         dec.assert_not_awaited()
         assert [t.index for t in run.tasks] == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_yaml_plan_is_named_by_its_first_step(self, tmp_path: Path) -> None:
+        runner = _runner(tmp_path)
+        spec = "agents:\n  parser:\n    description: Build the parser\n    prompt: go\n"
+        run = await runner.plan(input_text=spec, source="yaml")
+        assert run.name == "Build the parser"
 
     @pytest.mark.asyncio
     async def test_decompose_timeout_becomes_value_error(self, tmp_path: Path) -> None:
@@ -1547,6 +1555,21 @@ class TestStartBackground:
         assert "old11" in runner._runs
         assert len(runner._runs) == 11
 
+    @pytest.mark.asyncio
+    async def test_a_given_task_id_survives_pruning(self, tmp_path: Path) -> None:
+        spec = tmp_path / "spec.md"
+        spec.write_text("# do it\n", encoding="utf-8", newline="\n")
+        runner = _runner(tmp_path)
+        cron = _seed_run(runner, tmp_path, task_id="cron_done", name="c", status="completed")
+        cron.source = "cron"
+        for i in range(12):
+            _seed_run(runner, tmp_path, task_id=f"old{i:02d}", name=f"o{i}", status="completed")
+        with patch.object(TaskRunner, "run", AsyncMock()):
+            task_id = await runner.start_background(str(spec), task_id="mine")
+            await runner._tasks[task_id]
+        assert task_id == "mine"
+        assert runner._runs["mine"].task_id == "mine"
+
 
 # ── Lessons ──
 
@@ -1597,6 +1620,33 @@ class TestLessonExtraction:
         notify.assert_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_refused_lesson_is_logged_with_its_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.vector_memory_runtime.write_outcomes import (
+            LessonWriteOutcome,
+            LessonWriteResult,
+        )
+
+        consolidator = MagicMock()
+        runner = _runner(tmp_path, lesson_store=MagicMock(), consolidator=consolidator)
+        run = _seed_run(runner, tmp_path)
+        refused = LessonWriteResult(LessonWriteOutcome.REFUSED, "rule_too_long")
+        monkeypatch.setattr(tr, "run_in_embed_pool", AsyncMock(return_value=refused))
+        with (
+            patch.object(
+                TaskRunner, "_call_llm_for_lesson", AsyncMock(return_value={"rule": "R"})
+            ) as call,
+            caplog.at_level(logging.INFO),
+        ):
+            await runner._extract_lesson(Task(index=4, title="t", description="d"), run=run)
+        assert run.lessons_learned == []
+        assert "Lesson from task 4 refused: rule_too_long" in caplog.text
+        # The prompt states the cap the stores enforce.
+        assert f"at most {MAX_SHORT_STRING} characters" in call.await_args.args[0]
+
+    @pytest.mark.asyncio
     async def test_vector_store_path_uses_embed_pool(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1645,11 +1695,12 @@ class TestCallLlmForLesson:
         runner._sessions.recycle_background.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_session_failure_returns_none_and_still_recycles(self, tmp_path: Path) -> None:
+    async def test_session_failure_returns_none_and_releases_nothing(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
         runner._sessions.get_or_create = AsyncMock(side_effect=RuntimeError("no provider"))
         assert await runner._call_llm_for_lesson("p") is None
-        runner._sessions.recycle_background.assert_awaited_once()
+        runner._sessions.release.assert_not_called()
+        runner._sessions.recycle_background.assert_not_awaited()
 
 
 # ── History logging ──
@@ -1703,11 +1754,14 @@ class TestLogTask:
         runner._log_task("hist", run, Task(index=1, title="T", description="d"))
         # The worker thread can be scheduled late on a loaded runner, so wait
         # for its second append under the lost-run bound, not a sleep count.
+        # Read off the loop: on it the transcript read retries without a pause,
+        # so on Windows the worker's open handle fails all three tries at once.
         await async_wait_until(
             lambda: len(_transcript(log, "hist")) >= 2,
             describe=lambda: _transcript(log, "hist"),
+            off_loop=True,
         )
-        assert _transcript(log, "hist") == [
+        assert await asyncio.to_thread(_transcript, log, "hist") == [
             ("user", "[Task: spec.md] Task 1: T"),
             ("assistant", "Task completed."),
         ]
@@ -1771,7 +1825,7 @@ class TestWatchdogLoop:
         assert runner._sessions.reset.await_args.args == ("taskrunner:plan_1:task4",)
         assert notify.sent == [
             (
-                "[demo] 💀 Watchdog: ACP process died",
+                "[demo] Error: Watchdog: ACP process died",
                 "Task 4 sub-agent is not running. Resetting session to trigger recovery.",
             )
         ]
@@ -1863,10 +1917,11 @@ class TestLoadRuns:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         (tmp_path / "runs.json").write_text("{not json", encoding="utf-8")
-        monkeypatch.setattr(Path, "replace", MagicMock(side_effect=OSError("cannot rename")))
+        monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError("cannot rename")))
         runner = _runner(tmp_path)
         assert runner._runs == {}
         assert (tmp_path / "runs.json").exists()
+        assert runner._snapshot_recovery_incomplete is True
 
     def test_running_run_recovers_as_resumable_without_trust(self, tmp_path: Path) -> None:
         (tmp_path / "runs.json").write_text(json.dumps([_registry_item()]), encoding="utf-8")

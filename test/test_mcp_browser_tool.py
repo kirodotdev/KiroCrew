@@ -18,13 +18,22 @@ The tool runs in the ``kirocrew-core`` shim and posts one op to
 
 from __future__ import annotations
 
+import base64
 import io
+from pathlib import Path
 from typing import Any
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.mcp_tools import browser as mod
+from kiro_crew.messaging.outbound_files import md_destination
+from kiro_crew.testing.links import make_dir_link
+from kiro_crew.validation import build_tool_response
+
+# A GitHub token with a valid checksum, which the redactor masks.
+_TOKEN = github_classic(seed=41)
 
 
 @pytest.fixture(autouse=True)
@@ -161,6 +170,25 @@ def test_list_of_scalars_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out == 'Browser select_option: {"selected": ["a"]}'
 
 
+def test_a_screenshot_warning_reaches_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    note = "`full` ignored: it must be true or false"
+    payload = _ok({"path": "/s/shot.png", "warning": note})
+    monkeypatch.setattr(mod, "_post_command", _capture_post([], 200, payload))
+    out = mod.browser("browser", {"op": "screenshot", "args": {"full": "yes"}})
+    assert out.startswith("Browser screenshot saved: /s/shot.png")
+    assert out.endswith(f"\nWarning: {note}")
+
+
+def test_type_steps_objects_are_posted_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, str, dict, str, float]] = []
+    monkeypatch.setattr(mod, "_post_command", _capture_post(sent, 200, _ok({"steps": 2})))
+    args = {"steps": [{"text": "a"}, {"key": "Tab", "modifiers": ["Shift"]}]}
+    mod.browser("browser", {"op": "type", "args": args})
+    assert [(op, posted) for _, op, posted, _, _ in sent] == [("type", args)]
+    refused = {"ok": False, "code": "password_field", "error": "step 2 (x): no", "step": 2}
+    assert "step 2" in mod._settle("type", 200, refused)
+
+
 # --- the navigate gate -------------------------------------------------------
 
 
@@ -169,7 +197,8 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 ) -> None:
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
-    for url in ("http://localhost:5476/", "http://169.254.169.254/", "file:///etc/passwd", 5):
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
+    for url in ("http://localhost:5173/", "http://169.254.169.254/", "file:///etc/passwd", 5):
         out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
         assert out == mod._URL_GATE_TEXT, url
     assert "playwright" not in mod._URL_GATE_TEXT
@@ -177,6 +206,7 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 
 def test_new_tab_url_runs_through_the_same_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     out = mod.browser(
         "browser", {"op": "tabs", "args": {"action": "new", "url": "http://127.0.0.1:9/"}}
@@ -220,8 +250,23 @@ def test_navigate_classifier_rejects_alternate_ip_encodings() -> None:
         "http://[::ffff:7f00:1]/",
         "http://0xa9.0xfe.0xa9.0xfe/",  # IMDS in hex
         "http://2852039166/",  # IMDS decimal
+        "http://127.0x.0.1/",  # a bare 0x part is 0 to a browser
     ):
         assert not mod._navigate_target_is_public(url), url
+
+
+def test_navigate_classifier_judges_the_ipv4_inside_nat64_and_ipv4_compatible() -> None:
+    for url in (
+        "http://[64:ff9b::7f00:1]/",  # NAT64 of 127.0.0.1
+        "http://[64:ff9b::a00:5]/",  # NAT64 of 10.0.0.5
+        "http://[64:ff9b::c0a8:101]/",  # NAT64 of 192.168.1.1
+        "http://[64:ff9b::a9fe:a9fe]/",  # NAT64 of 169.254.169.254
+        "http://[64:ff9b::6440:1]/",  # NAT64 of 100.64.0.1 (CGNAT)
+        "http://[::127.0.0.1]/",  # IPv4-compatible 127.0.0.1
+        "http://[::a00:5]/",  # IPv4-compatible 10.0.0.5
+    ):
+        assert not mod._navigate_target_is_public(url), url
+    assert mod._navigate_target_is_public("http://[64:ff9b::5db8:d822]/")  # NAT64, public IPv4
 
 
 @pytest.mark.parametrize(
@@ -279,6 +324,18 @@ def test_not_installed_tells_the_user_where_to_install(monkeypatch: pytest.Monke
     assert out == mod._NOT_INSTALLED_TEXT
     assert "Settings -> Browser" in out
     assert "playwright" not in out.lower()
+
+
+def test_a_repair_under_way_reaches_the_agent_as_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    detail = "the browser engine is being reinstalled after an update; try again in a minute"
+    monkeypatch.setattr(
+        mod,
+        "_post_command",
+        _capture_post([], 200, {"ok": False, "code": "browser_repairing", "error": detail}),
+    )
+    out = mod.browser("browser", {"op": "snapshot"})
+    assert out != mod._NOT_INSTALLED_TEXT
+    assert "try again in a minute" in out
 
 
 class _Clock:
@@ -364,6 +421,20 @@ def test_a_long_hold_pings_the_session_keepalive_and_gives_up_at_the_bound(
     assert ops == [("click", {"x": 1, "y": 2})], "the op is not re-posted while held"
 
 
+def test_the_gateway_ending_the_hold_stops_the_op(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway's hub owns the hold's end: once it answers ``hold_over`` a
+    hand-back since went to chat, so the op is not re-posted behind it."""
+    clock = _Clock()
+    parked, posts, ops, keepalives = _parked(
+        monkeypatch,
+        clock,
+        [(200, {"released": False, "hold_over": True, "handed_back": {"note": "Wrong account"}})],
+    )
+    text = parked.step()
+    assert text is not None and "user_in_control" in text and "Wrong account" in text
+    assert ops == [("click", {"x": 1, "y": 2})], "the op is not re-posted"
+
+
 def test_an_interrupted_op_is_not_re_run_after_the_hand_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -413,12 +484,12 @@ def test_other_refusals_carry_their_code_and_redacted_detail(
     payload = {
         "ok": False,
         "code": "password_field",
-        "error": "e3 is a password field; AKIAIOSFODNN7EXAMPLE leaked",
+        "error": f"e3 is a password field; {_TOKEN} leaked",
     }
     monkeypatch.setattr(mod, "_post_command", _capture_post([], 200, payload))
     out = mod.browser("browser", {"op": "type", "args": {"ref": "e3", "text": "x"}})
     assert out.startswith("Error (password_field): e3 is a password field")
-    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    assert _TOKEN not in out
 
 
 def test_transport_failure_names_the_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -446,16 +517,141 @@ def test_screenshot_result_is_the_path_and_how_to_show_it() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("path", "destination"),
+    [
+        ("/srv/shared files/.kiro/crew/shots/a.png", "/srv/shared files/.kiro/crew/shots/a.png"),
+        ("/data/shots(1/a.png", "/data/shots(1/a.png"),
+        ("/data/shots)/a.png", "/data/shots)/a.png"),
+        (r"D:\data\.kiro\crew\shots\a.png", "D:/data/.kiro/crew/shots/a.png"),
+        (r"D:\shared files\.kiro\crew\shots\a.png", "D:/shared files/.kiro/crew/shots/a.png"),
+    ],
+)
+def test_the_markup_to_show_a_screenshot_reads_back_as_its_file(
+    path: str, destination: str
+) -> None:
+    """The hint's markup reads back as the file.
+
+    A space or a lone parenthesis needs the ``<...>`` form, and a Windows path is written
+    with ``/`` because the dashboard's CommonMark parser drops the backslash in ``\\.kiro``.
+    """
+    saved, show = mod._result_text("screenshot", {"ok": True, "path": path}).splitlines()
+    assert saved == f"Browser screenshot saved: {path}"
+    opener = "Show it with ![screenshot]("
+    assert show.startswith(opener), show
+    assert md_destination(show[len(opener) :]) == destination
+
+
+def _shots() -> Path:
+    from kiro_crew.config.paths import config_dir
+
+    shots = harness_ops.screenshot_dir(config_dir())
+    shots.mkdir(parents=True, exist_ok=True)
+    return shots
+
+
+def _png(path: Path) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", (8, 6), (200, 30, 30)).save(path, format="PNG")
+    return path
+
+
+def _inline_frame(monkeypatch: pytest.MonkeyPatch, path: Path, inline: Any = True) -> dict:
+    monkeypatch.setattr(mod, "_post_command", _capture_post([], 200, _ok({"path": str(path)})))
+    return build_tool_response(
+        mod.browser("browser", {"op": "screenshot", "args": {"inline": inline}})
+    )
+
+
+def test_an_inline_screenshot_sends_the_image_after_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _png(_shots() / f"sent-{tmp_path.name}.png")
+    monkeypatch.setattr(mod, "_post_command", _capture_post([], 200, _ok({"path": str(path)})))
+    plain = build_tool_response(mod.browser("browser", {"op": "screenshot"}))
+    inline = _inline_frame(monkeypatch, path)
+    assert plain["content"][0]["text"].startswith(f"Browser screenshot saved: {path}")
+    assert inline["content"][:1] == plain["content"], "the path text is unchanged, and first"
+    data = base64.b64encode(path.read_bytes()).decode()
+    assert inline["content"][1:] == [{"type": "image", "data": data, "mimeType": "image/png"}]
+
+
+def test_an_inline_screenshot_run_after_a_hand_back_sends_the_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _png(_shots() / f"held-{tmp_path.name}.png")
+    monkeypatch.setattr(mod.mcp_core, "time", _Clock())
+    monkeypatch.setattr(mod.mcp_core, "_post", lambda *a, **k: {})
+    monkeypatch.setattr(mod, "_post_handback", lambda *a, **k: (200, {"released": True}))
+    answers = [(200, _HELD), (200, _ok({"path": str(path)}))]
+    monkeypatch.setattr(mod, "_post_command", lambda *a, **k: answers.pop(0))
+    parked = mod.browser("browser", {"op": "screenshot", "args": {"inline": True}})
+    assert isinstance(parked, mod.DeferredTool)
+    frame = build_tool_response(parked.step())
+    assert [block["type"] for block in frame["content"]] == ["text", "image"]
+
+
+_LEFT_OUT = "Warning: `inline` left out: the image could not be read or fitted"
+
+
+def test_an_inline_screenshot_it_cannot_read_is_the_path_and_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = _shots() / f"gone-{tmp_path.name}.png"
+    (only,) = _inline_frame(monkeypatch, gone)["content"]
+    assert only["text"].startswith(f"Browser screenshot saved: {gone}")
+    assert only["text"].endswith(_LEFT_OUT)
+
+
+def test_an_inline_screenshot_never_follows_a_link_planted_in_the_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's sandbox can write the leaf; this process runs outside that sandbox."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _png(outside / "outside.png")
+    planted = _shots() / f"planted-{tmp_path.name}"
+    make_dir_link(planted, outside)
+    (only,) = _inline_frame(monkeypatch, planted / "outside.png")["content"]
+    assert only["text"].endswith(_LEFT_OUT)
+
+
+def test_an_inline_screenshot_refuses_a_screenshot_folder_replaced_by_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder replaced by a link would otherwise move the pin to wherever it points."""
+    from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
+
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    home.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    leaf = home / SNAPSHOT_DIR_NAME
+    make_dir_link(leaf, elsewhere)
+    _png(elsewhere / "shot.png")
+    (only,) = _inline_frame(monkeypatch, leaf / "shot.png")["content"]
+    assert only["text"].endswith(_LEFT_OUT)
+
+
+def test_a_non_boolean_inline_is_ignored_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _png(_shots() / f"word-{tmp_path.name}.png")
+    (only,) = _inline_frame(monkeypatch, path, inline="true")["content"]
+    assert only["text"].endswith("Warning: `inline` ignored: it must be true or false")
+
+
 def test_snapshot_result_renders_the_outline_and_redacts() -> None:
     result = {
         "ok": True,
         "url": "https://example.com/",
         "title": "Example",
-        "snapshot": '- link "Home" [ref=e1]\n- textbox "AKIAIOSFODNN7EXAMPLE" [ref=e2]',
+        "snapshot": f'- link "Home" [ref=e1]\n- textbox "{_TOKEN}" [ref=e2]',
     }
     out = mod._result_text("snapshot", result)
     assert out.startswith("Browser snapshot of https://example.com/ -- Example\n- link")
-    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    assert _TOKEN not in out
 
 
 def test_generic_result_drops_ok_and_nulls() -> None:
@@ -514,7 +710,7 @@ def test_post_command_maps_transport_errors_to_none(monkeypatch: pytest.MonkeyPa
     import urllib.error
 
     def _refused(req: Any, timeout: float) -> _Resp:
-        raise urllib.error.URLError("refused")
+        raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
 
     monkeypatch.setattr(mod.mcp_core, "_api_base", lambda: "http://127.0.0.1:1")
     monkeypatch.setattr(mod.mcp_core, "_internal_secret", lambda: "s")
@@ -528,3 +724,79 @@ def test_post_command_maps_transport_errors_to_none(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(mod.mcp_core, "_api_urlopen", _http_error)
     assert mod._post_command("k", "snapshot", {}, "", 1.0) == (403, {"code": "x"})
+
+
+def test_a_popup_that_closed_during_snapshot_or_screenshot_is_reported() -> None:
+    """The route's ``popup_closed`` answer has no outline or path to print."""
+    closed = {"ok": True, "popup_closed": {"target_id": "P1", "returned_to": "T1", "hint": "h"}}
+    for op in ("snapshot", "screenshot"):
+        out = mod._result_text(op, closed)
+        assert out.startswith(f"Browser {op}: popup closed")
+        assert '"returned_to": "T1"' in out
+        assert "Browser snapshot of\n" not in out and "saved: \n" not in out
+
+
+def test_a_popup_the_op_opened_survives_the_snapshot_and_screenshot_text() -> None:
+    popup = {"target_id": "P1", "url": "https://idp.example/login", "title": "IdP", "hint": "h"}
+    snap = mod._result_text(
+        "snapshot",
+        {"ok": True, "url": "https://a.example/", "title": "A", "snapshot": "- x", "popup": popup},
+    )
+    shot = mod._result_text("screenshot", {"ok": True, "path": "/tmp/s.png", "popup": popup})
+    for out in (snap, shot):
+        assert '"popup": {"target_id": "P1"' in out
+    assert snap.endswith("\n- x")
+
+
+def test_a_refusal_carrying_the_popup_notice_shows_it_to_the_agent() -> None:
+    """The route clears the pending move on this answer, so its text must say so."""
+    payload = {
+        "ok": False,
+        "code": "wait_timeout",
+        "error": "the text did not appear",
+        "popup": {"target_id": "P1", "url": "https://idp.example/login", "hint": "h"},
+    }
+    out = mod._settle("wait_for", 200, payload)
+    assert out is not None and out.startswith("Error (wait_timeout): the text did not appear")
+    assert '"popup": {"target_id": "P1"' in out
+
+
+def test_a_snapshot_or_screenshot_that_ran_keeps_its_output_beside_popup_closed() -> None:
+    closed = {"target_id": "P1", "returned_to": "T1", "hint": "h"}
+    snap = mod._result_text(
+        "snapshot",
+        {
+            "ok": True,
+            "url": "https://a.example/",
+            "title": "A",
+            "snapshot": "- x",
+            "popup_closed": closed,
+        },
+    )
+    assert snap.startswith("Browser snapshot of https://a.example/ -- A")
+    assert snap.endswith("\n- x") and '"returned_to": "T1"' in snap
+    shot = mod._result_text(
+        "screenshot", {"ok": True, "path": "/tmp/s.png", "popup_closed": closed}
+    )
+    assert shot.startswith("Browser screenshot saved: /tmp/s.png") and '"returned_to": "T1"' in shot
+
+
+def test_a_huge_popup_note_is_capped_in_the_screenshot_and_failure_text() -> None:
+    """Both branches append the note after their own text, so each slices it itself."""
+    huge = {"target_id": "P1", "url": "https://idp.example/" + "a" * 100_000, "hint": "h"}
+    shot = mod._result_text("screenshot", {"ok": True, "path": "/tmp/s.png", "popup": huge})
+    prefix = "Browser screenshot saved: /tmp/s.png\nShow it with ![screenshot](/tmp/s.png)"
+    assert shot.startswith(prefix) and len(shot) <= len(prefix) + mod._RESULT_CAP
+    failed = mod._settle(
+        "wait_for", 200, {"ok": False, "code": "wait_timeout", "error": "e", "popup": huge}
+    )
+    assert failed is not None and failed.startswith("Error (wait_timeout): e")
+    assert len(failed) <= len("Error (wait_timeout): e") + mod._RESULT_CAP
+
+
+def test_a_sign_in_reason_reaches_the_agent_on_a_refusal_and_on_a_snapshot() -> None:
+    block = {"outcome": "not_signed", "reason": "not_signed_in", "host": "app.example.com"}
+    refused = {"ok": False, "code": "nav_error", "error": "net::ERR_ABORTED", "sign_in": block}
+    assert "not_signed_in" in mod._settle("navigate", 200, refused)
+    shot = {"ok": True, "result": {"snapshot": "x", "url": "https://a.test/", "sign_in": block}}
+    assert "not_signed_in" in mod._settle("snapshot", 200, shot)

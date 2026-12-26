@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from conftest import make_dir_link
 from kiro_crew import cli_doctor, extras
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestPathLauncherOwnership:
@@ -62,6 +65,106 @@ class TestPathLauncherOwnership:
         assert f"kirocrew CLI: ✅ {os.path.realpath(exe)}" in out
         assert str(via_link) not in out
 
+    def test_the_crew_home_forwarder_counts_as_this_install(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """An agent shell on Windows finds ``kirocrew-bin\\kirocrew.cmd`` first."""
+        from kiro_crew.env_own_kirocrew import windows_forwarder
+
+        exe = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        forwarder = tmp_path / "crew" / "kirocrew-bin" / "kirocrew.cmd"
+        forwarder.parent.mkdir(parents=True)
+        body = windows_forwarder(str(exe))
+        assert body is not None
+        forwarder.write_bytes(body)
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(forwarder))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(exe))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert f"kirocrew CLI: ✅ {os.path.realpath(exe)}" in out
+        assert "different install" not in out
+        # cmd.exe re-parses a batch launcher's arguments, so the row names its kind.
+        assert "launcher kind: batch file (kirocrew.cmd)" in out
+        # Quoting does not stop %NAME% expansion, so the note must not imply it does.
+        assert "%NAME% expands even inside quotes" in " ".join(out.split())
+
+    def test_the_crew_home_exe_counts_as_the_interpreter_it_runs(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """``kirocrew-bin\\kirocrew.exe`` runs an interpreter, not a launcher file."""
+        from kiro_crew.env_own_kirocrew import windows_exe, windows_forwarder
+
+        launcher = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        entry = tmp_path / "crew" / "kirocrew-bin" / "kirocrew.exe"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(entry))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(launcher))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert f"kirocrew CLI: ✅ {os.path.realpath(sys.executable)}" in out
+        assert "different install" not in out
+        assert "launcher kind" not in out
+
+        other = tmp_path / "other" / "python.exe"
+        entry.write_bytes(windows_exe(b"STUB", str(other), [str(other), "-m", "kiro_crew"]))
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "different install" in capsys.readouterr().out
+
+        # A ``kirocrew.cmd`` beside the launcher is what it runs, so the row reads
+        # that forwarder's target even when the launcher names this interpreter.
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        elsewhere = tmp_path / "elsewhere" / "Scripts" / "kirocrew.cmd"
+        body = windows_forwarder(str(elsewhere))
+        assert body is not None
+        (entry.parent / "kirocrew.cmd").write_bytes(body)
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "different install" in out
+        assert f"on PATH:      {os.path.realpath(elsewhere)}" in out
+        assert "launcher kind: batch file (kirocrew.cmd)" in out
+
+    def test_a_divergent_batch_launcher_still_names_its_kind(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        other = tmp_path / "other" / "Scripts" / "kirocrew.bat"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        running = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        running.parent.mkdir(parents=True)
+        running.write_text("")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(other))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(running))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "different install" in out
+        assert "launcher kind: batch file (kirocrew.bat)" in out
+
+    def test_a_posix_launcher_has_no_launcher_kind_line(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        exe = tmp_path / "opt" / "bin" / "kirocrew"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(exe))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(exe))
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "launcher kind" not in capsys.readouterr().out
+
     def test_divergent_launcher_names_both_paths(self, monkeypatch, tmp_path, capsys) -> None:
         wheel = tmp_path / "crew-venv" / "bin" / "kirocrew"
         wheel.parent.mkdir(parents=True)
@@ -106,6 +209,60 @@ class TestPathLauncherOwnership:
 
         out = capsys.readouterr().out
         assert "kirocrew CLI: ✅" in out
+
+
+class TestWindowsNotOnPathHint:
+    """`kirocrew setup` puts no launcher on PATH on Windows, so there the
+    not-on-PATH row names the folder holding this install's `kirocrew.exe`, or
+    no folder and no `kirocrew setup` when that file is not beside the
+    interpreter. Driven on any host by pinning `IS_WINDOWS`, the bundle check
+    and the interpreter's scripts folder."""
+
+    def _run(
+        self, monkeypatch, tmp_path, capsys, *, windows=True, exe=True, bundled=False, folder="venv"
+    ):
+        from kiro_crew import env, platform_compat
+        from kiro_crew.doctor_checks import render
+
+        scripts = tmp_path / "work" / folder / "Scripts"
+        scripts.mkdir(parents=True)
+        if exe:
+            (scripts / "kirocrew.exe").write_text("")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: bundled)
+        monkeypatch.setattr(env, "_INTERPRETER_SCRIPTS_DIR", str(scripts))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: None)
+
+        cli_doctor._doctor_path_launcher()
+
+        return capsys.readouterr().out, str(scripts), render._INDENT
+
+    @pytest.mark.parametrize("folder", ["venv", "my venv"])
+    def test_names_the_scripts_folder_holding_kirocrew_exe(
+        self, monkeypatch, tmp_path, capsys, folder
+    ) -> None:
+        out, scripts, indent = self._run(monkeypatch, tmp_path, capsys, folder=folder)
+
+        # The folder sits alone on its own line, unwrapped, so it pastes whole.
+        assert (
+            out
+            == f"  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)\n{indent}{scripts}\n"
+        )
+
+    @pytest.mark.parametrize(("exe", "bundled"), [(False, False), (True, True)])
+    def test_no_usable_kirocrew_exe_names_no_folder_and_no_setup(
+        self, monkeypatch, tmp_path, capsys, exe, bundled
+    ) -> None:
+        """No `kirocrew.exe` beside the interpreter, or the desktop bundle's, whose
+        `.exe` names the build machine's interpreter: nothing to add to PATH."""
+        out, _scripts, _indent = self._run(monkeypatch, tmp_path, capsys, exe=exe, bundled=bundled)
+
+        assert out == "  kirocrew CLI: ⏹ not on PATH\n"
+
+    def test_posix_keeps_the_setup_hint(self, monkeypatch, tmp_path, capsys) -> None:
+        out, _scripts, _indent = self._run(monkeypatch, tmp_path, capsys, windows=False)
+
+        assert out == "  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)\n"
 
 
 class TestToolboxPathLauncher:
@@ -249,6 +406,132 @@ class TestToolboxPathLauncher:
         assert calls == [] and self.wrapped == []
 
 
+class TestWindowsToolboxPathLauncher:
+    """On Windows Toolbox puts a per-tool `kirocrew.exe` in `%LOCALAPPDATA%\\Toolbox\\bin`
+    and installs the tool under `%LOCALAPPDATA%\\Toolbox`, so neither the POSIX
+    `toolbox-exec` basename nor `~/.toolbox` identifies it. Driven on any host by
+    pinning `IS_WINDOWS` and `LOCALAPPDATA`, with the real `is_toolbox_install`."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_toolbox_cache(self):
+        from kiro_crew import env
+
+        env.is_toolbox_install.cache_clear()
+        yield
+        env.is_toolbox_install.cache_clear()
+
+    def _layout(self, monkeypatch, tmp_path, *, probe, windows=True, running_under_toolbox=True):
+        from kiro_crew import env, platform_compat
+
+        local = tmp_path / "Local"
+        launcher = local / "Toolbox" / "bin" / "kirocrew.exe"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("")
+        install_root = local / "Toolbox" if running_under_toolbox else tmp_path / "Programs"
+        install = install_root / "tools" / "kirocrew" / "9.9.9"
+        running = install / "bin" / "kirocrew.cmd"
+        running.parent.mkdir(parents=True)
+        running.write_text("")
+        python = install / "python" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setenv("LOCALAPPDATA", str(local))
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(env.sys, "executable", str(python))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(launcher))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(running))
+        self.calls: list[list[str]] = []
+
+        def fake_wrap(argv, mode="standard", **kwargs):
+            self.calls.append(list(argv))
+            return ["<sandbox>", *argv], {"SCRUBBED": "1"}, None
+
+        def fake_run_limited(argv, **kwargs):
+            returncode, stdout = probe
+            return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(cli_doctor.sandbox, "sandboxed_spawn_argv", fake_wrap)
+        monkeypatch.setattr(cli_doctor.sandbox, "run_limited", fake_run_limited)
+        return launcher
+
+    def test_same_version_through_the_toolbox_bin_launcher_is_clean(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        from kiro_crew import env, version_line
+
+        launcher = self._layout(monkeypatch, tmp_path, probe=(0, version_line() + "\n"))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert f"kirocrew CLI: ✅ {launcher} (Toolbox launcher, same version)" in out
+        assert "different install" not in out
+        assert self.calls == [[str(launcher), "--version"]]
+        assert env.is_toolbox_install() is True
+
+    def test_another_version_through_the_toolbox_bin_launcher_warns(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        self._layout(monkeypatch, tmp_path, probe=(0, "kirocrew 0.0.0-other\n"))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "⚠ kirocrew CLI on PATH belongs to a different install" in out
+        assert "kirocrew CLI: ✅" not in out
+
+    def test_a_kirocrew_exe_outside_the_toolbox_bin_is_not_probed(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        from kiro_crew import version_line
+
+        self._layout(monkeypatch, tmp_path, probe=(0, version_line() + "\n"))
+        other = tmp_path / "Programs" / "bin" / "kirocrew.exe"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(other))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "⚠ kirocrew CLI on PATH belongs to a different install" in out
+        assert self.calls == []
+
+    def test_an_install_outside_the_toolbox_root_is_not_probed(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        from kiro_crew import env, version_line
+
+        self._layout(
+            monkeypatch,
+            tmp_path,
+            probe=(0, version_line() + "\n"),
+            running_under_toolbox=False,
+        )
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "⚠ kirocrew CLI on PATH belongs to a different install" in out
+        assert self.calls == []
+        assert env.is_toolbox_install() is False
+
+    def test_the_windows_layout_is_not_read_off_windows(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        from kiro_crew import env, version_line
+
+        self._layout(monkeypatch, tmp_path, probe=(0, version_line() + "\n"), windows=False)
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "⚠ kirocrew CLI on PATH belongs to a different install" in out
+        assert self.calls == []
+        assert env.is_toolbox_install() is False
+
+
 class TestSourceCheckout:
     """`kirocrew doctor` Source Checkout section — stale/off-branch source tree.
 
@@ -276,8 +559,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "0",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "0",
                 }
             ),
         )
@@ -293,8 +580,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "42",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "42",
                 }
             ),
         )
@@ -314,8 +605,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "798",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "798",
                 }
             ),
         )
@@ -343,8 +638,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): evil,
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "3",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "3",
                 }
             ),
         )
@@ -369,8 +668,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -390,8 +693,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -412,7 +719,7 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "develop",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): None,
+                    ("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"): None,
                 }
             ),
         )
@@ -421,6 +728,49 @@ class TestSourceCheckout:
         assert "develop" in out
         assert "could not determine default branch" in out
         assert "main" not in out
+
+    def test_a_local_branch_named_origin_main_does_not_hide_the_distance(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        # Real git: a short `origin/main` would read the local branch of that name,
+        # which sits at HEAD, and report a checkout one commit behind as up to date.
+        for name, value in {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }.items():
+            monkeypatch.setenv(name, value)
+        for name, value in git_maintenance_off_entries(os.environ).items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            cli_doctor.platform_compat, "trusted_git_bin", lambda: shutil.which("git")
+        )
+        upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=tmp_path,
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        git("init", "-q", "-b", "main", str(upstream))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "one")
+        git("clone", "-q", str(upstream), str(clone))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "two")
+        git("-C", str(clone), "fetch", "-q", "origin")
+        git("-C", str(clone), "branch", "origin/main", "HEAD")
+
+        cli_doctor._doctor_source_checkout(clone)
+
+        assert "main, 1 commit(s) behind origin" in capsys.readouterr().out
 
     def test_not_a_git_checkout_is_not_applicable(self, monkeypatch, tmp_path, capsys) -> None:
         # Tarball installs (cloud/EC2) have no .git — mirror the update
@@ -634,10 +984,11 @@ class TestCliInstallerResidue:
         assert "kiro-cli installer residue" in out
         assert "2 in" in out
         assert "2.0 MiB" in out
-        # The remedy must name the setting AND its cost, so a user is not talked
-        # into silently disabling their own security updates.
-        assert "app.disableAutoupdates true" in out
-        assert "per-user" in out
+        # Kiro Crew does not run kiro-cli, so the remedy is the delete alone: no
+        # kiro-cli command or setting is suggested.
+        assert "Fix: delete kiro-installer* from" in out
+        assert "kiro-cli update" not in out
+        assert "disableAutoupdates" not in out
         assert issues == ["kiro-cli installer residue in temp"]
 
     def test_unusable_temp_volume_does_not_crash_doctor(self, monkeypatch, capsys) -> None:
@@ -678,6 +1029,82 @@ class TestCliInstallerResidue:
         assert "4.0 MiB" in out
         assert "≥" not in out
         assert "4+" not in out
+
+    def _scratch(self, tmp_path: Path, monkeypatch, temp: Path) -> Path:
+        root = tmp_path / "scratch"
+        root.mkdir()
+        monkeypatch.setattr(cli_doctor.tempfile, "gettempdir", lambda: str(temp))
+        monkeypatch.setattr("kiro_crew.agent_scratch.scratch_root", lambda: root)
+        return root
+
+    def test_residue_in_a_runtime_folder_is_reported(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        # Each kiro-cli Crew starts has its own temp dir directly under the scratch
+        # root, so the installers it stages are one level below the root and not in
+        # the doctor's own temp dir. One level only: a deeper file is not counted.
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        (root / "0123abcd").mkdir()
+        self._installer(root / "0123abcd", "kiro-installer-1.msi", size=1048576)
+        self._installer(root / "0123abcd", "kiro-installer-2.msi", size=1048576)
+        (root / "4567cdef" / "nested").mkdir(parents=True)
+        self._installer(root / "4567cdef" / "nested", "kiro-installer-3.msi")
+        issues: list[str] = []
+        cli_doctor._doctor_cli_installer_residue(issues)
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in the runtime folders under {root}\n" in out
+        assert "reclaimable: 2.0 MiB\n" in out
+        assert f"Fix: delete kiro-installer* from the runtime folders under {root}." in out
+        assert str(temp) not in out
+        assert issues == ["kiro-cli installer residue in temp"]
+
+    def test_residue_in_the_temp_dir_and_a_runtime_folder_is_one_count(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        (root / "0123abcd").mkdir()
+        self._installer(temp, "kiro-installer-1.msi")
+        self._installer(root / "0123abcd", "kiro-installer-2.msi")
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in {temp} and the runtime folders under {root}\n" in out
+        assert (
+            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}." in out
+        )
+
+    def test_runtime_folders_share_one_cap_and_print_floors(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setattr(cli_doctor, "_CLI_INSTALLER_SCAN_CAP", 3)
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        for name in ("0123abcd", "4567cdef"):
+            (root / name).mkdir()
+            self._installer(root / name, "kiro-installer-1.msi", size=1048576)
+            self._installer(root / name, "kiro-installer-2.msi", size=1048576)
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  3+ in the runtime folders under {root}\n" in out
+        assert "reclaimable: ≥ 3.0 MiB\n" in out
+
+    def test_a_runtime_folder_that_is_the_doctor_temp_dir_is_counted_once(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        # A doctor run from an agent shell has that runtime's folder as its temp dir.
+        own = tmp_path / "scratch" / "0123abcd"
+        self._scratch(tmp_path, monkeypatch, own)
+        own.mkdir()
+        self._installer(own, "kiro-installer-1.msi")
+        self._installer(own, "kiro-installer-2.msi")
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in {own}\n" in out
+        assert "runtime folders" not in out
 
 
 def _report_source() -> str:
@@ -828,11 +1255,27 @@ class TestDoctorPrintsNoBareInstallCommand:
     def test_the_fts5_fix_names_this_interpreter_and_is_gated(self) -> None:
         lines = self._source().splitlines()
         renders = [
-            i for i, ln in enumerate(lines) if "pip_install_command_for('pysqlite3-binary')" in ln
+            i
+            for i, ln in enumerate(lines)
+            if "pip_install_command_for(PYSQLITE3_REQUIREMENT)" in ln
         ]
 
         assert len(renders) == 1
         assert _CHANNEL_GUARD.search(_line_above(lines, renders[0]))
+
+    def test_the_fts5_fix_installs_the_spec_setup_cfg_declares(self, monkeypatch, capsys) -> None:
+        """A bare package name can resolve to a wheel ``setup.cfg`` excludes, such as
+        the one whose SQLite can deadlock."""
+        from kiro_crew import _sqlite_compat
+        from kiro_crew.doctor_checks import install
+
+        monkeypatch.setattr(_sqlite_compat, "fts5_available", lambda: False)
+        monkeypatch.setattr(cli_doctor, "pip_install_channel_available", lambda: True)
+
+        install._doctor_sqlite_fts5([])
+
+        spec = extras.quote_spec(_sqlite_compat.PYSQLITE3_REQUIREMENT)
+        assert f"-m pip install {spec}\n" in capsys.readouterr().out
 
     def test_the_fts5_alternative_survives_the_gate(self) -> None:
         """The one place gating must NOT hide the whole message. Where pip cannot

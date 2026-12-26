@@ -95,6 +95,34 @@ class TestSessionRename:
             state.push_slot_title.assert_called_once_with("s1", "x" * 200, full=False)
 
     @pytest.mark.asyncio
+    async def test_rename_to_the_same_title_keeps_its_origin(self, tmp_path, monkeypatch):
+        """Saving the name a session already has is not a rename: an auto title
+        stays refreshable and no manual-rename row is written."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        rows: list = []
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_title.record_manual_rename",
+            lambda slot, old, **kw: rows.append((slot.key, old, kw)),
+        )
+        state = _make_state(tmp_path)
+        state.push_slot_title = MagicMock()
+        slot = state.get_or_create_slot("s1")
+        slot.title = "Auto Title"
+        slot._titled = True
+        slot._title_origin = "auto"
+        epoch = slot._title_epoch
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s1/title", json={"title": " Auto Title "})
+            data = await resp.json()
+            assert resp.status == 200
+            assert data == {"ok": True, "title": "Auto Title"}
+        assert slot._title_origin == "auto"
+        assert slot._title_epoch == epoch
+        assert rows == []
+        state.push_slot_title.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_resumed_session_preserves_title(self, tmp_path, monkeypatch):
         """Resumed session should set _titled=True so auto-title doesn't overwrite."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -382,6 +410,20 @@ class TestSessionColor:
             assert state._slots["s1"].color_hex is None
 
     @pytest.mark.asyncio
+    async def test_a_trailing_newline_is_not_stored_with_the_colour(self, tmp_path, monkeypatch):
+        # ``$`` in the pattern matches before a final newline, so the request is
+        # accepted as before; only the stored value loses the newline.
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.get_or_create_slot("s1")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s1/color", json={"color_hex": "#A1B2C3\n"})
+            assert resp.status == 200
+            assert (await resp.json())["color_hex"] == "#a1b2c3"
+            assert state._slots["s1"].color_hex == "#a1b2c3"
+
+    @pytest.mark.asyncio
     async def test_color_hex_and_index_mutually_exclusive(self, tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
@@ -450,7 +492,7 @@ class TestSessionColor:
         slot.append("user", "hello")
         slot.drain()
 
-        _save_slot_to_history(state, slot, closed=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=True)
 
         meta = state.conversation_log._read_metadata("dashboard:s1")
         assert meta.get("color_hex") == "#0a0b0c"

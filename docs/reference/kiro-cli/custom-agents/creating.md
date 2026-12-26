@@ -1,9 +1,12 @@
 # Creating Custom Agents
 
-Source: https://kiro.dev/docs/custom-agents/creating/ (fetched 2026-09-06;
+Source: https://kiro.dev/docs/custom-agents/creating/ (fetched 2026-11-30;
 upstream retired `/docs/cli/custom-agents/creating/`)
 
 ## Quick start
+
+The simplest way is to add a Markdown or JSON file to `.kiro/agents/` (or
+`~/.kiro/agents/` globally); the filename becomes the agent name.
 
 From chat, where `/agent generate` is an alias of `/agent create` and the default
 mode generates the config from your description:
@@ -41,14 +44,16 @@ combined with `--manual` or `--from`.
   "name": "my-agent",
   "description": "A custom agent for my workflow",
   "tools": ["read", "write"],
-  "allowedTools": ["read"],
+  "permissions": {
+    "rules": [{ "capability": "fs_read", "effect": "allow" }]
+  },
   "resources": [
     "file://README.md",
     "file://.kiro/steering/**/*.md",
     "skill://.kiro/skills/**/SKILL.md"
   ],
   "prompt": "You are a helpful coding assistant",
-  "model": "claude-sonnet-4"
+  "model": "claude-sonnet-4.6"
 }
 ```
 

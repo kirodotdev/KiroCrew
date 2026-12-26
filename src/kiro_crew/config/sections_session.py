@@ -11,8 +11,11 @@ from typing import Any
 
 from kiro_crew.config.fields import _meta
 from kiro_crew.config.sections_defaults import (
+    COMPACTION_METHODS,
     DEFAULT_AUTOCOMPACT_PCT,
+    DEFAULT_COMPACTION_METHOD,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
+    DEFAULT_MAX_PER_CREATOR,
     DEFAULT_POOL_SIZE,
     DEFAULT_RECONCILE_MAX_KILLS,
     DEFAULT_SEARCH_SCAN_WINDOW,
@@ -24,6 +27,25 @@ from kiro_crew.config.sections_defaults import (
 # Highest dock position a crew may hold. Far above any roster a person drags by
 # hand; it only bounds a hand-edited or hostile value.
 STAR_ORDER_MAX = 10_000
+
+# How many sessions that run as one Bot may be open at once (``max_workers``): its
+# workers and every session a session-control verb opened as the Bot, at any depth
+# (``bot_worker_cap``); sub-agent runs are not counted. The
+# owner sets it on the Bot's settings page; no Bot tool writes it. 0, the
+# default, sets no limit of the Bot's own: the bound on parallel work comes from
+# the host's resources unless the owner chooses a number
+# (rfc-work-ledger-concurrency-cap.md section 7). The ceiling is the work
+# ledger's own open bound (``work_ledger_records.MAX_ITEMS_PER_CONDUCTOR``).
+# 0 means the same while the Bot's ``worker_conducts`` switch is on: no fixed
+# number stands in for the host's resources (an owner decision in docs/decisions).
+BOT_MAX_WORKERS_DEFAULT = 0
+BOT_MAX_WORKERS_MIN = 0
+BOT_MAX_WORKERS_MAX = 32
+
+# ``session.claude_prompt_cache_ttl``: the two prompt-cache TTLs Claude Code takes
+# for its main conversation, and ``auto``, which leaves the choice to it.
+CLAUDE_PROMPT_CACHE_TTL_AUTO = "auto"
+CLAUDE_PROMPT_CACHE_TTL_CHOICES = ("1h", "5m", CLAUDE_PROMPT_CACHE_TTL_AUTO)
 
 
 def _archive_retention_days(session_data: dict) -> int:
@@ -45,11 +67,37 @@ def _archive_retention_days(session_data: dict) -> int:
     return val if val >= 0 else -1
 
 
+def _compaction_method(session_data: dict) -> str:
+    """Resolve session.compaction_method to a known method name.
+
+    A name outside ``COMPACTION_METHODS`` (or a non-string) takes the field's
+    default, so the coordinator always runs a method it knows. Type handling is
+    owned by the schema validation that runs over the raw dict first; a
+    non-string here only means that validation was unavailable.
+    """
+    section = SectionReader(SessionConfig, session_data)
+    raw = section.get("compaction_method")
+    if not isinstance(raw, str):
+        return str(section.default("compaction_method"))
+    return raw if raw in COMPACTION_METHODS else str(section.default("compaction_method"))
+
+
 @dataclass
 class SessionConfig:
     timeout_secs: int = field(
         default=DEFAULT_SESSION_TIMEOUT,
         metadata=_meta("Session Timeout", "Idle session timeout in seconds."),
+    )
+    automated_idle_timeout_secs: int = field(
+        default=0,
+        metadata=_meta(
+            "Idle Timeout After an Automated Turn",
+            "Idle timeout in seconds for a session whose last turn no person sent, such as "
+            "a scheduled job, a loop wake, a sub-agent completion or an app waking a chat. "
+            "Your next message puts the session back on the Session Timeout. Used only when "
+            "shorter than the Session Timeout, and not while that is 0. 0 (the default) "
+            "turns it off. Read at every idle sweep, so a change needs no restart.",
+        ),
     )
     idle_exempt_keys: list[str] = field(
         default_factory=list,
@@ -67,10 +115,11 @@ class SessionConfig:
             "still ends it. On the kiro-cli or KAS backend, a Kiro sign-out from the dashboard "
             "ends it at once, whatever account it signed in with. After any other switch or "
             "sign-out of the Kiro account it signed in with, the next dashboard chat turn ends "
-            "it, and so does the next agent cron run unless Kiro Crew then cannot tell which "
+            "it, and so does the next session start or reuse elsewhere, such as an agent cron "
+            "run, a channel reply or a task step, unless Kiro Crew then cannot tell which "
             "account is signed in, as with a social login. A session that "
             "is mid-turn then ends later instead, when its next turn starts or at a later "
-            "dashboard chat turn or agent cron run. At most 10 keys are kept.",
+            "dashboard chat turn or session start. At most 10 keys are kept.",
         ),
     )
     empty_response_auto_continue: bool = field(
@@ -102,16 +151,42 @@ class SessionConfig:
             "Context usage percentage at which auto-compaction triggers (5-90).",
         ),
     )
+    background_compaction: bool = field(
+        default=True,
+        metadata=_meta(
+            "Background Compaction",
+            "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact "
+            "Threshold is 50% or more and whose model window is 400K tokens or more, write "
+            "the summary in the background while the chat keeps working, starting 10 points "
+            "below the lower of the threshold and 80%, and move the chat to a new session "
+            "seeded with it between two turns, instead of stopping a turn to compact. Other "
+            "chats keep the usual "
+            "compaction. Read at each turn, so a change needs no restart.",
+        ),
+    )
     context_cap: bool = field(
         default=True,
         metadata=_meta(
             "Conductor Context Cap",
-            "Trim a goal conductor's chat on the KAS backend at the start of a "
-            "dashboard turn: a chat over 400K tokens, or over 200K tokens after 5 "
-            "minutes idle, starts that turn on a new session seeded with its "
-            "session-ledger snapshot and the newest messages as text. Older messages "
-            "and tool output stay in the chat's transcript. Read at each turn start, "
-            "so a change needs no restart.",
+            "Trim a goal conductor's or a Bot's own chat on the KAS backend at the "
+            "start of a dashboard turn, only once its prompt cache has expired: a chat over "
+            "200K tokens whose previous turn ended 5 minutes or more ago starts that "
+            "turn on a new session seeded with its session-ledger snapshot, a list "
+            "of its tool results and the newest messages as text. A chat whose cache "
+            "is still warm is never trimmed, at any size. Older messages and tool "
+            "output stay in the chat's transcript. Read at each turn start, so a "
+            "change needs no restart.",
+        ),
+    )
+    worker_context_cap: bool = field(
+        default=False,
+        metadata=_meta(
+            "Worker Context Cap",
+            "Trim a dispatched worker's or a Bot's worker's chat on the KAS backend the "
+            "same way as the Conductor Context Cap, over 300K tokens and only once its "
+            "prompt cache has expired (previous turn ended 5 minutes or more ago). A "
+            "warm cache is never trimmed. Off by default. Read at each turn start, so "
+            "a change needs no restart.",
         ),
     )
     idle_compaction: bool = field(
@@ -122,10 +197,13 @@ class SessionConfig:
             "backend's prompt-cache lifetime, compact it once so your next turn "
             "re-sends a summary instead of the full history. It saves credits only "
             "on large chats you come back to: each idle compaction is an extra "
-            "model call that costs credits even if you never return, if you return "
+            "model call that can cost about as much as one or two replies in that "
+            "chat, even if you never return, if you return "
             "just after it starts you wait for it to finish, up to the compaction "
             "wait limit plus about 20 seconds (5 minutes by default), "
-            "and the summary loses detail from earlier in the conversation. Only "
+            "and the summary loses detail from earlier in the conversation. The "
+            "dashboard shows the cost of a reply below it when that cost is known. "
+            "Only "
             "chats whose context is at least Idle Compaction Minimum Context full "
             "are compacted. Backends with an unknown cache lifetime are skipped.",
         ),
@@ -137,6 +215,23 @@ class SessionConfig:
             "Context usage percentage below which an idle chat is left alone. "
             "Below about 40% a compaction costs more than re-sending the history "
             "it replaces, so values below 40 are raised to 40 (40-90).",
+        ),
+    )
+    claude_prompt_cache_ttl: str = field(
+        default="1h",
+        metadata=_meta(
+            "Claude Chat Prompt Cache",
+            "How long the Claude Code backend keeps a dashboard chat's prompt "
+            "cached between turns. 1h (the default) keeps it through idle breaks "
+            "up to an hour, so a reply after a pause re-reads the history at the "
+            "cached rate; each cache write costs 2x the input price instead of "
+            "1.25x. 5m is cheaper for chats you answer within five minutes. auto "
+            "leaves the choice to Claude Code (one hour on a subscription within "
+            "plan usage, else five minutes). Scheduled jobs and other non-chat "
+            "sessions are left to Claude Code. A CLAUDE_CODE_PROMPT_CACHE_TTL "
+            "already in the environment, or a promptCacheTtl in a Claude Code "
+            "settings file, wins. Applies to chats started after the change.",
+            enum=list(CLAUDE_PROMPT_CACHE_TTL_CHOICES),
         ),
     )
     compact_wait_secs: float = field(
@@ -154,6 +249,26 @@ class SessionConfig:
             "it on a host where compaction on a large context window regularly "
             "needs longer than the built-in budget; a stuck compaction also "
             "waits the full budget.",
+        ),
+    )
+    compaction_method: str = field(
+        default=DEFAULT_COMPACTION_METHOD,
+        metadata=_meta(
+            "Compaction Method",
+            "What runs when the Auto-Compact Threshold fires. native (default): "
+            "one model call summarizes the context; large windows take minutes; "
+            "everything is kept as a summary. On DeepSeek, native restarts the "
+            "session with no summary. soft: a fresh session with only the recent "
+            "turns; no summary call; older "
+            "turns are gone from the agent's memory (the transcript stays on "
+            "screen). soft runs in dashboard tabs only. Before it restarts, soft "
+            "waits up to 10 minutes for the sub-agents that share the chat's "
+            "process, and new messages wait with it; then it stops any still "
+            "running. When soft "
+            "would not free enough context, or cannot run, native runs. A "
+            "running turn defers the attempt to the next check. The chat notice "
+            "names the method that ran.",
+            enum=list(COMPACTION_METHODS),
         ),
     )
     pool_size: int = field(
@@ -236,14 +351,46 @@ class SessionConfig:
             "100..100000. Read at each search, so a change needs no restart.",
         ),
     )
+    semantic_search: bool = field(
+        default=False,
+        metadata=_meta(
+            "Session Search by Meaning",
+            "Let session search find a conversation by describing it, as well as "
+            "by its words. Off by default. While on, the session index worker cuts "
+            "each quiet session into chunks with the embedding model's tokenizer, "
+            "and the gateway embeds them with the local embedding model at "
+            "background priority. A search then also ranks sessions by meaning and "
+            "labels those rows; a long query that occurs whole in the best text "
+            "match keeps that session first. Nothing is embedded, and search stays "
+            "text only, with the ollama_http provider; incognito and temporary "
+            "sessions are never read. Read at each search, so a change needs no "
+            "restart.",
+        ),
+    )
     watchdog_rss_max_mb: int = field(
         default=DEFAULT_WATCHDOG_RSS_MAX_MB,
         metadata=_meta(
             "Watchdog RSS Limit (MiB)",
             "Recycle a session when its process tree resident memory exceeds "
             "this many MiB (default 4096). 0 disables; the internal background "
-            "runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in "
-            "flight) are never recycled.",
+            "runtime recycles once it grows past 1536 MiB, or past this value when it is lower. "
+            "Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog "
+            "takes its size, at its second reading of it, is left running and recycled "
+            "only once it doubles: so with many MCP servers or a long first turn. Not so "
+            "for a process read under the limit more than about twelve minutes before, or for a "
+            "chat recycled in the last 24 hours.",
+        ),
+    )
+    watchdog_end_leftovers_mid_turn: bool = field(
+        default=False,
+        metadata=_meta(
+            "End Leftover Processes During a Turn",
+            "When a session is over the Watchdog RSS Limit during a turn and the "
+            "memory is held by processes its commands left running outside the "
+            "agent's process tree (for example a job a timed-out shell command "
+            "started), end those processes at once instead of only reporting them. "
+            "Off by default: such a process can be work the agent started on purpose. "
+            "Linux only. Read every cleanup tick, so a change needs no restart.",
         ),
     )
     harness_background_hold_secs: int = field(
@@ -269,6 +416,18 @@ class SessionConfig:
             "home, since a runtime owned by another install has no record here and "
             "reads as unowned. 0 makes the arm observe-only: it still publishes the "
             "leak reading and audits each candidate it would have signalled.",
+        ),
+    )
+    max_per_creator: int = field(
+        default=DEFAULT_MAX_PER_CREATOR,
+        metadata=_meta(
+            "Sessions per Creator",
+            "How many live sessions one creator may hold: a Bot's own chat, a "
+            "conductor, or any session that opens other sessions (10-450). A "
+            "creator that holds this many cannot open another until it closes "
+            "one. The chats you open yourself do not count. All sessions together "
+            "still stop at 500. Read at each session create, so a change needs no "
+            "restart.",
         ),
     )
 
@@ -342,6 +501,22 @@ class KiroCrewAgentConfig:
             "standard levels. An explicit effort on the call wins.",
         ),
     )
+    max_workers: int = field(
+        default=BOT_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Workers at once",
+            "How many sessions that run as this Bot may be open at once: its "
+            "worker sessions and the sessions they open, on any template or as "
+            "the Bot, at any depth (not the Bot's own chat, a person's chats or "
+            "sub-agent runs). A session_create, session_revive or session_fork "
+            "past it is refused with bot_worker_cap_reached until enough of them "
+            "are closed: one at the limit, more when more are already open than it "
+            "allows (the refusal says how many). Set by the owner on the Bot's "
+            "settings page; "
+            "the Bot cannot change it. 0 (the default) sets no limit, whether or "
+            "not Workers can conduct is on. Otherwise 1 to 32, used as set.",
+        ),
+    )
     acp_backend: str = field(
         default="",
         metadata=_meta(
@@ -353,15 +528,18 @@ class KiroCrewAgentConfig:
             "The model and worker_model pins are judged against this harness.",
         ),
     )
-    dynamic_capabilities: bool = field(
+    worker_conducts: bool = field(
         default=False,
         metadata=_meta(
-            "Dynamic capabilities",
-            "Preview, per Bot: this Bot can find "
-            "new skills or tools for its worker and ask for them on a card in its "
-            "chat. Off (the default): only you add them, in this Bot's "
-            "advanced settings, and it tells you when its worker lacks one. "
-            "Read per request, so a change reaches the Bot's next session.",
+            "Workers can conduct",
+            "Off (the default): a worker this Bot opens does its task itself. On: "
+            "each worker the Bot's own thread opens can split its task into tracked "
+            "work-ledger items, open further workers of this Bot for them, follow "
+            "them and check their results. Those workers keep the Bot's identity, "
+            "memory, permissions and limits and count toward Workers at once. Set "
+            "by the owner; the Bot cannot change it. A change "
+            "reaches each worker at its next start: saving it reloads the Bot's "
+            "workers, an idle one at once and a busy one when its turn ends.",
         ),
     )
     approval_mode: str = field(
@@ -371,6 +549,22 @@ class KiroCrewAgentConfig:
             "Tool approval for this Bot's own Bots-page thread: normal, "
             "trust_reads or trust. Empty means the user never chose one, and the "
             "thread opens in trust.",
+        ),
+    )
+    self_apply: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Changes without asking",
+            "The changes this Bot may make to itself without a card: goal (new text "
+            "for a goal it already has; a goal it adds stays a card) and key_results (add, change or remove its "
+            "milestones). In one of the Bot's own check-ins (the Heartbeat, or a "
+            "daily, weekly or monthly check-in) that nobody steered into, the owner included, each one is "
+            "applied at once, written to the security log first, and shown in its "
+            "chat with an Undo; in any other turn it stays a card. Empty (the "
+            "default) means every such change is a card the owner presses. Any other "
+            "value is left out with a warning. Set by the "
+            "owner; the Bot cannot change it, and an organisation policy can turn it "
+            "off (capabilities.bot_self_apply).",
         ),
     )
     display_name: str = field(
@@ -420,6 +614,48 @@ class KiroCrewAgentConfig:
             "dragging its row there. 1 is the top; 0 means not placed yet, which "
             "sorts after every placed crew. Cleared when the crew is unstarred. "
             "Purely a display preference, like starred.",
+        ),
+    )
+    # Preview, off by default: a crewmate must opt in before any Dashboard card
+    # button can send a turn. Absent or non-bool reads as off (see card_send),
+    # so this changes nothing until it is turned on and the page-to-host `send`
+    # behaves exactly as `act` (fill the composer) meanwhile.
+    dashboard_card_send: bool = field(
+        default=False,
+        metadata=_meta(
+            "Dashboard card send (preview)",
+            "Preview, off by default. When on, a button on this crewmate's "
+            "Dashboard tab may send its reply straight into the crewmate's own "
+            "thread with one click. Off (the default), such a button only puts "
+            "the reply in the chat box and the person presses send, which is what "
+            "every card did before. A card-sent turn is tagged '[Dashboard "
+            "card]', is never an approval, and is refused while the thread has an "
+            "open approval or question.",
+        ),
+    )
+    # Off by default: the sessions this Bot's thread opens are listed in its side
+    # panel only. On lists them in the person's own session list too
+    # (``crew_mode.list_view`` and the dashboard's ``crewModeView``). While
+    # ``dashboard.show_bot_sessions_in_list`` is on, every Bot's are listed and this
+    # switch does not apply.
+    show_sessions_in_list: bool = field(
+        default=False,
+        metadata=_meta(
+            "Show this bot's sessions in Sessions",
+            "Sessions this bot opens for its work also show on the Sessions page, "
+            "in its folder. While Show every bot's sessions in Sessions is on in "
+            "Settings, every bot's show there, whatever this says.",
+        ),
+    )
+    starters: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Conversation starters",
+            "Up to four short prompts shown as buttons on this Bot's empty chat; a "
+            "press sends the prompt as the person's first message. Each is one line of "
+            "at most 120 characters. A value that is too long, repeated or not text is "
+            "left out with a warning, and the rest are kept; a credential-shaped one is "
+            "left out of a save and never shown. Empty by default, which shows nothing.",
         ),
     )
     # Per-agent watchdog window overrides. The global ``watchdog.tool_stall_*``
@@ -628,17 +864,6 @@ class SessionEnvironmentsConfig:
             "credential is stored.",
         ),
     )
-    kiro_cloud_profiles: list[dict[str, Any]] = field(
-        default_factory=list,
-        metadata=_meta(
-            "Kiro Cloud Sessions Profiles",
-            "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, "
-            "repositories}. The session runs in a Kiro Cloud Sessions sandbox through "
-            "Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the "
-            "gateway's Kiro sign-in authenticates.",
-        ),
-    )
-
     default_profile: str = field(
         default="",
         metadata=_meta(
@@ -667,7 +892,6 @@ class SessionEnvironmentsConfig:
         from kiro_crew.config.session_environments import (
             load_boxd_profiles,
             load_default_profile,
-            load_kiro_cloud_profiles,
             load_session_environments,
             load_sprites_profiles,
             load_stop_on_shutdown,
@@ -681,7 +905,6 @@ class SessionEnvironmentsConfig:
             profiles=[SessionEnvironmentProfileConfig(**p) for p in profiles],
             sprites_profiles=load_sprites_profiles(section),
             boxd_profiles=load_boxd_profiles(section),
-            kiro_cloud_profiles=load_kiro_cloud_profiles(section),
             default_profile=load_default_profile(section),
             stop_on_shutdown=load_stop_on_shutdown(section),
         )
@@ -720,6 +943,11 @@ class ResolvedBindings:
     # Revision observed before resolution: "" means no protected record;
     # None means no observation was made. Only automatic publication uses it.
     selection_revision: str | None = None
+    # For a ``member`` record: the agent a NEW chat with its member runs now
+    # (``member_template_id``), "" for any other session. It differs from
+    # ``kiro_agent`` once the member is set to another agent than the record
+    # keeps, which the chat then tells its user; this turn never runs it.
+    new_chat_agent: str = ""
 
     def same_dispatch_binding(self, other: "ResolvedBindings") -> bool:
         """Whether two resolutions name the SAME dispatch target.
@@ -740,6 +968,7 @@ class ResolvedBindings:
         from ``memory_store_name`` plus global config shared by both sides).
         ``execution_context`` carries the admitted session's identity and mode;
         session selection checks those separately before comparing these targets.
+        ``new_chat_agent`` is what another chat would run, not this one's target.
         """
         return (
             self.kiro_agent == other.kiro_agent

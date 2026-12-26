@@ -345,11 +345,11 @@ class TestProbeIdentityWiring:
         _clear_cache()
 
     @staticmethod
-    def _configure(tmp_path, monkeypatch, spec: dict) -> None:
+    def _configure(tmp_path, monkeypatch, spec: dict, name: str = "srv") -> None:
         """Point ``list_servers`` at a single-server config built from *spec*."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir(exist_ok=True)
-        (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {"srv": spec}}))
+        (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {name: spec}}))
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
         monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (tmp_path / "absent",))
         monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
@@ -391,6 +391,356 @@ class TestProbeIdentityWiring:
         row = list_servers()[0]
         assert row.auth_challenge is False
         assert row.auth_grant_present is None
+
+    @pytest.mark.parametrize("still_crew", [True, False], ids=["custody-kept", "custody-ended"])
+    def test_a_crew_held_answer_is_not_served_once_crew_custody_ends(
+        self, tmp_path, monkeypatch, still_crew
+    ) -> None:
+        """Flag off or backend off KAS: Crew's grant must not keep reading as signed in."""
+        import kiro_crew.config.loader as loader
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
+
+        self._configure(tmp_path, monkeypatch, {"url": "https://a.example/mcp"})
+        record = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": "https://a.example/mcp"}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: record)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: True)
+        _cache_probe(
+            McpServerInfo(
+                name="srv",
+                url="https://a.example/mcp",
+                status="needs_auth",
+                auth_challenge=True,
+                auth_grant_present=True,
+                auth_crew_held=True,
+            )
+        )
+        monkeypatch.setattr(crew_oauth, "manages", lambda slug: still_crew)
+        row = list_servers()[0]
+        assert row.auth_challenge is True
+        assert row.auth_crew_held is still_crew
+        assert row.auth_grant_present is (True if still_crew else None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["srv", "slack"], ids=["own-name", "yielding-card-slug"])
+    @pytest.mark.parametrize(
+        "custody_end",
+        ["", "preview-off", "chats-on-kiro", "grant-deleted", "card-takes-over"],
+        ids=["custody-kept", "preview-off", "chats-on-kiro", "grant-deleted", "card-takes-over"],
+    )
+    async def test_an_owner_server_signed_in_through_crew_reads_crew_held(
+        self, tmp_path, monkeypatch, custody_end, name
+    ) -> None:
+        """An owner-added server's Crew grant sits under its custom key, not its name.
+
+        The probe and the cached row both read it while the bridge serves the
+        server, and fall back to the runtimes' answer once custody ends or the
+        grant is deleted. Named ``slack`` while that card yields (no Slack app,
+        nothing under the slug), ``owns`` holds for the name too, and the grant
+        is still the custom key's; once a saved Slack app takes it over, the
+        card's custody does not carry the row.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import (
+            CONFIG_ROOT_KEY,
+            CONFIG_SERVERS_KEY,
+            taken_by_card,
+        )
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, name)
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {name: {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        held = {crew_oauth.custom_key(name, url)}
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug in held)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        monkeypatch.delenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_ID", raising=False)
+        monkeypatch.delenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET", raising=False)
+        assert crew_oauth.owns(name) is (name == "slack")
+        runtime = AsyncMock(return_value=False)
+        monkeypatch.setattr(mcp_discovery_remote, "_runtime_grant_present", runtime)
+
+        resp = MagicMock()
+        resp.status = 401
+        resp.headers = {"WWW-Authenticate": 'Bearer scope="mcp:tools"'}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.post = MagicMock(return_value=resp)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+
+        async def probe() -> McpServerInfo:
+            with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+                return await _probe_remote(list_servers()[0])
+
+        probed = (await probe()).to_dict()
+        assert probed["authGrantPresent"] is True and probed["authCrewHeld"] is True
+        runtime.assert_not_awaited()
+        row = list_servers()[0].to_dict()
+        assert row["authGrantPresent"] is True and row["authCrewHeld"] is True
+
+        if not custody_end:
+            return
+        if custody_end == "preview-off":
+            monkeypatch.setattr(crew_oauth, "enabled", lambda: False)
+        elif custody_end == "chats-on-kiro":
+            monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kiro")
+        else:
+            if custody_end == "card-takes-over":
+                # A saved Slack app ends the card's yield and the save deletes the grant
+                # of each server it takes over; ``srv`` is not one, so it is grant-deleted.
+                monkeypatch.setenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_ID", "slack-app")
+                monkeypatch.setenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET", "slack-secret")
+                assert taken_by_card("slack") == ({name: url} if name == "slack" else {})
+            held.clear()
+        row = list_servers()[0].to_dict()
+        assert row["authChallenge"] is True
+        assert "authCrewHeld" not in row and "authGrantPresent" not in row
+        probed = (await probe()).to_dict()
+        runtime.assert_awaited_once()
+        assert probed["authGrantPresent"] is False and "authCrewHeld" not in probed
+
+    @pytest.mark.asyncio
+    async def test_a_crew_grant_the_provider_refused_reaches_the_row(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A held Crew grant the proxy found refused reads ``authGrantRefused``.
+
+        Both the probe and the cached row carry it, so the table offers Sign in
+        again; a fresh sign-in (a new vault revision) clears it.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
+        from kiro_crew.dashboard import connect_card_raise
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, "srv")
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        key = crew_oauth.custom_key("srv", url)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug == key)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        monkeypatch.setattr(
+            mcp_discovery_remote, "_runtime_grant_present", AsyncMock(return_value=False)
+        )
+        revision = {key: "rev-1"}
+        monkeypatch.setattr(connect_card_raise, "grant_revision", revision.get)
+        monkeypatch.setattr(connect_card_raise, "_dead", {})
+
+        resp = MagicMock()
+        resp.status = 401
+        resp.headers = {"WWW-Authenticate": 'Bearer scope="mcp:tools"'}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.post = MagicMock(return_value=resp)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+
+        async def probe() -> dict:
+            with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+                return (await _probe_remote(list_servers()[0])).to_dict()
+
+        healthy = await probe()
+        assert healthy["authCrewHeld"] is True and "authGrantRefused" not in healthy
+
+        # The proxy's needs_auth refusal records the stored revision as refused.
+        assert connect_card_raise.note_dead_grant(key, "rev-1") is True
+        probed = await probe()
+        assert probed["authGrantPresent"] is True and probed["authGrantRefused"] is True
+        row = list_servers()[0].to_dict()
+        assert row["authCrewHeld"] is True and row["authGrantRefused"] is True
+
+        revision[key] = "rev-2"  # a fresh sign-in writes a new pair
+        assert "authGrantRefused" not in list_servers()[0].to_dict()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_crew_grant_reaches_a_row_whose_anonymous_handshake_succeeds(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The server admits an anonymous handshake and asks for OAuth only on tool calls.
+
+        The proxy's refusal of the Crew-held grant still reaches the probed row and
+        the cached one, so the table offers Sign in again rather than Online.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
+        from kiro_crew.dashboard import connect_card_raise
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, "srv")
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        key = crew_oauth.custom_key("srv", url)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug == key)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        runtime = AsyncMock(return_value=False)
+        monkeypatch.setattr(mcp_discovery_remote, "_runtime_grant_present", runtime)
+        revision = {key: "rev-1"}
+        monkeypatch.setattr(connect_card_raise, "grant_revision", revision.get)
+        monkeypatch.setattr(connect_card_raise, "_dead", {})
+
+        def _resp(status: int, body: dict | None = None) -> MagicMock:
+            r = MagicMock()
+            r.status = status
+            r.content_type = "application/json"
+            r.headers = {}
+            if body is not None:
+                r.json = AsyncMock(return_value=body)
+            r.__aenter__ = AsyncMock(return_value=r)
+            r.__aexit__ = AsyncMock(return_value=False)
+            return r
+
+        async def probe() -> dict:
+            session = MagicMock()
+            session.post = MagicMock(
+                side_effect=[
+                    _resp(200, {"jsonrpc": "2.0", "id": 1, "result": {}}),
+                    _resp(202),
+                    _resp(200, {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "x"}]}}),
+                ]
+            )
+            session.__aenter__ = AsyncMock(return_value=session)
+            session.__aexit__ = AsyncMock(return_value=False)
+            with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+                return (await _probe_remote(list_servers()[0])).to_dict()
+
+        healthy = await probe()
+        assert healthy["status"] == "ok" and "authGrantRefused" not in healthy
+
+        # The proxy's refusal, recorded after an anonymous probe found the server Online.
+        assert connect_card_raise.note_dead_grant(key, "rev-1") is True
+        row = list_servers()[0].to_dict()
+        assert row["authCrewHeld"] is True and row["authGrantRefused"] is True
+        probed = await probe()
+        assert probed["status"] == "ok"
+        assert probed["authCrewHeld"] is True and probed["authGrantRefused"] is True
+        # The runtimes' grant evidence is never consulted for a Crew-held row.
+        runtime.assert_not_awaited()
+
+        revision[key] = "rev-2"  # a fresh sign-in writes a new pair
+        assert "authGrantRefused" not in list_servers()[0].to_dict()
+        assert "authGrantRefused" not in (await probe())
+
+    @staticmethod
+    def _handshake_session(list_status: int, list_headers: dict | None = None):
+        """A session whose anonymous initialize passes and whose tools/list answers *list_status*."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        def _resp(status: int, body: dict | None = None, headers: dict | None = None) -> MagicMock:
+            r = MagicMock()
+            r.status = status
+            r.content_type = "application/json"
+            r.headers = dict(headers or {})
+            if body is not None:
+                r.json = AsyncMock(return_value=body)
+            r.__aenter__ = AsyncMock(return_value=r)
+            r.__aexit__ = AsyncMock(return_value=False)
+            return r
+
+        listed = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "x"}]}}
+        session = MagicMock()
+        session.post = MagicMock(
+            side_effect=[
+                _resp(200, {"jsonrpc": "2.0", "id": 1, "result": {}}),
+                _resp(202),
+                _resp(list_status, listed if list_status == 200 else None, list_headers),
+            ]
+        )
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        return session
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("list_status", "list_headers"),
+        [(401, {}), (403, {"WWW-Authenticate": 'Bearer realm="mcp"'})],
+        ids=["401", "403-challenge"],
+    )
+    async def test_a_refused_crew_grant_reaches_a_row_whose_anonymous_tools_list_answers_401(
+        self, tmp_path, monkeypatch, list_status, list_headers
+    ) -> None:
+        """Anonymous initialize passes and anonymous tools/list asks for authorization.
+
+        The row is an error, and it still carries the Crew custody and the
+        proxy's refusal, so the table offers Sign in again next to the error.
+        """
+        from unittest.mock import AsyncMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
+        from kiro_crew.dashboard import connect_card_raise
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, "srv")
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        key = crew_oauth.custom_key("srv", url)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug == key)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        runtime = AsyncMock(return_value=False)
+        monkeypatch.setattr(mcp_discovery_remote, "_runtime_grant_present", runtime)
+        monkeypatch.setattr(connect_card_raise, "grant_revision", {key: "rev-1"}.get)
+        monkeypatch.setattr(connect_card_raise, "_dead", {})
+        assert connect_card_raise.note_dead_grant(key, "rev-1") is True
+
+        with patch(
+            "kiro_crew.mcp_discovery.aiohttp.ClientSession",
+            return_value=self._handshake_session(list_status, list_headers),
+        ):
+            probed = (await _probe_remote(list_servers()[0])).to_dict()
+        assert probed["status"] == "error"
+        assert probed["error"] == f"tools/list: HTTP {list_status}"
+        assert probed["authCrewHeld"] is True and probed["authGrantRefused"] is True
+        runtime.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_custody_read_that_raises_keeps_a_healthy_probe_ok(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A raise inside the Crew custody read never turns an Online probe into an error."""
+        from unittest.mock import patch
+
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, "srv")
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("vault read failed")
+
+        monkeypatch.setattr(crew_oauth, "routed_custom_key", _boom)
+        with patch(
+            "kiro_crew.mcp_discovery.aiohttp.ClientSession",
+            return_value=self._handshake_session(200),
+        ):
+            probed = (await _probe_remote(list_servers()[0])).to_dict()
+        assert probed["status"] == "ok" and probed["tools"] == ["x"]
+        assert "authCrewHeld" not in probed and not probed.get("error")
 
     @pytest.mark.parametrize(
         "spec",
@@ -529,19 +879,33 @@ class TestQuarantinedServersAreNotSpawned:
 
         return fake_probe
 
+    @staticmethod
+    def _answers(spawned: list[str]):
+        """A ``probe_server`` stand-in for a server that answers its handshake."""
+
+        async def fake_probe(server):
+            spawned.append(server.name)
+            server.status = "ok"
+            server.error = ""
+            _cache_probe(server)
+            return server
+
+        return fake_probe
+
     async def _pass(self, monkeypatch, spawned: list[str]) -> list:
         """One discovery pass, folded back into the store like the dashboard's.
 
         ``dashboard/handlers/mcp_probe.py`` calls ``probe_all`` and then hands
         ``_record_probe_verdicts`` EVERY row it returned -- it does not know which
-        ones were spawned. This helper must do the same, or it tests a caller that
-        does not exist and hides what the real one does with an unprobed row.
+        ones were spawned. This helper calls that same function, or it would test a
+        caller that does not exist and hide what the real one does with an
+        unprobed row.
         """
-        from kiro_crew import mcp_quarantine
+        from kiro_crew.dashboard.handlers.mcp_probe import _record_probe_verdicts
         from kiro_crew.mcp_discovery import probe_all
 
         probed = await probe_all()
-        mcp_quarantine.record_verdicts([(s.name, s.status, s.error) for s in probed])
+        _record_probe_verdicts([s.to_dict() for s in probed], probed)
         return probed
 
     @pytest.mark.asyncio
@@ -655,6 +1019,53 @@ class TestQuarantinedServersAreNotSpawned:
         # that clears it and the switch that turns the whole thing off.
         assert "/api/mcp/quarantine/clear" in message
         assert "agent.mcp_quarantine_after_failures" in message
+
+    @pytest.mark.asyncio
+    async def test_a_changed_launch_is_probed_again(self, tmp_path, monkeypatch) -> None:
+        """A fixed command is a launch that has never failed, so no reset is needed.
+
+        Held by name alone, a server whose dead versioned path is replaced by a
+        working one would never be probed, so the good handshake that clears its
+        record could never happen.
+        """
+        from kiro_crew import mcp_quarantine
+
+        self._wedged_config(tmp_path, monkeypatch)
+        spawned: list[str] = []
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._always_times_out(spawned))
+        for _ in range(self.LIMIT + 1):
+            await self._pass(monkeypatch, spawned)
+        assert spawned == ["wedged"] * self.LIMIT
+
+        (tmp_path / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"wedged": {"command": "now-works"}}})
+        )
+        spawned.clear()
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._answers(spawned))
+        probed = await self._pass(monkeypatch, spawned)
+
+        assert spawned == ["wedged"]
+        assert probed[0].status == "ok"
+        assert mcp_quarantine.state_for("wedged") is None
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_names_no_launch_is_probed_again(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A crossing on file with no launch cannot say the current one failed."""
+        from kiro_crew import mcp_quarantine
+
+        self._wedged_config(tmp_path, monkeypatch)
+        for _ in range(self.LIMIT):
+            mcp_quarantine.record_verdicts([("wedged", "error", "boom")])
+        assert mcp_quarantine.state_for("wedged")["failing"] is True
+
+        spawned: list[str] = []
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._always_times_out(spawned))
+        await self._pass(monkeypatch, spawned)
+
+        assert spawned == ["wedged"]
+        assert mcp_quarantine.state_for("wedged")["fails"] == 1
 
     @pytest.mark.asyncio
     async def test_clearing_the_quarantine_restores_spawning(self, tmp_path, monkeypatch) -> None:

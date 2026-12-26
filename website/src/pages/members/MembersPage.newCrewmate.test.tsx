@@ -25,6 +25,8 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
@@ -208,8 +210,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -237,7 +241,7 @@ vi.mock('../../components/ChatPane', async () => {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
-      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'} data-push-to-talk={rest.pushToTalk ? '1' : '0'}>
+      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'} data-push-to-talk={rest.pushToTalk ? '1' : '0'} data-find-in-chat={rest.findInChat ? '1' : '0'}>
         {slotKey}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
@@ -367,7 +371,7 @@ describe('New mate dialog', () => {
       fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
       expect(askToLeave()).toBe('false')
       // The modal's own leave-draft wording (the dialog closes; the page is left).
-      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New Bot dialog closes and what you typed is lost.')
+      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New bot dialog closes and what you typed is lost.')
       expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
       // Accepting the prompt lets the navigation through.
       confirmSpy.mockReturnValue(true)
@@ -386,7 +390,7 @@ describe('New mate dialog', () => {
       fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
       // Stay: the row asked, the user kept the draft, nothing moved.
       clickRailMembers()
-      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New Bot dialog closes and what you typed is lost.')
+      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New bot dialog closes and what you typed is lost.')
       expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
       expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('radar')
       expect(currentUrl()).toBe('/members?member=oncall')
@@ -420,7 +424,7 @@ describe('New mate dialog', () => {
       // so the page asks the card's own guard before it would drop the text.
       clickRawMembers()
       await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
-      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New Bot dialog closes and what you typed is lost.')
+      expect(confirmSpy).toHaveBeenCalledWith('Leave this page? The New bot dialog closes and what you typed is lost.')
       expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
       expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('radar')
       confirmSpy.mockReturnValue(true)
@@ -509,8 +513,11 @@ describe('New mate dialog', () => {
       fireEvent.click(screen.getByTestId('crewmate-create-submit'))
       await waitFor(() => expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1))
       expect(askToLeave()).toBe('false')
-      expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringMatching(/^Leave while the Bot is being created\?/))
+      expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringMatching(/^Leave while the bot is being created\?/))
+      // Let the create and its follow-up land: the card closes, then the + is free.
       finish({ ok: true })
+      await waitFor(() => expect(screen.queryByTestId('crewmate-create-form')).toBeNull())
+      await waitForAddCrewmate(false)
     } finally {
       confirmSpy.mockRestore()
     }
@@ -673,12 +680,22 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1))
     // The body is sent; a value typed now would never reach it and would be
     // lost when success closes the dialog — so nothing under the form takes
-    // input: one disabled fieldset covers the fields that have no `disabled`
-    // prop of their own (workspace / model / triggers / colour) as well.
-    expect(screen.getByTestId('crewmate-create-fieldset')).toBeDisabled()
-    expect(triggers).toBeDisabled()
+    // input. Enter in any TEXT field (Name, Job, the hex colour, and Triggers)
+    // implicitly submits the form, so every text field is HELD with readOnly +
+    // aria-disabled — focusable, refusing edits — rather than natively disabled
+    // (which would blur the pressed control to <body>). The non-text controls
+    // (the workspace/model selects) and the Advanced toggle cannot submit, so
+    // they keep the native lock.
+    const name = screen.getByLabelText('Name') as HTMLInputElement
+    expect(triggers).toHaveAttribute('aria-disabled', 'true')
+    expect((triggers as HTMLInputElement).readOnly).toBe(true)
+    expect(triggers).not.toBeDisabled()
     expect(screen.getByTestId('crewmate-create-advanced-toggle')).toBeDisabled()
-    expect(screen.getByLabelText('Name')).toBeDisabled()
+    expect(name).toHaveAttribute('aria-disabled', 'true')
+    expect(name.readOnly).toBe(true)
+    expect(name).not.toBeDisabled()
+    expect(screen.getByTestId('crewmate-create-submit')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('crewmate-create-submit')).not.toBeDisabled()
     expect(screen.getByTestId('crewmate-create-submit')).toHaveTextContent('Creating…')
     finish({ ok: true })
     await waitFor(() => expect(screen.queryByTestId('crewmate-create-form')).toBeNull())
@@ -691,7 +708,7 @@ describe('New mate dialog', () => {
     // Capture the create modal while it is still the active dialog: once the
     // nested New workspace form opens, the create modal goes inert
     // (aria-hidden), which removes its `dialog` role from the a11y tree.
-    const outerDialog = screen.getByRole('dialog', { name: 'New Bot' })
+    const outerDialog = screen.getByRole('dialog', { name: 'New bot' })
     unfoldAdvanced()
     const workspace = await screen.findByRole('combobox', { name: 'Workspace' })
     fireEvent.keyDown(workspace, { key: 'ArrowDown' })
@@ -714,9 +731,9 @@ describe('New mate dialog', () => {
     const wsName2 = await screen.findByPlaceholderText('e.g. oncall')
     fireEvent.change(wsName2, { target: { value: 'staging' } })
     fireEvent.keyDown(wsName2, { key: 'Escape' })
-    // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    await new Promise((r) => setTimeout(r, 50))
+    // An accepted Escape enables the outer modal's X in the same tick, before
+    // the form itself has left the page.
+    expect(within(outerDialog).getByRole('button', { name: 'Close', hidden: true })).toBeDisabled()
     expect(screen.getByPlaceholderText('e.g. oncall')).toHaveValue('staging')
     expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
     // The explicit Cancel is the deliberate way out.
@@ -728,7 +745,7 @@ describe('New mate dialog', () => {
 
   it('a workspace created from Advanced is picked at once; a reopened dialog is not rewritten by the late refresh', async () => {
     const wsMock = api.workspaces as ReturnType<typeof vi.fn>
-    await renderPage([row()])
+    const { queryClient } = await renderPage([row()])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
     await openDialog()
     unfoldAdvanced()
@@ -749,15 +766,14 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workspace' })).toHaveTextContent('staging'))
     // Dismiss and reopen while the refresh is still pending: the fresh form
     // says default, and the refresh landing later must not change that.
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'New Bot' })).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'New bot' })).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByTestId('crewmate-create-form')).toBeNull())
     await openDialog()
     unfoldAdvanced()
     expect(await screen.findByRole('combobox', { name: 'Workspace' })).toHaveTextContent('Its own workspace (created automatically)')
+    expect(queryClient.isFetching({ queryKey: ['workspaces'] })).toBe(1)
     finishRefresh({ workspaces: [{ name: 'default' }, { name: 'staging' }] })
-    // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    await new Promise((r) => setTimeout(r, 20))
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['workspaces'] })).toBe(0))
     expect(screen.getByRole('combobox', { name: 'Workspace' })).toHaveTextContent('Its own workspace (created automatically)')
   })
 
@@ -794,9 +810,10 @@ describe('New mate dialog', () => {
   }
   const cachedWorkspaceNames = (queryClient: { getQueryData: (k: unknown[]) => unknown }) =>
     ((queryClient.getQueryData(['workspaces']) as { workspaces?: { name: string }[] } | undefined)?.workspaces ?? []).map((w) => w.name)
-  // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-  // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-  const settle = () => new Promise((r) => setTimeout(r, 30))
+  /** Wait for the late answer itself: the one trace it may leave is the cached
+   *  list marked stale, which is also how we know it has been dealt with. */
+  const staleAnswerLanded = (queryClient: { getQueryState: (k: unknown[]) => { isInvalidated: boolean } | undefined }) =>
+    waitFor(() => expect(queryClient.getQueryState(['workspaces'])?.isInvalidated).toBe(true))
   /** The stale-completion contract, whole: no pick, no cache entry, no refetch. */
   const expectStaleDropped = (queryClient: { getQueryData: (k: unknown[]) => unknown }, readsSince: () => number, readsAtClose: number) => {
     expect(screen.getByRole('combobox', { name: 'Workspace' })).toHaveTextContent('Its own workspace (created automatically)')
@@ -816,12 +833,12 @@ describe('New mate dialog', () => {
     const readsAtClose = readsSince()
     // The POST lands anyway. A stale generation: dropped whole.
     finish()
-    await settle()
+    await staleAnswerLanded(queryClient)
     expectStaleDropped(queryClient, readsSince, readsAtClose)
     expect(cachedWorkspaceNames(queryClient)).toEqual(before)
     // And the parent modal's own exit (its header X, "Close") is live again:
     // the nested dialog is closed for good.
-    expect(within(screen.getByRole('dialog', { name: 'New Bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
+    expect(within(screen.getByRole('dialog', { name: 'New bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
   })
 
   it('a workspace create that answers after the nested form\'s X does not change the parent\'s pick or the cache', async () => {
@@ -835,9 +852,9 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(screen.queryByPlaceholderText('e.g. oncall')).toBeNull())
     const readsAtClose = readsSince()
     finish()
-    await settle()
+    await staleAnswerLanded(queryClient)
     expectStaleDropped(queryClient, readsSince, readsAtClose)
-    expect(within(screen.getByRole('dialog', { name: 'New Bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
+    expect(within(screen.getByRole('dialog', { name: 'New bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
   })
 
   it('a workspace create that answers after the nested form was dismissed with Escape does not change the parent\'s pick', async () => {
@@ -852,7 +869,7 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(screen.queryByPlaceholderText('e.g. oncall')).toBeNull())
     const readsAtClose = readsSince()
     finish()
-    await settle()
+    await staleAnswerLanded(queryClient)
     expectStaleDropped(queryClient, readsSince, readsAtClose)
   })
 
@@ -903,7 +920,7 @@ describe('New mate dialog', () => {
       await waitFor(() => expect(screen.queryByTestId('crewmate-create-form')).toBeNull())
       const readsAtClose = readsSince()
       finish()
-      await settle()
+      await staleAnswerLanded(queryClient)
       expect(cachedWorkspaceNames(queryClient)).not.toContain('staging')
       expect(readsSince()).toBe(readsAtClose)
       // Reopened: a fresh draft, and the stale name is nowhere in it.
@@ -923,7 +940,7 @@ describe('New mate dialog', () => {
       unmount()
       const readsAtClose = readsSince()
       finish()
-      await settle()
+      await staleAnswerLanded(queryClient)
       expect(cachedWorkspaceNames(queryClient)).not.toContain('staging')
       expect(readsSince()).toBe(readsAtClose)
     })
@@ -950,7 +967,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Couldn't create the Bot. Nothing was created — try again.")
+    expect(notice).toHaveTextContent("Couldn't create the bot. Nothing was created — try again.")
     expect(notice).not.toHaveTextContent(/Failed to fetch/)
     // "Nothing was created" was CHECKED, not assumed: the roster was re-read
     // (arrival + reconcile) and radar is not on it.
@@ -976,7 +993,7 @@ describe('New mate dialog', () => {
     })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent('A Bot named radar already exists.')
+    expect(notice).toHaveTextContent('A bot named radar already exists.')
     // Dialog still open; no chat opened for radar, no greeting, one POST.
     expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
     expect(api.memberThread).not.toHaveBeenCalledWith('radar')
@@ -1011,7 +1028,7 @@ describe('New mate dialog', () => {
     // The attempted name leads the sentence, so the notice cannot be read as
     // the nameless retry-safe "couldn't create the crewmate" one.
     expect(notice).toHaveTextContent("Couldn't confirm whether radar was created. Check the list before trying again.")
-    expect(notice).not.toHaveTextContent(/the Bot was created/)
+    expect(notice).not.toHaveTextContent(/the bot was created/)
     expect(notice).not.toHaveTextContent(/Nothing was created/)
     expect(screen.getByTestId('crewmate-create-form')).toBeInTheDocument()
     expect(api.sendChat).not.toHaveBeenCalled()
@@ -1020,7 +1037,7 @@ describe('New mate dialog', () => {
     // under the field with NO request — one POST in total.
     expect(await rosterRow('radar')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
-    expect(await screen.findByTestId('crewmate-create-name-hint')).toHaveTextContent('A Bot named radar already exists.')
+    expect(await screen.findByTestId('crewmate-create-name-hint')).toHaveTextContent('A bot named radar already exists.')
     expect(screen.queryByTestId('crewmate-create-unconfirmed')).toBeNull()
     expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1)
   })
@@ -1049,16 +1066,19 @@ describe('New mate dialog', () => {
     await stepCreateClock(RECONCILE_BOUND_MS - 1)
     expect(screen.queryByTestId('crewmate-create-unconfirmed')).toBeNull()
     expect(screen.getByTestId('crewmate-create-submit')).toHaveTextContent('Creating…')
-    expect(screen.getByTestId('crewmate-create-fieldset')).toBeDisabled()
+    // Held while the POST is out: Create keeps focus-ability under
+    // aria-disabled rather than a native lock that would blur it.
+    expect(screen.getByTestId('crewmate-create-submit')).toHaveAttribute('aria-disabled', 'true')
     await stepCreateClock(1)
     const notice = screen.getByTestId('crewmate-create-unconfirmed')
     // The reconcile read is the stalled one: only the bound can have ended it.
     expect(membersMock.mock.results.some((r) => r.value === stalled)).toBe(true)
     expect(notice).toHaveTextContent("Couldn't confirm whether radar was created. Check the list before trying again.")
     expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1)
-    // Unlocked again: the mutation settled, so the modal's Close is live.
-    expect(screen.getByTestId('crewmate-create-fieldset')).not.toBeDisabled()
-    expect(within(screen.getByRole('dialog', { name: 'New Bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
+    // Unlocked again: the mutation settled, so Create is no longer held and
+    // the modal's Close is live.
+    expect(screen.getByTestId('crewmate-create-submit')).not.toHaveAttribute('aria-disabled')
+    expect(within(screen.getByRole('dialog', { name: 'New bot' })).getByRole('button', { name: 'Close' })).toBeEnabled()
     expect(api.sendChat).not.toHaveBeenCalled()
   })
 
@@ -1151,12 +1171,15 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(threadMock).toHaveBeenCalledTimes(3))
     await waitFor(() => expect(api.memberGreet).toHaveBeenCalledWith('radar'), PANE_READY)
     // A further re-open asks nothing more in this tab, and nothing is ever
-    // sent in the user's name.
+    // sent in the user's name. The side panel says the thread is opening until
+    // the POST answers, so that line leaving is the re-open having landed.
+    let confirmOpen: (v: unknown) => void = () => {}
+    threadMock.mockImplementationOnce(() => new Promise((resolve) => { confirmOpen = resolve }))
     fireEvent.click(await rosterRow('radar'))
     await waitFor(() => expect(threadMock).toHaveBeenCalledTimes(4))
-    // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    await new Promise((r) => setTimeout(r, 50))
+    const opening = await screen.findByText('Opening the conversation…')
+    confirmOpen({ slot_key: 'member-radar', slug: 'radar', member: 'radar', created: false })
+    await waitFor(() => expect(opening).not.toBeInTheDocument())
     expect(api.memberGreet).toHaveBeenCalledTimes(1)
     expect(sendMock).not.toHaveBeenCalled()
   })
@@ -1167,14 +1190,18 @@ describe('MembersPage: the dictation key under the New crewmate card (#24967)', 
     await renderPage([row()])
     const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
     await waitFor(() => expect(pane).toHaveAttribute('data-push-to-talk', '1'))
+    expect(pane).toHaveAttribute('data-find-in-chat', '1')
     await clickAddAdvanced()
     await screen.findByTestId('crewmate-create-form')
     // The key listens on the whole document: under the card it would dictate
     // into, and could send to, the hidden chat.
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-push-to-talk', '0'))
+    // ⌘F / Ctrl+F gives the key back to the browser under the card too (#39585).
+    expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-find-in-chat', '0')
     // An empty card closes on the rail's Crewmates entry (no draft to guard).
     clickRailMembers()
     await waitFor(() => expect(screen.queryByTestId('crewmate-create-form')).toBeNull())
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-push-to-talk', '1'))
+    expect(screen.getByTestId('chat-pane-stub')).toHaveAttribute('data-find-in-chat', '1')
   })
 })

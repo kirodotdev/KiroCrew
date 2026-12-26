@@ -45,19 +45,24 @@ def test_the_override_anchored_credential_spellings_are_masked_too(tmp_path) -> 
     assert os.path.join(resolved, ".env") in hidden
 
 
-def test_the_remedy_names_the_vault_and_the_mapping_not_a_file() -> None:
-    """The operator's action changed, so the standing advice had to change with it.
+def test_the_remedy_names_the_provider_key_field_and_the_vault_not_a_file() -> None:
+    """Both strings send the user to the one dashboard place that saves the key.
 
     Telling this operator to "save a key in the harness's configuration" would send
-    them to a file the child mask now hides. Both strings name the two steps that do
-    work: store the secret, then map it.
+    them to a file the child mask hides, and a config key alone has no dashboard
+    path. Both strings name the Provider key field, which saves the secret and maps
+    it, and Settings > Secrets, where the saved entry is listed.
     """
     from kiro_crew.agent_sdk import host_auth
 
     declaration = host_auth.declaration_for(ACP_BACKEND_DEEPSEEK)
     for text in (declaration.sign_in_remedy, declaration.signed_out_message):
+        assert "Agent Harness" in text
+        assert "DeepSeek Harness" in text
+        assert "Provider key" in text
         assert "Secrets" in text
-        assert "deepseek_env" in text
+    # The field is THE fix: the short message never sends the user to a config key.
+    assert "deepseek_env" not in declaration.signed_out_message
     # A locally served model needs no key at all, so the standing remedy still
     # states the action and asserts no state.
     assert "needs no key" in declaration.sign_in_remedy
@@ -178,6 +183,26 @@ def test_every_scrub_class_name_crew_writes_on_the_child_is_reserved() -> None:
     for name in sorted(names):
         with pytest.raises(ValueError, match="sets on this child itself"):
             client_module._validate_deepseek_env_mapping({name: "secret://dsh-proof"})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "kirocrew_session_key",
+        "Kirocrew_Session_Key",
+        "kirocrew_stub_session_token",
+        "kiro_api_key",
+        "dsh_api_key",
+    ],
+)
+def test_on_windows_a_case_variant_of_a_reserved_name_is_refused(monkeypatch, name: str) -> None:
+    """Windows treats this spelling as the reserved name itself."""
+    from kiro_crew.acp import client as client_module
+
+    monkeypatch.setattr(deepseek_mod.os, "name", "nt")
+    with pytest.raises(ValueError, match="sets on this child itself") as refused:
+        client_module._validate_deepseek_env_mapping({name: "secret://dsh-proof"})
+    assert repr(name) in str(refused.value)
 
 
 def test_a_provider_key_mapping_the_harness_honours_is_accepted() -> None:
@@ -494,7 +519,9 @@ def _dsh_vault_spawn(tmp_path, monkeypatch, *, mapping, secret=None):
         deepseek_mod, "_seal_deepseek_gate_extension", lambda: str(tmp_path / "sealed.mjs")
     )
     monkeypatch.setattr(
-        deepseek_mod, "_write_deepseek_gate_patch", lambda _ext: str(tmp_path / "patch.yml")
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda _ext, _version="": str(tmp_path / "patch.yml"),
     )
     monkeypatch.setattr(deepseek_mod, "_verify_deepseek_gate", lambda *a, **k: ("", ""))
     monkeypatch.setattr(launch_mod, "_unlink_readback_launcher", lambda _p: None)

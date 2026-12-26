@@ -14,9 +14,16 @@ const resolveAskAfterSend = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('../../lib/resolveAskAfterSend', () => ({ resolveAskAfterSend }))
 // No shared-Crew revision read in these tests: the press-time base is simply unknown.
 vi.mock('../../hooks/sharedCrew/sendRevisionSeed', () => ({ baseRevisionForPress: async () => undefined }))
+vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: vi.fn() } }))
+const announceSentIn = vi.hoisted(() => vi.fn())
+vi.mock('../../hooks/useTranscriptAnnouncement', async importActual => ({
+  ...await importActual<typeof import('../../hooks/useTranscriptAnnouncement')>(),
+  announceSentIn,
+}))
 
 const api = vi.hoisted(() => ({
   approveChatSlot: vi.fn(),
+  decideApproval: vi.fn(),
   resolveApproval: vi.fn(),
   sessionSummary: vi.fn(),
   chatSlotDetail: vi.fn(),
@@ -26,13 +33,15 @@ vi.mock('../../api/client', async importActual => {
   return { ...actual, api }
 })
 
+import mermaid from 'mermaid'
 import NeedsMeHoverLayer, { CLOSE_GRACE_MS, FINE_POINTER_QUERY, OPEN_DELAY_MS } from './NeedsMeHoverCard'
-import { collectAsks, pickRecap } from './needsMeCard'
+import { collectAsks } from './needsMeCard'
+import { pickRecap } from '../../types/sessionSummary'
 import { store } from '../../store'
 import { sseSlots } from '../../store/dashboardSlice'
 import { clearQuestionCard, setQuestionCard } from '../../store/chatSlice'
-import { turnOnCrewModePreview } from '../../test/crewModePreview'
 import { sendRaceNoticeFor } from '../../api/sendRace'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 const LONG_COMMAND = "npx playwright test tests/auth --project=chromium --workers=2 --reporter=line --grep '@redirect' && git log --oneline -3"
 
@@ -50,6 +59,7 @@ const SLOTS: ChatSlot[] = [
   { key: 'ask', title: 'Release notes', messages: 5, running: true, needs_input: true },
   { key: 'worker', title: 'Crew worker', messages: 6, running: true, pending_approval: true, crew_root: 'conductor-1' },
   { key: 'choice', title: 'Pick a plan', messages: 4, running: false, has_options: true, options: ['Upgrade both', 'Pin until next week'], last_message: 'Upgrade both now, or pin until next week?' },
+  { key: 'deploy', title: 'Ship it', messages: 4, running: false, has_options: true, options: ['@deploy', 'Approve $40 spend'], last_message: 'Deploy now?' },
 ] as ChatSlot[]
 
 let fine = true
@@ -79,9 +89,15 @@ function Sidebar() {
   )
 }
 
-function mount() {
+function mount(below?: string[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<Provider store={store}><QueryClientProvider client={qc}><Sidebar /></QueryClientProvider></Provider>)
+  return render(<Provider store={store}><QueryClientProvider client={qc}>{below && <FlyoutBelow log={below} />}<Sidebar /></QueryClientProvider></Provider>)
+}
+
+/** A lower Escape layer, as the sidebar flyout the rows sit in registers one. */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
 }
 
 function hover(key: string) {
@@ -100,11 +116,13 @@ beforeEach(() => {
     key: slot, running: true, total: 2, has_more: false, next_before: 0,
     messages: slot === 'choice'
       ? [{ role: 'assistant', content: 'Two packages have major updates. Upgrade both now, or pin until next week?', cls: '' } as ChatMessage]
+      : slot === 'deploy'
+      ? [{ role: 'assistant', content: 'The build is green. Deploy now?', cls: '' } as ChatMessage]
       : slot === 'blocked'
       ? [permission({ approval_id: 'req-9', mid: 'mid-9', deny_override_rule: 'rm-rf' })]
       : [permission()],
   }))
-  api.approveChatSlot.mockResolvedValue({ ok: true })
+  api.decideApproval.mockResolvedValue({ ok: true })
   sendTurn.mockResolvedValue({ status: 'dispatched' })
 })
 afterEach(() => {
@@ -122,7 +140,7 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.getByTestId('needs-me-recap').textContent).toBe('Ready to push.')
     expect(screen.queryByRole('button', { name: /^open/i })).toBeNull()
     expect(screen.getByTestId('needs-me-purpose').textContent).toBe('Run the auth tests, then show the last commits')
-    expect(screen.getByText('Replies go to the chat. Use Approve or Deny above.')).toBeTruthy()
+    expect(screen.getByText('Replies go to the chat. To decide, use the buttons above.')).toBeTruthy()
     expect(screen.getByTestId('needs-me-decision-hint').textContent).toBe('Approve lets the agent do this once. Deny skips it.')
   })
 
@@ -142,6 +160,16 @@ describe('NeedsMeHoverCard', () => {
     expect(row.textContent).toContain('Upgrade both')
     expect(row.textContent).toContain('Pin until next week')
     expect(screen.getByTestId('needs-me-recap').textContent).toBe('No recap yet.')
+  })
+
+  it('still shows the reply when every option is command-shaped, listed as text', async () => {
+    mount()
+    hover('deploy')
+    const ask = await screen.findByText('The build is green. Deploy now?')
+    const row = ask.closest('[data-kind="reply"]')!
+    expect(row.textContent).toContain('@deploy')
+    expect(row.textContent).toContain('Approve $40 spend')
+    expect(row.querySelector('button')).toBeNull()
   })
 
   it('shows a notice when the approvals cannot be loaded', async () => {
@@ -220,7 +248,7 @@ describe('NeedsMeHoverCard', () => {
 
   it('names the verdict when another tab answered first', async () => {
     const { ApiError } = await vi.importActual<typeof import('../../api/client')>('../../api/client')
-    api.approveChatSlot.mockRejectedValue(new ApiError(409, 'already resolved', JSON.stringify({ code: 'already_resolved', decision: { decision_id: 'd1', outcome: 'rejected' } })))
+    api.decideApproval.mockRejectedValue(new ApiError(409, 'already resolved', JSON.stringify({ code: 'already_resolved', decision: { decision_id: 'd1', outcome: 'rejected' } })))
     mount()
     hover('gate')
     fireEvent.click(await screen.findByRole('button', { name: 'Approve Shell' }))
@@ -294,13 +322,43 @@ describe('NeedsMeHoverCard', () => {
     hover('gate')
     fireEvent.click(await screen.findByRole('button', { name: 'Approve Shell' }))
     await screen.findByText('Approved')
-    expect(api.approveChatSlot).toHaveBeenCalledTimes(1)
-    const [slot, action, extra] = api.approveChatSlot.mock.calls[0]
-    expect(slot).toBe('gate')
-    expect(action).toBe('approved')
-    expect(extra).toMatchObject({ origin: 'native', request_id: 'req-1', request_mid: 'mid-1' })
-    expect(typeof extra.response_id).toBe('string')
+    expect(api.decideApproval).toHaveBeenCalledTimes(1)
+    const [target, action, responseId] = api.decideApproval.mock.calls[0]
+    expect(target).toEqual({ origin: 'native', id: 'req-1', slot: 'gate', mid: 'mid-1' })
+    expect(action).toBe('approve')
+    expect(typeof responseId).toBe('string')
     expect(api.resolveApproval).not.toHaveBeenCalled()
+    expect(api.approveChatSlot).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+  })
+
+  it('names what a yes covers for the rest of the session', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ session_allow: 'aws ec2' })],
+    })
+    mount()
+    hover('gate')
+    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands' })
+    // Not the filled button, and never without the line that it cannot be undone.
+    expect(allow).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it says the yes is for once.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
+  })
+
+  it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
+    const { ApiError } = await vi.importActual<typeof import('../../api/client')>('../../api/client')
+    api.decideApproval.mockRejectedValue(new ApiError(404, 'not pending'))
+    mount()
+    hover('gate')
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve Shell' }))
+    const notice = await screen.findByText(/no longer waiting on it/)
+    expect(notice.closest('[role="status"]')).not.toBeNull()
+    expect(notice.closest('[role="alert"]')).toBeNull()
+    expect(screen.queryByText('Expired')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
   })
 
@@ -309,12 +367,11 @@ describe('NeedsMeHoverCard', () => {
     hover('gate')
     fireEvent.click(await screen.findByRole('button', { name: 'Deny Shell' }))
     await screen.findByText('Denied')
-    expect(api.approveChatSlot.mock.calls[0][1]).toBe('rejected_once')
-    expect(api.approveChatSlot.mock.calls[0][2]).toMatchObject({ origin: 'native', request_mid: 'mid-1' })
+    expect(api.decideApproval.mock.calls[0][1]).toBe('reject_once')
+    expect(api.decideApproval.mock.calls[0][0]).toMatchObject({ origin: 'native', mid: 'mid-1' })
   })
 
   it('shows a Crew Mode worker approval without decision buttons', async () => {
-    turnOnCrewModePreview()
     mount()
     hover('worker')
     await screen.findByTestId('needs-me-command')
@@ -329,10 +386,45 @@ describe('NeedsMeHoverCard', () => {
     const box = await screen.findByTestId('needs-me-reply')
     fireEvent.change(box, { target: { value: 'half typed' } })
     fireEvent.focusOut(box, { relatedTarget: null })
-    // Let any exit animation finish: a closed card would be gone after this.
+    // Long enough that a closed card would be gone by now.
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     expect(screen.getByTestId('needs-me-card')).toBeTruthy()
     expect((screen.getByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
+  })
+
+  it('a press outside closes the card even while a draft holds it, and reopening brings the draft back', async () => {
+    mount()
+    hover('gate')
+    const box = await screen.findByTestId('needs-me-reply')
+    fireEvent.change(box, { target: { value: 'half typed' } })
+    box.focus()
+    fireEvent.pointerDown(screen.getByTestId('needs-me-card'))
+    // Long enough that a closed card would be gone by now.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByTestId('needs-me-card')).toBeTruthy()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    hover('gate')
+    expect((await screen.findByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
+  })
+
+  it('a press inside a viewer the card opened in a portal keeps the card and the viewer', async () => {
+    vi.mocked(mermaid.render).mockResolvedValue({ svg: '<svg></svg>' } as never)
+    store.dispatch(setQuestionCard({ slot: 'ask', ask_id: 'a1', questions: [{ question: '```mermaid\ngraph TD;A-->B\n```', options: [] }] }))
+    mount()
+    hover('ask')
+    const card = await screen.findByTestId('needs-me-card')
+    // Chain: MermaidBlock.draw() -> dynamic import('mermaid') -> render -> SVG install. The wait sits behind that
+    // lazy boundary, so it carries an explicit ceiling instead of the 1000 ms default.
+    const figure = await waitFor(() => { const f = card.querySelector('figure.cursor-zoom-in'); expect(f).toBeTruthy(); return f as HTMLElement }, { timeout: 5000 })
+    fireEvent.click(figure)
+    const viewer = await waitFor(() => { const v = document.querySelector('[role="dialog"][aria-modal="true"]'); expect(v).toBeTruthy(); return v as HTMLElement })
+    // The viewer is portalled out of the card's DOM: only the React tree joins them.
+    expect(card.contains(viewer)).toBe(false)
+    fireEvent.pointerDown(viewer)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByTestId('needs-me-card')).toBeTruthy()
+    expect(viewer.isConnected).toBe(true)
   })
 
   it('lists a question card in full with no action button', async () => {
@@ -357,6 +449,8 @@ describe('NeedsMeHoverCard', () => {
     await screen.findByText('Sent.')
     expect(sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'push after the tests pass', slot: 'gate' }))
     expect(typeof sendTurn.mock.calls[0][0].race.idempotencyKey).toBe('string')
+    // Spoken in that session's transcript, as a composer send is.
+    expect(announceSentIn).toHaveBeenCalledWith('gate', 'push after the tests pass')
   })
 
   it('keeps text typed while the send was in flight', async () => {
@@ -408,6 +502,34 @@ describe('NeedsMeHoverCard', () => {
     expect(row).toHaveFocus()
   })
 
+  it('one Escape in the reply closes only the card over the flyout; the next reaches the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    const row = screen.getByTestId('row-gate')
+    row.focus()
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+    const box = await screen.findByTestId('needs-me-reply')
+    await waitFor(() => expect(box).toHaveFocus())
+    fireEvent.keyDown(box, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(row).toHaveFocus()
+    expect(log).toEqual([])
+    fireEvent.keyDown(row, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
+  })
+
+  it('one Escape outside the card closes only the card over the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    hover('gate')
+    await screen.findByTestId('needs-me-card')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(log).toEqual([])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
+  })
+
   it('closes when the pointer leaves the sidebar', async () => {
     const { container } = mount()
     hover('gate')
@@ -415,6 +537,103 @@ describe('NeedsMeHoverCard', () => {
     fireEvent.pointerLeave(container.firstElementChild!)
     act(() => { vi.advanceTimersByTime(CLOSE_GRACE_MS + 10) })
     await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+  })
+
+  it('stays open when the pointer moves from the row onto the card, and closes after leaving both', async () => {
+    const { container } = mount()
+    hover('gate')
+    const card = await screen.findByTestId('needs-me-card')
+    // A browser's order for one move off the row onto the card: the row's out (which
+    // React turns into the card's pointer-enter), then the sidebar's own leave. The
+    // leave is dispatched raw: RTL's pointerLeave also fires a pointerout, which would
+    // run the card's pointer-enter a second time, after the leave, as no browser does.
+    fireEvent.pointerOut(screen.getByTestId('row-gate'), { relatedTarget: card })
+    container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
+    await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
+    expect(screen.getByTestId('needs-me-card')).toBe(card)
+    fireEvent.pointerOut(card, { relatedTarget: document.body })
+    await act(async () => { vi.advanceTimersByTime(CLOSE_GRACE_MS * 3) })
+    expect(screen.queryByTestId('needs-me-card')).toBeNull()
+  })
+
+  it('keeps the card when the pointer crosses another needs-me row on its way onto it', async () => {
+    const { container } = mount()
+    hover('gate')
+    const card = await screen.findByTestId('needs-me-card')
+    // Crossing the 'ask' row arms a swap to its card; landing on this card cancels it.
+    fireEvent.pointerOver(screen.getByTestId('row-ask'))
+    fireEvent.pointerOut(screen.getByTestId('row-ask'), { relatedTarget: card })
+    container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
+    await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
+    expect(screen.getByTestId('needs-me-card')).toBe(card)
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+  })
+
+  describe('closing leaves nothing on screen', () => {
+    it('removes the card in the same update as a press outside it', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+    })
+
+    it('removes the card in the same update as the pointer leaving it', async () => {
+      const { container } = mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: document.body }))
+      act(() => { vi.advanceTimersByTime(CLOSE_GRACE_MS + 10) })
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+    })
+
+    it('swaps to the next row with one card on screen at every step', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.pointerOver(screen.getByTestId('row-choice'))
+      act(() => { vi.advanceTimersByTime(100) })
+      await waitFor(() => expect(screen.getByTestId('needs-me-card').getAttribute('aria-label')).toContain('Pick a plan'))
+      expect(screen.getAllByTestId('needs-me-card')).toHaveLength(1)
+    })
+
+    it('Close button removes the card and returns focus to the row', async () => {
+      mount()
+      hover('gate')
+      await screen.findByTestId('needs-me-card')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByTestId('row-gate'))
+    })
+
+    it('Close button closes even while a draft holds the card', async () => {
+      mount()
+      hover('gate')
+      fireEvent.change(await screen.findByTestId('needs-me-reply'), { target: { value: 'half typed' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByTestId('needs-me-card')).toBeNull()
+      hover('gate')
+      expect((await screen.findByTestId('needs-me-reply') as HTMLTextAreaElement).value).toBe('half typed')
+    })
+  })
+
+  it('renders the ask body as markdown, the way the chat does', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'choice', running: false, total: 1, has_more: false, next_before: 0,
+      messages: [{ role: 'assistant', cls: '', content: 'Choose a target:\nprod first\n\nPick **one**:\n\n| Plan | Cost |\n| --- | --- |\n| Upgrade both | 2h |\n\nSee [the notes](https://example.com/notes).\n\n[OPTIONS: Upgrade both | Pin until next week]' } as ChatMessage],
+    })
+    mount()
+    hover('choice')
+    const body = await screen.findByTestId('needs-me-ask-body')
+    await waitFor(() => expect(body.querySelector('table')).not.toBeNull())
+    expect(body.querySelector('td')?.textContent).toBe('Upgrade both')
+    expect(body.querySelector('strong')?.textContent).toBe('one')
+    expect(body.querySelector('a')?.getAttribute('href')).toBe('https://example.com/notes')
+    expect(body.textContent).not.toContain('|')
+    expect(body.textContent).not.toContain('**')
+    expect(body.textContent).not.toContain('[OPTIONS')
+    // A single line break stays a break, as in the plain text this replaced.
+    expect(body.querySelector('p')?.innerHTML).toMatch(/Choose a target:<br\s*\/?>/)
   })
 })
 

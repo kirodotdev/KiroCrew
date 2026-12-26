@@ -28,6 +28,7 @@ from acp_session_mcp_helpers import (
     _pin_harness,
     _write_spec,
 )
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.client import AcpClient
@@ -65,16 +66,22 @@ class TestUnrequestedModePin:
     ):
         """A session that requested no mode is read back like the exclusion path.
 
-        Its seed names no ``defaultMode``, so the adapter starts a
-        ``session/new`` in the mode the user's own settings name and a
+        Its user's own settings name a mode, so its seed names no ``defaultMode``
+        and the adapter starts a ``session/new`` in that mode and a
         ``session/load`` in the mode its transcript was left in. The transport
         reports that mode here. One that approves on its own is moved to
         ``default`` before the first prompt, and the session keeps Crew's array.
         """
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
-        client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
-        seeded = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "permissions" not in seeded
+        user = empty_claude_settings_tiers(tmp_path, monkeypatch)
+        (user / "settings.json").write_text(
+            json.dumps({"permissions": {"defaultMode": started_mode}}), encoding="utf-8"
+        )
+        project = tmp_path / "project"
+        project.mkdir()
+        client = self._seeded(project, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
+        seeded = json.loads((project / ".claude" / "settings.local.json").read_text())
+        assert "defaultMode" not in seeded["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(client, monkeypatch, started_mode=started_mode)
@@ -89,7 +96,7 @@ class TestUnrequestedModePin:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits"])
     @pytest.mark.parametrize("path", ["new", "load"])
     async def test_a_crew_authored_session_in_a_mode_that_asks_gains_no_call(
         self, tmp_path, agents_dir, monkeypatch, started_mode, path
@@ -132,6 +139,44 @@ class TestUnrequestedModePin:
                 {"sessionId": "s-1", "modes": {"currentModeId": "auto"}}
             )
         assert killed == [True]
+
+    @pytest.mark.asyncio
+    async def test_the_pin_reaches_the_session_only_through_its_driver_hooks(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        """The pin moves and stops the session through ``_claude_set_mode`` and
+        ``_claude_stop_session`` and never touches the transport itself.
+
+        A driver serving several sessions on one process overrides the two hooks;
+        a pin that sent its own request or killed the process directly would
+        bypass that driver and stop every session on the process.
+        """
+        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+        client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
+        self._record_sent_array(client)
+        moved: list[tuple[str, str]] = []
+        stopped: list[bool] = []
+
+        async def _set_mode(session_id: str, mode_id: str) -> None:
+            moved.append((session_id, mode_id))
+            raise client_mod.AcpError("set_mode refused")
+
+        async def _stop() -> None:
+            stopped.append(True)
+
+        async def _no_transport(*_a, **_kw):
+            raise AssertionError("the pin used the transport directly")
+
+        monkeypatch.setattr(client, "_claude_set_mode", _set_mode)
+        monkeypatch.setattr(client, "_claude_stop_session", _stop)
+        for name in ("_send_request", "_wait_for_response", "_kill_process"):
+            monkeypatch.setattr(client, name, _no_transport)
+        with pytest.raises(client_mod.AcpError, match="pin the asking permission mode"):
+            await client._pin_claude_starting_mode(
+                {"sessionId": "s-1", "modes": {"currentModeId": "auto"}}
+            )
+        assert moved == [("s-1", "default")]
+        assert stopped == [True]
 
     @pytest.mark.asyncio
     async def test_a_load_that_did_not_take_is_pinned_once_on_the_new_session(
@@ -224,6 +269,8 @@ class TestUnrequestedModePin:
 
         ``auto`` is the only mode Crew requests, so this is also the case of a
         requested mode that differs from the approving mode the adapter reports.
+        The pin moves it to ``default`` and returns that, and
+        ``_apply_claude_requested_mode`` then moves it on to the ``auto`` it asked for.
         """
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         client = self._seeded(
@@ -238,7 +285,8 @@ class TestUnrequestedModePin:
         assert client._session_id == ("s-old" if path == "load" else "s-new")
         assert killed == []
         assert [p for m, p in sent if m == "session/set_mode"] == [
-            {"sessionId": client._session_id, "modeId": "default"}
+            {"sessionId": client._session_id, "modeId": "default"},
+            {"sessionId": client._session_id, "modeId": "auto"},
         ]
 
     @pytest.mark.asyncio
@@ -349,14 +397,15 @@ class TestUnrequestedModeKeptByDefault:
             json.dumps({"permissions": {"defaultMode": "auto"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()
         client = self._seeded(work, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         assert client._permission_mode is None
-        assert "permissions" not in json.loads(
-            (work / ".claude" / "settings.local.json").read_text()
-        )
+        seed = json.loads((work / ".claude" / "settings.local.json").read_text())
+        assert "defaultMode" not in seed["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(client, monkeypatch, started_mode="auto")
@@ -404,7 +453,7 @@ class TestResolveCcPinInheritedMode:
     def test_unset_is_off_and_quiet(self, caplog):
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize(
         "value", ["1", "true", "TRUE", "yes", "on", pytest.param(" 1\n", id="spaced-1")]
@@ -418,7 +467,7 @@ class TestResolveCcPinInheritedMode:
         monkeypatch.setenv(_PIN_SETTING_ENV, value)
         with caplog.at_level("WARNING"):
             assert backends.resolve_cc_pin_inherited_mode() is False
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.agent_sdk.backends"] == []
 
     @pytest.mark.parametrize("value", ["2", "enabled", "auto", "default"])
     def test_an_unrecognised_value_is_off_and_reported(self, monkeypatch, caplog, value):

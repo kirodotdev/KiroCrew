@@ -1,9 +1,9 @@
 """The request plumbing every artifact route shares.
 
 JSON and error responses, the owner gate on write routes (``_non_owner_refusal``), the
-capped JSON body read, the saving session's key and source, the SEL audit record, the
-live-refresh broadcast, the off-loop store runner, folder-reference resolution and the
-publish governance refusal.
+capped JSON body read, the saving session's key and source, the app whose own token is
+saving (``creating_app``), the SEL audit record, the live-refresh broadcast, the off-loop
+store runner, folder-reference resolution and the publish governance refusal.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import sel as _sel_mod
+from kiro_crew.artifact_store_pool import artifact_store_executor
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactError,
@@ -33,7 +34,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_audit_metadata,
     _redact_text,
 )
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.notifications.bus import _finite_json
 from kiro_crew.publish_governance import bind_egress_session, publish_denied_reason
 from kiro_crew.validation import infer_use_case
@@ -111,6 +111,41 @@ def _anchor_int_error(anchor: dict[str, Any]) -> str | None:
     return None
 
 
+def _is_agent_call(request: web.Request) -> bool:
+    """True when the caller is the agent transport rather than the dashboard person.
+
+    Two transports reach these routes for an agent: the loopback call that
+    carries ``X-Internal-Secret``, and the agent socket, which sends a
+    capability instead and no secret header. The auth middleware marks both
+    with ``internal_auth`` once it has verified them, so reading the header
+    alone would take a socket agent for the person. Never read from the body.
+    """
+    return "X-Internal-Secret" in request.headers or request.get("internal_auth") is True
+
+
+def creating_app(request: web.Request) -> str:
+    """The installed app whose own app token authenticated *request*, else ``""``.
+
+    The identity an artifact's ``created_by_app`` mark is written from, and the one an
+    app's delete of its own artifact is judged by. It is the app claim token auth
+    verified on an app token (``request["auth_token"]`` set), never a body field or a
+    header. The internal-secret transport is no app's, even where token auth derived an
+    app from its calling session: that secret proves only that the call came from
+    inside, and a process in an agent sandbox can read it. A claim that is not an
+    admissible app name (a dashboard user's empty claim, a Crew API grant's
+    ``local-grant:`` claim) is no app's either.
+    """
+    # Inside the function: a module-level import would add a name the facade serves.
+    from kiro_crew.apps.manifest_names import app_name_error  # noqa: PLC0415
+
+    if request.get("internal_auth") is True or not request.get("auth_token"):
+        return ""
+    claim = request.get("app")
+    if not isinstance(claim, str) or not claim or app_name_error(claim) is not None:
+        return ""
+    return claim
+
+
 async def _non_owner_refusal(request: web.Request, operation: str) -> web.Response | None:
     """Refuse a signed-in dashboard caller who is not the owner; ``None`` admits.
 
@@ -123,7 +158,7 @@ async def _non_owner_refusal(request: web.Request, operation: str) -> web.Respon
     refused by the owner check, which needs a present empty app claim.
 
     Being first on every write route, it is also where the request's session is
-    bound for the enterprise check each publish send runs at dispatch
+    bound for the LTS check each publish send runs at dispatch
     (``publish_governance.dispatch_denied_reason``).
     """
     bind_egress_session(request)
@@ -153,6 +188,17 @@ def _notify_artifact_update(state: Any, slug: str, version: int, *, deleted: boo
             state.push_artifact_update(slug, version, deleted=deleted)
     except Exception:  # pragma: no cover — fire-and-forget by design
         logger.debug("artifact_update broadcast failed for %s", slug, exc_info=True)
+
+
+def _notify_artifact_folders_changed(state: Any) -> None:
+    """Best-effort ``artifact_folders`` refresh: open windows re-read the folder
+    list and the library, which no per-artifact frame does for a folder that went.
+    Fire-and-forget, as :func:`_notify_artifact_update` is."""
+    try:
+        if state is not None:
+            state.push_refresh("artifact_folders")
+    except Exception:  # pragma: no cover — fire-and-forget by design
+        logger.debug("artifact_folders refresh failed", exc_info=True)
 
 
 async def _read_json_body(request: web.Request) -> dict[str, Any]:
@@ -266,12 +312,15 @@ def _audit(
         logger.debug("SEL audit failed for %s", tool, exc_info=True)
 
 
-def _resolve_folder_ref(ref: Any, *, create_missing: bool) -> tuple[str, str | None]:
+def _resolve_folder_ref(
+    ref: Any, *, create_missing: bool, as_parent: bool = False
+) -> tuple[str, str | None]:
     """Resolve a folder reference (id or ``/``-separated human path) to a folder id.
 
     Returns ``(folder_id, error_message)``. ``None`` / ``""`` / ``"root"`` →
     ``""`` (unfiled/root). When ``create_missing`` is True, missing path
     segments are created (``mkdir -p``); otherwise an unknown path errors.
+    ``as_parent`` is :meth:`ArtifactFolderStore.resolve_path`'s.
     """
     if ref is None:
         return "", None
@@ -280,7 +329,9 @@ def _resolve_folder_ref(ref: Any, *, create_missing: bool) -> tuple[str, str | N
     if len(ref) > 4096:
         return "", "folder reference too long"
     try:
-        fid = get_default_folder_store().resolve_path(ref, create_missing=create_missing)
+        fid = get_default_folder_store().resolve_path(
+            ref, create_missing=create_missing, as_parent=as_parent
+        )
     except ArtifactError as exc:
         # str(exc) can echo the raw LLM-supplied ref (e.g. "folder path not
         # found: <ref>"); redact before it reaches the dashboard via _err().
@@ -288,7 +339,9 @@ def _resolve_folder_ref(ref: Any, *, create_missing: bool) -> tuple[str, str | N
     return fid, None
 
 
-async def _resolve_folder_ref_off_loop(ref: Any, *, create_missing: bool) -> tuple[str, str | None]:
+async def _resolve_folder_ref_off_loop(
+    ref: Any, *, create_missing: bool, as_parent: bool = False
+) -> tuple[str, str | None]:
     """Async wrapper for :func:`_resolve_folder_ref`.
 
     When ``create_missing`` is True the resolver may persist new folders
@@ -301,17 +354,17 @@ async def _resolve_folder_ref_off_loop(ref: Any, *, create_missing: bool) -> tup
     """
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        subprocess_executor(),
-        lambda: _resolve_folder_ref(ref, create_missing=create_missing),
+        artifact_store_executor(),
+        lambda: _resolve_folder_ref(ref, create_missing=create_missing, as_parent=as_parent),
     )
 
 
 async def _run_off_loop(fn):  # type: ignore[no-untyped-def]
-    """Run a blocking store call (small filesystem read/write) in the shared
-    executor so its ``os.fsync``/``os.replace`` never blocks the event loop.
+    """Run a blocking store call (a read, a listing or a write) in the artifact
+    store's pool so its ``os.fsync``/``os.replace`` never blocks the event loop.
     Exceptions raised by ``fn`` propagate to the caller unchanged."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), fn)
+    return await loop.run_in_executor(artifact_store_executor(), fn)
 
 
 def _set_folder_and_reload(slug: str, folder_id: str) -> Any:

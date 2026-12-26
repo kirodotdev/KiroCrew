@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import socket
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -93,6 +94,27 @@ class TestBuildAllowedOrigins:
         assert "http://127.0.0.1:5476" in origins
         assert "http://localhost:5476" in origins
         assert "http://kirocrew.localhost:5476" in origins
+
+    def test_the_pod_link_origin_is_floor_no_policy_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pod serves the link the gateway hands out for it (``pod_link_origin``),
+        on its own port only, whatever a ``dashboard_origins`` policy says. A gateway
+        that is not a pod does not."""
+        from kiro_crew.dashboard import urls
+
+        monkeypatch.setattr(urls, "origin_permitted", lambda *_a, **_k: False)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        assert urls.pod_link_origin(18423) not in build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) not in urls.origin_floor(18423, "")
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        origins = build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) == "http://kc-pod-18423.localhost:18423"
+        assert urls.pod_link_origin(18423) in origins
+        assert urls.pod_link_origin(18423) in urls.origin_floor(18423, "")
+        hosts = urls.build_allowed_hosts(origins)
+        assert "kc-pod-18423.localhost" in hosts
+        assert "kc-pod-18424.localhost" not in hosts
 
     def test_configured_host_adds_http_with_port(self) -> None:
         origins = build_allowed_origins(5476, local_only=True, configured_host="myhost")
@@ -265,16 +287,21 @@ class TestFormatDashboardUrls:
         Clearing ``os.environ`` would drop the floor's ``KIROCREW_HOME`` pin, and a
         resolver left by an earlier test could then reach the real ``~/.kiro/crew``.
         Uses the floor's own monkeypatch, which a test's ``monkeypatch.undo()`` cannot lift.
+
+        Also forces ``is_ssm_session`` to ``False`` so the local-branch tests do
+        not read the real ``/proc`` ancestry and stay host independent when the
+        suite runs from a Session Manager shell.
         """
         _floor_monkeypatch.delenv("SSH_CONNECTION", raising=False)
         _floor_monkeypatch.delenv("SSH_CLIENT", raising=False)
+        _floor_monkeypatch.setattr(f"{_MOD}.is_ssm_session", lambda: False)
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.machine_hostname", return_value="localhost")
     def test_local_direct_url(self, _mh: object, _dp: object) -> None:
         lines = format_dashboard_urls("http://localhost:5476", port=5476)
         assert len(lines) == 2
-        assert lines[0] == "👻 Dashboard:"
+        assert lines[0] == "Dashboard:"
         assert "http://localhost:5476" in lines[1]
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
@@ -285,13 +312,19 @@ class TestFormatDashboardUrls:
 
     @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 5.6.7.8 5678"})
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
     @patch(f"{_MOD}.machine_hostname", return_value="myhost")
     @patch(f"{_MOD}.socket.gethostbyname", side_effect=socket.gaierror)
-    def test_remote_ssh_tunnel_instructions(self, _dns: object, _mh: object, _dp: object) -> None:
+    def test_remote_ssh_tunnel_instructions(
+        self, _dns: object, _mh: object, _ssm: object, _dp: object
+    ) -> None:
         lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
-        assert any("ssh -NL 5476:localhost:5476 myhost" in ln for ln in lines)
+        # The ssh target is the address the client connected to (SSH_CONNECTION
+        # server field), not the box's own gethostname() a laptop cannot resolve.
+        assert any("ssh -NL 5476:localhost:5476 5.6.7.8" in ln for ln in lines)
+        assert not any("myhost" in ln for ln in lines)
         assert any("http://localhost:5476?token=t" in ln for ln in lines)
-        assert any("systemd" in ln for ln in lines)
+        assert "Run 24/7:  kirocrew service install" in lines
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.machine_hostname", return_value="myhost.internal.example.com")
@@ -386,6 +419,59 @@ class TestFormatDashboardUrls:
         proxy_line = [ln for ln in lines if "Proxy" in ln][0]
         assert "proxy.devspaces.example.com?token=abc" in proxy_line
 
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.machine_hostname", return_value="localhost")
+    def test_without_token_the_url_is_bare_and_names_kirocrew_token(
+        self, _mh: object, _dp: object
+    ) -> None:
+        """A stdout a service manager keeps gets the origin, never the login link."""
+        lines = format_dashboard_urls(
+            "http://localhost:5476?token=abc", port=5476, with_token=False
+        )
+        assert lines == [
+            "Dashboard:",
+            "   http://localhost:5476",
+            "Sign in:   run kirocrew token for a sign-in link",
+        ]
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 5.6.7.8 5678"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.machine_hostname", return_value="myhost")
+    def test_without_token_the_ssh_tunnel_line_carries_no_token(
+        self, _mh: object, _dp: object
+    ) -> None:
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476, with_token=False)
+        assert "           then open http://localhost:5476" in lines
+        assert not any("token=" in ln for ln in lines)
+        assert any("kirocrew token" in ln for ln in lines)
+
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value="https://proxy.devspaces.example.com")
+    @patch(f"{_MOD}.machine_hostname", return_value="localhost")
+    def test_without_token_the_proxy_line_carries_no_token(self, _mh: object, _dp: object) -> None:
+        lines = format_dashboard_urls(
+            "http://host:5476?token=abc", port=5476, local_only=False, with_token=False
+        )
+        assert "Proxy:     https://proxy.devspaces.example.com" in lines
+        assert not any("token=" in ln for ln in lines)
+
+    @pytest.mark.parametrize(
+        "stdout, expected",
+        [
+            pytest.param(SimpleNamespace(isatty=lambda: True), True, id="terminal"),
+            pytest.param(SimpleNamespace(isatty=lambda: False), False, id="log_file"),
+            pytest.param(SimpleNamespace(), False, id="no_isatty"),
+            pytest.param(None, False, id="pythonw"),
+        ],
+    )
+    def test_login_link_may_print_only_to_a_terminal(self, stdout: object, expected: bool) -> None:
+        # Resolved here, not at import time: a tree without the helper then fails
+        # this test alone instead of aborting the collection of the whole file.
+        from kiro_crew.dashboard.urls import login_link_may_print
+
+        with patch("sys.stdout", stdout):
+            may_print = login_link_may_print()
+        assert may_print is expected
+
     @pytest.mark.parametrize(
         "url, local_only",
         [
@@ -399,6 +485,220 @@ class TestFormatDashboardUrls:
     def test_a_remote_url_without_a_token_raises(self, url: str, local_only: object) -> None:
         with pytest.raises(ValueError, match="token is required"):
             format_dashboard_urls(url, port=5476, local_only=local_only)  # type: ignore[arg-type]
+
+
+class TestSshServerAddress:
+    """ssh_server_address reads the address the client reached, from SSH_CONNECTION."""
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 54.1.2.3 22"})
+    def test_returns_global_server_address(self) -> None:
+        from kiro_crew.dashboard.urls import ssh_server_address
+
+        assert ssh_server_address() == "54.1.2.3"
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 10.0.0.5 22"})
+    def test_private_server_address_returns_none(self) -> None:
+        """A box behind NAT reports its private address; a laptop can't reach it."""
+        from kiro_crew.dashboard.urls import ssh_server_address
+
+        assert ssh_server_address() is None
+
+    @patch.dict("os.environ", {}, clear=False)
+    def test_missing_variable_returns_none(self, monkeypatch) -> None:
+        from kiro_crew.dashboard.urls import ssh_server_address
+
+        monkeypatch.delenv("SSH_CONNECTION", raising=False)
+        assert ssh_server_address() is None
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 not-an-ip 22"})
+    def test_non_ip_server_returns_none(self) -> None:
+        from kiro_crew.dashboard.urls import ssh_server_address
+
+        assert ssh_server_address() is None
+
+
+class TestIsSsmSession:
+    """is_ssm_session walks the process ancestry (parent_pid) and matches the
+    kernel-truncated ssm-session-worker comm from linux_process_name."""
+
+    _PC = "kiro_crew.platform_compat"
+    # The kernel caps comm at 15 characters, so a real host reports this prefix.
+    _TRUNC = "ssm-session-wor"
+
+    def _patch_chain(self, monkeypatch, comm_by_pid, ppid_by_pid) -> None:
+        import kiro_crew.dashboard.urls as urls_mod
+
+        monkeypatch.setattr(urls_mod.os, "getpid", lambda: 100)
+        monkeypatch.setattr(f"{self._PC}.linux_process_name", lambda pid, **k: comm_by_pid.get(pid))
+        monkeypatch.setattr(f"{self._PC}.parent_pid", lambda pid: ppid_by_pid.get(pid))
+
+    def test_detects_worker_in_ancestry(self, monkeypatch) -> None:
+        import kiro_crew.dashboard.urls as urls_mod
+
+        # Ancestry self -> bash -> sudo -> ssm-session-worker (truncated) -> 1.
+        self._patch_chain(
+            monkeypatch,
+            {100: "bash", 101: "sudo", 102: self._TRUNC},
+            {100: 101, 101: 102, 102: 1},
+        )
+        assert urls_mod.is_ssm_session() is True
+
+    def test_plain_ancestry_is_not_ssm(self, monkeypatch) -> None:
+        import kiro_crew.dashboard.urls as urls_mod
+
+        self._patch_chain(monkeypatch, {100: "bash", 101: "sshd"}, {100: 101, 101: 1})
+        assert urls_mod.is_ssm_session() is False
+
+    def test_read_error_is_not_ssm(self, monkeypatch) -> None:
+        import kiro_crew.dashboard.urls as urls_mod
+
+        def _boom(pid, **k):
+            raise OSError("no /proc")
+
+        monkeypatch.setattr(urls_mod.os, "getpid", lambda: 100)
+        monkeypatch.setattr(f"{self._PC}.linux_process_name", _boom)
+        monkeypatch.setattr(f"{self._PC}.parent_pid", lambda pid: None)
+        assert urls_mod.is_ssm_session() is False
+
+    def test_walk_stops_at_the_depth_cap(self, monkeypatch) -> None:
+        import kiro_crew.dashboard.urls as urls_mod
+
+        cap = urls_mod.SSM_ANCESTRY_MAX_DEPTH
+        chain = {100 + i: 101 + i for i in range(cap + 1)}
+        # The worker is the last process the walk reads: found.
+        self._patch_chain(monkeypatch, {100 + cap - 1: self._TRUNC}, chain)
+        assert urls_mod.is_ssm_session() is True
+        # One hop further up: past the cap, not read.
+        self._patch_chain(monkeypatch, {100 + cap: self._TRUNC}, chain)
+        assert urls_mod.is_ssm_session() is False
+
+
+class TestRemoteBootLines:
+    """The boot line serves both SSM and SSH sessions and never prints the box
+    hostname as the ssh target."""
+
+    _MOD = "kiro_crew.dashboard.urls"
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, _floor_monkeypatch):
+        _floor_monkeypatch.delenv("SSH_CONNECTION", raising=False)
+        _floor_monkeypatch.delenv("SSH_CLIENT", raising=False)
+
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=True)
+    def test_ssm_session_gets_port_forward_hint_not_local_branch(
+        self, _ssm: object, _dp: object
+    ) -> None:
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        text = "\n".join(lines)
+        # Not the plain local-desktop branch.
+        assert "Dashboard:\n   http://localhost:5476?token=t" not in text
+        # Points at BOTH forwarding paths and the guide.
+        assert "AWS-StartPortForwardingSession" in text
+        assert "ssh -NL 5476:localhost:5476" in text
+        assert "cloud-instance-ssm-vs-ssh.md" in text
+        assert any("http://localhost:5476?token=t" in ln for ln in lines)
+
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=True)
+    @patch(f"{_MOD}.machine_hostname", return_value="box.corp.example")
+    def test_ssm_session_keeps_the_machine_name_as_a_hint(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        i = next(n for n, ln in enumerate(lines) if ln.startswith("Forward:"))
+        assert lines[i + 1] == "           (this machine calls itself box.corp.example)"
+
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=True)
+    @patch(f"{_MOD}.machine_hostname", return_value=None)
+    def test_ssm_session_without_machine_name_adds_no_hint(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        text = "\n".join(format_dashboard_urls("http://localhost:5476?token=t", port=5476))
+        assert "calls itself" not in text
+
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=True)
+    def test_ssm_session_with_custom_host_keeps_the_working_url(
+        self, _ssm: object, _dp: object
+    ) -> None:
+        """A configured dashboard.url / non-loopback host is reachable directly,
+        so the SSM branch keeps the working URL and still adds the forward hint."""
+        lines = format_dashboard_urls(
+            "https://box.example:5476?token=t", port=5476, has_custom_host=True
+        )
+        text = "\n".join(lines)
+        # The working URL main printed is kept.
+        assert "   https://box.example:5476?token=t" in text
+        # The forward hint is still present for the Session Manager user.
+        assert "AWS-StartPortForwardingSession" in text
+        assert "cloud-instance-ssm-vs-ssh.md" in text
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 54.1.2.3 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=True)
+    def test_ssh_wins_over_ssm_when_both_are_present(self, _ssm: object, _dp: object) -> None:
+        """An SSH login from inside a Session Manager shell has an SSH path."""
+        text = "\n".join(format_dashboard_urls("http://localhost:5476?token=t", port=5476))
+        assert "ssh -NL 5476:localhost:5476 54.1.2.3" in text
+        assert "AWS-StartPortForwardingSession" not in text
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 54.1.2.3 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
+    @patch(f"{_MOD}.machine_hostname", return_value="ip-10-0-0-5.ec2.internal")
+    def test_ssh_hint_uses_client_reachable_address_not_box_hostname(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        text = "\n".join(lines)
+        assert "ssh -NL 5476:localhost:5476 54.1.2.3" in text
+        # The box's own private hostname is NOT offered as the ssh target.
+        assert "ip-10-0-0-5.ec2.internal" not in text
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "1.2.3.4 1234 10.0.0.5 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
+    @patch(f"{_MOD}.machine_hostname", return_value="box.corp.example")
+    def test_ssh_behind_nat_uses_placeholder_and_shows_machine_name(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        """EC2 on a public IP: SSH_CONNECTION's server field is the box's private
+        address, unreachable from the laptop -- fall back to the placeholder, but
+        still show the machine's own name as a hint beside it."""
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        text = "\n".join(lines)
+        # The placeholder is the ssh target, never the unreachable private address.
+        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert "10.0.0.5" not in text
+        # The machine's own name is shown as a hint, not as the ssh target.
+        assert "(this machine calls itself box.corp.example)" in text
+
+    @patch.dict("os.environ", {"SSH_CLIENT": "1.2.3.4 1234 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
+    @patch(f"{_MOD}.machine_hostname", return_value="box.corp.example")
+    def test_ssh_without_connection_var_uses_placeholder_and_shows_machine_name(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        text = "\n".join(lines)
+        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert "(this machine calls itself box.corp.example)" in text
+
+    @patch.dict("os.environ", {"SSH_CLIENT": "1.2.3.4 1234 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
+    @patch(f"{_MOD}.machine_hostname", return_value=None)
+    def test_ssh_placeholder_without_machine_name_adds_no_hint(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        """When machine_hostname() returns nothing, no extra hint line appears."""
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        text = "\n".join(lines)
+        assert "ssh -NL 5476:localhost:5476 <the host you ssh to>" in text
+        assert "this machine calls itself" not in text
 
 
 class TestCheckOriginLoopbackTrust:
@@ -848,6 +1148,131 @@ class TestBuildHostCanonicalRedirect:
             assert "view=split" in loc.query  # query preserved
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("host", ["127.0.0.1:7777", "localhost:7777"])
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    @pytest.mark.parametrize(
+        "path,destination",
+        [
+            ("/embed", "iframe"),
+            ("/embed/confirm", "document"),
+            ("/embed/approval", "document"),
+            ("/embed/embed.js", "script"),
+            ("/embed/sign-in.js", "script"),
+            ("/embed/confirm.js", "script"),
+            ("/embed/embed.css", "style"),
+        ],
+    )
+    async def test_embed_frame_and_popups_stay_on_the_same_origin(
+        self, host, cookie, path, destination
+    ) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _origin(request: web.Request) -> web.Response:
+            return web.Response(text=str(request.url.origin()))
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _origin)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": host, "Sec-Fetch-Dest": destination, "Cookie": cookie},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location"), await response.text()) == (
+                200,
+                None,
+                f"http://{host}",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path", ["/embed/sessions", "/embed/chat/x", "/embed/settings", "/embed/sign-in/"]
+    )
+    async def test_embed_dashboard_routes_keep_canonical_redirect(self, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert response.status == 302
+            assert response.headers["Location"] == f"http://localhost:7777{path}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["GET", "HEAD"])
+    @pytest.mark.parametrize("path", ["/embed/confirm", "/embed/approval"])
+    async def test_embed_popup_with_query_is_not_redirected(self, method, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.request(
+                method,
+                path + "?approval=apr_1",
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location")) == (200, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    async def test_embed_sign_in_follows_the_session_host(self, cookie) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        path = "/embed/sign-in?approval=apr_1&from=http%3A%2F%2F127.0.0.1%3A7777"
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get("/embed/sign-in", _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={
+                    "Host": "127.0.0.1:7777",
+                    "Sec-Fetch-Dest": "document",
+                    "Cookie": cookie,
+                },
+                allow_redirects=False,
+            )
+            assert response.status == (200 if cookie else 302)
+            if cookie:
+                assert response.headers.get("Location") is None
+            else:
+                from yarl import URL
+
+                target = URL(response.headers["Location"])
+                assert target.origin() == URL("http://localhost:7777")
+                assert target.path == "/embed/sign-in"
+                assert dict(target.query) == {
+                    "approval": "apr_1",
+                    "from": "http://127.0.0.1:7777",
+                }
+
+    @pytest.mark.asyncio
     async def test_credential_bearing_nav_is_served_not_redirected(self) -> None:
         # A 302 preserves the query, so redirecting a ?token= navigation would put
         # that bearer on a request to whatever answers the canonical host. The
@@ -1165,6 +1590,22 @@ class TestHoldsEveryLoopbackFamily:
         state = self._state({"primary": (1, "127.0.0.1", "s")})
         assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
 
+    def test_a_wildcard_primary_is_uncovered_even_with_both_claims(self) -> None:
+        from kiro_crew.dashboard.server import _holds_every_loopback_family
+
+        # Its ::1 is its own namespace's: a container publishing only v4 leaves
+        # the browser's [::1] free, so the cookie-carrying redirect stays off.
+        state = self._state({"primary": (1, "0.0.0.0", "s"), "secondary": (1, "::1", "s")})
+        assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
+
+    def test_a_v6_wildcard_primary_is_uncovered_even_with_both_claims(self) -> None:
+        from kiro_crew.dashboard.server import _holds_every_loopback_family
+
+        # The mirror case: its 127.0.0.1 is its own namespace's, so a container
+        # publishing only v6 leaves the browser's 127.0.0.1 free.
+        state = self._state({"primary": (1, "::", "s"), "secondary": (1, "127.0.0.1", "s")})
+        assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
+
     def test_nothing_published_yet_is_uncovered(self) -> None:
         from kiro_crew.dashboard.server import _holds_every_loopback_family
 
@@ -1477,6 +1918,7 @@ class TestFrameAncestorsValue:
             "http://localhost:5476/path",
             "http://localhost:5476; script-src *",
             "http://localhost:5476 http://evil.example",
+            "http://localhost:5476\n",
             "'self'",
             "*",
             "",

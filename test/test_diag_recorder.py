@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.diag import recorder as rec
+from kiro_crew.testing.links import make_dir_link
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -172,6 +173,17 @@ def test_health_reports_the_documented_keys(tmp_path: Path) -> None:
         assert key in health, key
 
 
+def test_health_counts_rows_past_a_torn_utf8_tail(tmp_path: Path) -> None:
+    recorder = _make(tmp_path)
+    path = Path(recorder.health()["file"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A row written with ensure_ascii=False and cut short inside "é".
+    path.write_bytes(b'{"ts": 1700000000.0}\n{"ts": 1700000000.0, "x": "caf\xc3')
+    health = recorder.health()
+    assert health["rows_today"] == 2
+    assert "running" in health
+
+
 # ── sampling reads what was injected, and nulls what is missing ──────────────
 
 
@@ -196,6 +208,43 @@ def test_missing_procfs_yields_null_fields_not_guesses(tmp_path: Path) -> None:
     assert row["mem_available_mb"] is None
     assert row["swap_used_mb"] is None
     assert row["mem_total_mb"] is None
+
+
+def test_a_windows_row_carries_the_commit_charge_and_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows host can reach its commit limit with physical memory still free.
+
+    ``meminfo`` is null there, so these two fields are what a bundle taken after
+    such a stall shows it by; an unreadable reading is null, never a guess.
+    """
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(rec, "_read_posture", lambda: {})
+    mib = 1024 * 1024
+    commit = (73_098 * mib, 14_467 * mib)
+    monkeypatch.setattr(platform_compat, "system_commit", lambda: commit)
+
+    row = _make(tmp_path).sample_now()
+    assert (row["commit_used_mb"], row["commit_limit_mb"]) == (58_631.0, 73_098.0)
+
+    monkeypatch.setattr(platform_compat, "system_commit", lambda: None)
+    row = _make(tmp_path).sample_now()
+    assert (row["commit_used_mb"], row["commit_limit_mb"]) == (None, None)
+
+
+def test_a_row_off_windows_has_no_commit_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux and macOS rows keep their shape: the commit fields are Windows-only."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(rec, "_read_posture", lambda: {})
+
+    row = _make(tmp_path).sample_now()
+    assert not [key for key in row if key.startswith("commit_")]
 
 
 def test_mount_usage_is_reported_per_watched_mount(tmp_path: Path) -> None:
@@ -438,7 +487,7 @@ def test_fallback_append_and_retention_refuse_a_redirected_directory(
     outside.mkdir()
     stale = outside / f"{rec.FILE_PREFIX}20231101{rec.FILE_SUFFIX}"
     stale.write_text('{"ts":1}\n', encoding="utf-8")
-    recorder._dir().symlink_to(outside, target_is_directory=True)
+    make_dir_link(recorder._dir(), outside)
     monkeypatch.setattr(rec, "_pinned_dir_fd_supported", lambda: False)
 
     recorder._append({"ts": 1_700_000_000.0, "value": "must not escape"})
@@ -723,6 +772,60 @@ def test_the_adaptive_cap_falling_emits_an_event_and_climbing_does_not(tmp_path:
     drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
     assert len(drops) == 1
     assert drops[0]["payload"] == {"from": 8, "to": 3, "reason": "memory"}
+
+
+@pytest.mark.parametrize("flag", [True, None])
+def test_a_cap_drop_with_adaptation_on_or_unstated_is_an_event(
+    tmp_path: Path, flag: bool | None
+) -> None:
+    recorder = _make(tmp_path)
+    gateway = {"adaptive_cap": 8, "adaptive_reason": "memory"}
+    if flag is not None:
+        gateway["adaptive_enabled"] = flag
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()
+    gateway["adaptive_cap"] = 3
+    recorder.sample_now()
+    gateway["adaptive_cap"] = 9
+    recorder.sample_now()
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 8, "to": 3, "reason": "memory"}]
+
+
+def test_a_cap_edit_with_adaptation_off_is_no_adaptive_event(tmp_path: Path) -> None:
+    """Off, the cap is the person's own ``max_subagents``: lowering it is not a
+    policy cut, and the next enabled drop is measured from the last cap seen."""
+    recorder = _make(tmp_path)
+    gateway: dict = {"adaptive_cap": 8, "adaptive_reason": "memory", "adaptive_enabled": True}
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()  # enabled at 8
+    gateway["adaptive_enabled"] = False
+    recorder.sample_now()  # disabled at 8
+    gateway["adaptive_cap"] = 4
+    recorder.sample_now()  # disabled at 4: the person's edit
+    gateway["adaptive_enabled"] = True
+    recorder.sample_now()  # re-enabled at 4
+    gateway.update(adaptive_cap=2, adaptive_reason="start timeouts")
+    recorder.sample_now()  # enabled at 2: a policy cut
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 4, "to": 2, "reason": "start timeouts"}]
+
+
+def test_a_cut_on_the_first_row_after_re_enabling_is_an_event(tmp_path: Path) -> None:
+    recorder = _make(tmp_path)
+    gateway: dict = {"adaptive_cap": 8, "adaptive_reason": None, "adaptive_enabled": False}
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()  # disabled at 8
+    gateway.update(adaptive_cap=5, adaptive_reason="memory", adaptive_enabled=True)
+    recorder.sample_now()  # re-enabled straight into a cut
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 8, "to": 5, "reason": "memory"}]
 
 
 def test_a_rewritten_config_file_emits_an_event_without_reading_its_bytes(
@@ -1013,6 +1116,29 @@ def test_a_non_finite_window_value_is_refused_by_name(tmp_path: Path, field: str
     with pytest.raises(ValueError) as caught:
         recorder.query(**kwargs)
     assert field in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "kwargs, field",
+    [
+        ({"since": "nan"}, "since"),
+        ({"until": "inf"}, "until"),
+        ({"around": "nan"}, "around"),
+        ({"around": "1700000000", "radius": "nan"}, "radius"),
+        ({"around": "1700000000", "radius": "infm"}, "radius"),
+    ],
+)
+def test_a_non_finite_window_string_is_refused_by_name(
+    tmp_path: Path, kwargs: dict[str, str], field: str
+) -> None:
+    """A route passes query-string text, so "nan" and "inf" are refused as text too."""
+    recorder = _make(tmp_path)
+    try:
+        out = recorder.query(**kwargs)
+    except ValueError as exc:
+        assert field in str(exc)
+        return
+    raise AssertionError(f"query({kwargs}) was accepted, window={out['window']!r}")
 
 
 def test_a_json_line_that_is_not_a_record_is_skipped(tmp_path: Path) -> None:

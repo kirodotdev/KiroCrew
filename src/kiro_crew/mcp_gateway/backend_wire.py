@@ -4,8 +4,8 @@ The bounded line writer every frame to a backend's stdin goes through, the pendi
 record that maps a gateway-minted id back to the stub that asked, :class:`BackendGone`, the
 stub-id prefixes that mark a request as the gateway's own, the server-error code, the caller
 and tenant ``_meta`` blocks the gateway strips from and injects into every forwarded frame
-(its trust boundary), and the log-safe rendering of the identifiers and error text a server
-sends back.
+(its trust boundary), the log-safe rendering of the identifiers and error text a server
+sends back, and the bounded ring of the last stderr lines it writes.
 """
 
 from __future__ import annotations
@@ -13,8 +13,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from dataclasses import dataclass, replace
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from kiro_crew.mcp_caller import (
     CALLER_META_KEY,
@@ -24,6 +28,9 @@ from kiro_crew.mcp_caller import (
     build_tenant_meta,
 )
 from kiro_crew.security import redact
+from kiro_crew.security.pem_scan import HEADER_PREFIX as _PEM_HEADER_PREFIX
+
+logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Stub-uuid prefix for a gateway-internal ``tools/list`` asked on a backend's
 #: own behalf (see :meth:`Backend.probe_tool_surface`).
@@ -91,6 +98,11 @@ class _PendingRequest:
     # server-emitted ``notifications/progress`` can be routed back to the
     # owning stub instead of broadcast across co-pooled tenants.
     progress_token: Any = None
+    # The token the request carries upstream in place of ``progress_token`` on a
+    # pooled backend (``backend_stubs``): unique to this request, so a progress
+    # notification names its one owner even when two stubs chose the same token.
+    # None when the token went upstream unchanged.
+    upstream_progress_token: Optional[str] = None
     # MCP Apps: captured at forward time so the response-interception path can
     # populate the spool record without the original request params (which are
     # not otherwise retained). ``session_key`` is the authoritative caller id;
@@ -116,6 +128,11 @@ class _PendingRequest:
     # lease transition the reply confirms or refuses. Empty for every other
     # method.
     resource_uri: str = ""
+    # The URIs a request's ``params.notifications.resourceSubscriptions`` names
+    # (only a ``subscriptions/listen`` carries one), so a resource update
+    # tagged with that listen reaches its stub only for a URI the stub itself
+    # asked about. Empty for every other request.
+    listen_uris: frozenset[str] = frozenset()
     # For a ``resources/subscribe``/``unsubscribe`` on an identity-capable
     # server: the caller whose block was injected into the forward. Recorded
     # into ``_grant_callers`` when the server GRANTS, so a later release can
@@ -145,11 +162,11 @@ class _PendingRequest:
     # log join key read by no decision. Empty for every other request.
     attempt_id: str = ""
     # Identity server only: a release of this subscribe's URI for its caller
-    # fell due while it was in flight (the caller's last routed stub left)
-    # and was left to its verdict (``Backend._hold_identity_release``). A
-    # grant that routes the stub discharges it; any other verdict releases,
-    # unless a stub of the caller is routed by then or another same-caller
-    # subscribe inherits it.
+    # fell due while it was in flight (the caller's last routed stub left, or
+    # the release sentinel's grant went unwanted) and was left to its verdict
+    # (``Backend._hold_identity_release``). A grant that routes the stub
+    # discharges it; any other verdict releases, unless a stub of the caller
+    # is routed by then or another same-caller subscribe inherits it.
     release_owed: bool = False
 
 
@@ -202,6 +219,130 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
         params["_meta"] = meta
     else:
         del params["_meta"]
+    out["params"] = params
+    return out
+
+
+#: The edition's MCP tooling provider for ``mcp_call_meta``, composed once by
+#: :func:`_compose_call_meta_provider` at gatewayd start, before it serves a stub;
+#: ``None`` in a process that never composed it.
+_CALL_META_PROVIDER: Any = None
+#: A lookup that could not run (no provider, the hook raised or answered a
+#: malformed value) is said once per process at WARNING.
+_CALL_META_FAILED_SAID = False
+
+
+def _compose_call_meta_provider() -> None:
+    """Compose the provider :func:`_edition_call_meta` asks, once. Blocking; never raises.
+
+    This process's own provider when it has a platform context, else the edition's,
+    composed alone (``bootstrap.compose_mcp_tooling_provider``): gatewayd boots no
+    platform, so on a non-standalone profile ``current_context()`` raises. A provider
+    that cannot be composed leaves none, and every lookup then fails closed.
+    """
+    global _CALL_META_PROVIDER
+    from kiro_crew.platform.context import PlatformCompositionError, current_context
+
+    try:
+        try:
+            _CALL_META_PROVIDER = current_context().mcp_tooling
+            return
+        except PlatformCompositionError:
+            pass
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.platform.bootstrap import compose_mcp_tooling_provider
+
+        _CALL_META_PROVIDER = compose_mcp_tooling_provider(KiroCrewConfig.load())
+    except Exception as exc:  # noqa: BLE001 -- every lookup fails closed instead
+        logger.warning(
+            "mcp-gateway: the mcp_call_meta provider could not be composed (%s)",
+            type(exc).__name__,
+        )
+
+
+_NO_LOOKUP = object()
+
+
+def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
+    """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
+
+    Synchronous, on the loop, in the same step as the caller block it goes with, so
+    nothing the call was routed on can change between the two. ``{}`` from a
+    provider without the hook (it names no key). ``_NO_LOOKUP`` when the lookup
+    could not be made: no provider was composed, or the hook raised or answered
+    something other than a mapping of ``prefix/name`` keys to a string or ``None``.
+    """
+    global _CALL_META_FAILED_SAID
+    try:
+        provider = _CALL_META_PROVIDER
+        if provider is None:
+            raise LookupError("no mcp_call_meta provider was composed")
+        hook = getattr(provider, "mcp_call_meta", None)
+        if not callable(hook):
+            return {}
+        answer = hook(server, session_key, command_args_hash, env_hash)
+        if not isinstance(answer, dict) or not all(
+            _is_namespaced(k) and (v is None or isinstance(v, str)) for k, v in answer.items()
+        ):
+            raise TypeError("mcp_call_meta answered a malformed value")
+        return answer
+    except Exception as exc:  # noqa: BLE001 -- the caller fails closed on it
+        if not _CALL_META_FAILED_SAID:
+            _CALL_META_FAILED_SAID = True
+            logger.warning(
+                "mcp-gateway: mcp_call_meta lookup failed (%s); namespaced _meta keys "
+                "are dropped from tools/call until it works",
+                type(exc).__name__,
+            )
+        return _NO_LOOKUP
+
+
+def _is_namespaced(key: Any) -> bool:
+    """``prefix/name``: the only shape an edition key may have (a hook answering any
+    other key is malformed), so the fail-closed drop below covers every edition key."""
+    if not isinstance(key, str):
+        return False
+    prefix, sep, name = key.partition("/")
+    return bool(prefix and sep and name)
+
+
+def _without_namespaced_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without its ``prefix/name`` keys: the shape every edition key has."""
+    return {k: v for k, v in meta.items() if not (isinstance(k, str) and "/" in k)}
+
+
+def _apply_edition_call_meta(msg: dict[str, Any], owned: Any) -> dict[str, Any]:
+    """*msg* with the call meta *owned* (:func:`_edition_call_meta`'s answer) applied.
+
+    Every key it names is the gateway's alone: first removed from the stub's
+    ``params._meta``, so a value a stub forged never reaches the server, then set
+    when its value is a non-empty string. When the lookup could not be made
+    (``_NO_LOOKUP``) the gateway cannot tell which keys are its own, so it fails
+    closed: every namespaced (``prefix/name``, the only shape an edition key may
+    have) key the stub sent is dropped and none is set. ``tools/call`` only.
+    """
+    if msg.get("method") != "tools/call" or owned is None:
+        return msg
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta_raw = params.get("_meta")
+    meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+    if owned is _NO_LOOKUP:
+        meta = _without_namespaced_meta(meta)
+    elif not owned:
+        return msg
+    else:
+        for key, value in owned.items():
+            meta.pop(key, None)
+            if value:
+                meta[key] = value
+    params = dict(params)
+    if meta:
+        params["_meta"] = meta
+    else:
+        params.pop("_meta", None)
+    out = dict(msg)
     out["params"] = params
     return out
 
@@ -301,6 +442,62 @@ def _collapse_nonprintable(value: str) -> str:
     character ``str.isprintable()`` rejects to a space, then collapse runs.
     """
     return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+
+
+#: How many of a backend's last stderr lines are kept, and the bound on each kept
+#: line, for the warning that names a death the backend reached on its own. A
+#: traceback ends in its verdict, so the end of the stream is what is kept.
+_STDERR_TAIL_LINES = 20
+_STDERR_TAIL_LINE_MAX = 500
+
+#: The literal a PEM block's END line carries; ``_PEM_HEADER_PREFIX`` opens one.
+_PEM_END_PREFIX = "-----END "
+
+#: Kept once in place of every line of a PEM block, from its header through its
+#: END line.
+_STDERR_PEM_WITHHELD = "PEM block withheld"
+
+
+def _keep_stderr_line(tail: list[str], text: str, redacted: str, in_pem_block: bool) -> bool:
+    """Keep one stderr line in ``tail``, the last ``_STDERR_TAIL_LINES``, and
+    return whether a PEM block is still open after it.
+
+    ``text`` is the line as the server wrote it and ``redacted`` the same line
+    redacted on its own. The tail keeps ``text``, so the warning's
+    ``agent_sdk.published_stderr_tail`` judges what the server wrote: a line
+    redacted on its own loses the context, such as a PEM header, that the
+    joined tail needs to recognise a secret spread over several lines.
+
+    A PEM block is kept as one ``_STDERR_PEM_WITHHELD`` line, from the line that
+    opens it through the line that closes it, so no line of its body enters the
+    tail, even once the ring has dropped its header. A block that never closes
+    withholds the rest of the stream.
+
+    The PEM test and the redactor read the whole line; only then is any other
+    line made one printable line and cut to ``_STDERR_TAIL_LINE_MAX``, which
+    bounds the ring however long a line on the pipe is. When the cut or the
+    collapse removes what the redactor found in the whole line, the line is kept
+    in its redacted spelling, so no fragment of that secret is left at the cut.
+    One residual: a secret wrapped from the cut-off end of an overlong line onto
+    the next line is judged without the part the cut removed. A blank line is
+    not kept, so blank lines cannot push out what the server said.
+    """
+    opened = text.rfind(_PEM_HEADER_PREFIX)
+    closed = text.rfind(_PEM_END_PREFIX)
+    if in_pem_block or opened != -1:
+        line = "" if in_pem_block else _STDERR_PEM_WITHHELD
+        # The later of the two markers on the line decides; a line with neither
+        # is inside the open block.
+        still_open = in_pem_block if opened == closed == -1 else opened > closed
+    else:
+        line = _collapse_nonprintable(text)[:_STDERR_TAIL_LINE_MAX]
+        if redacted != text and redact(line) == line:
+            line = _collapse_nonprintable(redacted)[:_STDERR_TAIL_LINE_MAX]
+        still_open = False
+    if line:
+        tail.append(line)
+        del tail[:-_STDERR_TAIL_LINES]
+    return still_open
 
 
 def _log_safe_identifier(value: str, fallback: str = "?") -> str:
@@ -405,25 +602,54 @@ def _inject_tenant_meta(msg: dict[str, Any], nonce: str) -> dict[str, Any]:
 # --- Helpers ----------------------------------------------------------------
 
 
-async def _write_json_line(writer: asyncio.StreamWriter, obj: Any) -> None:
+class ForwardWithdrawn(Exception):
+    """A frame was not written: its sender stopped being admitted while it waited.
+
+    Raised by :func:`_write_json_lines` when its ``admitted`` check, asked once the
+    backend's write lock is held, answers False.
+    """
+
+
+ForwardWithdrawn.__module__ = "kiro_crew.mcp_gateway.backend"
+
+
+async def _write_json_line(
+    writer: asyncio.StreamWriter, obj: Any, admitted: Optional[Callable[[], bool]] = None
+) -> None:
     """Serialize ``obj`` as one JSON-RPC line and drain the writer.
 
     Backpressure matters: without ``drain()`` a slow backend can let the
     OS pipe buffer fill and silently stall the gateway loop (Phase-0
     item #2). Every write goes through this helper.
     """
-    await _write_json_lines(writer, [obj])
+    await _write_json_lines(writer, [obj], admitted=admitted)
 
 
-async def _write_json_lines(writer: asyncio.StreamWriter, objs: list[Any]) -> None:
+async def _write_json_lines(
+    writer: asyncio.StreamWriter,
+    objs: list[Any],
+    *,
+    before_write: Optional[Callable[[], bool]] = None,
+    admitted: Optional[Callable[[], bool]] = None,
+) -> bool:
     """:func:`_write_json_line` for several frames in ONE write and one drain,
-    so no other writer's frame can land between them."""
+    so no other writer's frame can land between them.
+
+    *before_write* runs once the write lock is held; when it returns False
+    nothing is written and this returns False (a serialized call cancelled
+    while it waited behind another write, ``backend_caller_scope``).
+    *admitted*, when given, is asked next, right before the write; False raises
+    :class:`ForwardWithdrawn` with nothing written."""
     payload = b"".join(
         json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n" for obj in objs
     )
     lock = getattr(writer, "_mc_write_lock", None)
     guard: Any = lock if lock is not None else contextlib.nullcontext()
     async with guard:
+        if before_write is not None and not before_write():
+            return False
+        if admitted is not None and not admitted():
+            raise ForwardWithdrawn("the sender is no longer admitted")
         writer.write(payload)
         # Bounded: a backend that stopped reading its stdin must not hang the
         # forwarding coroutine (and the heartbeat sweeper) forever. On timeout
@@ -433,3 +659,4 @@ async def _write_json_lines(writer: asyncio.StreamWriter, objs: list[Any]) -> No
             await asyncio.wait_for(writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT_SECS)
         except asyncio.TimeoutError as exc:
             raise BrokenPipeError("backend stdin drain timed out") from exc
+    return True

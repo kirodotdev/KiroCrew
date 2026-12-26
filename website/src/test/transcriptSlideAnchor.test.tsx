@@ -34,7 +34,7 @@ function Shell() {
   const topSentinelRef = useRef<HTMLDivElement | null>(null)
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
   return (
-    <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}} loadingOlder={false}
+    <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}}
       virt={{ topSentinelRef, bottomSentinelRef, offsetBefore: 0, offsetAfter: 0 }}>
       <div data-display-index="0"><p data-b="a">above the line</p><p data-b="b">the line the reader is on</p><p data-b="c">below</p></div>
     </TranscriptScrollShell>
@@ -173,6 +173,22 @@ describe('transcript slide anchor', () => {
     act(() => { fireAll() })
     expect(sc.scrollTop).toBe(4700)
     act(() => { vi.advanceTimersByTime(1000) })
+  })
+
+  it("at the bottom, a downward wheel (a trackpad's momentum tail) keeps the pin; an upward one ends it", () => {
+    let height = 5000
+    const { sc } = mount(4400)
+    Object.defineProperty(sc, 'scrollHeight', { configurable: true, get: () => height })
+    const end = beginPanelSlide()
+    act(() => { sc.dispatchEvent(new WheelEvent('wheel', { deltaY: 3, bubbles: true })) })
+    height = 5100
+    act(() => { fireAll() })
+    expect(sc.scrollTop).toBe(4500)
+    act(() => { sc.dispatchEvent(new WheelEvent('wheel', { deltaY: -3, bubbles: true })) })
+    height = 5200
+    act(() => { fireAll() })
+    expect(sc.scrollTop).toBe(4500)
+    act(() => { end(); vi.advanceTimersByTime(1000) })
   })
 
   it('a slide dropped by a session switch holds nothing past it: the next session keeps its own position', () => {

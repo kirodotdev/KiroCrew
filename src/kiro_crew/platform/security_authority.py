@@ -102,6 +102,8 @@ class PolicyAuthority:
         denied_regexes: "list[str] | None" = None,
         reason_notes: "dict[str, str] | None" = None,
         waived: "frozenset[str]" = frozenset(),
+        posix_shell: bool = False,
+        posix_shell_only: bool = False,
     ) -> "str | None":
         """Evaluate a command/tool against the effective deny set.
 
@@ -125,6 +127,10 @@ class PolicyAuthority:
         audited step-aside of one refusal site per key (``security.is_denied``).
         Every overlay pattern is removed from it first, so no waiver ever steps an
         overlay rule aside, even one whose text equals an operator rule's.
+
+        ``posix_shell`` is forwarded opaquely: a POSIX ``sh`` runs the command.
+        So is ``posix_shell_only``: it changes only how the shipped rows'
+        narrowings read the command, so it cannot weaken the overlay either.
         """
         overlay_patterns = list(self._overlay.extra_deny_patterns())
         combined = overlay_patterns + list(extra_patterns or [])
@@ -134,6 +140,8 @@ class PolicyAuthority:
             denied_regexes=denied_regexes,
             reason_notes=reason_notes,
             waived=frozenset(waived) - set(overlay_patterns),
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
         )
 
     @final
@@ -195,7 +203,7 @@ def assert_security_floor(authority: object) -> None:
     protection of the overlay — it MUST stay verbatim, or a companion could
     override ``is_denied`` to always-allow and pass boot.
 
-    The un-weakenable enterprise floor (governance ``commands``-scope pins) is
+    The un-weakenable LTS floor (governance ``commands``-scope pins) is
     enforced separately by ``governance.py``'s gate + ``assert_governance_floor``,
     not here; git-publish is enforced independently by the always-on
     ``_is_git_publish`` floor inside ``security.is_denied``.

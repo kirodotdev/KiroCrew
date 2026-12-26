@@ -19,9 +19,12 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import history as H
 from kiro_crew.history import HistoryConsolidator
+
+_KEY = github_classic(seed=25)  # a token the credential plan redacts
 
 _LIVE_BODY = "## When to use\nold\n## Steps\n1. old\n## Gotchas\nnone\n"
 
@@ -96,13 +99,13 @@ class FakeLoader:
         return None
 
 
-def _mk(loader, **kw):
+def _mk(loader, approval_required=True, **kw):
     return HistoryConsolidator(
         log=MagicMock(),
         memory=MagicMock(),
         skills_loader=loader,
         auto_skills_enabled=True,
-        approval_required=True,
+        approval_required=approval_required,
         **kw,
     )
 
@@ -311,9 +314,12 @@ def test_stage_update_no_loop_skips_merge():
 # ── _process_auto_skills routing ──
 
 
-def test_process_routes_update(monkeypatch):
+# An update to a live skill stages even with approval off: the toggle governs
+# new candidates only, as its help text and the Skills doc say.
+@pytest.mark.parametrize("approval_required", [True, False])
+def test_process_routes_update(monkeypatch, approval_required):
     loader = FakeLoader()
-    c = _mk(loader)
+    c = _mk(loader, approval_required=approval_required)
     monkeypatch.setattr(
         c, "_dedupe_candidate", lambda s, d, t: (H.VERDICT_UPDATE, "auto/deploy-helper")
     )
@@ -538,7 +544,7 @@ async def test_staged_update_body_is_sanitized():
     assert "version: 9" not in body
 
 
-# ── Regression: validated scripts must survive the UPDATE route ──────────────
+# ── Validated scripts must survive the UPDATE route ──────────────
 
 
 @pytest.mark.asyncio
@@ -783,7 +789,7 @@ async def test_merge_prompt_never_receives_live_body_credentials():
     loader = FakeLoader(
         live_body=(
             "## When to use\nrun the deploy\n"
-            "## Steps\n1. export AWS_SECRET_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE\n"
+            f"## Steps\n1. export AWS_SECRET_ACCESS_KEY={_KEY}\n"
             "2. aws s3 sync ./out s3://bucket\n"
         )
     )
@@ -810,7 +816,7 @@ async def test_merge_prompt_never_receives_live_body_credentials():
         ctx.stop()
 
     # The credential-shaped token must not appear in what the model received.
-    assert "AKIAIOSFODNN7EXAMPLE" not in seen["live"]
+    assert _KEY not in seen["live"]
     # The surrounding prose is still intact, so the merge stays useful.
     assert "run the deploy" in seen["live"]
     assert "aws s3 sync" in seen["live"]
@@ -941,6 +947,66 @@ async def test_stage_update_falls_back_to_live_description_when_candidate_empty(
         ctx.stop()
 
     assert loader.staged[0]["description"] == "Live description"
+
+
+_DEMO_LIVE = (
+    "---\nname: auto/demo-skill\ndescription: Deploys the demo service\n"
+    "triggers: alpha, beta\nversion: 1\n---\n\n## Steps\n1. Deploy it.\n"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prefix,nl",
+    [(b"", "\n"), (b"\xef\xbb\xbf", "\n"), (b"", "\r\n"), (b"\xef\xbb\xbf", "\r\n")],
+    ids=["lf", "bom-lf", "crlf", "bom-crlf"],
+)
+async def test_update_keeps_live_triggers_and_description_on_a_real_loader(tmp_path, prefix, nl):
+    """A live SKILL.md saved with a UTF-8 BOM (or CRLF) is staged and approved
+    like a plain one. Uses the real loader, because the live read is the part
+    ``FakeLoader`` stands in for."""
+    from kiro_crew.skills import SkillsLoader
+
+    loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+    live = tmp_path / "skills" / "auto" / "demo-skill" / "SKILL.md"
+    live.parent.mkdir(parents=True)
+    live.write_bytes(prefix + _DEMO_LIVE.replace("\n", nl).encode("utf-8"))
+    c = _mk(loader)
+    c._event_loop = asyncio.get_running_loop()
+    merge_inputs: list[str] = []
+
+    async def recording_merge(live_prose, *a):
+        merge_inputs.append(live_prose)
+        return None  # the product's fail-open path: stage the candidate's procedure
+
+    c._merge_skill_update = recording_merge  # type: ignore[assignment]
+    ctx = _sel_recorder([])
+    try:
+        await asyncio.to_thread(
+            c._stage_skill_update,
+            key="sess",
+            target_key="auto/demo-skill",
+            description="",
+            triggers="gamma",
+            procedure_md="## Steps\n1. New step for gamma.\n",
+        )
+    finally:
+        ctx.stop()
+
+    updates = [p for p in loader.list_pending_skills() if p.get("kind") == "update"]
+    assert len(updates) == 1
+    staged = updates[0]
+    assert staged["triggers"] == "alpha, beta, gamma"
+    assert staged["description"] == "Deploys the demo service"
+    assert len(merge_inputs) == 1
+    prose = merge_inputs[0]
+    assert not prose.startswith("\ufeff")
+    assert "name: auto/demo-skill" not in prose and "Deploy it." in prose
+
+    loader.approve_pending_update_checked(staged["slug"])
+    after = loader.read_auto_skill_body("auto/demo-skill")
+    assert H._frontmatter_value(after, "triggers") == "alpha, beta, gamma"
+    assert H._frontmatter_value(after, "description") == "Deploys the demo service"
 
 
 @pytest.mark.asyncio

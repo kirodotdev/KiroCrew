@@ -56,10 +56,11 @@ export interface ComposerPastes extends ComposerPasteSlice {
   carry: (text: string, sent: readonly PasteBlock[]) => CarriedPastes
 }
 
-/** The composer's paste blocks. Member functions are stable; the object
- *  changes identity only when `blocks` does. */
-export function useComposerPastes(): ComposerPastes {
-  const [blocks, set] = useState<PasteBlock[]>([])
+/** The composer's paste blocks, starting from `initial` (read on first render
+ *  only). Member functions are stable; the object changes identity only when
+ *  `blocks` does. */
+export function useComposerPastes(initial?: PasteBlock[]): ComposerPastes {
+  const [blocks, set] = useState<PasteBlock[]>(() => initial ?? [])
   const latest = useRef(blocks)
   latest.current = blocks
   const read = useCallback(() => latest.current, [])
@@ -77,6 +78,6 @@ export function useComposerPastes(): ComposerPastes {
 
 /** Record a send's blocks in the paste side table (`saveStoredPaste`); a turn
  *  that expanded no paste carries no entry and writes nothing. */
-export function storeSentPastes(entry: StoredPasteEntry | undefined): void {
-  if (entry) saveStoredPaste(entry.expanded, entry.display, entry.pastes, entry.files)
+export function storeSentPastes(entry: StoredPasteEntry | undefined, sendId: string): void {
+  if (entry) saveStoredPaste(entry.expanded, entry.display, entry.pastes, entry.files, sendId)
 }

@@ -4,7 +4,7 @@ Two layers, so every ``auto`` start limit sizes from the same reading of the hos
 
 * :class:`HostCapacity` / :func:`host_capacity` -- the cores this process may use
   (affinity mask capped by a cgroup v2 ``cpu.max`` quota) and the available
-  memory, read ONCE per process and then fixed.
+  memory, read once per process; the memory figure can be raised later.
 * :func:`resolve_session_start_sizing` -- the SessionStartGate's width
   (``acp/runtime_start.py``), which bounds how many ACP ``session/new`` requests
   are outstanding at once.
@@ -16,9 +16,24 @@ and ``available_GB // 3``, whichever is smaller, clamped to ``[2, 16]``. Measure
 on a 128-vCPU host: at 2 the starts serialise to one per 1.9 s, at 8 each stays
 at its 3.8 s isolated cost.
 
-Static, not adaptive: the reading is taken once (gateway boot) and cached. The
-adaptive loops on this resource are the gatewayd spawn gate and the
-execution-cap controller; a second adapting loop would oscillate against them.
+Not adaptive: the reading is taken at gateway boot and cached, and after that
+its memory figure only ever rises (:func:`refresh_host_capacity`), so a width
+sized from it widens and never narrows. A gateway that boots while memory is
+short is therefore not held at that moment's width for its whole life, and no
+width follows memory back down: the adaptive loops on this resource are the
+gatewayd spawn gate and the execution-cap controller, and a second loop moving
+both ways would oscillate against them.
+
+``agent.spawn_min_memory_gb`` gates sub-agent starts only. For any other start
+(a chat, a channel turn, a cron job, the warm pool) the memory term in this
+width is the only memory bound at the start gates, and once widened it does not
+come back. That is the width a gateway that booted with the memory free already
+keeps for its whole life: a widened width never passes the one this formula
+gives such a gateway. The memory checks that stand apart from the gates are not
+touched: while host memory is critical ``resource_status.admission_check``
+defers background work (an ``every`` or ``at`` cron firing, a task-runner step,
+a background helper turn), and ``resource_status.prewarm_allowance`` lowers the
+number of sessions the dashboard pre-warms as memory tightens.
 
 An explicit integer in config always wins; ``auto`` is the default.
 """
@@ -27,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from kiro_crew.cpu_affinity import affinity_cpu_count
@@ -129,6 +144,29 @@ def effective_cpus(affinity: int | None, quota: float | None) -> int | None:
     return capped if affinity is None else min(affinity, capped)
 
 
+def quota_capped_cpus(cpus: int | None, *, namespace_root: bool = False) -> int | None:
+    """*cpus* capped by the cgroup v2 ``cpu.max`` quota, as :func:`effective_cpus` caps it.
+
+    The one quota rule every CPU-derived size goes through: a sizer passes the count
+    it already reads (:func:`affinity_cpu_count`, or ``os.cpu_count``) and gets it
+    back capped by the quota this process's own reading (:func:`host_capacity`)
+    holds, the one the session-start width uses, so no call after the first reads
+    a file. *namespace_root* reads only the quota on each cgroup v2 mount's root,
+    the limit a container sets, which binds every process inside it: the size an
+    agent child runs at, since a wrapped child runs in the agents slice, beside
+    and not under this process's own unit. With no quota, no cgroup v2 or nothing
+    readable, *cpus* comes back unchanged.
+    """
+    if not namespace_root:
+        return effective_cpus(cpus, host_capacity().quota_cpus)
+    try:
+        roots = [(mount, mount) for _leaf, mount in _cgroup_v2_roots()]
+    except Exception:
+        logger.debug("cgroup root probe failed", exc_info=True)
+        return cpus
+    return effective_cpus(cpus, cgroup_cpu_quota(roots))
+
+
 @dataclass(frozen=True)
 class HostCapacity:
     """What this process may use: cores and available memory, ``None`` if unread."""
@@ -173,16 +211,53 @@ _host_cached: HostCapacity | None = None
 
 
 def host_capacity() -> HostCapacity:
-    """The process's one host reading, probed on first use and then fixed.
+    """The process's one host reading, probed on first use.
 
     Every ``auto`` start limit sizes from this one reading, so the limits a
-    gateway runs at agree with each other and with its boot log.
+    gateway runs at agree with each other and with its log. Only
+    :func:`refresh_host_capacity` replaces it, and only upward.
     """
     global _host_cached
     with _host_lock:
         if _host_cached is None:
             _host_cached = probe_host_capacity()
         return _host_cached
+
+
+def refresh_host_capacity() -> bool:
+    """Re-read available memory and raise the cached reading; True when it rose.
+
+    Disk I/O: call off the event loop. The cores stay as first read and the
+    memory figure never goes down, so every ``auto`` width sized from the cached
+    reading can only widen, and never past what the cores allow. With no reading
+    cached yet this takes the first one.
+    """
+    global _host_cached
+    with _host_lock:
+        if _host_cached is None:
+            _host_cached = probe_host_capacity()
+            return True
+    fresh = _read_available_gb()
+    with _host_lock:
+        held = _host_cached
+        if fresh is None or (held.available_gb is not None and fresh <= held.available_gb):
+            return False
+        _host_cached = replace(held, available_gb=fresh)
+        return True
+
+
+def memory_limits_auto_width() -> bool:
+    """Whether the cached reading's memory, not its cores, sets the ``auto`` width.
+
+    True while a higher memory figure could still widen it, and while nothing is
+    cached. Event-loop safe: one reference load and arithmetic.
+    """
+    host = _host_cached
+    if host is None:
+        return True
+    return size_session_start_concurrency(
+        host.cpus, host.available_gb
+    ) < size_session_start_concurrency(host.cpus, None)
 
 
 # ── agent.session_start_concurrency ───────────────────────────────────────────
@@ -256,7 +331,7 @@ def cached_session_start_concurrency(configured: object) -> int:
     An integer is returned as is. ``"auto"`` is sized from the cached host
     reading when one exists, and is :data:`AUTO_FLOOR` until then. It never
     takes ``_host_lock``: reading the module global is a single reference
-    load, and the reading is immutable once published.
+    load, and a published reading is immutable (a refresh publishes a new one).
     """
     if not is_auto(configured):
         return int(configured)  # type: ignore[call-overload]

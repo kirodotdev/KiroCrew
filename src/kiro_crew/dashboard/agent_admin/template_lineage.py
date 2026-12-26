@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         _WINDOWS_RESERVED_NAMES,
-        CapabilityError,
         _read_agent_spec,
         _roster_mask,
         agent_spec_candidates,
@@ -76,29 +75,44 @@ class _AmbiguousTemplateName(Exception):
     """More than one spec file resolves to the requested name.
 
     ``paths`` lists those files when the raiser scanned them, so a refusal can
-    name what the operator has to tidy.
+    name what the operator has to tidy. ``names`` holds the name each of them
+    resolves under (its declared name, else its stem), so a caller that keys on
+    the name rather than the file can tell whether the files disagree on it.
     """
 
-    def __init__(self, name: str, paths: tuple[Path, ...] = ()):
+    def __init__(
+        self,
+        name: str,
+        paths: tuple[Path, ...] = (),
+        names: frozenset[str] = frozenset(),
+    ):
         super().__init__(name)
         self.name = name
         self.paths = paths
+        self.names = names
 
     def refusal_text(self) -> str:
         """The ``error`` sentence of a ``409 ambiguous_template_name`` refusal.
 
-        Names each claimant by its file NAME inside ``~/.kiro/agents/`` (never
-        the absolute path, which would leak the home layout), sorted, so the
-        reader knows what to rename. A raiser that did not scan the files says
-        only that more than one matches. Each name goes through ``_roster_mask``
-        like every other agents-directory string the API returns: whoever writes
-        that directory chooses the file names.
+        Names each claimant by the folder it was found in, home-relative
+        (``~/...``) when it sits under the home directory, and its file name,
+        sorted, so the reader knows what to rename. The folder is the claimant's
+        own: ``KIRO_HOME`` moves the agents directory, and a claimant can come
+        from the crewmate folder too. A raiser that did not scan the files says
+        only that more than one matches. Each file name goes through
+        ``_roster_mask`` like every other agents-directory string the API
+        returns: whoever writes that directory chooses the file names.
         """
+        # Local: this owner runs on the agents facade's globals.
+        from kiro_crew.dashboard.side_readonly_spec import _home_relative
+
         head = f"'{_roster_mask(self.name)}' matches more than one template file"
         if not self.paths:
             return f"{head}; rename one first."
-        files = ", ".join(sorted(_roster_mask(p.name) for p in self.paths))
-        return f"{head} in ~/.kiro/agents/ ({files}); rename one first."
+        files = ", ".join(
+            sorted(f"{_home_relative(p.parent)}/{_roster_mask(p.name)}" for p in self.paths)
+        )
+        return f"{head} ({files}); rename one first."
 
 
 def _load_template_specs(
@@ -120,6 +134,7 @@ def _load_template_specs(
     source_path: Path | None = None
     taken: set[str] = set()
     matches: list[Path] = []
+    resolved_names: set[str] = set()
     for f in iter_agent_spec_files(agents_dir):
         # An unreadable spec still occupies its filename.
         taken.add(f.stem.lower())
@@ -131,12 +146,13 @@ def _load_template_specs(
             taken.add(declared.lower())
         if declared == name or f.stem == name:
             matches.append(f)
+            resolved_names.add(declared or f.stem)
             if source is None:
                 source = spec
                 source_name = declared or f.stem
                 source_path = f
     if len(matches) > 1:
-        raise _AmbiguousTemplateName(name, tuple(matches))
+        raise _AmbiguousTemplateName(name, tuple(matches), frozenset(resolved_names))
     return source, source_name, taken, source_path
 
 
@@ -167,8 +183,12 @@ def _rebind_crew_locked(
     expected: tuple[str, ...] | None,
     new_target: str,
     require_path: Path | None = None,
-) -> None:
+    *,
+    expect_member_id: str | None = None,
+) -> str | None:
     """Apply ONLY the binding delta to config.json, under the advisory lock.
+
+    Returns the binding the crew held when the lock was taken (the one replaced).
 
     A full ``cfg.save()`` snapshot races every other config writer (CLI,
     settings PUTs): it re-writes fields from a load taken before this
@@ -182,26 +202,49 @@ def _rebind_crew_locked(
     the critical section under the spec lock. A cross-process delete between a
     handler's validation and this write would otherwise persist a binding to
     nothing; a vanished file raises ``FileNotFoundError``.
+
+    ``expect_member_id``: when a non-empty string, the crew's live ``member_id``
+    must equal it INSIDE the critical section, or ``_StaleBinding("identity_changed")``
+    is raised and nothing is written. A crew deleted and recreated under the same name
+    between a handler's check and this lock would otherwise take the rebind.
     """
+    from kiro_crew.config.fields import _safe_str
+    from kiro_crew.config.sections_session import KiroCrewAgentConfig
+    from kiro_crew.dashboard.handlers.undo_identity_guard import identity_mismatch
+
+    default_binding = KiroCrewAgentConfig().kiro_agent
+    prior: list[str | None] = [None]
 
     def _mutate(data: dict) -> dict | None:
         entry = data.get("agents", {}).get(crew)
-        if not isinstance(entry, dict) or (
-            expected is not None and entry.get("kiro_agent") not in expected
+        raw = entry.get("kiro_agent") if isinstance(entry, dict) else None
+        # The binding as the loader reads it: an absent or non-string key is the
+        # dataclass default, which is what every read (and so every caller's
+        # expected value) shows. Comparing the raw key would refuse that value,
+        # and reporting it would record a no-op as a change.
+        stored = _safe_str(raw, default_binding)
+        prior[0] = stored if isinstance(entry, dict) else None
+        if (
+            isinstance(expect_member_id, str)
+            and expect_member_id
+            and identity_mismatch(
+                expect_member_id,
+                (entry.get("member_id") if isinstance(entry, dict) else None) or None,
+            )
         ):
+            raise _StaleBinding("identity_changed")
+        if not isinstance(entry, dict) or (expected is not None and stored not in expected):
             raise _StaleBinding()
         if require_path is not None:
             with agents_spec_lock(require_path.parent):
                 if not require_path.exists():
                     raise FileNotFoundError(new_target)
-        if entry.get("kiro_agent") == new_target:
+        if stored == new_target:
             return None
-        try:
-            require_unmanaged_template(entry.get("kiro_agent", ""))
-        except CapabilityError as exc:
-            if exc.code == "capabilities_editor_required" and exc.status == 409:
-                raise _StaleBinding() from None
-            raise
+        # A managed current template is refused by design, not a concurrent
+        # change: the refusal reaches the caller with its own code, never as
+        # a stale binding whose "reload and retry" could never succeed.
+        require_unmanaged_template(stored)
         # Checked INSIDE the critical section, like the staleness check: a
         # fork recording lineage after a handler's pre-validation must not
         # slip another crew's private copy into this binding.
@@ -211,6 +254,7 @@ def _rebind_crew_locked(
         return data
 
     update_config_locked(mutate=_mutate)
+    return prior[0]
 
 
 class _UnverifiableLineage(Exception):
@@ -221,8 +265,8 @@ class _UnverifiableLineage(Exception):
     differently and only one of them clears by itself:
 
     * ``ambiguous_template_name``: two or more spec files resolve to the target
-      (``paths`` lists them). It persists until all but one are removed or
-      given another name.
+      (``paths`` lists them) and at least one resolves under another name. It
+      persists until all but one are removed or given another name.
     * ``ownership_record_unreadable``: the lineage sidecar (``paths``) exists
       but does not read as a JSON object, or its permissions refuse the read.
       It persists until the file is restored.
@@ -329,16 +373,27 @@ def _foreign_private_copy_owner(crew: str, target: str) -> str | None:
         # the file STEM where the two differ — and that binding resolves
         # the same file. Resolve the target to its declared name before
         # concluding "not a copy" (the bind-side twin of the
-        # cleanup's stem coverage). Ambiguity or an unreadable dir raises
-        # like an unreadable sidecar — fail closed.
+        # cleanup's stem coverage). Claimants that resolve under different
+        # names, or an unreadable dir, raise like an unreadable sidecar: fail
+        # closed.
         try:
             _spec, declared, _taken, spec_path = _load_template_specs(
                 kiro_agents_dir_path(), target, "foreign_private_copy_check"
             )
         except _AmbiguousTemplateName as exc:
-            raise _UnverifiableLineage(
-                target, "ambiguous_template_name", paths=exc.paths, cause=exc
-            ) from exc
+            if exc.names != {target}:
+                raise _UnverifiableLineage(
+                    target, "ambiguous_template_name", paths=exc.paths, cause=exc
+                ) from exc
+            # Every file resolves under the target's own name, whose strict
+            # read above found no lineage, so none of them is a private copy
+            # whichever one a session runs. These are the twins a package
+            # installer writes for an agent several packages ship; the spawn
+            # gate admits them the same way, and ``agent.spec_pins`` picks
+            # the file a session runs. A claimant that resolves under any
+            # other name (a ``<target>.json`` declaring a fork-backed name)
+            # keeps the refusal above.
+            declared, spec_path = target, None
         except Exception as exc:
             raise _UnverifiableLineage(target, cause=exc) from exc
         if spec_path is not None and declared != target:

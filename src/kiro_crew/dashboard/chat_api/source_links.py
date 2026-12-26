@@ -46,6 +46,9 @@ async def api_chat_slot_source_links(request: web.Request) -> web.Response:
         ensure_gitlab_hosts_loaded,
         is_owner_dashboard_request,
     )
+    from kiro_crew.dashboard.source_providers.chip_refresh import (
+        schedule_expanded_check_refresh,
+    )
 
     state: DashboardState = request.app["state"]
     slot = state._slots.get(request.match_info["slot"])
@@ -85,24 +88,35 @@ async def api_chat_slot_source_links(request: web.Request) -> web.Response:
             "GitLab allowlist warm-up failed; expanded chips may lag one round", exc_info=True
         )
 
-    # Cached status only, gated exactly like the list endpoint: owner sees all,
-    # a dashboard-user sees public-repo status, app tokens see none. No
-    # schedule_check_refresh here: that pushes a `slots` update, which by
-    # definition cannot carry links outside the budget, so the provider work
-    # would produce a result this response can never show.
+    # The response carries CACHED status, gated exactly like the list endpoint:
+    # owner sees all, a dashboard-user sees public-repo status, app tokens see
+    # none. The periodic and turn-boundary refreshes cover only the budgeted
+    # chips, so for the owner this also asks for a read of every pull request
+    # revealed here, due ones only and within the free pending capacity. It is
+    # fire-and-forget: a status that changed arrives as a `source_status` delta,
+    # which the client patches into the expanded list. The slots push the
+    # callback also queues cannot carry these links, so the delta is what
+    # delivers them. Owner only, because the read runs the operator's provider
+    # credentials.
     #
-    # Deliberately NOT gated on `dashboard.session_card_source_links`: the only
+    # Deliberately NOT gated on `dashboard.session_card_source_links` or on the
+    # slot's own `source_links_off`: the only
     # caller is the sidebar's "+N" pill, which exists only while the strip
-    # renders, and the config write pushes fresh slots so the pill goes at once.
+    # renders, and either switch pushes fresh slots so the pill goes at once.
     # An app token that owns the slot could ask directly, but it can already read
     # the slot's messages -- these URLs are extracted FROM those messages, so
     # gating here would withhold nothing it does not already have.
-    return web.json_response(
-        slot.source_links_payload(
-            include_check_status=is_owner_dashboard_request(request),
-            dashboard_user=bool(request.get("is_dashboard_user")),
-        )
+    owner = is_owner_dashboard_request(request)
+    payload = slot.source_links_payload(
+        include_check_status=owner,
+        dashboard_user=bool(request.get("is_dashboard_user")),
     )
+    if owner:
+        schedule_expanded_check_refresh(
+            [link["url"] for link in payload["links"] if link.get("kind", "change") == "change"],
+            state.push_slots_update,
+        )
+    return web.json_response(payload)
 
 
 def _audit_source_link_unlink(name: str, outcome: str, **fields: Any) -> None:
@@ -176,6 +190,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
     # handlers use.
     from kiro_crew.dashboard.source_providers.contract import (
         bounded_valid_identities,
+        canonical_source_identity_key,
         is_valid_source_identity_key,
     )
 
@@ -278,8 +293,8 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
     # session case -- when the replacement transcript genuinely mentions the same
     # link. With no un-dismiss route, that wrong tombstone would be permanent. So
     # an ABSENT ``expect`` is refused here rather than falling through to the pin.
-    # This endpoint is new and its only caller (``SourceLinksSubmenu``) always
-    # sends ``expect``, so there is no client to preserve.
+    # Its only dashboard caller (``RemoveMergedCrChips``) always sends
+    # ``expect``, so there is no client to preserve.
     expected_identity = request.rel_url.query.get("expect")
     if not expected_identity:
         return _reject(
@@ -331,6 +346,19 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
             error="invalid_source_identity",
             phase="validate",
         )
+    # A tab that has not re-read the slots can still send a key under a
+    # mixed-case GitHub spelling. Fold it to the identity the derivation and
+    # ``mentions_source_identity`` compare against, so the tombstone written
+    # below hides every spelling of the object.
+    identity_key = canonical_source_identity_key(identity_key)
+
+    def _holds_identity(keys: object) -> bool:
+        # Does a stored dismissal set or on-disk line name this identity? Each
+        # key is folded (it may carry a mixed-case GitHub spelling) and the scan
+        # stops at the first match, collecting nothing from an unbounded line.
+        return isinstance(keys, (list, set)) and any(
+            canonical_source_identity_key(k) == identity_key for k in keys if isinstance(k, str)
+        )
 
     # Only an identity that is ACTUALLY one of this slot's currently-derived
     # chips (or one already dismissed) may be dismissed. Without this bound a
@@ -356,8 +384,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
     # its RAW mentions (see ``non_derived_identity`` below).
     derived_identities = {link.get("identity") for link in slot._pr_source_links()}
     non_derived_identity = identity_key not in derived_identities
-    known = derived_identities | slot._dismissed_source_links
-    if identity_key not in known:
+    if non_derived_identity and not _holds_identity(slot._dismissed_source_links):
         return _reject(
             web.json_response({"error": "not found", "code": "source_link_not_found"}, status=404),
             error="source_link_not_found",
@@ -522,7 +549,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
         _disk_dismissed = (
             _pin_meta.get("dismissed_source_links") if isinstance(_pin_meta, dict) else None
         )
-        durably_dismissed = isinstance(_disk_dismissed, list) and identity_key in _disk_dismissed
+        durably_dismissed = isinstance(_disk_dismissed, list) and _holds_identity(_disk_dismissed)
 
         # Authorize a NON-DERIVED identity to enter the persist path ONLY when the
         # PINNED transcript legitimately carries it: either it is DURABLY
@@ -564,7 +591,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
         # slot is at the ceiling.
         cap_refused = (
             not newly_dismissed
-            and identity_key not in slot._dismissed_source_links
+            and not _holds_identity(slot._dismissed_source_links)
             and len(slot._dismissed_source_links) >= _MAX_DISMISSED_SOURCE_LINKS
         )
         if cap_refused:
@@ -819,7 +846,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
                         continue
                     meta, readable = readings.get(current_key, ({}, False))
                     disk = meta.get("dismissed_source_links")
-                    keep = readable and isinstance(disk, list) and identity_key in disk
+                    keep = readable and isinstance(disk, list) and _holds_identity(disk)
                     if not keep:
                         changed |= identity_key in s._dismissed_source_links
                         s._dismissed_source_links.discard(identity_key)
@@ -872,7 +899,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
                     s
                     for s in list(state._slots.values())
                     if slot_history_key(s) == authorized_history_key
-                    and identity_key not in s._dismissed_source_links
+                    and not _holds_identity(s._dismissed_source_links)
                 ]
                 if joined:
                     for s in joined:

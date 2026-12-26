@@ -86,7 +86,7 @@ from aiohttp import hdrs, web
 
 from kiro_crew.config.loader import _raw_config
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import owner_view_for_request
 from kiro_crew.dashboard.session_markdown import (
     MARKDOWN_FILE_SUFFIX,
     write_markdown_file,
@@ -103,6 +103,7 @@ from kiro_crew.dashboard.session_transfer import (
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.instances.constants import SESSION_BUNDLE_CONTEXT_KEYS
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -147,11 +148,14 @@ def _export_format(request: web.Request) -> str:
 
     An unrecognised value falls back rather than erroring. The format is a
     presentation choice and both renderings pass the same guards and carry the
-    same egress redaction — the assistant turns, the title and the provenance
-    paths are scrubbed, and user turns are written verbatim in both — but
-    Markdown never includes Layer B while JSON may include unredacted Layer B
-    after the operator's explicit opt-in, so a typo costs the caller a re-click
-    without weakening either format's privacy contract.
+    same egress redaction — the title and the provenance ``workspace`` and
+    ``project`` get the credential redaction and the local-path scrub, assistant
+    and injected turn bodies get the credential redaction only, so a local path
+    written there stays, the login in it included, and user turns are written
+    verbatim in both — but Markdown never includes Layer B while JSON may
+    include unredacted Layer B after the operator's explicit opt-in, so a typo
+    costs the caller a re-click without weakening either format's privacy
+    contract.
     """
     raw = request.query.get("format", "").strip().lower()
     return _FORMAT_MARKDOWN if raw == "md" else _FORMAT_JSON
@@ -450,8 +454,9 @@ async def api_chat_slot_export(request: web.Request) -> web.StreamResponse:
             state,
             slot,
             # A downloaded file can be shared with anyone, so it must not stamp
-            # this host's identity. ``local_instance_label()`` is the machine's
-            # hostname, which on a Linux dev host can embed the operator's login
+            # this host's identity. ``local_instance_label()`` is the gateway's
+            # ``dashboard.instance_label`` or else the machine's hostname, which on
+            # a Linux dev host can embed the operator's login
             # and in any case names a machine the
             # recipient cannot act on. The tunnel path keeps the real label
             # (it reaches the operator's own trusted peer instance); the file
@@ -487,7 +492,9 @@ async def api_chat_slot_export(request: web.Request) -> web.StreamResponse:
                 export_format == _FORMAT_JSON
                 and _export_layer_b_permitted()
                 and _export_layer_b_requested(request)
-                and is_owner_dashboard_request(request)
+                # The raw model context, never redacted: the machine owner's alone,
+                # as everything unredacted is (never through the pane relay).
+                and owner_view_for_request(request)
             ),
         )
     except TranscriptBusy:
@@ -634,7 +641,8 @@ async def api_chat_slot_export(request: web.Request) -> web.StreamResponse:
         "allowed",
         resources=(
             f"slot={slot_key},format={export_format},messages={len(bundle['messages'])},"
-            f"bytes={size},layer_b={'yes' if bundle.get('layer_b') else 'no'}"
+            f"bytes={size},"
+            f"layer_b={'yes' if any(bundle.get(k) for k in SESSION_BUNDLE_CONTEXT_KEYS) else 'no'}"
         ),
     )
     return response

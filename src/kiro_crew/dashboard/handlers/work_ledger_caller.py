@@ -1,9 +1,9 @@
 """Who is calling the work ledger, and which ledger that makes it.
 
-The entry gate every route passes: the internal-secret principal, the session
-recognition and restricted-mode refusals, the channel containment and its owner-DM
-exemption (re-checked after a read), the fold to the ledger spelling, and the caller's
-own binding or conductor record.
+The entry gate every route passes: the internal-secret principal, the attested
+session key of a TCP caller, the session recognition and restricted-mode refusals, the
+channel containment and its owner-DM exemption (re-checked after a read), the fold to the
+ledger spelling, and the caller's own binding or conductor record.
 
 Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
 import and patch; this module never imports it.
@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _audit,
     _refuse_403,
     _refuse_404,
+    _refuse_503,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import is_incognito_transcript
@@ -37,16 +38,12 @@ from kiro_crew.messaging.link import is_channel_session_key
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
 
-async def _caller_key(
-    request: web.Request, operation: str
-) -> tuple[str, None] | tuple[None, web.Response]:
-    """Vet the calling session and fold its key to the ledger spelling.
+def _refuse_non_internal(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal for a caller that did not present the internal secret, else ``None``.
 
-    Returns ``(key, None)`` or ``(None, refusal)``. Identical in shape and in
-    reasoning to ``session_ledger._resolve_ledger_key``: the recognition gate
-    decides whether this key names a session at all, and the fold is the lossless
-    dashboard-prefix strip so one session's two legitimate spellings reach one
-    record while two distinct channel keys can never collide.
+    :func:`_caller_key`'s first gate. The write routes run it before
+    ``session_control_replay.once`` as well, so a refused caller never takes room in
+    the shared table of kept replies.
     """
     if not request.get("internal_auth"):
         # The internal-secret principal, positively confirmed — NOT inferred from
@@ -58,7 +55,8 @@ async def _caller_key(
         # the authenticated principal, so without this check a cookie-authed
         # loopback caller could name ANOTHER session's key and read or write its
         # ledger. The unix-socket peer check that makes the header unforgeable for
-        # MCP callers does not run on TCP loopback.
+        # MCP callers does not run on TCP loopback; :func:`_refuse_unattested` asks
+        # an internal TCP caller for its session token instead.
         #
         # Costs nothing reachable: all four routes are MCP-only by design (the
         # ``handlers.work_ledger`` docstring says so, and no browser code calls them). A future Crew
@@ -71,12 +69,55 @@ async def _caller_key(
             resources="cookie_caller_block",
             error="internal_auth_required",
         )
-        return None, _refuse_403(
+        return _refuse_403(
             "internal_auth_required",
             "The work ledger is reachable only by an agent's MCP tools, which "
             "authenticate with the gateway's internal secret. A browser session "
             "cannot name which ledger it is.",
         )
+    return None
+
+
+def _refuse_unattested(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal for an internal TCP caller whose declared key nothing attests, else ``None``.
+
+    :func:`_caller_key`'s second gate, run beside :func:`_refuse_non_internal`
+    before ``session_control_replay.once`` too. ``token_auth`` marks exactly the
+    requests it logs as "would refuse": the internal secret over loopback TCP (not
+    the Unix socket, not an agent-socket grant) with an ``X-Session-Key`` other than
+    ``dashboard:ui`` that no verified ``X-Session-Token`` binds. Refused in either
+    ``dashboard.unattested_session_keys`` mode, and before recognition, so the
+    answer says nothing about whether the key names a live session.
+    """
+    if request.get("unattested_session_key") is not True:
+        return None
+    _audit(
+        request.headers.get("X-Session-Key", ""),
+        operation,
+        "denied",
+        resources="unattested_session_block",
+        error="session_unattested",
+    )
+    return _refuse_403("session_unattested", "caller session is not attested")
+
+
+async def _caller_key(
+    request: web.Request, operation: str
+) -> tuple[str, None] | tuple[None, web.Response]:
+    """Vet the calling session and fold its key to the ledger spelling.
+
+    Returns ``(key, None)`` or ``(None, refusal)``. Identical in shape and in
+    reasoning to ``session_ledger._resolve_ledger_key``: an unattested TCP key is
+    refused first, the recognition gate decides whether this key names a session
+    at all, and the fold is the lossless
+    dashboard-prefix strip so one session's two legitimate spellings reach one
+    record while two distinct channel keys can never collide.
+    """
+    internal = _refuse_non_internal(request, operation)
+    if internal is None:
+        internal = _refuse_unattested(request, operation)
+    if internal is not None:
+        return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
@@ -96,7 +137,13 @@ async def _caller_key(
             "restricted_session",
             "The work ledger is not available in this session mode.",
         )
-    why, caller_slot, admission = _caller_admission(request, sk)
+    # Off the loop, right before the synchronous judgement: the code-channel store
+    # and the dispatch switch's config-path reading (no-ops once loaded / while
+    # code channels are off). Nothing else is awaited between this and the gate.
+    await session_control.load_code_channel_lineage()
+    why, caller_slot, admission, via_code_channel = caller_admission_with_route(
+        request.app["state"], sk
+    )
     if why:
         # Containment for channel agents, held HERE rather than only in
         # ``channel.CHANNEL_AGENT_BLOCKED_TOOLS``. That list is matched against a
@@ -137,16 +184,53 @@ async def _caller_key(
     # publishes withholds it -- see ``session_control.record_audience_admission``.
     if admission is not None:
         session_control.record_audience_admission(caller_slot, admission)
+    if via_code_channel:
+        # Every route below answers this caller with the published-fields
+        # projection and nothing else: what it reads becomes a reply posted into
+        # the code channel. See :func:`_code_channel_caller`.
+        request[_CODE_CHANNEL_CALLER] = True
     return session_ledger.ledger_key(sk), None
 
 
-def _caller_admission(request: web.Request, sk: str) -> tuple[str, Any, dict[str, Any] | None]:
-    """:func:`caller_admission` over a request. See it for the judgement."""
-    return caller_admission(request.app["state"], sk)
+#: Request key set by :func:`_caller_key` when the caller was admitted through the
+#: code-channel dispatch exemption.
+_CODE_CHANNEL_CALLER = "work_ledger.code_channel_caller"
 
 
-def caller_admission(state: DashboardState, sk: str) -> tuple[str, Any, dict[str, Any] | None]:
-    """The entry gate's one judgement of *sk*: ``(why, slot, admission)``.
+def _code_channel_caller(request: web.Request) -> bool:
+    """Whether this request's caller is a code channel's conductor (see above)."""
+    return request.get(_CODE_CHANNEL_CALLER) is True
+
+
+async def _readmit_caller(
+    request: web.Request, operation: str, body: dict[str, Any]
+) -> web.Response | None:
+    """:func:`_caller_key` again, before a kept work-ledger reply is replayed.
+
+    ``session_control_replay.once`` keeps a write's reply for a resend of the same
+    ``request_id``. The caller can change between the two posts, as it can at any
+    gate, so the resend passes the gate the first post passed, which also records the
+    audience the replay is admitted under. A conductor admitted through the
+    code-channel exemption gets no replay of a record write: the kept reply may come
+    from before that route admitted it, when it was not cut to the published fields.
+    The tool then reports the first post's outcome as unknown.
+    """
+    _key, refusal = await _caller_key(request, operation)
+    if refusal is not None:
+        return refusal
+    if operation == "work_ledger_record" and _code_channel_caller(request):
+        return _refuse_403(
+            "channel_session",
+            "A kept reply is not replayed to a code channel's conductor; read the "
+            "board to see whether the first write landed.",
+        )
+    return None
+
+
+def caller_admission_with_route(
+    state: DashboardState, sk: str
+) -> tuple[str, Any, dict[str, Any] | None, bool]:
+    """The entry gate's one judgement of *sk*: ``(why, slot, admission, via_code_channel)``.
 
     ``why`` is ``""`` when the caller may reach the ledger, else the refusal reason
     :func:`_contained_channel_caller` would name; ``slot`` is the caller's own live
@@ -173,22 +257,37 @@ def caller_admission(state: DashboardState, sk: str) -> tuple[str, Any, dict[str
     delivers ledger state into a session's own turn has to pass this same gate and
     holds no request. One judgement, one implementation: a second copy of a
     containment test is how one of the two drifts open.
+
+    ``via_code_channel`` is True when the caller was admitted through the
+    code-channel dispatch exemption (``session_control.judge_code_channel``)
+    rather than as unmirrored or as the owner's DM: a Slack code channel's own
+    session, which every route then answers with the published-fields projection
+    only (``session_control.published_item_fields``).
     """
     slot_key = session_control.caller_slot_key(state, sk)
     slot = state.get_slot(slot_key) if slot_key else None
     if slot is None:
-        return contained_channel_caller(state, sk), None, None
+        return contained_channel_caller(state, sk), None, None, False
     try:
         verdict = session_control.judge_owner_dm(state, slot)
     except Exception:  # pragma: no cover - the predicate fails closed itself
         logger.debug("owner-DM check failed for %s", sk, exc_info=True)
-        return "the owner-DM check could not be completed", slot, None
+        return "the owner-DM check could not be completed", slot, None, False
     reaches = (
         is_channel_session_key(sk)
         or bool(session_control._channel_link_of(slot))
         or verdict.mirrored
     )
-    return (verdict.refusal if reaches else ""), slot, verdict.admission
+    if not reaches or not verdict.refusal:
+        return (verdict.refusal if reaches else ""), slot, verdict.admission, False
+    if not is_channel_session_key(sk) and not session_control._channel_link_of(slot):
+        channel = session_control.judge_code_channel(
+            state, slot, operation=session_control.LEDGER_OPERATION
+        )
+        if session_control.admits(channel):
+            return "", slot, channel.admission, True
+        return verdict.refusal + session_control.withheld_clause(channel), slot, None, False
+    return verdict.refusal, slot, verdict.admission, False
 
 
 def _contained_channel_caller(request: web.Request, sk: str) -> str:
@@ -216,7 +315,7 @@ def contained_channel_caller(state: DashboardState, sk: str) -> str:
     Re-checked after every read the routes await across, because the exemption
     rests on live state -- a mirror retargeted at a thread while the ledger was
     being read widens the audience exactly as a mirror gained by a dashboard
-    session does. The ENTRY gate judges through :func:`_caller_admission` instead,
+    session does. The ENTRY gate judges through :func:`caller_admission_with_route` instead,
     which takes the same predicate's verdict once and records the row it judged;
     this reason-only form is what that gate falls back to for a key no open slot
     answers to, where there is nothing to record.
@@ -224,10 +323,25 @@ def contained_channel_caller(state: DashboardState, sk: str) -> str:
     if not (is_channel_session_key(sk) or reaches_a_channel(state, sk)):
         return ""
     try:
-        return session_control.session_owner_dm_refusal(state, sk)
+        why = session_control.session_owner_dm_refusal(state, sk)
     except Exception:  # pragma: no cover - the predicate fails closed itself
         logger.debug("owner-DM check failed for %s", sk, exc_info=True)
         return "the owner-DM check could not be completed"
+    if not why or is_channel_session_key(sk):
+        return why
+    # A code channel's own session, re-judged on the live state after the read:
+    # a mirror retargeted, the channel shared or the switch turned off while the
+    # ledger was being read withholds the answer exactly as an owner DM's does.
+    slot_key = session_control.caller_slot_key(state, sk)
+    slot = state.get_slot(slot_key) if slot_key else None
+    if slot is None or session_control._channel_link_of(slot):
+        return why
+    channel = session_control.judge_code_channel(
+        state, slot, operation=session_control.LEDGER_OPERATION
+    )
+    if session_control.admits(channel):
+        return ""
+    return why + session_control.withheld_clause(channel)
 
 
 def _reaches_a_channel(request: web.Request, sk: str) -> bool:
@@ -281,14 +395,33 @@ async def _worker_binding(
     The whole of a worker's addressing: the conductor key and item id come from
     ``bindings/<the caller's digest>.json`` and from nowhere else, which is why
     neither worker tool has a parameter that could name either.
+
+    Only ``work_brief``'s refusal says what an unbound session does next: it is a
+    worker's first call. A ``work_report`` refused the same way may come from a
+    worker whose item moved to another session, and that worker has no task left.
     """
-    binding = await asyncio.to_thread(work_ledger.read_binding, key)
+    # Strict: a present-but-unreadable binding (an EACCES/EIO blip, a Windows
+    # rename race) must NOT read as absent and tell a bound worker it has no
+    # task. A missing file still reads as None (not bound); only a real I/O
+    # fault raises, and that is a transient 503, not a 403.
+    try:
+        binding = await asyncio.to_thread(work_ledger.read_binding, key, strict=True)
+    except OSError:
+        _audit(key, operation, "denied", error="ledger_unreadable")
+        return None, _refuse_503(
+            "ledger_unreadable",
+            "This session's work-ledger binding could not be read right now "
+            "(a transient I/O error). Retry; it was not interpreted as unbound.",
+        )
     if binding is None:
         _audit(key, operation, "denied", error=CODE_NOT_BOUND)
+        task = (
+            ": the message you were given is your whole task" if operation == "work_brief" else ""
+        )
         return None, _refuse_403(
             CODE_NOT_BOUND,
             "This session is not bound to a work item, so it has no brief to read "
-            "or report against. A conductor binds an item to a worker session; "
+            f"or report against{task}. A conductor binds an item to a worker session; "
             "only that session can use the worker tools.",
         )
     return binding, None
@@ -314,7 +447,23 @@ async def _own_ledger(
     the request as an authenticated human passes that human as *caller* so the
     SEL row names the operator, not the conductor key being read.
     """
-    record = await asyncio.to_thread(work_ledger.read_conductor, key)
+    # Strict, for the same reason as the binding read above: an I/O fault on
+    # conductor.json must not read as "no ledger" and send a conductor to start
+    # a new one mid-goal. A missing file still reads as None.
+    try:
+        record = await asyncio.to_thread(work_ledger.read_conductor, key, strict=True)
+    except OSError:
+        _audit(
+            caller if caller is not None else key,
+            operation,
+            "denied",
+            error="ledger_unreadable",
+        )
+        return None, _refuse_503(
+            "ledger_unreadable",
+            "This session's work ledger could not be read right now (a transient "
+            "I/O error). Retry; it was not interpreted as having no ledger.",
+        )
     if record is None:
         _audit(
             caller if caller is not None else key,

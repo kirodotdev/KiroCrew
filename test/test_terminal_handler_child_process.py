@@ -241,7 +241,7 @@ class TestPtyChildEnvStripsPythonStartupVars:
             patch.object(terminal.fcntl, "ioctl", lambda *a: None),
             patch.object(terminal.asyncio, "create_subprocess_exec", spawn),
             patch.object(terminal, "_get_config", return_value=cfg),
-            patch.object(terminal.web, "WebSocketResponse", return_value=ws),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
             patch.object(terminal, "_sel") as mock_sel,
         ):
             mock_sel.return_value.log_api_access = MagicMock()
@@ -303,16 +303,12 @@ class TestPtyChildEnvStripsPythonStartupVars:
 
         async with TestClient(TestServer(app)) as client:
             async with client.ws_connect("/api/ws/terminal/win-pyenv") as ws:
-                # Wait for the SPAWN, not for a frame. ``captured["env"]`` is
-                # filled synchronously inside _FakeWinPty.__init__, so the
-                # assertion's input exists the moment the handler reaches the
-                # ConPTY branch. Waiting on ``ws.receive(timeout=3)`` instead
-                # ties this contract test to how fast the host delivers the
-                # first PTY frame, and a receive whose timeout is cancelled
-                # from outside raises CancelledError straight out of both
-                # ``async with`` blocks rather than a TimeoutError this test
-                # could report. Polling the spawn is deterministic and needs no
-                # wall-clock margin.
+                # Wait for the SPAWN, not a frame: ``captured["env"]`` is set
+                # inside _FakeWinPty.__init__, so it exists as soon as the
+                # handler reaches the ConPTY branch. A ``ws.receive(timeout=)``
+                # would tie the test to frame timing, and a cancelled receive
+                # raises CancelledError out of the ``async with`` blocks
+                # instead of a TimeoutError the test could report.
                 await async_wait_until(
                     lambda: "env" in captured,
                     describe=lambda: "the ConPTY branch never spawned",
@@ -749,6 +745,7 @@ class TestAbnormalExitNotification:
         assert note["body"] == "The shell exited with code 137."
         assert note["group_key"] == "terminal-exit"
         assert note["status"] == 137
+        assert note["i18n"] == {"id": "terminal_exited_code", "params": {"code": 137}}
 
     @pytest.mark.asyncio
     async def test_the_note_names_nothing_about_the_session(self):
@@ -771,6 +768,26 @@ class TestAbnormalExitNotification:
         """asyncio reports a child killed by a signal as a negative code."""
         assert terminal._shell_failure_note(-9)[1] == ("The shell was killed by SIGKILL.")
         assert terminal._shell_failure_note(-250)[1] == ("The shell was killed by signal 250.")
+
+    @pytest.mark.parametrize(
+        ("status", "copy_id"),
+        [
+            (137, "terminal_exited_code"),
+            (-9, "terminal_exited_signal"),
+            (-250, "terminal_exited_signal_number"),
+        ],
+    )
+    def test_each_body_names_its_dashboard_copy(self, status, copy_id):
+        """The copy's English, filled with its params, is what the note stores."""
+        title, body, copy = terminal._shell_failure_note(status)
+        assert copy["id"] == copy_id
+        catalog = pathlib.Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        english = notes["systemNote"][f"{copy_id}_body"]
+        for name, value in copy["params"].items():
+            english = english.replace("{{%s}}" % name, str(value))
+        assert notes["systemNote"]["terminal_exited_title"] == title
+        assert english == body
 
     @pytest.mark.asyncio
     async def test_a_clean_exit_publishes_nothing(self):

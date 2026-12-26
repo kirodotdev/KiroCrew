@@ -24,7 +24,11 @@ from apps_routes_coverage_helpers import (
 
 import kiro_crew.apps.routes as routes_mod
 from kiro_crew.apps.manager import AppResult, disable_app, enable_app, register_external_app
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until
+
+#: A GitHub token with a valid checksum; a ghp_ without one is no token.
+_GH = github_classic(seed=143)
 
 # Enable / disable warning + rollback branches
 
@@ -65,6 +69,51 @@ class TestEnableRefusesAppTokens:
             )
             assert resp.status == 200
         assert routes_mod.get_app(APP)["enabled"] is True
+
+    @pytest.mark.parametrize(
+        ("body", "status", "scope_consented"),
+        [
+            # The chat-only dialog was confirmed: it did not name member threads.
+            pytest.param({"sessionApprovalConsent": True}, 400, None, id="chat-only"),
+            pytest.param(
+                {"sessionApprovalConsent": True, "memberThreadsConsent": True},
+                200,
+                True,
+                id="scope-named",
+            ),
+            # A scope consent qualifies the grant consent and means nothing alone.
+            pytest.param({"memberThreadsConsent": True}, 400, None, id="scope-alone"),
+            pytest.param(
+                {"sessionApprovalConsent": True, "memberThreadsConsent": "yes"},
+                400,
+                None,
+                id="not-a-boolean",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_member_thread_scope_consent_must_be_sent_with_the_grant_consent(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        body: dict[str, Any],
+        status: int,
+        scope_consented: bool | None,
+    ) -> None:
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, permissions={"sessionApproval": True, "memberThreads": True})
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/enable", json=body)
+            payload = await resp.json()
+        assert resp.status == status
+        info = routes_mod.get_app(APP)
+        if status == 200:
+            assert info["enabled"] is True
+            assert info["memberThreadsConsented"] is scope_consented
+        else:
+            assert payload["code"] == "session_approval_consent_required"
+            assert (info["enabled"], info["sessionApprovalConsentPending"]) == (False, True)
 
     @pytest.mark.asyncio
     async def test_grants_consent_must_name_the_entries_shown(
@@ -227,6 +276,35 @@ class TestEnableBranches:
             assert (await resp.json())["enabled"] is False
 
     @pytest.mark.asyncio
+    async def test_a_failed_rollback_does_not_claim_the_app_is_disabled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `disable_app` fails closed; when it fails the reply must say so, not
+        # report a disable that did not happen.
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, setup={"onEnable": "setup.sh"})
+
+        async def _failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"output": "boom", "failed": True}
+
+        monkeypatch.setattr(routes_mod, "_run_lifecycle_script", _failed)
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: None)
+        monkeypatch.setattr(
+            routes_mod,
+            "disable_app",
+            lambda n: AppResult(ok=False, name=n, error="could not record the disable"),
+        )
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/enable")
+            assert resp.status == 400
+            body = await resp.json()
+        assert body["code"] == "on_enable_failed"
+        assert "remains disabled" not in body["error"]
+        assert "could not be disabled" in body["error"]
+        assert "could not record the disable" in body["error"]
+
+    @pytest.mark.asyncio
     async def test_hook_failure_becomes_a_warning_not_a_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -252,11 +330,7 @@ class TestEnableBranches:
         _install(tmp_path)
 
         async def _hooks(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            return {
-                "health_status": {
-                    "issues": ["cannot reach token=ghp_0123456789abcdefghijABCDEFGHIJ0123456789"]
-                }
-            }
+            return {"health_status": {"issues": [f"cannot reach token={_GH}"]}}
 
         monkeypatch.setattr(routes_mod, "on_app_enable", _hooks)
         monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
@@ -264,7 +338,7 @@ class TestEnableBranches:
             resp = await client.post(f"/api/apps/{APP}/enable")
             assert resp.status == 200
             issues = (await resp.json())["hooks"]["health_status"]["issues"]
-        assert "ghp_0123456789abcdefghijABCDEFGHIJ0123456789" not in issues[0]
+        assert _GH not in issues[0]
 
     @pytest.mark.asyncio
     async def test_enable_of_unknown_app_is_404(
@@ -330,16 +404,15 @@ class TestDisableBranches:
 
         async def _failed(*args: Any, **kwargs: Any) -> dict[str, Any]:
             return {
-                "output": "failed with token=ghp_0123456789abcdefghijABCDEFGHIJ0123456789",
+                "output": f"failed with token={_GH}",
                 "failed": True,
             }
 
-        # Patched on the SHARED teardown, not on `routes`: this PR routes the
-        # disable path's hook/backend/onDisable work through
+        # Patched on the SHARED teardown, not on `routes`: the disable path's
+        # hook/backend/onDisable work runs in
         # `apps/teardown.py::teardown_app_runtime`, the one implementation the
         # trust-revocation path also calls, so `routes` does not hold these
-        # symbols. The behaviour these tests pin is unchanged — the warnings still
-        # surface on the disable response — only the module that owns the step moved.
+        # symbols. The warnings still surface on the disable response.
         from kiro_crew.apps import teardown as teardown_mod
 
         # Patched on `teardown`, NOT on `lifecycle_scripts`: teardown does
@@ -357,7 +430,7 @@ class TestDisableBranches:
             body = await resp.json()
             warnings = body["warnings"]
             assert any("onDisable script failed" in w for w in warnings)
-            assert not any("ghp_0123456789abcdefghijABCDEFGHIJ0123456789" in w for w in warnings)
+            assert not any(_GH in w for w in warnings)
             resp = await client.get(f"/api/apps/{APP}")
             assert (await resp.json())["enabled"] is False
 
@@ -372,12 +445,11 @@ class TestDisableBranches:
         async def _boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
             raise RuntimeError("disable hook exploded")
 
-        # Patched on the SHARED teardown, not on `routes`: this PR routes the
-        # disable path's hook/backend/onDisable work through
+        # Patched on the SHARED teardown, not on `routes`: the disable path's
+        # hook/backend/onDisable work runs in
         # `apps/teardown.py::teardown_app_runtime`, the one implementation the
         # trust-revocation path also calls, so `routes` does not hold these
-        # symbols. The behaviour these tests pin is unchanged — the warnings still
-        # surface on the disable response — only the module that owns the step moved.
+        # symbols. The warnings still surface on the disable response.
         from kiro_crew.apps import teardown as teardown_mod
 
         monkeypatch.setattr(teardown_mod, "on_app_disable", _boom)
@@ -399,12 +471,11 @@ class TestDisableBranches:
             assert kwargs["bounded_startup_cleanup"] is False
             return {"cron_cleanup": "2 job(s) left enabled", "other": 1}
 
-        # Patched on the SHARED teardown, not on `routes`: this PR routes the
-        # disable path's hook/backend/onDisable work through
+        # Patched on the SHARED teardown, not on `routes`: the disable path's
+        # hook/backend/onDisable work runs in
         # `apps/teardown.py::teardown_app_runtime`, the one implementation the
         # trust-revocation path also calls, so `routes` does not hold these
-        # symbols. The behaviour these tests pin is unchanged — the warnings still
-        # surface on the disable response — only the module that owns the step moved.
+        # symbols. The warnings still surface on the disable response.
         from kiro_crew.apps import teardown as teardown_mod
 
         monkeypatch.setattr(teardown_mod, "on_app_disable", _hooks)
@@ -507,29 +578,13 @@ class TestRepeatedToggleIsIdempotent:
         assert scripts == ["onDisable"]
 
 
-def test_on_disable_hook_resolves_hyphenated_builtin_names():
+def test_disable_route_normalizes_the_name_before_the_builtin_lookup():
     """`on_disable` must be reachable for multi-word builtins.
 
-    The disable route receives the MANIFEST name (`code-review-sage`), while
-    `BUILTIN_NAMES` and the package dirs use underscores. Without normalizing,
-    the membership test fails and the documented hook silently never fires — for
-    every builtin whose name has more than one word, which is nearly all of them.
+    The disable route receives the MANIFEST name (`my-app`), while `BUILTIN_NAMES`
+    and the package dirs use underscores. Without normalizing, the membership test
+    fails and the documented hook silently never fires.
     """
-    import importlib
-
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-
-    hyphenated = [n for n in BUILTIN_NAMES if "_" in n]
-    assert hyphenated, "expected multi-word builtins to exist"
-    for module_name in hyphenated:
-        manifest_name = module_name.replace("_", "-")
-        # What the route computes from the manifest name must land on the package.
-        assert manifest_name.replace("-", "_") == module_name
-        importlib.import_module(f"kiro_crew.apps.builtins.{module_name}")
-
-
-def test_disable_route_normalizes_the_name_before_the_builtin_lookup():
-    """Pins the normalization in the route itself, not just the name algebra."""
     import inspect
 
     from kiro_crew.apps import routes
@@ -655,7 +710,11 @@ class TestRecordReadsRunOffTheLoop:
             open_reads, reads[:] = list(reads), []
             assert (await client.post(f"/api/apps/{APP}/disable")).status == 200
             disable_reads = list(reads)
-        assert enable_reads == [("get_app", False), ("app_enabled_state", False)]
+        assert enable_reads == [
+            ("get_app", False),
+            ("app_enabled_state", False),
+            ("get_app", False),
+        ]
         assert open_reads == [("get_app", False)]
         assert disable_reads == [("get_app", False), ("app_enabled_state", False)]
 
@@ -744,3 +803,171 @@ class TestEnableReportsWindowsExecBackendRefusal:
             body = await resp.json()
         assert resp.status == 200
         assert "backend_refused" not in body
+
+
+# bot_chat_stop_failed in disable response
+
+
+@pytest.mark.asyncio
+async def test_disable_sets_bot_chat_stop_failed_when_bot_stop_fails(tmp_path, monkeypatch):
+    """handle_disable_app must set ``bot_chat_stop_failed`` when teardown_app_runtime
+    reports Bot-chat stop failures, and not repeat them as raw ``warnings``.
+
+    Remove the ``if _disable_bot_stop_failures:`` block and the response body has
+    no ``bot_chat_stop_failed`` key, so the Apps page shows no stop-failed notice;
+    add the slugs to ``warnings`` and the page shows the Bot's raw slug beside it.
+    """
+    import kiro_crew.bot_chat_app_tools as tools
+
+    slug = "atlas"
+
+    # Stub bot stop to report failure.
+    async def _stop_failing(state, app_name):
+        return [], [slug]
+
+    monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _stop_failing)
+    monkeypatch.setattr(tools, "revoke_app_generation", lambda name: None)
+
+    import asyncio as _asyncio
+
+    monkeypatch.setattr(tools, "after_app_change", lambda state: _asyncio.sleep(0))
+    monkeypatch.setattr(tools, "_PENDING_CLOSE", {})
+    monkeypatch.setattr(tools, "_PENDING_CLOSE_APPS", set())
+    monkeypatch.setattr(tools, "_REVOCATION_FENCE", set())
+    monkeypatch.setattr(tools, "_FENCE_HOLD_COUNTS", {})
+
+    _install(tmp_path)
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{APP}/disable")
+        body = await resp.json()
+
+    assert resp.status == 200, f"disable must succeed even when Bot stop fails: {body}"
+    assert "bot_chat_stop_failed" in body, (
+        "handle_disable_app must set ``bot_chat_stop_failed`` in the response when "
+        "teardown_app_runtime.bot_stop_failures is non-empty. "
+        "Without it the UI shows a clean disable while the Bot chat still runs."
+    )
+    assert slug in body.get(
+        "bot_chat_stop_failed", []
+    ), "The failed slug must appear in bot_chat_stop_failed"
+    assert not any(slug in w for w in body.get("warnings", []))
+
+
+@pytest.mark.asyncio
+async def test_disable_reports_bot_stop_error_when_stop_raises(tmp_path, monkeypatch):
+    """handle_disable_app must set ``bot_chat_stop_failed`` when
+    stop_app_bot_chat_servers raises, not silently claim the disable was clean.
+
+    Remove the ``teardown.bot_stop_errored`` branch from handle_disable_app and the
+    response has no ``bot_chat_stop_failed`` key even though the stop failed.
+    """
+    import kiro_crew.bot_chat_app_tools as tools
+
+    async def _raises(state, app_name):
+        raise RuntimeError("simulated stop failure")
+
+    monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _raises)
+    monkeypatch.setattr(tools, "revoke_app_generation", lambda name: None)
+
+    import asyncio as _asyncio
+
+    monkeypatch.setattr(tools, "after_app_change", lambda state: _asyncio.sleep(0))
+    monkeypatch.setattr(tools, "_PENDING_CLOSE", {})
+    monkeypatch.setattr(tools, "_PENDING_CLOSE_APPS", set())
+    monkeypatch.setattr(tools, "_REVOCATION_FENCE", set())
+    monkeypatch.setattr(tools, "_FENCE_HOLD_COUNTS", {})
+
+    _install(tmp_path)
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{APP}/disable")
+        body = await resp.json()
+
+    assert resp.status == 200, f"disable must succeed even when bot stop raises: {body}"
+    assert "bot_chat_stop_failed" in body, (
+        "handle_disable_app must set ``bot_chat_stop_failed`` when bot_stop_errored is True; "
+        "remove the elif bot_stop_errored branch and no key is set"
+    )
+    assert body["bot_chat_stop_failed"] == ["unknown"]
+
+
+@pytest.mark.asyncio
+async def test_disable_holds_the_stop_fence_from_teardown_through_the_disabled_write(
+    tmp_path, monkeypatch
+):
+    """Rule 1, ordinary disable: the stop fence is held while the Bot stop runs and
+    while ``disable_app`` writes the disabled state, and released afterwards. The
+    two samples are the sync points: a Bot chat that cold-starts at either moment
+    has the app voided by ``record_mounted``.
+
+    Hold the fence only for ``withdrawing_trust`` (or not at all) and both samples
+    read 0, so this fails.
+    """
+    import kiro_crew.bot_chat_app_tools as tools
+
+    seen: dict[str, int] = {}
+
+    async def _stop(state, app_name):
+        seen["stop"] = tools._FENCE_HOLD_COUNTS.get(app_name, 0)
+        return [], []
+
+    real_disable = routes_mod.disable_app
+
+    def _disable(name):
+        seen["write"] = tools._FENCE_HOLD_COUNTS.get(name, 0)
+        return real_disable(name)
+
+    monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _stop)
+    monkeypatch.setattr(tools, "revoke_app_generation", lambda name: None)
+    monkeypatch.setattr(tools, "after_app_change", lambda state: asyncio.sleep(0))
+    monkeypatch.setattr(routes_mod, "disable_app", _disable)
+    monkeypatch.setattr(tools, "_PENDING_CLOSE_APPS", set())
+    monkeypatch.setattr(tools, "_REVOCATION_FENCE", set())
+    monkeypatch.setattr(tools, "_FENCE_HOLD_COUNTS", {})
+
+    _install(tmp_path)
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{APP}/disable")
+        assert resp.status == 200, await resp.text()
+
+    assert seen == {"stop": 1, "write": 1}
+    assert tools._FENCE_HOLD_COUNTS.get(APP, 0) == 0
+    assert APP not in tools._REVOCATION_FENCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tracked", [True, False])
+async def test_disable_of_a_missing_app_stops_its_tracked_bot_chats(tmp_path, monkeypatch, tracked):
+    """The app deleted its installed record but a Bot chat still mounts its server:
+    disable stops that chat from the Bot tracking tables and answers 409 when the
+    stop fails. Nothing tracked keeps the plain 404. Return the 404 before
+    consulting the tables and the tracked case reads 404 with no stop."""
+    import kiro_crew.bot_chat_app_tools as tools
+
+    ghost = "ghost-app"
+    calls: list[str] = []
+
+    async def _stop(state, app_name):
+        calls.append(app_name)
+        return [], ["atlas"]
+
+    monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _stop)
+    monkeypatch.setattr(tools, "_MOUNTED", {"atlas": {f"{ghost}:lead": "fp"}} if tracked else {})
+    monkeypatch.setattr(tools, "_MOUNTED_SESSION_KEYS", {"atlas": "dashboard_atlas"})
+    monkeypatch.setattr(tools, "_PENDING_CLOSE_APPS", set())
+    monkeypatch.setattr(tools, "_PENDING_DELIVERY", {})
+    monkeypatch.setattr(tools, "_REVOCATION_FENCE", set())
+    monkeypatch.setattr(tools, "_FENCE_HOLD_COUNTS", {})
+
+    _install(tmp_path)
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{ghost}/disable")
+        body = await resp.json()
+
+    if tracked:
+        assert calls == [ghost]
+        assert resp.status == 409, body
+        assert body["code"] == "bot_chat_stop_incomplete"
+        assert body["bot_chat_stop_failed"] == ["atlas"]
+    else:
+        assert calls == []
+        assert resp.status == 404

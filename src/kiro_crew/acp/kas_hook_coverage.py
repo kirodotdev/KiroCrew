@@ -10,36 +10,16 @@ size; that module re-exports every public name here and owns the tables read.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp.kas_hook_mcp import (
     McpToolNames,
     _bare_mcp_resources,
     _hook_mcp_resources,
     _names_mcp_tools,
     auto_approved_mcp_servers,
-)
-from kiro_crew.acp.kas_permissions import (
-    _BUILTIN_GATEABLE_CAPABILITIES,
-    _GLOB_METACHARACTERS,
-    _HOOK_CAPABILITIES_BY_TOOL,
-    _MCP_CAPABILITY,
-    _MCP_PREFIX,
-    CAPABILITY_BY_TOOL,
-    HELD_MCP_PREFIX,
-    HOOK_BUILTIN_MATCHER,
-    HOOK_GATEABLE_CAPABILITIES,
-    HOOK_GATED_MCP_PREFIX,
-    HOOK_MCP_TAG,
-    KAS_TOOL_IDS_BY_KIRO_TOOL,
-    KAS_TOOL_MATCH_VOCABULARY,
-    KIRO_TOOL_ALIASES,
-    SPEC_HOOK_TOOL_TAGS,
-    UNPARSEABLE_SHELL_GUARD,
-    WITHHELD_FROM_AUTO_APPROVE,
-    _AuditDecision,
-    _chunked_rules,
 )
 
 # The projection's permission trail is read under this name.
@@ -62,6 +42,9 @@ def hook_gated_capabilities(
     (:data:`HOOK_GATEABLE_CAPABILITIES`): no allow rule reaches them from here, but
     a saved session answer can still decide their calls without a request.
 
+    * A matcher stands for the alternatives the gate reads it as
+      (``hooks._hook_matcher_alternatives``), each read on its own as below and
+      the coverage their union.
     * An empty matcher, or ``*``, covers every tool.
     * ``@builtin`` covers every built-in capability and no MCP; ``@builtin/<glob>``
       covers the built-ins its glob names, read as a plain glob is below but with
@@ -92,8 +75,7 @@ def hook_gated_capabilities(
       name for a built-in tool.
     """
     covered: set[str] = set()
-    for raw in matchers:
-        matcher = raw.strip() if isinstance(raw, str) else ""
+    for matcher in _alternatives(matchers):
         if not matcher or matcher == "*":
             return set(HOOK_GATEABLE_CAPABILITIES)
         lowered = matcher.lower()
@@ -128,6 +110,19 @@ def hook_gated_capabilities(
     return covered
 
 
+def _alternatives(matchers: Iterable[str]) -> Iterator[str]:
+    """Each of *matchers*' alternatives as the gate reads them; a blank matcher is one entry."""
+    # Deferred: this module imports nothing of Crew's, and the hook store's is heavy.
+    from kiro_crew.hooks import _hook_matcher_alternatives
+
+    for raw in matchers:
+        matcher = raw.strip() if isinstance(raw, str) else ""
+        if not matcher:
+            yield ""
+        else:
+            yield from _hook_matcher_alternatives(matcher)
+
+
 def hook_gated_auto_approved(covered: Iterable[str], approved: Iterable[str]) -> set[str]:
     """The entries of *covered* (:func:`hook_gated_capabilities`) that *approved*
     (:func:`auto_approved_capabilities`) still auto-approves.
@@ -153,17 +148,6 @@ def hook_gated_auto_approved(covered: Iterable[str], approved: Iterable[str]) ->
         elif entry in granted:
             out.add(entry)
     return out
-
-
-#: Every tool, tag or capability name this module spells: a matcher naming one of
-#: them names a tool Crew knows, whether or not it is ever auto-approved.
-_SPELLED_TOOL_NAMES: frozenset[str] = (
-    frozenset(CAPABILITY_BY_TOOL)
-    | frozenset(HOOK_GATEABLE_CAPABILITIES)
-    | KAS_TOOL_MATCH_VOCABULARY
-    | WITHHELD_FROM_AUTO_APPROVE
-    | frozenset(SPEC_HOOK_TOOL_TAGS)
-)
 
 
 def _capabilities_named(name: str) -> set[str]:
@@ -276,14 +260,19 @@ def withhold_hook_gated_auto_approval(
         mcp_servers=auto_approved_mcp_servers(policy),
         mcp_tool_names=mcp_tool_names if mcp_tool_names is not None else _cached_tool_names,
     )
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("hook coverage", agent_id)
     if not covered:
+        verdict_log.end(logger, verdict)
         return policy
     capabilities = sorted(c for c in covered if not c.startswith(HOOK_GATED_MCP_PREFIX))
     mcp_resources = sorted(
         c[len(HOOK_GATED_MCP_PREFIX) :] for c in covered if c.startswith(HOOK_GATED_MCP_PREFIX)
     )
     refs = [*capabilities, *(f"{_MCP_PREFIX}{r}" for r in mcp_resources)]
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "agent %r: not auto-approving %s on this backend -- a PreToolUse hook covers "
         "it, and an auto-approved call raises no permission request for it to run on",
         agent_id,
@@ -299,6 +288,83 @@ def withhold_hook_gated_auto_approval(
         asks.append({"capability": "shell", "match": [UNPARSEABLE_SHELL_GUARD], "effect": "deny"})
     base = policy.get("rules") if isinstance(policy, dict) else None
     return {"rules": [*(base if isinstance(base, list) else []), *asks]}
+
+
+def hook_held_grants(
+    policy: dict[str, Any] | None,
+    held: dict[str, Any] | None,
+    *,
+    mcp_tool_names: McpToolNames | None = None,
+) -> list[str]:
+    """The ``@server/tool`` refs *policy* auto-approves and *held*, its
+    :func:`withhold_hook_gated_auto_approval` result, does not.
+
+    Those are the MCP grants a hook's ``ask`` took from KAS. Each such call comes
+    back as a permission request, and on a surface that fires the PreToolUse hooks
+    on it Crew's gate answers it on the spec's behalf after its deny rows and
+    governance (``gate_tiers._tier_batch_guard_grant``), so the granted tool still
+    runs with no prompt and the hook still runs, as on kiro-cli. A surface that
+    does not tell the gate it fires them (a channel bot's turn) keeps asking. Both policies are read as KAS
+    resolves them (``batch_guard._auto_approved``), so an author's own ``ask`` or
+    ``deny`` keeps a tool out, and it prompts as written.
+
+    The candidates are the exact ``<server>/<tool>`` entries of the policy's ``mcp``
+    ``allow`` rules and, for a grant written as a glob, each cached tool
+    (*mcp_tool_names*, the MCP probe cache by default) of every server the policy
+    auto-approves. A glob grant on a server with no cached tool list adds none, so
+    its calls still prompt.
+    """
+    # Deferred: the batch guard reads ``kas_permissions`` at call time too, so
+    # neither module imports the other at load.
+    from kiro_crew.acp.batch_guard import _auto_approved
+
+    before = policy.get("rules") if isinstance(policy, dict) else None
+    after = held.get("rules") if isinstance(held, dict) else None
+    if not isinstance(before, list) or not isinstance(after, list):
+        return []
+    candidates: set[str] = set()
+    for rule in before:
+        if not isinstance(rule, dict) or rule.get("effect") != "allow":
+            continue
+        match = rule.get("match") if rule.get("capability") == _MCP_CAPABILITY else None
+        candidates.update(
+            p
+            for p in (match if isinstance(match, list) else ())
+            if isinstance(p, str) and "/" in p and not _GLOB_METACHARACTERS.intersection(p)
+        )
+    names = mcp_tool_names if mcp_tool_names is not None else _cached_tool_names
+    for server in auto_approved_mcp_servers(policy) or ():
+        candidates.update(f"{server}/{tool}" for tool in names(server) or ())
+    return sorted(
+        f"{_MCP_PREFIX}{resource}"
+        for resource in candidates
+        if _auto_approved(before, resource) and not _auto_approved(after, resource)
+    )
+
+
+def _entry_hook_held(entry: Any) -> frozenset[str]:
+    """The :data:`~kiro_crew.acp.kas_permissions.CREW_ANSWERED_HOOK_HELD_KEY` refs of
+    one projected entry. Anything that is not a list of strings answers empty."""
+    raw = entry.get(CREW_ANSWERED_HOOK_HELD_KEY) if isinstance(entry, dict) else None
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(n for n in raw if isinstance(n, str) and n)
+
+
+def projected_hook_held(custom_agents: Any, agent_id: str) -> frozenset[str]:
+    """The :func:`hook_held_grants` refs of *agent_id*'s registered entry, matched by
+    id exactly like ``kas_agents.projected_crew_answered``. Kept apart from that set:
+    the gate answers them only on a surface that fires the PreToolUse hooks."""
+    from kiro_crew.acp.kas_agents import _registered_entry
+
+    return _entry_hook_held(_registered_entry(custom_agents, agent_id))
+
+
+def switched_hook_held(custom_agents: Any, mode_id: str) -> frozenset[str]:
+    """Those refs once a KAS mode switch moves the session to *mode_id* (a wire id)."""
+    from kiro_crew.acp.kas_agents import _switched_entry
+
+    return _entry_hook_held(_switched_entry(custom_agents, mode_id))
 
 
 def _cached_tool_names(server: str) -> list[str] | None:
@@ -325,3 +391,39 @@ def _hook_mcp_server(matcher: str, servers: Iterable[str] | None) -> str | None:
         return None
     matches = [server for server in servers if server.lower() == part.lower()]
     return matches[0] if len(matches) == 1 else None
+
+
+# Imported last: ``kas_permissions`` imports this module's public names on its own
+# last lines, so whichever of the two is imported first finds the other's names bound.
+from kiro_crew.acp.kas_permissions import (  # noqa: E402
+    _BUILTIN_GATEABLE_CAPABILITIES,
+    _GLOB_METACHARACTERS,
+    _HOOK_CAPABILITIES_BY_TOOL,
+    _MCP_CAPABILITY,
+    _MCP_PREFIX,
+    CAPABILITY_BY_TOOL,
+    CREW_ANSWERED_HOOK_HELD_KEY,
+    HELD_MCP_PREFIX,
+    HOOK_BUILTIN_MATCHER,
+    HOOK_GATEABLE_CAPABILITIES,
+    HOOK_GATED_MCP_PREFIX,
+    HOOK_MCP_TAG,
+    KAS_TOOL_IDS_BY_KIRO_TOOL,
+    KAS_TOOL_MATCH_VOCABULARY,
+    KIRO_TOOL_ALIASES,
+    SPEC_HOOK_TOOL_TAGS,
+    UNPARSEABLE_SHELL_GUARD,
+    WITHHELD_FROM_AUTO_APPROVE,
+    _AuditDecision,
+    _chunked_rules,
+)
+
+#: Every tool, tag or capability name this module spells: a matcher naming one of
+#: them names a tool Crew knows, whether or not it is ever auto-approved.
+_SPELLED_TOOL_NAMES: frozenset[str] = (
+    frozenset(CAPABILITY_BY_TOOL)
+    | frozenset(HOOK_GATEABLE_CAPABILITIES)
+    | KAS_TOOL_MATCH_VOCABULARY
+    | WITHHELD_FROM_AUTO_APPROVE
+    | frozenset(SPEC_HOOK_TOOL_TAGS)
+)

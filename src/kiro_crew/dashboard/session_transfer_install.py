@@ -18,14 +18,17 @@ import logging
 import os
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import validation
 from kiro_crew.agent_discovery import list_agents
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.atomic_write import fsync_dir, replace_with_retry
+from kiro_crew.dashboard import session_import_keys
 from kiro_crew.dashboard.arrival_folders import (
     arrival_folder_exists,
     arrival_folder_id,
@@ -39,6 +42,7 @@ from kiro_crew.dashboard.chat_persistence import (
     session_was_deleted,
 )
 from kiro_crew.dashboard.chat_utils import (
+    TEXT_INJECTED_META_KEY,
     _sync_dashboard_slots,
     effective_session_key,
     slot_history_key,
@@ -48,6 +52,7 @@ from kiro_crew.dashboard.session_transfer_layers import (
     _forget_layer_b_join,
     _join_layer_b,
     _resolve_layer_b_sid,
+    _slot_starts_on,
     _unlink_layer_b_files,
     _write_layer_b_files,
 )
@@ -60,8 +65,14 @@ from kiro_crew.dashboard.session_transfer_staging import (
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState
 from kiro_crew.dashboard.token_auth import effective_request_app
 from kiro_crew.history import mint_row_mid, monotonic_transcript_ts
+from kiro_crew.history_schema import (
+    IMPORTED_INJECTED_TURN_META_KEY,
+    PERSON_AUTHORITY_WITHHELD_META_KEY,
+)
+from kiro_crew.instances.constants import SESSION_BUNDLE_CONTEXT_KEYS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import SECTION_MARKER_ROLE, default_row_cls
 
 # Layering: chat_handlers must stay importable before this module finishes
 # loading, so a MODULE-LEVEL import of chat_handlers here risks an import cycle:
@@ -81,9 +92,61 @@ logger = logging.getLogger("kiro_crew.dashboard.session_transfer")
 #: session opened from History has, so the slot's in-memory cap never trims an
 #: imported row and hydration costs the same whatever the session's length.
 _IMPORT_WINDOW = 500
+#: An ISO-8601 timestamp is at most ~32 chars; anything longer is not one.
+_MAX_MARKER_TS_CHARS = 64
+#: How far past this host's clock an imported marker ``ts`` may sit: the sender's clock
+#: can run ahead, but not by more than this.
+_MARKER_TS_CLOCK_SKEW = timedelta(days=1)
 
 
-def _build_redacted_rows(messages: list[dict[str, Any]]) -> list[dict]:
+def _splice_section_markers(rows: list[dict], markers: list[dict[str, Any]]) -> list[dict]:
+    """Insert bundle section markers into *rows* at the positions they held.
+
+    Markers travel OUT-OF-BAND in the bundle so that ``messages`` carries only the
+    roles a v1/v2 importer validates. Import puts them back by SPLICING them into
+    the row sequence rather than appending them to a built slot: the shared
+    materialiser hydrates whatever role a row carries, so a marker needs no append
+    path of its own and lands between the same two turns it separated on the source.
+
+    A marker's ``at`` indexes the MESSAGE sequence, so one recorded at ``len(rows)``
+    trails the last turn — hence the range runs to ``len(rows)`` inclusive rather
+    than stopping at the final message, which is the off-by-one that would silently
+    drop a trailing marker.
+
+    The LABEL is scrubbed HERE even though the caller content-redacts rows
+    afterwards, because that pass is content-only and the label is a second copy of
+    caller text — and it is the field both renderers actually draw
+    (``meta?.label ?? content``). Re-capped AFTER redaction, as every other label
+    surface does: a placeholder can be longer than the secret it replaced.
+    """
+    if not markers:
+        return rows
+    by_index: dict[int, list[dict[str, Any]]] = {}
+    for sm in markers:
+        by_index.setdefault(sm["at"], []).append(sm)
+    cap = validation.max_section_label()
+    out: list[dict] = []
+    for position in range(len(rows) + 1):
+        for sm in by_index.get(position, ()):
+            label, _ = redact_exfiltration_urls(sm["label"])
+            label, _ = redact_credentials(label)
+            out.append(
+                {
+                    "role": SECTION_MARKER_ROLE,
+                    "content": sm["content"],
+                    "ts": sm["ts"],
+                    "meta": {"label": label[:cap]},
+                }
+            )
+        if position < len(rows):
+            out.append(rows[position])
+    return out
+
+
+def _build_redacted_rows(
+    messages: list[dict[str, Any]],
+    section_markers: list[dict[str, Any]] | None = None,
+) -> list[dict]:
     """The receive-side rows for ``messages``, content-redacted, each carrying the
     ``meta.mid`` and ``ts`` it is persisted and hydrated with. **Runs in a
     thread**: the build and the redaction both scale with the message count.
@@ -91,19 +154,47 @@ def _build_redacted_rows(messages: list[dict[str, Any]]) -> list[dict]:
     Minted here, once, because the prefix rows go to disk and the window rows go
     to the slot: a row minted in two places would reach the transcript with one
     id and the window with another, and the save would keep both copies.
+
+    Markers are spliced in BEFORE the redaction pass, so an imported marker's
+    content is scrubbed by the same call as every turn around it.
     """
     # Function-local for the same import-cycle reason as in the handler.
     from kiro_crew.dashboard.chat_handlers import _redact_history_rows
 
     rows = [{"role": m["role"], "content": m["content"], "ts": m["ts"]} for m in messages]
+    rows = _splice_section_markers(rows, section_markers or [])
     rows = _redact_history_rows(rows)
     now = datetime.now(timezone.utc)
     previous: str | None = None
+    turns = iter(messages)
     for row in rows:
+        if row.get("role") == SECTION_MARKER_ROLE:
+            message: dict[str, Any] = {}
+            # Re-capped after the redaction pass above: a redaction tag can be longer
+            # than the secret it replaced, and the next export would then be refused.
+            row["content"] = row["content"][:_MAX_TITLE_CHARS]
+        else:
+            message = next(turns)
         if not row.get("ts"):
             row["ts"] = monotonic_transcript_ts(previous, now)
         previous = row["ts"]
-        row["meta"] = {"mid": mint_row_mid()}
+        # Merged, not replaced: a spliced marker arrives carrying the ``label`` the
+        # renderers draw, and assigning a fresh dict here would drop it.
+        row["meta"] = {**(row.get("meta") or {}), "mid": mint_row_mid()}
+        if message.get("injected"):
+            # A turn a cron, an app or the gateway opened had no person's authority
+            # over session directives on its first run, so a Regenerate here must not
+            # lend it theirs, and its text is not the person's, so a Regenerate sends
+            # it as injected text. These marks can only take something away. The
+            # last one lets a re-export send the row as injected, so the next import
+            # withholds it too. Its machine-written text is redacted like a non-user row.
+            row["content"], _ = redact_exfiltration_urls(row["content"])
+            row["content"], _ = redact_credentials(row["content"])
+            row["meta"][PERSON_AUTHORITY_WITHHELD_META_KEY] = True
+            row["meta"][TEXT_INJECTED_META_KEY] = True
+            row["meta"][IMPORTED_INJECTED_TURN_META_KEY] = True
+    if next(turns, None) is not None:
+        raise ValueError("more messages than rows")
     return rows
 
 
@@ -113,7 +204,7 @@ def _prefix_row(row: dict) -> dict:
     return {
         "role": role,
         "content": row.get("content", ""),
-        "cls": "msg msg-u" if role == "user" else "msg msg-a",
+        "cls": default_row_cls(role),
         "ts": row.get("ts", ""),
         "meta": row["meta"],
     }
@@ -262,8 +353,99 @@ def _validate_bundle(body: Any) -> tuple[dict[str, Any], web.Response | None]:
                 f"message {i} content must be a string", "transfer_message_bad_content"
             )
         ts = m.get("ts", "")
-        messages.append({"role": role, "content": content, "ts": ts if isinstance(ts, str) else ""})
+        message: dict[str, Any] = {
+            "role": role,
+            "content": content,
+            "ts": ts if isinstance(ts, str) else "",
+        }
+        if role == "user" and m.get("injected"):
+            message["injected"] = True
+        messages.append(message)
 
+    # ADDITIVE and OPTIONAL: absent from every v1/v2 bundle, so absence is normal.
+    # Peer-supplied, so shape-checked exactly like ``messages`` above, and under
+    # the same stance: no count or total-size ceiling, which this validator leaves
+    # to the stream-to-disk, the arrival permit and the memory admission.
+    raw_markers = body.get("section_markers", [])
+    if not isinstance(raw_markers, list):
+        return {}, _reject("section_markers must be a list", "transfer_bad_section_markers")
+    section_markers: list[dict[str, Any]] = []
+    for i, sm in enumerate(raw_markers):
+        if not isinstance(sm, dict):
+            return {}, _reject(
+                f"section marker {i} is not an object",
+                "transfer_section_marker_not_object",
+            )
+        at = sm.get("at")
+        if isinstance(at, bool) or not isinstance(at, int) or not 0 <= at <= len(messages):
+            return {}, _reject(
+                f"section marker {i} has out-of-range at {sm.get('at')!r}",
+                "transfer_section_marker_bad_at",
+            )
+        label = sm.get("label", "")
+        marker_content = sm.get("content", "")
+        if not isinstance(label, str) or not isinstance(marker_content, str):
+            return {}, _reject(
+                f"section marker {i} label and content must be strings",
+                "transfer_section_marker_bad_text",
+            )
+        # No producer writes a marker content anywhere near this, so an over-cap
+        # value is a malformed bundle: reject it rather than silently shortening.
+        if len(marker_content) > _MAX_TITLE_CHARS:
+            return {}, _reject(
+                f"section marker {i} content too long ({len(marker_content)} > {_MAX_TITLE_CHARS})",
+                "transfer_section_marker_too_long",
+            )
+        marker_ts = sm.get("ts", "")
+        if not isinstance(marker_ts, str) or len(marker_ts) > _MAX_MARKER_TS_CHARS:
+            return {}, _reject(
+                f"section marker {i} ts must be a string of at most {_MAX_MARKER_TS_CHARS} chars",
+                "transfer_section_marker_bad_ts",
+            )
+        if marker_ts:
+            # Each later row is stamped one microsecond past this ts, so a far-future
+            # value overflows that stamp; a marker cannot honestly postdate the sender.
+            try:
+                parsed_ts = datetime.fromisoformat(marker_ts)
+                if parsed_ts.tzinfo is None:
+                    parsed_ts = parsed_ts.astimezone()
+                in_range = parsed_ts <= datetime.now(timezone.utc) + _MARKER_TS_CLOCK_SKEW
+            except (ValueError, OverflowError, OSError):
+                in_range = False
+            if not in_range:
+                return {}, _reject(
+                    f"section marker {i} ts is not an ISO-8601 timestamp up to now",
+                    "transfer_section_marker_bad_ts",
+                )
+        # Bound the RAW label before the validator sees it: a peer bundle is untrusted
+        # and validation on a multi-megabyte string is work done on the caller's behalf.
+        label_cap = validation.max_section_label()
+        if len(label) > label_cap:
+            return {}, _reject(
+                f"section marker {i} label too long ({len(label)} > {label_cap})",
+                "transfer_section_marker_bad_label",
+            )
+        # A marker CREATED here passes SECTION_MARKER_SCHEMA; an IMPORTED one never goes
+        # through creation, so the same schema has to be the gate on this path too.
+        try:
+            cleaned_marker = validation.validate_tool_args(
+                {"label": label}, validation.SECTION_MARKER_SCHEMA
+            )
+        except validation.ValidationError as exc:
+            return {}, _reject(
+                f"section marker {i} label is not importable: {exc}",
+                "transfer_section_marker_bad_label",
+            )
+        section_markers.append(
+            {
+                "at": at,
+                # The CLEANED label: the schema refuses an over-cap or line-broken one
+                # outright, but STRIPS Cc/Cf/Cs, so raw would import bidi/zero-width spoofs.
+                "label": cleaned_marker["label"],
+                "content": marker_content,
+                "ts": marker_ts,
+            }
+        )
     title = body.get("title", "")
     if not isinstance(title, str):
         return {}, _reject("title must be a string", "transfer_bad_title")
@@ -281,6 +463,7 @@ def _validate_bundle(body: Any) -> tuple[dict[str, Any], web.Response | None]:
         # downstream -- and this is what tells a degraded import apart from a
         # session that simply never had a kiro-cli context.
         "layer_b_skipped": bool(body.get("layer_b_skipped")),
+        "section_markers": section_markers,
         "title": title[:_MAX_TITLE_CHARS],
         "origin": origin[:_MAX_TITLE_CHARS],
         "agent": agent,
@@ -288,23 +471,26 @@ def _validate_bundle(body: Any) -> tuple[dict[str, Any], web.Response | None]:
     }
 
     # Layer B is optional: absent on a v1 bundle, or on a session that never had
-    # a kiro-cli context. When present it must be well-formed — the same
+    # a model context. When present it must be well-formed — the same
     # untrusted-input stance as messages — but it is not size-capped here: the
     # body was already streamed to disk under the free-space headroom and admitted
-    # against available memory before it reached this validator.
-    layer_b = body.get("layer_b")
-    if layer_b is not None:
+    # against available memory before it reached this validator. A KAS session
+    # (``layer_b_kas``) has the same shape and is carried on as ``layer_b`` marked
+    # ``kas``; a sender ships one key or the other.
+    for key in SESSION_BUNDLE_CONTEXT_KEYS:
+        layer_b = body.get(key)
+        if layer_b is None:
+            continue
         if not isinstance(layer_b, dict):
-            return {}, _reject("layer_b must be an object", "transfer_layer_b_not_object")
+            return {}, _reject(f"{key} must be an object", "transfer_layer_b_not_object")
         env = layer_b.get("envelope")
         events = layer_b.get("events")
         if not isinstance(env, dict):
-            return {}, _reject(
-                "layer_b.envelope must be an object", "transfer_layer_b_bad_envelope"
-            )
+            return {}, _reject(f"{key}.envelope must be an object", "transfer_layer_b_bad_envelope")
         if not isinstance(events, str):
-            return {}, _reject("layer_b.events must be a string", "transfer_layer_b_bad_events")
-        validated["layer_b"] = {"envelope": env, "events": events}
+            return {}, _reject(f"{key}.events must be a string", "transfer_layer_b_bad_events")
+        validated["layer_b"] = {"envelope": env, "events": events, "kas": key == "layer_b_kas"}
+        break
 
     return validated, None
 
@@ -389,6 +575,35 @@ async def _install_arrived_bundle(
     # and its meaning is not this one's.
     folder_app = effective_request_app(state, request)
 
+    body, body_err = await _read_bundle_body(request, keep)
+    if body_err is not None:
+        return body_err
+
+    # Read before the bundle is validated: a repeat of a recorded key answers its
+    # session whatever this bundle holds, so nothing in it is checked first.
+    try:
+        import_key = session_import_keys.parse_import_key(body)
+    except session_import_keys.ImportKeyInvalid as exc:
+        return _reject(str(exc), exc.code)
+    # Only made for a keyed import: most arrivals send no key and need no store.
+    import_store: session_import_keys.ImportKeyStore | None = None
+    import_digest = ""
+    if import_key:
+        import_store = session_import_keys.store_for(state)
+        # Held until the response is built (the stack closes after it), so an
+        # import of the same key waits here and then reads what this one recorded.
+        # Scoped by the caller's app identity: one app's key cannot reach the
+        # session another caller's key made.
+        import_digest = await keep.enter_async_context(
+            import_store.hold(folder_app or "", import_key)
+        )
+        existing = await _answer_recorded_import(state, import_store, import_digest, caller)
+        if existing is not None:
+            return existing
+
+    # After the key lookup, not before the body read: a retry may be retrying an
+    # import that already landed and filled the last slot, and its answer is that
+    # session. A key can arrive in the body, so the body is read first.
     if state.live_slot_count() >= MAX_LIVE_SLOTS:
         sel().log_api_access(
             caller=caller,
@@ -407,10 +622,6 @@ async def _install_arrived_bundle(
             },
             status=409,
         )
-
-    body, body_err = await _read_bundle_body(request, keep)
-    if body_err is not None:
-        return body_err
 
     # Validation walks every message; for a large bundle that is seconds of
     # GIL-held work, so it runs in a thread instead of stalling the loop.
@@ -462,7 +673,9 @@ async def _install_arrived_bundle(
     # materialiser is then synchronous and does no content redaction. This is the
     # importer's own egress-mirroring scrub (defense-in-depth; it must not assume
     # the sender scrubbed).
-    rows = await asyncio.to_thread(_build_redacted_rows, messages)
+    rows = await asyncio.to_thread(
+        _build_redacted_rows, messages, bundle.get("section_markers") or []
+    )
 
     # The marked title travels as the persisted title so the shared path restores
     # it; ``origin`` is NOT set on the metadata snapshot -- that key is the
@@ -580,6 +793,11 @@ async def _install_arrived_bundle(
     # Adopted rows the filing found HIDDEN. The un-hide is deferred to the
     # landed path because no rollback can put the flag back on an adopted row.
     hidden_rows: tuple[str, ...] = ()
+    # The record write, for the cancellation arm: the one failure path that takes
+    # the record back. Every other failure leaves it; it names a transcript that
+    # is not there (or holds only the prefix), which the next lookup reads as gone,
+    # and a removal there could race a retry's fresh record.
+    record_future: asyncio.Future | None = None
     layer_b = bundle.get("layer_b")
 
     try:
@@ -587,7 +805,15 @@ async def _install_arrived_bundle(
             # Files in a thread (blocking IO), join on the loop (the live map's
             # whole-file write is unsynchronised against concurrent session
             # starts). See _write_layer_b_files / _join_layer_b.
-            written_sid = await asyncio.to_thread(_write_layer_b_files, layer_b, slot.agent)
+            # A context lands only on a slot that starts on the backend that wrote
+            # it (a KAS session on KAS, a kiro-cli pair on kiro-cli); on any other
+            # backend it imports transcript-only, with its tab marked.
+            home = ACP_BACKEND_KAS if layer_b.get("kas") else ACP_BACKEND_KIRO
+            written_sid = (
+                await asyncio.to_thread(_write_layer_b_files, layer_b, slot.agent)
+                if await asyncio.to_thread(_slot_starts_on, sm_key, home)
+                else None
+            )
             # On disk now; the text is the largest thing an arrival holds and
             # nothing below reads it.
             layer_b = bundle["layer_b"] = {"envelope": layer_b.get("envelope")}
@@ -650,6 +876,30 @@ async def _install_arrived_bundle(
         # transfer landed and a restart before the next flush loses it. An import
         # that cannot be persisted must fail loudly instead.
         try:
+            if import_store is not None:
+                # BEFORE the transcript, so a crash between the two leaves a record
+                # naming no session, which the next lookup reads as gone, and never
+                # a session no record names, which a retry would import again.
+                # Its own future, tracked by the store and shielded like the
+                # transcript save: a cancelled import cannot stop the worker's
+                # rename, so the key stays locked until it lands and the
+                # cancellation arm has taken the record back.
+                record_future = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        import_store.save,
+                        import_digest,
+                        {
+                            "session_key": slot.key,
+                            "history_key": slot_history_key(slot),
+                            "created_at": slot.created_at,
+                            "resume_mode": resume_mode,
+                            "title": slot.title,
+                            "messages": len(messages),
+                        },
+                    )
+                )
+                import_store.track_write(import_digest, record_future)
+                await asyncio.shield(record_future)
             if slot._disk_older_count and state.conversation_log is not None:
                 prefix_path = state.conversation_log._path(slot_history_key(slot))
                 await asyncio.to_thread(
@@ -719,6 +969,20 @@ async def _install_arrived_bundle(
                 _unlink_layer_b_files(sid)
         except Exception:
             logger.debug("session_transfer: cancellation rollback failed", exc_info=True)
+        # Synchronous, like the Layer B unlink above, and FIRST among the
+        # transcript steps: a save still in flight below lands its file and only
+        # then has it removed, and a retry reading the record in that gap would be
+        # answered with a session about to vanish.
+        if record_future is not None and import_store is not None:
+            # Off the loop, after the write lands; tracked by the store, so the
+            # key's lock is released only once both have finished and the next
+            # import of the key reads the record as taken back.
+            import_store.track_write(
+                import_digest,
+                asyncio.ensure_future(
+                    _forget_after_write(record_future, import_store, import_digest, slot.key)
+                ),
+            )
         # The prefix writer's thread outlives this task, so its rename could
         # otherwise land after the rollback and leave History a session missing
         # its newest rows. Abandoning stops a pending rename or removes a done one.
@@ -1126,5 +1390,88 @@ async def _install_arrived_bundle(
             # The arrival folder the import was filed in ("" when unfiled), so
             # the importing tab can open a collapsed folder path to the row.
             "folder_id": slot.folder_id,
+            # Only beside a key, so a caller that sends none sees the answer it
+            # always did.
+            **({"existing": False} if import_digest else {}),
+        }
+    )
+
+
+async def _forget_after_write(
+    write: asyncio.Future,
+    store: session_import_keys.ImportKeyStore,
+    digest: str,
+    session_key: str,
+) -> None:
+    """A cancelled import's rollback: wait for its record write, then take it back."""
+    await asyncio.wait([write])
+    if not write.cancelled():
+        write.exception()
+    try:
+        await asyncio.to_thread(store.forget, digest, session_key)
+    except Exception:
+        logger.debug("session_transfer: import key rollback failed", exc_info=True)
+
+
+async def _answer_recorded_import(
+    state: DashboardState,
+    store: session_import_keys.ImportKeyStore,
+    digest: str,
+    caller: str,
+) -> web.Response | None:
+    """The answer for a key whose session is still here, or ``None`` to import.
+
+    ``None`` for a key never recorded and for one whose session is gone: deleted
+    by the person, or never landed because the gateway stopped before its
+    transcript did. An unreadable record store or transcript answers 503 rather
+    than ``None``, because importing again is the duplicate the key prevents.
+    """
+    try:
+        record = await asyncio.to_thread(store.load, digest)
+        verdict = (
+            await asyncio.to_thread(session_import_keys.find_existing, state, record)
+            if record is not None
+            else session_import_keys.GONE
+        )
+    except OSError:
+        logger.warning("session_transfer: import key lookup failed", exc_info=True)
+        verdict = session_import_keys.UNVERIFIABLE
+        record = None
+    if verdict == session_import_keys.UNVERIFIABLE:
+        sel().log_api_access(
+            caller=caller,
+            operation="chat.slot_import",
+            outcome="error",
+            source="dashboard",
+            resources="import key lookup",
+            error="import key unverifiable",
+        )
+        return web.json_response(
+            {
+                "error": "could not tell whether this import key already made a "
+                "session; please retry",
+                "code": "transfer_import_key_unverifiable",
+            },
+            status=503,
+        )
+    if verdict != session_import_keys.PRESENT or record is None:
+        return None
+    live = state._slots.get(record["session_key"])
+    sel().log_api_access(
+        caller=caller,
+        operation="chat.slot_import",
+        outcome="allowed",
+        source="dashboard",
+        resources=f"to={record['session_key']},existing=true,resume={record['resume_mode']}",
+    )
+    return web.json_response(
+        {
+            "ok": True,
+            "key": record["session_key"],
+            "title": live.title if live is not None else record["title"],
+            "messages": record["messages"],
+            "resume_mode": record["resume_mode"],
+            "folder_id": live.folder_id if live is not None else "",
+            "existing": True,
         }
     )

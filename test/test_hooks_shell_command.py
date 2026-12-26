@@ -14,6 +14,7 @@ target paths and exemptions in ``test_hooks_path_tier.py``.
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from conftest import requires_symlinks
 from kiro_crew.hooks import (
@@ -21,7 +22,6 @@ from kiro_crew.hooks import (
     HOOK_REPLY,
     TOOL_DENY,
     AutoReplyHook,
-    HookManager,
     HooksConfig,
     safe_read_file,
 )
@@ -131,7 +131,7 @@ class TestShellCommandUseAws:
             is_shell=True,
             tool_input='{"service_name": "s3api", "operation_name": "list-buckets"}',
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: s3api list-buckets", command=ev.shell_command, is_shell=True
         )
         assert result.action != TOOL_DENY
@@ -150,7 +150,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation delete-stack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -169,7 +169,7 @@ class TestShellCommandUseAws:
                 "parameters": {"commands": ["cat ~/.aws/credentials"]},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: ssm send-command", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -217,7 +217,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation DeleteStack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY, f"PascalCase 'DeleteStack' bypassed deny gate: {result}"
@@ -273,7 +273,7 @@ class TestShellCommandUseAws:
         # service_name passes through verbatim, operation normalized
         assert cmd == "aws cloudformation delete-stack"
         # The gate denies
-        result = HookManager().on_tool_call("title", command=cmd, is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("title", command=cmd, is_shell=True)
         assert result.action == TOOL_DENY
 
     # ── Whitespace fail-closed ──
@@ -324,7 +324,7 @@ class TestShellCommandUseAws:
                 }
             ),
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: dynamodb DeleteTable", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -392,7 +392,7 @@ class TestHooksConfigFromDict:
 
 class TestHookReload:
     def test_reload(self):
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         assert mgr.on_message("ping").action == HOOK_PASSTHROUGH
 
         mgr.reload(
@@ -585,6 +585,7 @@ class TestSafeReadFile:
         identity rather than only asserting that the refusal fires.
         """
         import os
+        import threading
 
         from kiro_crew import hooks
 
@@ -592,8 +593,14 @@ class TestSafeReadFile:
         f.write_bytes(b"payload")
         expected = os.stat(f)
         seen: list[os.stat_result] = []
+        real_check = hooks._opened_file_matches_validated_path
+        this_thread = threading.get_ident()
 
         def refuse(fd: int, path: str, **kwargs) -> bool:
+            # A process-wide daemon (the skill-view reaper) reads through this
+            # seam on its own schedule; only this test's own read is recorded.
+            if threading.get_ident() != this_thread:
+                return real_check(fd, path, **kwargs)
             seen.append(os.fstat(fd))
             return False
 
@@ -633,6 +640,7 @@ class TestSafeReadFile:
         stubbed refusal never firing rather than as a type mismatch.
         """
         import os
+        import threading
 
         from kiro_crew import platform_compat
 
@@ -640,9 +648,13 @@ class TestSafeReadFile:
         f.write_bytes(b"content")
         real = platform_compat.open_file_no_reparse
         seen: list[object] = []
+        this_thread = threading.get_ident()
 
         def record(path, **kwargs):
-            seen.append(path)
+            # A process-wide daemon (the skill-view reaper) opens through this
+            # seam on its own schedule; only this test's own open is recorded.
+            if threading.get_ident() == this_thread:
+                seen.append(path)
             return real(path, **kwargs)
 
         monkeypatch.setattr(platform_compat, "open_file_no_reparse", record)

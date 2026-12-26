@@ -1,20 +1,31 @@
 import { CheckCircle2, Download, Loader2, MicOff, MoreHorizontal, RotateCcw, X } from 'lucide-react'
-import { useId } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
 
 import ErrorNotice from './ErrorNotice'
 
 import MicSourceMenu from './MicSourceMenu'
+import RecordingElapsed from './RecordingElapsed'
+import VoiceMuteButton from './VoiceMuteButton'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu'
 
 import { i18nT } from '../i18n/t'
 import { downloadLabel } from '../lib/sttProviders'
 import type { SttModelProgress } from '../lib/sttProviders'
 import type { KeptRecording } from '../hooks/useVoiceInput'
+import { useReducedMotion } from '../hooks/useReducedMotion'
+
+/** Seconds a silent drain must last before its notice appears. */
+const DRAIN_NOTICE_DELAY_S = 0.8
 interface Props {
   /** True while actively capturing audio. */
   recording: boolean
   /** Live input level in [0, 1] for the meter. */
   level: number
+  /** The recording is muted: the mic is open, nothing is sent, the timer runs. */
+  muted?: boolean
+  /** Mute or unmute the recording. The control is shown only when this is set. */
+  onToggleMute?: () => void
   /** Active capture device label (e.g. "MacBook Pro Microphone"). */
   deviceLabel?: string
   /** deviceId of the track actually capturing — see MicSourceMenu.activeDeviceId. */
@@ -51,13 +62,17 @@ interface Props {
   onCancelDrain?: () => void
   /**
    * A visible, non-error status line shown while idle — the reason the mic is
-   * blocked ("Microphone in use in another chat"), or that a held dictation just
+   * blocked ("Microphone in use elsewhere"), or that a held dictation just
    * landed. Visible text, not a tooltip: a lone pane has nothing else to explain
    * a greyed mic, and touch has no hover (UX review, #9787).
    */
   /** `action.label` is a substring of `text` rendered as a button (the chat
    *  that holds the mic); the rest of the text stays plain. */
   notice?: { text: string; tone: 'muted' | 'ok'; action?: { label: string; onClick: () => void } } | null
+  /** The dictation has produced words (during capture or after Stop), so the
+   *  drain is transcription under way and the strip stops saying it is getting
+   *  ready. Set by the transcript itself, never by typing in the composer. */
+  transcribing?: boolean
 }
 
 /**
@@ -103,7 +118,42 @@ function renderNoticeText(notice: NonNullable<Props['notice']>) {
   )
 }
 
-export default function VoiceStatusBar({ recording, level, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice }: Props) {
+function DelayedDrainNotice({ active, children }: { active: boolean; children: ReactNode }) {
+  const reduceMotion = useReducedMotion()
+  const [ready, setReady] = useState(active && reduceMotion)
+
+  useEffect(() => {
+    if (!active) {
+      setReady(false)
+      return
+    }
+    if (reduceMotion) {
+      setReady(true)
+      return
+    }
+    const timer = setTimeout(() => setReady(true), DRAIN_NOTICE_DELAY_S * 1000)
+    return () => clearTimeout(timer)
+  }, [active, reduceMotion])
+
+  return (
+    <AnimatePresence initial={false}>
+      {active && ready && (
+        <motion.div
+          key="draining"
+          initial={false}
+          animate={{ height: 'auto', opacity: 1 }}
+          exit={reduceMotion ? undefined : { height: 0, opacity: 0 }}
+          transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
+          className="overflow-hidden"
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}
+
+export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
   /* Addresses the one visible sentence that says what a discard costs, so the
      discard button can point at it. Above the early returns because it is a
      hook, and generated rather than fixed because two panes can each mount a
@@ -286,14 +336,32 @@ export default function VoiceStatusBar({ recording, level, deviceLabel, deviceId
         </div>
       )
     }
-    if (drainCancel) {
-      // The drain before the backend has announced a stage. There is no figure
-      // to report and no stage to name, so the line says only the true thing —
-      // something is being waited on and the words are safe — and the exit sits
-      // beside it. Without this the strip renders nothing at all, and a composer
-      // that accepts no dictation while showing no reason is the shape a user
-      // reads as broken.
+    if (notice && !drainCancel) {
       return (
+        <div
+          role="status"
+          data-testid="voice-status-notice"
+          className={`flex items-start gap-2 px-3 py-1.5 text-[12px] leading-snug border-b border-border bg-chrome/50 ${notice.tone === 'ok' ? 'text-ok' : 'text-muted'}`}
+        >
+          {notice.tone === 'ok' ? <CheckCircle2 size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> : <MicOff size={13} className="shrink-0 mt-0.5" aria-hidden="true" />}
+          {/* Wraps rather than truncates: the chat name is the row's only action,
+              and a `truncate` span clipped the whole button behind "…" at pane
+              width whenever the auto-generated title did not fit. */}
+          <span className="flex-1 min-w-0 break-words">{renderNoticeText(notice)}</span>
+        </div>
+      )
+    }
+    // The drain before the backend has announced a stage. There is no figure
+    // to report, so the line says only the true things — what is being waited
+    // on and that the words are safe — and the exit sits beside it. Without
+    // this the strip renders nothing at all, and a composer that accepts no
+    // dictation while showing no reason is the shape a user reads as broken.
+    // It appears only after a short delay, since most drains end within a
+    // fraction of a second, and folds away when the final lands. Once the
+    // dictation has produced words the getting-ready stage is over, so the line
+    // says transcription is under way, and the clock shows the wait moving.
+    return (
+      <DelayedDrainNotice active={!!drainCancel}>
         <div
           role="status"
           data-testid="voice-status-draining"
@@ -301,27 +369,15 @@ export default function VoiceStatusBar({ recording, level, deviceLabel, deviceId
         >
           <Loader2 size={13} className="shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
           <span className="flex-1 min-w-0 break-words">
-            {i18nT('components.voiceStatusBar.waiting_for_speech_model')}
+            {i18nT(transcribing ? 'components.voiceStatusBar.transcribing_dictation' : 'components.voiceStatusBar.waiting_for_speech_model')}
+            {' '}
+            <RecordingElapsed />
             <span className="block">{i18nT(keptLine)}</span>
             {consequenceLine}
           </span>
           {cancelButton}
         </div>
-      )
-    }
-    if (!notice) return null
-    return (
-      <div
-        role="status"
-        data-testid="voice-status-notice"
-        className={`flex items-start gap-2 px-3 py-1.5 text-[12px] leading-snug border-b border-border bg-chrome/50 ${notice.tone === 'ok' ? 'text-ok' : 'text-muted'}`}
-      >
-        {notice.tone === 'ok' ? <CheckCircle2 size={13} className="shrink-0 mt-0.5" aria-hidden="true" /> : <MicOff size={13} className="shrink-0 mt-0.5" aria-hidden="true" />}
-        {/* Wraps rather than truncates: the chat name is the row's only action,
-            and a `truncate` span clipped the whole button behind "…" at pane
-            width whenever the auto-generated title did not fit. */}
-        <span className="flex-1 min-w-0 break-words">{renderNoticeText(notice)}</span>
-      </div>
+      </DelayedDrainNotice>
     )
   }
 
@@ -329,17 +385,26 @@ export default function VoiceStatusBar({ recording, level, deviceLabel, deviceId
   return (
     <div
       aria-live="polite"
-      className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-danger-text bg-danger-subtle border-b border-danger-subtle"
+      // Neutral while muted: the red strip means "this is being recorded", and
+      // a muted strip that stays red reads as still recording at a glance.
+      // It wraps: every child but the device picker keeps its width, so in a
+      // narrow composer a single row pushes the picker past the clipped edge.
+      className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-[12px] border-b ${muted ? 'text-muted bg-chrome/50 border-border' : 'text-danger-text bg-danger-subtle border-danger-subtle'}`}
     >
-      {/* pulsing live dot */}
+      {/* pulsing live dot; still while muted, since nothing is being sent */}
       <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-        <span className="absolute inline-flex h-full w-full rounded-full bg-danger opacity-60 animate-ping" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-danger" />
+        {!muted && <span className="absolute inline-flex h-full w-full rounded-full bg-danger opacity-60 animate-ping" />}
+        <span className={`relative inline-flex h-2 w-2 rounded-full ${muted ? 'bg-muted' : 'bg-danger'}`} />
       </span>
-      <span className="font-medium shrink-0">{i18nT('components.voiceStatusBar.recording')}</span>
+      <span className="font-medium shrink-0">{i18nT(muted ? 'components.voiceStatusBar.muted' : 'components.voiceStatusBar.recording')}</span>
+      {/* Mounted with this row, which exists only while capturing, so it starts
+          at 0:00 with each recording. It keeps counting while muted: the
+          recording is still open. */}
+      <RecordingElapsed />
+      {onToggleMute && <VoiceMuteButton muted={muted} onToggle={onToggleMute} className={muted ? 'text-text hover:bg-bg-hover' : 'text-danger opacity-80 hover:opacity-100'} />}
       {/* live input-level meter */}
       <span
-        className="w-20 shrink-0 h-1.5 rounded-full bg-danger-subtle overflow-hidden"
+        className={`w-20 shrink-0 h-1.5 rounded-full overflow-hidden ${muted ? 'bg-border' : 'bg-danger-subtle'}`}
         aria-hidden="true"
       >
         <span
@@ -353,7 +418,7 @@ export default function VoiceStatusBar({ recording, level, deviceLabel, deviceId
         onSelect={onSelectDevice}
         recording
         liveSwitch={deviceSwitchIsLive}
-        triggerClass="text-danger opacity-80 hover:opacity-100"
+        triggerClass={muted ? 'text-muted hover:text-text' : 'text-danger opacity-80 hover:opacity-100'}
       />
       {/* Placed AFTER the device picker and allowed to truncate: a first-run
           download is the most important thing on this strip, but it must not

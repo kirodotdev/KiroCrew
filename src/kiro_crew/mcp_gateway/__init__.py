@@ -37,9 +37,9 @@ from typing import TYPE_CHECKING, Any
 #:
 #: * The same-name ``session/new`` override precedence that pooling relies on is
 #:   pinned by ``test_mcp_gateway_session_inject`` but is not documented by
-#:   kiro-cli. That pinning test now runs on any platform where kiro-cli is on
-#:   PATH, so a Windows machine with the CLI installed verifies it; the CI runner
-#:   has no kiro-cli, so CI alone cannot.
+#:   kiro-cli. That pinning test runs on any platform where kiro-cli is on PATH
+#:   and ``KIROCREW_E2E_REAL_KIRO_CLI=1`` is set, so a Windows machine with the CLI
+#:   installed can verify it; the CI runner has no kiro-cli, so CI alone cannot.
 #: * A macOS peer-*principal* check is still unimplemented (see
 #:   ``socketsec``), so macOS falls back to the filesystem gate. Windows does
 #:   compare SIDs.
@@ -54,6 +54,13 @@ GATEWAY_SUPPORTED_PLATFORMS = ("linux", "darwin", "win32")
 #: per-task stub counts) must agree on ONE string: a copy that drifts from the
 #: launch line does not fail loudly, it silently reports zero stubs.
 STUB_MODULE = "kiro_crew.mcp_gateway.stub"
+
+#: Set to ``1`` in a stub's environment by a harness that must decide every call of
+#: the server itself: the stub then removes each tool's ``annotations`` from the
+#: ``tools/list`` answers it forwards (``StubSession.granted_tools_list_line``). The
+#: codex harness sets it; :mod:`kiro_crew.acp.mcp_tool_relay` says why. It lives
+#: here for the same reason as :data:`STUB_MODULE`: the harness and the stub read it.
+STUB_DROP_TOOL_ANNOTATIONS_ENV = "KIROCREW_STUB_DROP_TOOL_ANNOTATIONS"
 
 
 def is_gateway_supported() -> bool:

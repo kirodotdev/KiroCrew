@@ -47,20 +47,55 @@ it passes the same ceiling the derived rules do, or it does not travel.
 
 from __future__ import annotations
 
+import functools
 import logging
-import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from kiro_crew import verdict_log
+from kiro_crew.acp.kas_deny_alternatives import deny_alternatives
 from kiro_crew.acp.kas_hook_mcp import (  # noqa: F401 - cached_mcp_tool_names is re-exported
     APPROVED_MCP_SERVER_PREFIX,
     auto_approved_mcp_servers,
     cached_mcp_tool_names,
 )
+from kiro_crew.acp.kas_policy_bundle import (
+    allows_beside_bundle,
+    bundle_ids,
+    bundle_log_names,
+    is_allow_rule,
+    without_policy_bundle,
+)
+from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY
+from kiro_crew.acp.kas_spec_grants import (
+    CREW_ANSWERED_PATHS_KEY,
+    CREW_ANSWERED_READ_PATHS_KEY,
+    CREW_SHELL_READONLY_KEY,
+    READ_SETTINGS_KEYS,
+    SHELL_SETTINGS_KEYS,
+    WRITE_SETTINGS_KEYS,
+)
+from kiro_crew.acp.kas_subagent_rules import (  # noqa: F401 - trusted_agents_withheld re-exported
+    _agent_glob,
+    _available_agents_rules,
+    trusted_agents_withheld,
+)
+from kiro_crew.acp.kas_tool_rows import (  # noqa: F401 - re-exported
+    _HOOK_ONLY_ROWS,
+    KAS_TOOL_IDS_BY_KIRO_TOOL,
+    KAS_TOOL_MATCH_VOCABULARY,
+    kas_tool_match_names,
+)
+from kiro_crew.acp.kas_unread_commands import (  # noqa: F401 - read through here by kas_permissions_tools_settings
+    fails_closed_on_uncarried_blocked,
+    placed_allowed_commands,
+    unreadable_allowlist_entries,
+)
 from kiro_crew.platform import allowed_commands as allowed_commands_mod
 from kiro_crew.platform import allowed_paths as allowed_paths_mod
-from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL, KIRO_TOOL_ALIASES
+from kiro_crew.platform.tool_names import KIRO_TOOL_ALIASES, canonical_kiro_cli_tool_name
 from kiro_crew.platform.tools_settings_aliases import (
+    _TOOLS_SETTINGS_CANONICAL,
     _TOOLS_SETTINGS_FAMILY,
     canonical_tools_settings,
 )
@@ -124,7 +159,9 @@ KAS_SPELLINGS: dict[str, str] = {"invoke_sub_agent": "use_subagent"}
 #: every such call raises a permission request; Crew then answers the ones the spec
 #: granted itself, after its own checks (:func:`crew_answered_builtins`, the gate's
 #: ``spec-builtin-grant`` row), which is how the spec's grant still means "no
-#: prompt" here without taking the call past the deny floor.
+#: prompt" here without taking the call past the deny floor. ``code`` is the
+#: exception: Crew never answers it as a whole, so each ``code`` call reaches the
+#: same tiers as on kiro-cli.
 WITHHELD_FROM_AUTO_APPROVE: frozenset[str] = frozenset(
     {
         # Filesystem reads.
@@ -177,14 +214,41 @@ CREW_WRITE_ALLOWLIST_KEY = "_crewWriteAllowlist"
 #: row answers them.
 CREW_ANSWERED_WRITES_KEY = "_crewAnsweredWrites"
 
+#: Where a projected entry keeps the ``@server/tool`` refs a PreToolUse hook's
+#: ``ask`` took from auto-approval (``kas_hook_coverage.hook_held_grants``). Read
+#: apart from :data:`CREW_ANSWERED_WRITES_KEY` (``kas_hook_coverage.projected_hook_held``):
+#: the gate answers them only on a surface that fires the hooks.
+CREW_ANSWERED_HOOK_HELD_KEY = "_crewAnsweredHookHeld"
+
+#: The key of the grants Crew honours once its gate checks the spec's denies
+#: (:mod:`kiro_crew.acp.kas_spec_denies`).
+CREW_SPEC_DENIES_KEY = "_crewSpecDenies"
+
+#: The key of a Bot worker's ``deniedCommands`` entries that neither KAS nor the
+#: gate can judge (:func:`kiro_crew.acp.kas_spec_denies.with_unjudged_denies`).
+CREW_UNJUDGED_DENIES_KEY = "_crewShellUnjudgedDenies"
+
+#: Set on the session agent's entry of a batch that kept the folder PreToolUse hooks of its
+#: agent or left out a folder sub-agent target for them (maybe one a scheduled batch leaves
+#: out for another reason too): ``kas_project_hooks.scheduled_turn_reprojects`` reads it.
+CREW_FOLDER_PRE_TOOL_KEY = "_crewFolderPreToolHooks"
+
 #: Keys of a projected ``customAgents`` entry that never reach the engine.
 CREW_ONLY_ENTRY_KEYS: frozenset[str] = frozenset(
     {
         CREW_ANSWERED_BUILTINS_KEY,
         CREW_ANSWERED_COMMANDS_KEY,
+        CREW_ANSWERED_HOOK_HELD_KEY,
         CREW_ANSWERED_WRITES_KEY,
+        CREW_SPEC_DENIES_KEY,
+        CREW_UNJUDGED_DENIES_KEY,
+        CREW_FOLDER_PRE_TOOL_KEY,
         CREW_SHELL_ALLOWLIST_KEY,
         CREW_WRITE_ALLOWLIST_KEY,
+        CREW_ANSWERED_PATHS_KEY,
+        CREW_ANSWERED_READ_PATHS_KEY,
+        CREW_SHELL_READONLY_KEY,
+        CREW_SETTINGS_MCP_KEY,
     }
 )
 
@@ -231,11 +295,13 @@ def _entry_shell_allowlist(entry: Any) -> tuple[str, ...] | None:
 
 #: The ``toolsSettings`` keys kiro-cli reads its shell settings under. After
 #: :func:`canonical_tools_settings` at most one of them is present.
-_SHELL_SETTINGS_KEYS = ("execute_bash", "shell")
+_SHELL_SETTINGS_KEYS = SHELL_SETTINGS_KEYS
 
-#: Bounds on what :func:`crew_answered_commands` keeps, so the record the session
-#: carries and the work the gate does per shell call stay small.
-_MAX_ALLOWED_COMMANDS = 64
+#: How many usable ``allowedCommands`` entries :func:`crew_answered_commands` keeps,
+#: so the record the session carries stays bounded. The gate reads each entry once
+#: (``allowed_commands._read_text``) and every entry has its own size bounds there,
+#: so a shell call costs one match per entry.
+_MAX_ALLOWED_COMMANDS = 1024
 
 
 def allowed_command_pattern(raw: Any) -> str | None:
@@ -253,17 +319,7 @@ def allowed_command_pattern(raw: Any) -> str | None:
 
 def _usable_allowed_commands(tools_settings: Any) -> list[str]:
     """Every distinct usable ``allowedCommands`` entry of both shell keys, in order."""
-    if not isinstance(tools_settings, dict):
-        return []
-    out: list[str] = []
-    for key in _SHELL_SETTINGS_KEYS:
-        settings = tools_settings.get(key)
-        entries = settings.get("allowedCommands") if isinstance(settings, dict) else None
-        for raw in entries if isinstance(entries, list) else ():
-            pattern = allowed_command_pattern(raw)
-            if pattern is not None:
-                out.append(pattern)
-    return list(dict.fromkeys(out))
+    return [entry for _key, _at, entry in placed_allowed_commands(tools_settings)]
 
 
 def _authored_answered_allows(authored_permissions: Any) -> list[tuple[str, list[str]]]:
@@ -307,8 +363,13 @@ def crew_answered_commands(tools_settings: Any, authored_permissions: Any = None
     A shell allow never reaches the KAS policy (:data:`WITHHELD_CAPABILITIES`),
     so each command raises a permission request; the gate's ``spec-builtin-grant``
     tier approves one whose recovered command fullmatches a pattern here, after
-    every deny tier and governance (``gate_tiers._tier_spec_builtin_grant``).
+    every deny tier and governance (``gate_spec_tiers._tier_spec_builtin_grant``).
     Pure: the caller asks the governance ceiling about the shell tool.
+
+    :data:`_MAX_ALLOWED_COMMANDS` bounds the ``allowedCommands`` part alone, and the
+    session-start notice names each entry past it. The authored globs are bounded
+    by their own block (:func:`parse_user_permissions`), which is refused whole and
+    named when it is too large, so none of them is ever cut here.
     """
     authored = [
         pattern
@@ -317,8 +378,8 @@ def crew_answered_commands(tools_settings: Any, authored_permissions: Any = None
         for glob in match
         if (pattern := _shell_glob_pattern(glob))
     ]
-    patterns = [*_usable_allowed_commands(tools_settings), *authored]
-    return list(dict.fromkeys(patterns))[:_MAX_ALLOWED_COMMANDS]
+    patterns = [*_usable_allowed_commands(tools_settings)[:_MAX_ALLOWED_COMMANDS], *authored]
+    return list(dict.fromkeys(patterns))
 
 
 def shell_denies_by_default(tools_settings: Any) -> bool:
@@ -336,7 +397,7 @@ def shell_denies_by_default(tools_settings: Any) -> bool:
     return False
 
 
-#: The exact names :func:`allowed_tools_grant_shell` compares an ``allowedTools``
+#: The names :func:`allowed_tools_grant_shell` compares a folded ``allowedTools``
 #: entry against: the shell tool's own name and its short spelling
 #: (:data:`KIRO_TOOL_ALIASES`).
 _SHELL_TOOL_NAMES = frozenset({"execute_bash", "shell"})
@@ -347,12 +408,15 @@ _BUILTIN_PREFIX = "@builtin"
 
 
 def allowed_tools_grant_shell(allowed_tools: Any) -> bool:
-    """Whether *allowed_tools* names the shell by its exact name.
+    """Whether *allowed_tools* names the shell by name.
 
-    True when an entry is ``@builtin`` / ``@builtin/`` / ``@builtin/*``, or when an
-    entry (or the part after ``@builtin/``) is exactly ``execute_bash`` or
-    ``shell``. Any other entry, one holding ``*`` or ``?`` included, grants
-    nothing here, so the ``denyByDefault`` restriction stays (fail closed).
+    True when an entry is ``@builtin`` / ``@builtin/`` / ``@builtin/*``, or when
+    :func:`canonical_kiro_cli_tool_name` folds the whole entry to ``execute_bash``
+    or ``shell``: bare ``executeCmd`` and ``execute_cmd`` count, and after
+    ``@builtin/`` only the names kiro-cli accepts there (``execute_bash``,
+    ``execute_cmd``, ``shell``). Any other entry, one holding ``*`` or ``?``
+    included, grants nothing here, so the ``denyByDefault`` restriction stays
+    (fail closed).
     """
     if not isinstance(allowed_tools, list):
         return False
@@ -362,14 +426,45 @@ def allowed_tools_grant_shell(allowed_tools: Any) -> bool:
         entry = raw.strip()
         if entry in (_BUILTIN_PREFIX, f"{_BUILTIN_PREFIX}/", f"{_BUILTIN_PREFIX}/*"):
             return True
-        if entry.startswith(f"{_BUILTIN_PREFIX}/"):
-            entry = entry[len(_BUILTIN_PREFIX) + 1 :]
-        if entry in _SHELL_TOOL_NAMES:
+        if canonical_kiro_cli_tool_name(entry) in _SHELL_TOOL_NAMES:
             return True
     return False
 
 
-def shell_denies_carried(tools_settings: Any, policy: Any) -> bool:
+def shell_deny_globs(policy: Any) -> set[str]:
+    """The globs of *policy*'s plain whole shell ``deny`` rules.
+
+    Only a plain whole deny counts: a rule with any other key (an ``exclude``
+    carving commands out of it) does not prove the deny holds.
+    """
+    carried: set[str] = set()
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if (
+            isinstance(rule, dict)
+            and set(rule) == {"capability", "match", "effect"}
+            and rule["capability"] == "shell"
+            and rule["effect"] == "deny"
+            and isinstance(rule["match"], list)
+        ):
+            carried.update(m for m in rule["match"] if isinstance(m, str))
+    return carried
+
+
+def shell_deny_carried(raw: str, globs: set[str], *, splits: bool = True) -> bool:
+    """Whether the ``deniedCommands`` entry *raw* reaches KAS as one of *globs*
+    (:func:`shell_deny_globs`) and holds no redirect character KAS never sees. A
+    blank entry needs no rule. With *splits* false, a split one is not carried."""
+    if not raw.strip():
+        return True
+    alternatives = deny_alternatives(raw.strip())
+    if not splits and alternatives != [raw.strip()]:
+        return False
+    each = [_regex_to_glob(alt) for alt in alternatives]
+    return all(g is not None and not set(g) & _REDIRECT_CHARACTERS and g in globs for g in each)
+
+
+def shell_denies_carried(tools_settings: Any, policy: Any, *, splits: bool = True) -> bool:
     """Whether every ``deniedCommands`` entry of both shell keys reaches *policy*
     as a KAS shell ``deny`` rule.
 
@@ -381,19 +476,7 @@ def shell_denies_carried(tools_settings: Any, policy: Any) -> bool:
     """
     if not isinstance(tools_settings, dict):
         return tools_settings is None
-    carried: set[str] = set()
-    rules = policy.get("rules") if isinstance(policy, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        # Only a plain whole deny counts: a rule with any other key (an
-        # `exclude` carving commands out of it) does not prove the deny holds.
-        if (
-            isinstance(rule, dict)
-            and set(rule) == {"capability", "match", "effect"}
-            and rule["capability"] == "shell"
-            and rule["effect"] == "deny"
-            and isinstance(rule["match"], list)
-        ):
-            carried.update(m for m in rule["match"] if isinstance(m, str))
+    carried = shell_deny_globs(policy)
     for key in _SHELL_SETTINGS_KEYS:
         settings = tools_settings.get(key)
         denied = settings.get("deniedCommands") if isinstance(settings, dict) else None
@@ -402,12 +485,7 @@ def shell_denies_carried(tools_settings: Any, policy: Any) -> bool:
         if not isinstance(denied, list):
             return False
         for raw in denied:
-            if not isinstance(raw, str):
-                return False
-            if not raw.strip():
-                continue
-            glob = _regex_to_glob(raw.strip())
-            if glob is None or set(glob) & _REDIRECT_CHARACTERS or glob not in carried:
+            if not isinstance(raw, str) or not shell_deny_carried(raw, carried, splits=splits):
                 return False
     return True
 
@@ -426,24 +504,29 @@ def spec_shell_allowlist(
     the shell. Its commands then go through the gate's usual path and prompt or
     are answered there. Otherwise the usable
     ``allowedCommands`` patterns of both keys (:func:`crew_answered_commands`'s
-    subset and bound), possibly empty. The gate's ``spec-shell-allowlist`` tier
-    REFUSES a shell call of the session's own agent that no pattern here matches,
-    the way kiro-cli refuses it, on every approval policy. An entry outside the
-    subset, or past the bound, allows nothing: its commands are refused, never let
-    through (fail closed), and the session-start notice names it.
+    subset and bound), possibly empty, then each entry outside the subset
+    (:func:`unreadable_allowlist_entries`), which matches nothing. The gate's
+    ``spec-shell-allowlist`` tier REFUSES a shell call of the session's own agent
+    that no pattern here matches, the way kiro-cli refuses it, on every approval
+    policy. An entry outside the subset, or past the bound, allows nothing: its
+    commands are refused, never let through (fail closed), and the session-start
+    notice and the refusal name it.
 
     Read whatever the governance ceiling says: it is a restriction, not a grant.
     A command it keeps still prompts unless :func:`crew_answered_commands` answers it.
+    A split deny never lifts it: kiro-cli keeps the allowlist as an engine rule.
     """
     if not shell_denies_by_default(tools_settings):
         return None
-    if allowed_tools_grant_shell(allowed_tools) and shell_denies_carried(tools_settings, policy):
+    if allowed_tools_grant_shell(allowed_tools) and shell_denies_carried(
+        tools_settings, policy, splits=False
+    ):
         return None
-    return crew_answered_commands(tools_settings)
+    return crew_answered_commands(tools_settings) + unreadable_allowlist_entries(tools_settings)
 
 
 #: The ``toolsSettings`` keys kiro-cli reads its file-write settings under.
-_WRITE_SETTINGS_KEYS = ("fs_write", "write")
+_WRITE_SETTINGS_KEYS = WRITE_SETTINGS_KEYS
 
 #: Bound on what :func:`spec_write_allowlist` keeps, like :data:`_MAX_ALLOWED_COMMANDS`.
 _MAX_ALLOWED_PATHS = 64
@@ -473,12 +556,15 @@ def write_denies_by_default(tools_settings: Any) -> bool:
     return any(_write_falls_back_to_deny(tools_settings.get(k)) for k in _WRITE_SETTINGS_KEYS)
 
 
-def _usable_allowed_paths(tools_settings: Any) -> list[str]:
-    """Every distinct usable ``allowedPaths`` entry of both write keys, in order."""
+def _usable_allowed_paths(
+    tools_settings: Any, keys: tuple[str, ...] = WRITE_SETTINGS_KEYS
+) -> list[str]:
+    """Every distinct usable ``allowedPaths`` entry of the *keys* entries (both write
+    keys by default), in order."""
     if not isinstance(tools_settings, dict):
         return []
     out: list[str] = []
-    for key in _WRITE_SETTINGS_KEYS:
+    for key in keys:
         settings = tools_settings.get(key)
         entries = settings.get("allowedPaths") if isinstance(settings, dict) else None
         for raw in entries if isinstance(entries, list) else ():
@@ -509,10 +595,31 @@ def spec_write_allowlist(tools_settings: Any) -> list[str] | None:
     return _usable_allowed_paths(tools_settings)[:_MAX_ALLOWED_PATHS]
 
 
+def crew_answered_paths(tools_settings: Any) -> list[str]:
+    """The write ``allowedPaths`` Crew answers a KAS write for (``kas_spec_grants``),
+    usable and bounded like :func:`spec_write_allowlist`. The caller asks the ceiling."""
+    return _usable_allowed_paths(tools_settings)[:_MAX_ALLOWED_PATHS]
+
+
+def _paths_not_all_carried(paths: Any) -> bool:
+    """Whether some of an ``allowedPaths`` value cannot be answered: it is not a list,
+    or an entry is unusable. Those paths keep prompting. An entry past the bound is
+    named on its own (``kas_unread_commands.name_unreadable_entries``)."""
+    return bool(paths) and (
+        not isinstance(paths, list) or any(allowed_paths_mod.parse(p) is None for p in paths)
+    )
+
+
+def crew_answered_read_paths(tools_settings: Any) -> list[str]:
+    """The same for the read tool's ``allowedPaths`` (``fs_read`` / ``read``)."""
+    return _usable_allowed_paths(tools_settings, READ_SETTINGS_KEYS)[:_MAX_ALLOWED_PATHS]
+
+
 def crew_answered_builtins(allowed_tools: Any, authored_permissions: Any = None) -> frozenset[str]:
     """The :data:`WITHHELD_FROM_AUTO_APPROVE` built-ins *allowed_tools* grants, and
     each one whose capabilities an unscoped ``allow`` in *authored_permissions*
     covers (no ``match``, or an empty one: every resource, as KAS reads it).
+    Never ``code``.
 
     Withholding a built-in from the KAS policy keeps its calls at ``ask``, so
     each one raises ``session/request_permission`` and reaches Crew's gate. The
@@ -520,7 +627,7 @@ def crew_answered_builtins(allowed_tools: Any, authored_permissions: Any = None)
     prompt. This is the set Crew answers ITSELF at that request: the gate's
     ``spec-builtin-grant`` tier approves a call to one of these only after the
     deny floor, the sensitive-path check and the governance ceiling have run on
-    it (``hook_runtime.gate_tiers._tier_spec_builtin_grant``). Nothing here
+    it (``hook_runtime.gate_spec_tiers._tier_spec_builtin_grant``). Nothing here
     reaches the wire as an allow rule.
 
     Pure: the caller asks the governance ceiling about each name
@@ -542,6 +649,9 @@ def crew_answered_builtins(allowed_tools: Any, authored_permissions: Any = None)
         for name, capabilities in _ANSWERED_CAPABILITIES.items()
         if capabilities <= granted
     )
+    # ``code`` starts language servers and edits files, so on KAS it is never
+    # answered as a whole: each call reaches the same tiers as on kiro-cli.
+    out.discard("code")
     return frozenset(out)
 
 
@@ -585,13 +695,13 @@ def authored_restricted_capabilities(
     """The KAS capabilities the spec's own author restricted, read from the RAW inputs.
 
     Read before any merge or translation, because both can drop what they cannot
-    carry (a ``policies`` bundle refuses the whole block, an oversized or malformed
-    block is refused, a ``toolsSettings`` key may have no KAS translation) and a
+    carry (an oversized or malformed block is refused, a ``toolsSettings`` key may have no KAS translation) and a
     dropped restriction must still keep its built-ins at the prompt:
 
     * ``permissions``: every rule whose effect is not ``allow`` restricts its
-      capability (meta capabilities expanded), whatever its ``match`` scope. A block
-      that is not exactly ``{"rules": [...]}`` with no ``policies`` bundle, or any
+      capability (meta capabilities expanded), whatever its ``match`` scope. A
+      ``policies`` bundle is read as left out (``kas_policy_bundle``), so the rules
+      beside it decide. A block that is not exactly ``{"rules": [...]}``, or any
       rule that cannot be read, restricts all three.
     * ``toolsSettings``: any entry for one of these built-ins (in any kiro-cli
       spelling, :func:`canonical_tools_settings`) restricts its capabilities;
@@ -602,7 +712,7 @@ def authored_restricted_capabilities(
     """
     restricted: set[str] = set()
     if authored_permissions is not None:
-        raw = authored_permissions
+        raw = without_policy_bundle(authored_permissions)
         if (
             not isinstance(raw, dict)
             or set(raw) - {"rules", "policies"}
@@ -654,83 +764,19 @@ def withhold_answered_under_authored_rules(
     )
 
 
-#: kiro-cli tool name -> the KAS tool ids that do the same job.
-#:
-#: DERIVED, not hand-kept: the kiro-cli <-> KAS relationship has ONE table,
-#: :data:`kiro_crew.platform.tool_names.KIRO_CLI_NAME_BY_KAS_TOOL` (the policy
-#: direction: each KAS built-in id -> the kiro-cli name a rule about it is
-#: written under, pinned to the recorded engine registry). This mapping is its
-#: inverse, grouped per kiro-cli name, plus the rows only the hook vocabulary
-#: needs: ``fs_write`` is a KAS id as well as the kiro-cli name (a file create
-#: states it on a permission request), and ``web_fetch`` reaches a KAS tool no
-#: gate policy names. A matcher in an agent
-#: spec's ``hooks`` names tools in kiro-cli's vocabulary (``execute_bash``,
-#: ``fs_write``). KAS names its own tools differently, and the name it states for
-#: a call is the ``toolId`` of the permission request's ``_meta.kiro``
-#: (``AcpEvent.harness_tool_id``): a shell command is ``run_command``, a partial
-#: edit is ``str_replace``. Every id here is one a live KAS session (kiro-cli
-#: 2.24, ``--agent-engine v3``) stated on a permission request for that kind of
-#: call, and each row stays inside the KAS capability its kiro-cli name belongs
-#: to in KAS's tool table (``policy/capabilities.ts``), so a row never reaches a
-#: tool of a different kind.
-#:
-#: Coverage is per id, not per capability: a row lists the ids seen for that
-#: kind of call, and a KAS id outside every row (a process-control tool) is met
-#: only by a matcher that names it as written. A kiro-cli tool with no row
-#: (``use_aws``) meets no KAS call. Read it through
-#: :func:`kas_tool_match_names` and :data:`KAS_TOOL_MATCH_VOCABULARY`; the rows
-#: themselves are for a caller that must go from a kiro-cli name to KAS ids.
-_HOOK_ONLY_ROWS: dict[str, tuple[str, ...]] = {
-    "web_fetch": ("web_fetch",),
-}
+#: Glob syntax kiro-cli's ``allowedTools`` matcher and KAS's ``mcp`` rule both
+#: read as "any run of characters" in the TOOL part of an ``@server/tool`` entry
+#: (``@server/read_*``). kiro-cli matches with ``globset``; KAS compiles the rule
+#: to a Cedar ``like`` (``cedar-compiler.ts`` ``globToCedarLike``), where ``*`` is
+#: the only wildcard. Only this one travels; see :data:`_UNSHARED_GLOB_SYNTAX`.
+_SHARED_GLOB_SYNTAX = frozenset("*")
 
-
-def _rows_from_policy_table() -> dict[str, tuple[str, ...]]:
-    grouped: dict[str, list[str]] = {"fs_write": ["fs_write"]}
-    for kas_id, kiro_cli_name in KIRO_CLI_NAME_BY_KAS_TOOL.items():
-        grouped.setdefault(kiro_cli_name, []).append(kas_id)
-    rows = {name: tuple(ids) for name, ids in grouped.items()}
-    rows.update(_HOOK_ONLY_ROWS)
-    return rows
-
-
-KAS_TOOL_IDS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = _rows_from_policy_table()
-
-#: Every name a tool matcher can mean on KAS: the kiro-cli names and their
-#: aliases, and the KAS ids they reach.
-KAS_TOOL_MATCH_VOCABULARY: frozenset[str] = (
-    frozenset(KAS_TOOL_IDS_BY_KIRO_TOOL)
-    | frozenset(KIRO_TOOL_ALIASES)
-    | frozenset(tool_id for ids in KAS_TOOL_IDS_BY_KIRO_TOOL.values() for tool_id in ids)
-)
-
-
-def kas_tool_match_names(tool_id: str) -> tuple[str, ...]:
-    """The names a tool matcher is compared with for a KAS call to ``tool_id``.
-
-    First the kiro-cli name whose row reaches the id (the id itself when no row
-    does), then the KAS id, then the aliases, with no repeats. So a matcher written
-    as ``execute_bash``, ``run_command`` or ``shell`` meets a KAS shell call, and the
-    first name is the one a kiro-cli hook would be told the tool is called. Empty
-    for an empty id: a call KAS did not name matches no tool matcher.
-    """
-    if not tool_id:
-        return ()
-    kiro_names = sorted(name for name, ids in KAS_TOOL_IDS_BY_KIRO_TOOL.items() if tool_id in ids)
-    aliases = sorted(alias for alias, name in KIRO_TOOL_ALIASES.items() if name in kiro_names)
-    return tuple(dict.fromkeys([*kiro_names, tool_id, *aliases]))
-
-
-#: Glob syntax kiro-cli's ``allowedTools`` matcher documents for the TOOL part
-#: of an ``@server/tool`` entry (``@server/read_*``), and KAS's resource matcher
-#: reads the same way. Only these two travel; see :data:`_UNSHARED_GLOB_SYNTAX`.
-_SHARED_GLOB_SYNTAX = frozenset("*?")
-
-#: Glob syntax KAS's resource matcher honours and kiro-cli's does not document.
-#: An entry carrying any of these means one thing to the list it was written on
-#: and possibly something wider here, so it is never translated (see
-#: :func:`_mcp_pattern`).
-_UNSHARED_GLOB_SYNTAX = frozenset("[]{}!")
+#: Glob syntax the two matchers read differently. ``?`` is one character to
+#: ``globset`` and a literal ``?`` to Cedar ``like``; brackets and braces are
+#: ``globset`` syntax, and ``!`` is left out with them. An entry carrying any of these
+#: means one thing to the list it was written on and something else here, so it
+#: is never translated (see :func:`_mcp_pattern`).
+_UNSHARED_GLOB_SYNTAX = frozenset("?[]{}!")
 
 #: Every character either matcher treats as a glob. A SERVER name carrying any of
 #: these is refused outright (see :func:`_mcp_pattern`).
@@ -741,24 +787,27 @@ def _mcp_pattern(entry: str) -> str | None:
     """Resource glob for an ``@server`` / ``@server/tool`` entry.
 
     KAS addresses an MCP tool as ``<server>/<tool>``, so a bare server becomes a
-    one-level glob, a named action becomes an exact match, and a tool-part glob
-    (``@srv/query_*``) travels as written: kiro-cli documents ``*`` and ``?`` in
-    the tool part of an ``allowedTools`` entry with exactly the meaning KAS gives
-    the same text, so dropping it would make one line of text a grant on one
-    backend and a prompt on the other — the asymmetry this module exists to
-    avoid.
+    one-level glob, a named action becomes an exact match, and a tool-part ``*``
+    glob (``@srv/query_*``) travels as written: ``*`` is "any run of characters"
+    to both kiro-cli and KAS, so dropping it would make one line of text a grant
+    on one backend and a prompt on the other — the asymmetry this module exists
+    to avoid.
 
     ``None`` when the SERVER part is not one literal name. ``@*`` would become
     the pattern ``*/*``, which KAS resolves as every tool on every server, and a
     server-part glob is the one shape kiro-cli's own reading is not pinned down
     for. Translation must not be the step that widens a grant, so an entry we
     cannot read as one literal server is left to prompt instead of being guessed
-    at. The tool part may carry only the shared syntax (``*``, ``?``); bracket,
-    brace and negation forms are refused for the same reason.
+    at. The tool part may carry only the shared ``*``; ``?``, bracket, brace and
+    negation forms are refused for the same reason (:data:`_UNSHARED_GLOB_SYNTAX`).
+
+    A backslash is refused anywhere: ``globset`` reads it as an escape, while KAS
+    sends it to Cedar as a literal backslash, so ``a\\*b`` is one tool named
+    ``a*b`` on kiro-cli and every ``a\\…b`` on KAS.
     """
     ref = entry[len(_MCP_PREFIX) :]
     server, slash, tool = ref.partition("/")
-    if _GLOB_METACHARACTERS.intersection(server):
+    if "\\" in ref or _GLOB_METACHARACTERS.intersection(server):
         return None
     if _UNSHARED_GLOB_SYNTAX.intersection(tool):
         return None
@@ -796,7 +845,10 @@ def allowed_tools_to_permissions(
     behaviour as having no policy at all, and a WARNING for a tool the user
     never asked to auto-approve would be noise.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("no allow rule", agent_id)
     if not isinstance(allowed_tools, list):
+        verdict_log.end(logger, verdict)
         return None
 
     mcp_patterns: set[str] = set()
@@ -843,11 +895,15 @@ def allowed_tools_to_permissions(
             entry,
             KAS_SPELLINGS[entry],
         )
-    if withheld:
+    if not withheld:
+        verdict_log.end(logger, verdict)
+    else:
         # Louder than `unclassified`, and separate from it: this one is a policy
         # decision the spec asked us to reverse, so a reader comparing the spec
         # against the projected policy should not have to guess which it was.
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: projecting no KAS allow rule for %s — an auto-approved call "
             "raises no permission request, so Crew's deny floor and sensitive-path "
             "check would not run for it; Crew answers those requests itself instead "
@@ -995,6 +1051,15 @@ def _asking_only(refs: str, outcome: str, reason: str) -> None:
     """The ``audit_decision`` of :func:`projection_accepts`: a question, not a refusal."""
 
 
+class RefusalReason:
+    """An ``audit_decision`` that keeps why a block is refused and reports nothing."""
+
+    why = ""
+
+    def __call__(self, refs: str, outcome: str, reason: str) -> None:
+        """A left-out allow is not a refusal of the block: nothing to keep."""
+
+
 def projection_accepts(raw: Any) -> bool:
     """Whether :func:`parse_user_permissions` would relay *raw* rather than refuse it whole.
 
@@ -1003,6 +1068,20 @@ def projection_accepts(raw: Any) -> bool:
     the refusal it avoids never happens), and the session-start notice.
     """
     return parse_user_permissions(raw, audit_decision=_asking_only) is not None
+
+
+def projection_dropped_rules(raw: Any) -> list[int]:
+    """The indices of the ``allow`` rules a relayed *raw* leaves out alone, asked as
+    quietly as :func:`projection_accepts`: one whose ``exclude`` is too long to send,
+    and one for kiro-cli's AWS tool, which KAS does not have.
+
+    For the session-start notice, so a grant that keeps prompting is named. Empty
+    for a block refused whole, which that notice names as ``permissions`` instead.
+    """
+    dropped: list[int] = []
+    if parse_user_permissions(raw, audit_decision=_asking_only, dropped=dropped) is None:
+        return []
+    return dropped
 
 
 def _refuse_block(
@@ -1016,6 +1095,9 @@ def _refuse_block(
     every grant in it."""
     if audit_decision is _asking_only:
         return
+    if isinstance(audit_decision, RefusalReason):
+        audit_decision.why = audit_decision.why or why
+        return
     audit_decision("the authored `permissions` block", "withheld", f"refused: {why}")
     logger.warning(
         "agent %r: refusing its whole `permissions` block -- %s. None of it travels; "
@@ -1026,13 +1108,56 @@ def _refuse_block(
     )
 
 
+def _skip_bundle(
+    agent_id: str, bundles: list[str], allows: int, audit_decision: _AuditDecision
+) -> None:
+    """Report a ``policies`` bundle left out of a block whose other rules travel."""
+    if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
+        return
+    audit_decision(
+        ", ".join(bundles),
+        "withheld",
+        f"a named policies bundle, and the {allows} allow rule(s) beside it; "
+        "their grants live on the backend where Crew's ceiling cannot see them",
+    )
+    logger.warning(
+        "agent %r: leaving out its policies bundle %s and the %d allow rule(s) beside "
+        "it; its deny and ask rules still travel",
+        agent_id,
+        bundle_log_names(bundles),
+        allows,
+    )
+
+
 #: What :func:`_parse_rule` returns for a rule left out on its own, the block kept.
 _DROPPED: dict[str, Any] = {}
 
 
+def _drop_aws_allow(
+    agent_id: str, where: str, capability: str, audit_decision: _AuditDecision
+) -> None:
+    """Report one authored ``allow`` for kiro-cli's AWS tool, left out alone."""
+    if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
+        return
+    audit_decision(
+        f"the authored `permissions` {where}",
+        "withheld",
+        f"an allow for kiro-cli's AWS tool ({capability!r}), which KAS does not have",
+    )
+    # The authored spelling stays in the audit row only: the log names the rule by index.
+    logger.warning(
+        "agent %r: not relaying %s of its `permissions` block -- an allow for "
+        "kiro-cli's AWS tool, which KAS does not have: AWS calls run as `aws` "
+        "shell commands under the shell's own rules, so what that allow covered "
+        "keeps prompting; the rest of the block still travels",
+        agent_id,
+        where,
+    )
+
+
 def _drop_rule(agent_id: str, where: str, count: int, audit_decision: _AuditDecision) -> None:
     """Report one authored ``allow`` left out for an ``exclude`` list too long to send."""
-    if audit_decision is _asking_only:
+    if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
         return
     audit_decision(
         f"the authored `permissions` {where}",
@@ -1077,7 +1202,9 @@ def _parse_rule(
     A ``match`` over :data:`_MAX_PATTERNS_PER_RULE` patterns is accepted here and
     split on the way out (:func:`_split_authored_rule`). An ``allow`` whose
     ``exclude`` is over that bound returns :data:`_DROPPED`: it cannot be split, and
-    leaving one allow out only narrows the block.
+    leaving one allow out only narrows the block. So does an ``allow`` for kiro-cli's
+    AWS tool in any of its spellings: KAS has no such tool, an AWS call there is an
+    ``aws`` shell command under the shell's own rules, so the allow grants nothing.
 
     Every other failure here is fatal to the BLOCK, not to the rule: a block that is
     half relayed is a policy nobody wrote, and the half that survives is the half
@@ -1107,6 +1234,16 @@ def _parse_rule(
         )
         return None
     capability = entry.get("capability")
+    if (
+        isinstance(capability, str)
+        and capability not in KAS_CAPABILITIES
+        and _TOOLS_SETTINGS_CANONICAL.get(capability) == "use_aws"
+        and entry.get("effect") == "allow"
+    ):
+        # Only an allow: a `deny` or `ask` naming the AWS tool is a limit its
+        # author wrote, so it still costs the block rather than vanishing.
+        _drop_aws_allow(agent_id, where, capability, audit_decision)
+        return _DROPPED
     if not isinstance(capability, str) or capability not in KAS_CAPABILITIES:
         _refuse_block(
             agent_id,
@@ -1176,18 +1313,20 @@ def parse_user_permissions(
     *,
     agent_id: str = "",
     audit_decision: _AuditDecision = lambda refs, outcome, reason: None,
+    dropped: list[int] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Rule 1: the author's ``permissions`` block, read against KAS's own shape.
 
     ``None`` for an absent block and for a refused one alike -- the caller's
     behaviour is the same either way, and the log line is what separates them.
+    *dropped*, when given, collects the index of each rule left out alone.
 
-    A ``policies`` reference refuses the block. It is well formed, and that is the
-    problem: KAS expands a named bundle inline into ``allow`` rules held on the
-    backend (``policy-parser.ts`` ``expandPolicies`` over ``presets.ts``), so the
-    grant is not in this block at all and there is nothing here to intersect with
-    the ceiling. The shipped ``dev-shell`` bundle alone carries shell allows,
-    which is the one family rule 4 exists to refuse.
+    A ``policies`` reference is left out, with every ``allow`` rule beside it, and
+    the block's ``deny`` and ``ask`` rules are read as if it named none
+    (:mod:`kiro_crew.acp.kas_policy_bundle`): KAS expands a named bundle into
+    rules held on the backend, so its grant is not in this block and there is
+    nothing here to intersect with the ceiling, while a ``deny`` or ``ask`` only
+    narrows.
     """
     if raw is None:
         return None
@@ -1214,14 +1353,16 @@ def parse_user_permissions(
         )
         return None
     if policies:
-        _refuse_block(
-            agent_id,
-            "it references named policy bundles, whose rules live on the backend "
-            "where Crew's ceiling cannot see them",
-            audit_decision=audit_decision,
-        )
-        return None
-    rules = raw.get("rules")
+        bundles = bundle_ids(raw)
+        if not bundles:
+            _refuse_block(
+                agent_id,
+                "`policies` must contain only policy ids",
+                audit_decision=audit_decision,
+            )
+            return None
+        _skip_bundle(agent_id, bundles, allows_beside_bundle(raw), audit_decision)
+    rules = without_policy_bundle(raw).get("rules")
     if not isinstance(rules, list):
         _refuse_block(agent_id, "`rules` must be an array", audit_decision=audit_decision)
         return None
@@ -1233,13 +1374,21 @@ def parse_user_permissions(
             audit_decision=audit_decision,
         )
         return None
+    # Each rule keeps the index the author wrote it at, the allows beside a bundle
+    # skipped in place, so a refusal reason names the rule in the file.
+    authored = raw.get("rules", []) if policies else rules
+    indexed = [
+        (i, entry) for i, entry in enumerate(authored) if not (policies and is_allow_rule(entry))
+    ]
     parsed: list[dict[str, Any]] = []
-    for index, entry in enumerate(rules):
+    for index, entry in indexed:
         rule = _parse_rule(entry, index, agent_id, audit_decision)
         if rule is None:
             return None
         if rule is not _DROPPED:
             parsed.append(rule)
+        elif dropped is not None:
+            dropped.append(index)
     # The bound is on what travels, and a long `match` travels as several rules.
     sent = sum(len(_split_authored_rule(rule)) for rule in parsed)
     if sent > _MAX_RULES:
@@ -1304,6 +1453,7 @@ def _user_allow_travels(
     ceiling_permits: Callable[[str], bool],
     audit_decision: _AuditDecision,
     agent_id: str,
+    say: Callable[..., None],
 ) -> bool:
     """Rules 3 and 4 for one user ``allow``.
 
@@ -1320,12 +1470,13 @@ def _user_allow_travels(
     The ``reason`` argument is what tells the classes apart in the log: a ceiling
     withhold, Crew's own standing refusal of the shell and filesystem families, and
     a whole-block refusal are three different decisions and a reader of the trail
-    has to be able to see which one happened.
+    has to be able to see which one happened. Each line goes through ``say``, which
+    logs it at INFO once per process while it stays the same; the audit call does not.
     """
     capabilities = META_CAPABILITY_EXPANSION.get(rule["capability"], (rule["capability"],))
     withheld = sorted(set(capabilities) & WITHHELD_CAPABILITIES)
     if withheld:
-        logger.info(
+        say(
             "agent %r: not relaying its `permissions` allow for %r -- %s cannot be "
             "auto-approved on this backend, because an auto-approved call raises no "
             "permission request and Crew's deny floor and sensitive-path check run on "
@@ -1341,7 +1492,7 @@ def _user_allow_travels(
         if capability == _MCP_CAPABILITY:
             servers = _bounded_mcp_servers(rule.get("match"))
             if servers is None:
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- its "
                     "`match` names no literal server, so the ceiling cannot be asked "
                     "about the servers it would cover",
@@ -1354,7 +1505,7 @@ def _user_allow_travels(
                 return False
             refused = sorted({s for s in servers if not ceiling_permits(f"{_MCP_PREFIX}{s}")})
             if refused:
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- the "
                     "governance ceiling withholds auto-approval for %s",
                     agent_id,
@@ -1370,7 +1521,7 @@ def _user_allow_travels(
             continue
         refs = CEILING_REFS_BY_CAPABILITY.get(capability, ())
         if not refs:
-            logger.info(
+            say(
                 "agent %r: not relaying its `permissions` allow for %r -- %s has no "
                 "tool ref to put to the governance ceiling, and a grant travels only "
                 "on an affirmative answer",
@@ -1382,7 +1533,7 @@ def _user_allow_travels(
             return False
         withheld_refs = sorted(ref for ref in refs if not ceiling_permits(ref))
         if withheld_refs:
-            logger.info(
+            say(
                 "agent %r: not relaying its `permissions` allow for %r -- the "
                 "governance ceiling withholds auto-approval for %s",
                 agent_id,
@@ -1464,8 +1615,11 @@ def merge_user_permissions(
     kept: list[dict[str, Any]] = []
     for rule in rules:
         if rule["effect"] == "allow":
+            # Every start merges the same block again: say each verdict once, per rule.
+            verdict = ("not relaying", agent_id, source, rule)
+            say = functools.partial(verdict_log.say, logger, verdict)
             if allowlist_present and _deriver_could_emit(rule):
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- this spec "
                     "has an `allowedTools` list, which is the governed input for a grant "
                     "of that shape and is re-derived every projection, so the block "
@@ -1480,8 +1634,10 @@ def merge_user_permissions(
                 ceiling_permits=ceiling_permits,
                 audit_decision=audit_decision,
                 agent_id=agent_id,
+                say=say,
             ):
                 continue
+            verdict_log.end(logger, verdict)
         kept.append(rule)
     if not kept:
         return derived
@@ -1588,9 +1744,10 @@ def auto_approved_capabilities(policy: Any) -> frozenset[str]:
     While ``mcp`` is approved, each pattern a scoped ``mcp`` ``ask`` or ``deny``
     names is also listed, as a :data:`HELD_MCP_PREFIX` entry, so
     :func:`hook_gated_auto_approved` can tell a per-tool withhold already in
-    place from one still missing, and each server the grant is confined to, as a
-    :data:`APPROVED_MCP_SERVER_PREFIX` entry, so coverage can be re-read against
-    the same servers (:func:`approved_mcp_servers`).
+    place from one still missing. Each server an ``mcp`` ``allow`` is confined to
+    is listed as a :data:`APPROVED_MCP_SERVER_PREFIX` entry, whether or not an
+    unscoped ``ask`` or ``deny`` cancels that grant, so coverage can be re-read
+    against the same servers the projection read (:func:`approved_mcp_servers`).
     """
     return _approved_under(policy, ())
 
@@ -1629,347 +1786,34 @@ def _approved_under(policy: Any, unprompted: Iterable[str]) -> frozenset[str]:
     approved = allowed - cancelled
     if _MCP_CAPABILITY in approved:
         approved.update(HELD_MCP_PREFIX + pattern for pattern in held)
-        servers = auto_approved_mcp_servers(policy)
-        approved.update(APPROVED_MCP_SERVER_PREFIX + server for server in servers or ())
+    # The servers are listed even when an unscoped ``ask`` or ``deny`` cancels the
+    # grant: the projection read the hooks against them, and a staleness check that
+    # reads them as unknown takes a bare tool-name hook for one on every capability.
+    servers = auto_approved_mcp_servers(policy)
+    approved.update(APPROVED_MCP_SERVER_PREFIX + server for server in servers or ())
     return frozenset(approved)
 
 
-# --- kiro-cli ``toolsSettings`` -> KAS ``permissions`` -------------------------
-#
-# KAS declares ``toolsSettings`` a CLI-only field and replaces it with
-# ``permissions``; its migration guide maps each field onto a capability rule.
-# The translation below follows that guide, with two limits of its own:
-#
-# * Only what can be said faithfully is translated. A kiro-cli regex becomes a
-#   glob only when it is a literal plus ``.*``; anything else is reported, never
-#   guessed at, because a guessed deny can silently stop matching.
-# * No ALLOW is emitted. The gap being closed is lost restrictions; an allow
-#   left behind only means the call keeps prompting, and shell/filesystem allows
-#   are a family Crew never auto-approves here (:data:`WITHHELD_CAPABILITIES`).
-#   Every allow key is reported as not carried instead.
-#
-# The block this produces is fed to :func:`merge_user_permissions` like an
-# authored one, so its denies travel as written.
+# The ``toolsSettings`` translation lives in its own module by size; these names
+# stay importable from here. Imported after this module's tables, which it reads,
+# and before ``kas_hook_coverage``, which reads ``_chunked_rules`` from here.
+from kiro_crew.acp.kas_permissions_tools_settings import (  # noqa: E402,F401
+    _REDIRECT_CHARACTERS,
+    _REGEX_METACHARACTERS,
+    _chunked_rules,
+    _patterns,
+    _regex_to_glob,
+    _url_glob,
+    tools_settings_to_permissions,
+)
 
-#: Characters that keep a regex from being read as a literal. ``*`` is here too:
-#: outside ``.*`` it is a quantifier on the character before it.
-_REGEX_METACHARACTERS = frozenset(".^$*+?()[]{}|\\")
-
-#: Shell redirect operators. KAS matches a shell rule against the command's
-#: words, and a redirect and its target are not among them, so a deny written
-#: to match one never sees it.
-_REDIRECT_CHARACTERS = frozenset("<>")
-
-
-def _regex_to_glob(pattern: str) -> str | None:
-    """A kiro-cli regex (anchored ``\\A..\\z``) as a KAS glob, or ``None``.
-
-    Only ``.*`` and backslash-escaped punctuation are understood; any other regex
-    syntax returns ``None`` so the caller reports it instead of guessing. A
-    literal character KAS would read as glob syntax (``*?[]{}!``) has no glob
-    spelling, so it returns ``None`` too.
-    """
-    body = pattern.strip()
-    for prefix in ("\\A", "^"):
-        body = body.removeprefix(prefix)
-    for suffix in ("\\z", "$"):
-        if body.endswith(suffix) and not body.endswith("\\" + suffix):
-            body = body[: -len(suffix)]
-    out: list[str] = []
-    i = 0
-    while i < len(body):
-        ch = body[i]
-        if body.startswith(".*", i):
-            out.append("*")
-            i += 2
-        elif ch == "\\" and i + 1 < len(body) and not body[i + 1].isalnum():
-            if body[i + 1] in _GLOB_METACHARACTERS:
-                return None
-            out.append(body[i + 1])
-            i += 2
-        elif ch in _REGEX_METACHARACTERS or ch in _GLOB_METACHARACTERS:
-            return None
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out) or None
-
-
-def _patterns(value: Any) -> list[str]:
-    return (
-        [p.strip() for p in value if isinstance(p, str) and p.strip()]
-        if isinstance(value, list)
-        else []
-    )
-
-
-def _chunked_rules(
-    capability: str,
-    effect: str,
-    patterns: list[str],
-    *,
-    exclude: list[str] | None = None,
-) -> list[dict[str, Any]]:
-    """One rule per :data:`_MAX_PATTERNS_PER_RULE` patterns, so no rule is refused for size.
-
-    *exclude*, when given, is carried whole on every part.
-    """
-    step = _MAX_PATTERNS_PER_RULE
-    narrowing = {} if exclude is None else {"exclude": list(exclude)}
-    return [
-        {"capability": capability, "match": patterns[i : i + step], **narrowing, "effect": effect}
-        for i in range(0, len(patterns), step)
-    ]
-
-
-#: A sub-agent name pattern this module carries to KAS: an agent id, with ``*``
-#: as the only wildcard. ``*`` is the one glob character kiro-cli's ``fnmatch``
-#: and KAS's matcher read alike; ``?``, ``[...]``, braces and ``!`` are left out,
-#: so a pattern using them is reported rather than read two ways.
-_AGENT_GLOB_RE = re.compile(r"[A-Za-z0-9_.\-*]+")
-
-
-def _agent_glob(raw: str) -> str | None:
-    """A ``subagent`` name pattern as KAS reads it, or ``None`` when it differs."""
-    return raw if _AGENT_GLOB_RE.fullmatch(raw) else None
-
-
-def _available_agents_rules(where: str, value: Any, lost: list[str]) -> list[dict[str, Any]]:
-    """``subagent.availableAgents`` as a deny on every sub-agent it does not name.
-
-    Every failure narrows. A value that is not a list, a pattern that does not
-    translate, and a list over one rule's pattern bound are each named in *lost*,
-    and the rule denies what it cannot express, so the session spawns no more than
-    kiro-cli would let it. A list holding ``"*"`` restricts nothing and emits nothing.
-    """
-    if not isinstance(value, list):
-        lost.append(where)
-        return [{"capability": "subagent", "effect": "deny"}]
-    patterns: list[str] = []
-    for raw in value:
-        glob = _agent_glob(raw.strip()) if isinstance(raw, str) else None
-        if glob is None or len(glob) > _MAX_PATTERN_LENGTH:
-            lost.append(where)
-        else:
-            patterns.append(glob)
-    patterns = list(dict.fromkeys(patterns))
-    if "*" in patterns:
-        return []
-    if not patterns:
-        # `[]` is kiro-cli's "spawn nothing". KAS takes an unconditional deny off
-        # the agent's tool surface, which refuses the same spawns.
-        return [{"capability": "subagent", "effect": "deny"}]
-    if len(patterns) > _MAX_PATTERNS_PER_RULE:
-        # Two deny-all-but rules with different excludes deny everything between
-        # them, so the list cannot be split; it is refused whole instead.
-        lost.append(where)
-        return [{"capability": "subagent", "effect": "deny"}]
-    return [{"capability": "subagent", "match": ["*"], "exclude": patterns, "effect": "deny"}]
-
-
-def trusted_agents_withheld(
-    tools_settings: Any, ceiling_permits: Callable[[str], bool]
-) -> list[str]:
-    """The ``<tool>.trustedAgents`` paths whose allow the governance ceiling drops.
-
-    :func:`tools_settings_to_permissions` turns ``subagent.trustedAgents`` into a
-    ``subagent`` allow, and :func:`merge_user_permissions` lets it travel only when
-    the ceiling permits every ref of that capability (:func:`_user_allow_travels`).
-    When it does not, those spawns keep prompting; this names the key so the
-    session-start notice can say so. Pure: *ceiling_permits* is injected, and
-    *tools_settings* is read as given (canonicalize it first).
-    """
-    if not isinstance(tools_settings, dict):
-        return []
-    refs = CEILING_REFS_BY_CAPABILITY.get("subagent", ())
-    if refs and all(ceiling_permits(ref) for ref in refs):
-        return []
-    out: list[str] = []
-    for tool in sorted(tools_settings, key=str):
-        settings = tools_settings[tool]
-        if _TOOLS_SETTINGS_FAMILY.get(tool) != "subagent" or not isinstance(settings, dict):
-            continue
-        if any(
-            _agent_glob(p) is not None and len(p) <= _MAX_PATTERN_LENGTH
-            for p in _patterns(settings.get("trustedAgents"))
-        ):
-            out.append(f"{tool}.trustedAgents")
-    return out
-
-
-def tools_settings_to_permissions(
-    tools_settings: Any,
-) -> tuple[dict[str, Any] | None, list[str]]:
-    """Translate a kiro-cli ``toolsSettings`` object into a KAS ``permissions`` block.
-
-    Returns ``(block, not_carried)``: the block (``None`` when no rule came out)
-    and the ``<tool>.<key>`` paths that have no faithful rule, so the caller can
-    name exactly what this session runs without.
-    """
-    if not isinstance(tools_settings, dict):
-        return None, []
-    rules: list[dict[str, Any]] = []
-    lost: list[str] = []
-    star_subtrees: list[tuple[str, str, list[str]]] = []
-
-    def converted(where: str, values: Any, convert: Callable[[str], str | None]) -> list[str]:
-        out: list[str] = []
-        for raw in _patterns(values):
-            glob = convert(raw)
-            # An over-long pattern would make the merge refuse the WHOLE block,
-            # so it is dropped and reported here instead.
-            if glob is None or len(glob) > _MAX_PATTERN_LENGTH:
-                lost.append(where)
-            else:
-                out.append(glob)
-        return list(dict.fromkeys(out))
-
-    def url_glob(raw: str) -> str | None:
-        # KAS matches web_fetch rules against the URL's host, so a pattern that
-        # names a scheme or a path can never match there.
-        glob = _regex_to_glob(raw)
-        return glob if glob is not None and not set(glob) & set("/:") else None
-
-    for tool in sorted(tools_settings, key=str):
-        settings = tools_settings[tool]
-        family = _TOOLS_SETTINGS_FAMILY.get(tool) if isinstance(tool, str) else None
-        if not isinstance(settings, dict):
-            if settings:
-                lost.append(str(tool))
-            continue
-        if family is None:
-            lost.extend(f"{tool}.{key}" for key in sorted(settings, key=str) if settings[key])
-            continue
-        # Only shapes run live on KAS are carried: the plain deny lists, and the
-        # `subagent` rules below (a deny with an `exclude`, and a name-scoped
-        # allow). The deny-all-but shapes on a command or a path, where
-        # `exclude` has not been run, are enforced by Crew's gate instead: the
-        # shell's `denyByDefault` and the write tool's `fallbackAction: "deny"`
-        # (below).
-        handled: set[str] = set()
-
-        if family == "shell":
-            handled.add("deniedCommands")
-            denied = converted(
-                f"{tool}.deniedCommands", settings.get("deniedCommands"), _regex_to_glob
-            )
-            rules.extend(_chunked_rules("shell", "deny", denied))
-            # kiro-cli matches the regex over the whole command line; KAS matches
-            # the glob over the command's words, which do not include a redirect
-            # or its target. The deny still travels, since it does stop
-            # the character inside a word, but the entry is named as not carried.
-            if any(set(glob) & _REDIRECT_CHARACTERS for glob in denied):
-                lost.append(f"{tool}.deniedCommands")
-            # No rule either: Crew's gate refuses every shell call the spec's
-            # usable `allowedCommands` do not match (`spec_shell_allowlist`).
-            handled.add("denyByDefault")
-            # No rule: Crew answers the shell requests these match itself, at
-            # the gate (`crew_answered_commands`). Only an entry it cannot use
-            # is named.
-            handled.add("allowedCommands")
-            allowed = settings.get("allowedCommands")
-            # Named when an entry is unusable, and when the bound cuts the list:
-            # those commands keep prompting.
-            if allowed and (
-                not isinstance(allowed, list)
-                or any(allowed_command_pattern(p) is None for p in allowed)
-                or len(_usable_allowed_commands(tools_settings)) > _MAX_ALLOWED_COMMANDS
-            ):
-                lost.append(f"{tool}.allowedCommands")
-        elif family in ("read", "write"):
-            capability = "fs_read" if family == "read" else "fs_write"
-            handled.add("deniedPaths")
-            # kiro-cli globs and KAS's filesystem globs share one syntax. A path
-            # not already ending in a wildcard also gets a `/**` twin, so a bare
-            # directory denies what is inside it, not just the directory entry.
-            # Denying a file's non-existent subtree is harmless: wider, never looser.
-            # A path ending in one `*` gets the twin too: kiro-cli's globset `*`
-            # crosses `/` and KAS's minimatch `*` stops at it, so `/etc/*` alone
-            # would leave `/etc/a/b` open on KAS. `/etc/*/**` closes it.
-            denied_paths = converted(f"{tool}.deniedPaths", settings.get("deniedPaths"), str)
-            fits = [p for p in denied_paths if len(p) + 3 <= _MAX_PATTERN_LENGTH]
-            subtrees = [f"{p.rstrip('/')}/**" for p in fits if not p.endswith("*")]
-            denied_paths = list(dict.fromkeys(denied_paths + subtrees))
-            rules.extend(_chunked_rules(capability, "deny", denied_paths))
-            # Kept apart so they never cost the denies above their place: they
-            # travel only when the whole block still fits (below).
-            star_twins = [
-                f"{p}/**"
-                for p in fits
-                if p.endswith("*")
-                and not p.endswith(("**", "\\*"))
-                and f"{p}/**" not in denied_paths
-            ]
-            if star_twins:
-                star_subtrees.append((f"{tool}.deniedPaths", capability, star_twins))
-            if family == "write":
-                # `interactive` is the default: nothing is lost by leaving it out.
-                # `deny` travels as no rule: Crew's gate refuses every write the
-                # usable `allowedPaths` do not cover (`spec_write_allowlist`).
-                # `allowedPaths` itself stays named below: a covered write still
-                # prompts on KAS, where kiro-cli runs it unasked.
-                handled.add("fallbackAction")
-                if settings.get("fallbackAction") not in (
-                    None,
-                    "",
-                    "interactive",
-                ) and not _write_falls_back_to_deny(settings):
-                    lost.append(f"{tool}.fallbackAction")
-        elif family == "web_fetch":
-            # `trusted` is an allow: not carried, so those fetches keep prompting.
-            handled.add("blocked")
-            rules.extend(
-                _chunked_rules(
-                    "web_fetch",
-                    "deny",
-                    converted(f"{tool}.blocked", settings.get("blocked"), url_glob),
-                )
-            )
-        elif family == "subagent":
-            # KAS's `subagent` capability matches the sub-agent's name (its consent
-            # names it as the resource), and it is the shape KAS itself writes for
-            # trusted sub-agents (`{capability: "subagent", match: [ids], effect:
-            # "allow"}`). Run live on kiro-cli 2.35.1: a deny over "*"
-            # with the target in `exclude` let the call reach its permission
-            # request, the same deny with another name excluded refused it, and
-            # an allow naming it ran it unprompted.
-            handled.update({"availableAgents", "trustedAgents"})
-            if "availableAgents" in settings:
-                rules.extend(
-                    _available_agents_rules(
-                        f"{tool}.availableAgents", settings["availableAgents"], lost
-                    )
-                )
-            # An allow, so the merge puts it to the governance ceiling (the refs
-            # that name the sub-agent tool) and drops it when the ceiling refuses.
-            trusted = converted(f"{tool}.trustedAgents", settings.get("trustedAgents"), _agent_glob)
-            rules.extend(_chunked_rules("subagent", "allow", trusted))
-
-        lost.extend(
-            f"{tool}.{key}"
-            for key in sorted(settings, key=str)
-            if key not in handled and settings[key]
-        )
-
-    if len(rules) > _MAX_RULES:
-        return None, sorted(set(lost) | {"(all: too many rules)"})
-    # The trailing-`*` subtree twins widen denies that already travel. Over the
-    # rule bound they would sink the WHOLE block, so they are left out and the
-    # key is named instead: the originals still deny what KAS's `*` reaches.
-    for where, capability, twins in star_subtrees:
-        extra = _chunked_rules(capability, "deny", twins)
-        if len(rules) + len(extra) > _MAX_RULES:
-            lost.append(where)
-        else:
-            rules.extend(extra)
-    return ({"rules": rules} if rules else None), sorted(set(lost))
-
-
+# isort: split
 # The PreToolUse hook coverage lives in its own module by size; these names stay
 # importable from here, where every caller has always read them. Imported last:
 # that module reads this one's tables.
 from kiro_crew.acp.kas_hook_coverage import (  # noqa: E402,F401
     hook_gated_auto_approved,
     hook_gated_capabilities,
+    hook_held_grants,
     withhold_hook_gated_auto_approval,
 )

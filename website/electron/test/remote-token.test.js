@@ -52,7 +52,7 @@ describe("buildCandidateTokenCommand", () => {
 
   it("uses custom remotePath when provided", () => {
     const cmd = buildCandidateTokenCommand(REMOTE_BIN_CANDIDATES, { remotePath: "~/custom/bin:/usr/bin" });
-    assert.match(cmd, /export PATH=~\/custom\/bin:\/usr\/bin/);
+    assert.match(cmd, /export PATH="\$HOME\/custom\/bin:\/usr\/bin"/);
   });
 
   it("tests -x directly on $b", () => {
@@ -145,8 +145,21 @@ describe("buildRemoteTokenSshArgs", () => {
   it("closes ssh's stdin, fails fast, and connects inside the kill budget", () => {
     assert.deepStrictEqual(
       buildRemoteTokenSshArgs("devbox", "kirocrew token", { timeoutMs: 20000 }),
-      ["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=18", "devbox", "kirocrew token"],
+      [
+        "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=18",
+        "-o", "ClearAllForwardings=yes", "devbox", "sh -c 'kirocrew token'",
+      ],
     );
+  });
+
+  it("never carries a forward from the user's ssh_config", () => {
+    // A `LocalForward <port>` for the crew's host would let this short-lived
+    // ssh bind the dashboard port. The dashboard's sockets then ride it, ssh
+    // waits for them after the command exits, the kill timer ends it, and the
+    // port drops every connection on it.
+    const args = buildRemoteTokenSshArgs("devbox", "cmd", { timeoutMs: 20000 });
+    const at = args.indexOf("ClearAllForwardings=yes");
+    assert.ok(at > 0 && args[at - 1] === "-o");
   });
 
   it("never passes a ConnectTimeout below one second", () => {
@@ -156,7 +169,13 @@ describe("buildRemoteTokenSshArgs", () => {
 
   it("places the host and remote command last, after every option", () => {
     const args = buildRemoteTokenSshArgs("user@host", "cmd", { timeoutMs: 5000 });
-    assert.deepStrictEqual(args.slice(-2), ["user@host", "cmd"]);
+    assert.deepStrictEqual(args.slice(-2), ["user@host", "sh -c 'cmd'"]);
+  });
+
+  it("hands the command to sh, so a fish login shell only starts sh", () => {
+    // fish reads \' and \\ as escapes inside single quotes: both go in double quotes.
+    const args = buildRemoteTokenSshArgs("devbox", "echo it's a\\b", { timeoutMs: 5000 });
+    assert.equal(args.at(-1), `sh -c 'echo it'"'"'s a'"\\\\"'b'`);
   });
 });
 

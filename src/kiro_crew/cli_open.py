@@ -17,12 +17,15 @@ registered the scheme. ``--print`` skips the OS step.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
-from kiro_crew.platform_compat_trust import open_with_default_app
+from kiro_crew.computer_use import windows_desktop
+from kiro_crew.platform_compat import startfile_with_user_lookup
+from kiro_crew.platform_compat_trust import desktop_launcher_available, open_with_default_app
 
 SCHEME = "kirocrew"
 
@@ -49,6 +52,11 @@ def build_deep_link(*, session: str | None = None) -> str:
     """
     if not session:
         return f"{SCHEME}://"
+    if "%" in session:
+        # The help points at the dashboard URL's ``?sid=`` value, which the dashboard
+        # writes percent-encoded. ``%`` is outside the key grammar, so decoding once
+        # changes nothing a valid key could mean; decoded junk still fails below.
+        session = unquote(session)
     if not _SLOT_KEY_RE.fullmatch(session):
         raise DeepLinkError(
             "session key may contain letters, digits, '.', '_', ':' and '-', "
@@ -61,25 +69,35 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     """Hand *url* to the OS. Returns ``(ok, detail)``; never raises.
 
     On macOS and Linux the shared launcher starts ``/usr/bin/open`` or
-    ``/usr/bin/xdg-open`` with ``PATH`` pinned to trusted directories and waits
+    ``xdg-open`` (from ``/usr/bin``, or on NixOS from its system profile) with
+    ``PATH`` pinned to trusted directories and waits
     up to :data:`_LAUNCHER_WAIT_SECS` for it to exit. A non-zero exit means no
     application took the scheme, which is the case this command must report. A
     launcher still running at the deadline counts as opened, so an ``xdg-open``
     that runs the app in the foreground cannot hold the command open. Windows
-    uses ``os.startfile``, because the shared launcher refuses Windows by design.
+    uses ``os.startfile``, because the shared launcher refuses Windows by design,
+    and only from a signed-in desktop session: in Session 0 (a service, an SSH
+    login) nothing it starts reaches a screen, so the reason is returned instead.
     """
     if platform.startswith("win"):
+        no_desktop = windows_desktop.refusal_reason(windows_desktop.session_id())
+        if no_desktop:
+            return False, no_desktop
         try:
-            os.startfile(url)  # type: ignore[attr-defined]  # Windows only
+            startfile_with_user_lookup(os.startfile, url)  # type: ignore[attr-defined]
             return True, "os.startfile"
         except OSError as exc:  # no handler registered, or a refused launch
             return False, str(exc)
+    if not desktop_launcher_available():
+        # The shared launcher answers False here without trying, which is not
+        # "no app registered": an SSH or headless host has no desktop to open into.
+        return False, "no desktop session or URL opener on this host"
     if open_with_default_app(url, wait_for_exit=_LAUNCHER_WAIT_SECS):
         return True, "open_with_default_app"
     return False, f"no application is registered for {SCHEME}://"
 
 
-def cmd_open(args) -> int:  # type: ignore[no-untyped-def]  # argparse.Namespace
+def cmd_open(args: argparse.Namespace) -> int:
     """Entry point for ``kirocrew open``."""
     try:
         url = build_deep_link(session=getattr(args, "session", None))

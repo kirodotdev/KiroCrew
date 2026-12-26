@@ -12,7 +12,8 @@
  * ArtifactDetailPage.dirtyDelete.test.tsx: Monaco renders no input under jsdom.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { screen, waitFor, fireEvent, act, within, renderHook } from '@testing-library/react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
@@ -42,7 +43,7 @@ const mkArtifact = (o: Partial<Artifact> = {}): Artifact => ({
   updated_at: '2026-05-21T22:30:00.000000+00:00', content: '# v1', ...o,
 })
 
-let ask: () => boolean = () => true
+let ask: (resume?: () => void) => boolean = () => true
 function ShellProbe() {
   ask = useMayLeaveForNavigation()
   return null
@@ -97,6 +98,43 @@ describe('ArtifactDetailPage app-shell leave guard', () => {
     await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
     // The buffer is gone, so the repeated navigation leaves without asking.
     expect(ask()).toBe(true)
+  })
+
+  it('finishes the refused navigation once the discard is confirmed', async () => {
+    const editor = await enterEditMode()
+    fireEvent.change(editor, { target: { value: '# unsaved work' } })
+    const resume = vi.fn()
+    act(() => { expect(ask(resume)).toBe(false) })
+    const dialog = await screen.findByRole('dialog')
+    expect(resume).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: /discard changes/i }))
+    await waitFor(() => expect(resume).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+
+  it('does not resume the navigation when the discard is cancelled', async () => {
+    const editor = await enterEditMode()
+    fireEvent.change(editor, { target: { value: '# unsaved work' } })
+    const resume = vi.fn()
+    act(() => { ask(resume) })
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('renders and dismisses the discard dialog while the page reports a load error', async () => {
+    const { queryClient } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { description: /edit content/i }))
+    fireEvent.change(await screen.findByLabelText('editor'), { target: { value: '# unsaved work' } })
+    vi.mocked(api).artifact = vi.fn().mockRejectedValue(new Error('artifact unavailable'))
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifact', 'cr-queue'] }) })
+    expect(await screen.findByText('artifact unavailable')).toBeInTheDocument()
+    act(() => { expect(ask()).toBe(false) })
+    const dialog = await screen.findByRole('dialog', { name: /discard unsaved changes/i })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByText('artifact unavailable')).toBeInTheDocument()
   })
 
   it('keeps the edit when the discard dialog is cancelled', async () => {
@@ -172,5 +210,94 @@ describe('ArtifactDetailPage Escape inside the More menu', () => {
     await enterEditMode()
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+})
+
+describe('ArtifactDetailPage Escape through the Escape stack (#25202)', () => {
+  const unclaimed = vi.fn()
+  const onUnclaimed = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) unclaimed() }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetArtifactEditing()
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({ slug: 'cr-queue', events: [] })
+    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+    // A listener that acts only on an unclaimed press, as the notification banner does.
+    window.addEventListener('keydown', onUnclaimed)
+  })
+  afterEach(() => {
+    window.removeEventListener('keydown', onUnclaimed)
+    document.querySelectorAll('[data-test-dialog]').forEach(el => el.remove())
+    vi.restoreAllMocks()
+  })
+
+  it('a layer opened over the editor closes first, the next Escape cancels the edit, and neither press goes further', async () => {
+    await enterEditMode()
+    const closeFlyout = vi.fn()
+    const flyout = renderHook(({ open }) => useEscapeLayer(open, closeFlyout, ESCAPE_PRIORITY.flyout), { initialProps: { open: true } })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    flyout.rerender({ open: false })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(unclaimed).not.toHaveBeenCalled()
+    flyout.unmount()
+  })
+
+  it('a press the companion composer takes (cancelling an optimize) keeps the edit', async () => {
+    await enterEditMode()
+    // The composer's own layer during an optimize: it takes a press aimed at it
+    // or at the body, and must be asked before the editor's.
+    const cancelOptimize = vi.fn(() => 'take' as const)
+    const composer = renderHook(() => useEscapeLayer(true, cancelOptimize, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(cancelOptimize).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    composer.unmount()
+  })
+
+  it('a press the composer passes on still cancels the edit', async () => {
+    await enterEditMode()
+    const notMine = vi.fn(() => 'pass' as const)
+    const composer = renderHook(() => useEscapeLayer(true, notMine, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+    expect(notMine).toHaveBeenCalledTimes(1)
+    composer.unmount()
+  })
+
+  it('an Escape the editor itself claims still cancels the edit', async () => {
+    const editor = await enterEditMode()
+    // The code editor claims every Escape typed in it (it collapses the selection).
+    editor.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+
+  it('an Escape stopped on its way keeps the edit', async () => {
+    const editor = await enterEditMode()
+    editor.addEventListener('keydown', e => e.stopPropagation())
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+  })
+
+  it('an Escape from inside a dialog in front of the page is that dialog\'s', async () => {
+    await enterEditMode()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.dataset.testDialog = ''
+    const button = document.createElement('button')
+    dialog.appendChild(button)
+    document.body.appendChild(dialog)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    expect(unclaimed).toHaveBeenCalledTimes(1)
   })
 })

@@ -10,11 +10,15 @@ import { Badge, Btn, Toggle } from '../../components/ui'
 import { SettingsCard } from '../../components/settings'
 import InfoTip from '../../components/InfoTip'
 import { api, type TailnetStatusData } from '../../api/client'
+import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
-import { fmtTimeNumeric } from '../../i18n/format'
+import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /**
  * Catalog KEY per tailnet `state`, and the badge tone that goes with it.
@@ -81,9 +85,10 @@ export function TailnetOriginCard() {
     mutationFn: (next: boolean) => api.patchConfig('dashboard.tailscale.enabled', next),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tailnet-status'] }),
   })
+  const held = useOwnerOnlyAction('config.access')
   const [copied, setCopied] = useState(false)
   // Separate from `!copied`: idle and failed both read as not-copied, but only
-  // the failure needs a notice (same split as MobileLoginCard).
+  // the failure needs a notice.
   const [copyFailed, setCopyFailed] = useState(false)
 
   useEffect(() => {
@@ -122,6 +127,8 @@ export function TailnetOriginCard() {
   const pinned = state === 'pinned'
 
   return (
+    <>
+    {held && <OwnerOnlyNotice askAgent />}
     <SettingsCard>
       {/* data-setting-label: deep-link anchor for the manual registry entry
           (settingsManual.ts) — the highlight hook queries the rendered label. */}
@@ -130,11 +137,8 @@ export function TailnetOriginCard() {
           <div className="flex items-center gap-1.5 flex-wrap">
             <Network size={14} className="lucide-inline text-muted shrink-0" />
             <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.tailnet_title')}</span>
-            <InfoTip text={i18nT('pages.settings.securityPanel.tailnet_tip')} />
+            <InfoTip text={joinSentences([i18nT('pages.settings.securityPanel.tailnet_desc'), i18nT('pages.settings.securityPanel.tailnet_tip')])} />
             {state && <Badge variant={TAILNET_STATE_VARIANT[state]}>{i18nT(TAILNET_STATE_KEY[state])}</Badge>}
-          </div>
-          <div className="text-[12px] text-muted mt-1 leading-relaxed">
-            {i18nT('pages.settings.securityPanel.tailnet_desc')}
           </div>
         </div>
         <span className="shrink-0 flex items-center gap-1.5">
@@ -142,7 +146,7 @@ export function TailnetOriginCard() {
           <Toggle
             checked={effectiveOn}
             onChange={next => save.mutate(next)}
-            disabled={isLoading || pinned || save.isPending}
+            disabled={isLoading || pinned || save.isPending || held}
             label={i18nT('pages.settings.securityPanel.tailnet_title')}
           />
         </span>
@@ -188,8 +192,8 @@ export function TailnetOriginCard() {
             {i18nT('pages.settings.securityPanel.tailnet_origin_label')}
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
-            <code className="flex-1 min-w-0 truncate text-[13px] font-mono text-text-strong select-all" title={data.origin}>
-              {data.origin}
+            <code className="flex min-w-0 flex-1">
+              <TruncatedText full={data.origin} className="min-w-0 text-[13px] font-mono text-text-strong select-all" />
             </code>
             <Btn
               // Acknowledge only on RESOLUTION. Setting "Copied" synchronously
@@ -250,10 +254,16 @@ export function TailnetOriginCard() {
         <div className="text-[12px] text-warn mt-2 flex items-start gap-1.5 leading-relaxed">
           <ShieldAlert size={13} className="shrink-0 mt-0.5" />
           <span>
-            {i18nT('pages.settings.securityPanel.tailnet_pin_caveat')}{' '}
-            <a href={`${CODE_BASE}/issues/1762`} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-              {i18nT('pages.settings.securityPanel.tailnet_pin_caveat_link')}
-            </a>
+            <Trans
+              i18nKey="pages.settings.securityPanel.tailnet_pin_caveat_tracking_link"
+              components={{
+                link: (
+                  <a href={`${CODE_BASE}/issues/1762`} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+                    {i18nT('pages.settings.securityPanel.tailnet_pin_caveat_link')}
+                  </a>
+                ),
+              }}
+            />
           </span>
         </div>
       )}
@@ -285,5 +295,6 @@ export function TailnetOriginCard() {
         <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.third_party_apps_save_failed')} askAgent />
       )}
     </SettingsCard>
+    </>
   )
 }

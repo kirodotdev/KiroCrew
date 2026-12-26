@@ -23,8 +23,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from chat_test_helpers import _make_state
 from dashboard_chat_helpers import _provider_mock
+from redaction_structured_cases import github_classic
 
 from kiro_crew.testing.wait import await_until, until_parked
+
+# A GitHub token with a valid checksum, which the plan redacts (AWS key IDs
+# are kept visible as identifiers).
+_PARTIAL_SECRET = github_classic(seed=12)
 
 # ── Tests: AcpProcessDied handler in _run_chat ──
 
@@ -78,7 +83,7 @@ class TestAcpProcessDiedRecovery:
 
         async def _stream_then_die(msg):
             yield LLMEvent(
-                kind=EVENT_TEXT_CHUNK, text="partial output with AKIA1234567890ABCDEF secret"
+                kind=EVENT_TEXT_CHUNK, text=f"partial output with {_PARTIAL_SECRET} secret"
             )
             raise AcpProcessDied("pipe broken")
 
@@ -95,7 +100,7 @@ class TestAcpProcessDiedRecovery:
         assistant_msgs = [m for m in slot.messages if m.get("role") == "assistant"]
         assert assistant_msgs, "Expected at least one assistant message with redacted content"
         for m in assistant_msgs:
-            assert "AKIA1234567890ABCDEF" not in m.get("content", "")
+            assert _PARTIAL_SECRET not in m.get("content", "")
         assert slot._queue == [
             {
                 "id": slot._queue[0]["id"],
@@ -118,7 +123,7 @@ class TestAcpProcessDiedRecovery:
         state, slot, client, _run_chat = self._make_state_and_slot(tmp_path)
 
         async def _stream_then_cancel(msg):
-            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial with AKIA1234567890ABCDEF key")
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"partial with {_PARTIAL_SECRET} key")
             raise asyncio.CancelledError()
 
         client.stream = _stream_then_cancel
@@ -129,7 +134,7 @@ class TestAcpProcessDiedRecovery:
         assistant_msgs = [m for m in slot.messages if m.get("role") == "assistant"]
         assert assistant_msgs, "Expected at least one assistant message with redacted content"
         for m in assistant_msgs:
-            assert "AKIA1234567890ABCDEF" not in m.get("content", "")
+            assert _PARTIAL_SECRET not in m.get("content", "")
 
 
 # ── Transient backend 5xx retry on the interactive chat path ──
@@ -270,7 +275,12 @@ class TestRunChatTransientRetry:
             call_count += 1
             # Reasoning streams on BOTH attempts (cosmetic re-stream is the
             # accepted cost of retrying a thinking-only turn).
-            yield LLMEvent(kind=EVENT_THINKING_CHUNK, text="let me think...")
+            # Longer than the stream redactor's fixed tail hold, so part of each
+            # attempt's reasoning reaches the wire before the 5xx drops the rest.
+            yield LLMEvent(
+                kind=EVENT_THINKING_CHUNK,
+                text="let me think about this step by step before writing the answer...",
+            )
             if call_count == 1:
                 # Transient 5xx after thinking, before any answer token.
                 raise AcpError(self._TRANSIENT)
@@ -307,7 +317,7 @@ class TestRunChatTransientRetry:
         assert thinking_seen >= 2
         # Recovered cleanly on the live session (no reset, no ❌).
         assert any("ok-result" in t for t in self._assistant_texts(slot))
-        assert not any(t.startswith("❌") for t in self._err_texts(slot))
+        assert not any(t.startswith("Error:") for t in self._err_texts(slot))
         assert any("Connection unstable" in t for t in self._err_texts(slot))
         state.sessions.reset.assert_not_awaited()
         assert slot._transient_5xx_retries == 0
@@ -383,6 +393,51 @@ class TestRunChatModelFallback:
         candidate = await _fallback_swap_for_turn(slot, client)
         assert candidate == "fallback-model"
         assert slot.served_model == "fallback-model"
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_replay_on_the_fallback_still_reaches_auto(self, tmp_path, monkeypatch):
+        """The chat's own model is the refusal primary, not the fallback the replay runs on."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("fallback-model", "auto"),
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "primary-model"
+
+        class _Client:
+            served_model = "fallback-model"
+            _model = "fallback-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
+
+    @pytest.mark.asyncio
+    async def test_an_auto_chats_refusal_replay_still_falls_to_auto(self, tmp_path, monkeypatch):
+        """The model to skip is the one serving the replay, not the chat's own ``auto``."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain", lambda: ("auto",)
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "auto"
+
+        class _Client:
+            served_model = "refusal-model"
+            _model = "refusal-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
 
     @pytest.mark.asyncio
     async def test_fallback_swap_serialises_on_the_pick_lock(self, tmp_path, monkeypatch):
@@ -595,11 +650,12 @@ class TestRunChatModelFallback:
         # The swap is announced — a persisted notice card, never silent.
         notices = self._notice_texts(slot)
         assert any(
-            "claude-test-model" in t and "fallback-model" in t and "throttled" in t for t in notices
+            "claude-test-model" in t and "fallback-model" in t and "server errors" in t
+            for t in notices
         ), f"expected a fallback notice card, got {notices!r}"
         # Recovered on the candidate; no terminal ❌.
         assert any("fb-result" in t for t in self._assistant_texts(slot))
-        assert not any(t.startswith("❌") for t in self._err_texts(slot))
+        assert not any(t.startswith("Error:") for t in self._err_texts(slot))
         # The live session was never reset — same-session recovery.
         state.sessions.reset.assert_not_awaited()
         # Sticky fallback state armed for the next turn's restore probe...
@@ -652,7 +708,7 @@ class TestRunChatModelFallback:
         assert call_count == TRANSIENT_RETRIES + 1
         client.set_model.assert_not_awaited()
         assert not self._notice_texts(slot)
-        assert any(t.startswith("❌") for t in self._err_texts(slot))
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
         assert slot._active_fallback_model == ""
 
     @pytest.mark.asyncio
@@ -696,6 +752,235 @@ class TestRunChatModelFallback:
         # Per-cycle walk state refreshed for the next user-initiated cycle.
         assert slot._fallback_candidate_idx == 0
         assert slot._fallback_walked == []
+
+    @staticmethod
+    def _capacity_error(*, user_rate_limit=False):
+        from kiro_crew.acp.client import AcpError
+
+        err = AcpError("model is unavailable on the backend (capacity throttle)")
+        err.transient = True
+        err.throttle = True
+        err.model_unavailable = not user_rate_limit
+        err.user_rate_limit = user_rate_limit
+        return err
+
+    async def _run_streamed_then_throttled(
+        self,
+        tmp_path,
+        monkeypatch,
+        chain,
+        failing,
+        *,
+        during_backoff=None,
+        live_inner=False,
+        user_rate_limit=False,
+        waits=None,
+    ):
+        """A turn that streams, then hits a capacity error on every model in *failing*.
+
+        *during_backoff(slot, n)* runs inside the n-th post-token continue's backoff;
+        *live_inner* gives the client a live inner handle, which the usage seam bills from;
+        *user_rate_limit* makes the error Kiro's per-user rate limit instead; *waits*
+        collects each continue's backoff."""
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_runner._agent_fallback_chain", lambda: chain)
+        prompts: list[tuple[str, str]] = []
+        holder: dict = {}
+
+        async def _stream(msg):
+            model = holder["client"]._model
+            prompts.append((model, msg))
+            if model in failing:
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"partial on {model}")
+                raise self._capacity_error(user_rate_limit=user_rate_limit)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="fb-result")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        if live_inner:
+            client.client = MagicMock(pop_pending_oauth_requests=MagicMock(return_value=[]))
+        holder["client"] = client
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+
+        backoffs: list[None] = []
+
+        async def _backoff(_delay):
+            backoffs.append(None)
+            if waits is not None:
+                waits.append(_delay)
+            if during_backoff is not None:
+                during_backoff(slot, len(backoffs))
+
+        # The post-token continue's backoff is its only wait.
+        with patch("kiro_crew.dashboard.chat_runner._recovery_delay", side_effect=_backoff):
+            await _run_chat(state, slot, "hello")
+            await self._drain_bg(state)
+        return slot, client, prompts
+
+    @pytest.mark.asyncio
+    async def test_capacity_error_after_the_continue_moves_to_the_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        """A streamed turn whose one continue also hits a capacity error is moved onto
+        the fallback, announced, and continued there with a re-armed allowance."""
+        slot, client, prompts = await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model"}
+        )
+
+        assert [m for m, _ in prompts] == [
+            "claude-test-model",
+            "claude-test-model",
+            "fallback-model",
+        ]
+        # The candidate continues the turn on the same session; it is never a replay.
+        assert all("Continue from where it stopped" in p for _, p in prompts[1:])
+        assert all("hello" not in p for _, p in prompts[1:])
+        client.set_model.assert_awaited_once_with("fallback-model")
+        roles = [m.get("role") for m in slot.messages]
+        notice_at = roles.index("notice")
+        assert "throttled" in slot.messages[notice_at]["content"]
+        # Below the primary's second partial, which it interrupts.
+        assert slot.messages[notice_at - 1]["content"] == "partial on claude-test-model"
+        assert any("fb-result" in t for t in self._assistant_texts(slot))
+        assert not any(t.startswith("Error:") for t in self._err_texts(slot))
+        # Re-armed for the candidate, then spent by its continue.
+        assert slot._posttoken_retry_used is True
+        assert slot._active_fallback_model == "fallback-model"
+
+    @pytest.mark.asyncio
+    async def test_a_continue_moved_to_the_fallback_keeps_the_short_wait(
+        self, tmp_path, monkeypatch
+    ):
+        """The primary's continue waits out the throttle; the candidate's does not."""
+        from kiro_crew.llm_helpers import THROTTLE_RETRY_BASE_DELAY
+
+        waits: list[float] = []
+        await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model"}, waits=waits
+        )
+
+        assert len(waits) == 2, waits
+        assert THROTTLE_RETRY_BASE_DELAY <= waits[0] <= 1.25 * THROTTLE_RETRY_BASE_DELAY
+        assert 2.0 <= waits[1] <= 2.5
+
+    @pytest.mark.asyncio
+    async def test_the_primary_partial_is_billed_to_the_primary_before_the_swap(
+        self, tmp_path, monkeypatch
+    ):
+        """The partial the primary streamed before its capacity error is recorded, usage
+        row and footer, under the PRIMARY: the swap runs only after it is persisted."""
+        from kiro_crew.acp.types import TurnUsage
+        from kiro_crew.dashboard.handlers.usage import read_turn_model
+
+        rows: list[tuple[str, str]] = []
+
+        async def _row(slot, client, session_key, *, stop_reason, **_kw):
+            rows.append((stop_reason, read_turn_model(client)))
+            return True
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_runner._persist_abnormal_turn_usage", _row)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner.provider_last_turn_usage",
+            lambda *_a, **_kw: TurnUsage(credits=1.5),
+        )
+        slot, client, _ = await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model"}, live_inner=True
+        )
+
+        client.set_model.assert_awaited_once_with("fallback-model")
+        # The first partial (the one continue's turn) and the second (the swap's) are
+        # both the primary's; the fallback finished without an abnormal row.
+        assert rows == [
+            ("error: transient attempt", "claude-test-model"),
+            ("error: transient attempt", "claude-test-model"),
+        ]
+        partials = [
+            m
+            for m in slot.messages
+            if m.get("role") == "assistant" and m["content"] == "partial on claude-test-model"
+        ]
+        assert len(partials) == 2
+        footers = [m["meta"]["turn_stats"] for m in partials if "turn_stats" in m.get("meta", {})]
+        assert footers and all(f["model"] == "claude-test-model" for f in footers), footers
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_the_fallback_backoff_resets_the_walk(self, tmp_path, monkeypatch):
+        """A Stop during the candidate's backoff drops its continue, and the walk state is
+        refreshed so the next genuine turn's restore probe is not skipped."""
+
+        def _intervene(slot, n):
+            # The primary's own continue runs; the candidate's is dropped. The stop
+            # resolves during the wait, so only the monotonic generation records it.
+            if n == 2:
+                slot._stop_generation = getattr(slot, "_stop_generation", 0) + 1
+
+        slot, client, prompts = await self._run_streamed_then_throttled(
+            tmp_path,
+            monkeypatch,
+            ("fallback-model",),
+            {"claude-test-model"},
+            during_backoff=_intervene,
+        )
+
+        client.set_model.assert_awaited_once_with("fallback-model")
+        assert "fallback-model" not in [m for m, _ in prompts]
+        assert slot._posttoken_retry_used is False
+        assert slot._fallback_candidate_idx == 0
+        assert slot._fallback_walked == []
+        assert slot._fallback_walk_refused is False
+        # The session really is on the fallback until the restore probe moves it back.
+        assert slot._active_fallback_model == "fallback-model"
+
+    @pytest.mark.asyncio
+    async def test_capacity_error_after_the_continue_without_a_chain_shows_the_card(
+        self, tmp_path, monkeypatch
+    ):
+        """REGRESSION PIN: no chain configured, so the one continue is followed by the card."""
+        slot, client, prompts = await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, (), {"claude-test-model"}
+        )
+
+        assert len(prompts) == 2
+        client.set_model.assert_not_awaited()
+        assert not self._notice_texts(slot)
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+    @pytest.mark.asyncio
+    async def test_a_per_user_rate_limit_after_the_continue_shows_the_card(
+        self, tmp_path, monkeypatch
+    ):
+        """Kiro's per-user rate limit is shared by every model: no swap, the card shows."""
+        slot, client, prompts = await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model"}, user_rate_limit=True
+        )
+
+        assert len(prompts) == 2
+        client.set_model.assert_not_awaited()
+        assert not self._notice_texts(slot)
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+    @pytest.mark.asyncio
+    async def test_capacity_error_on_every_model_ends_on_the_card_with_the_walk(
+        self, tmp_path, monkeypatch
+    ):
+        """The candidate also fails after its own continue: the card names the walk."""
+        slot, client, prompts = await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model", "fallback-model"}
+        )
+
+        assert [m for m, _ in prompts] == [
+            "claude-test-model",
+            "claude-test-model",
+            "fallback-model",
+        ]
+        client.set_model.assert_awaited_once_with("fallback-model")
+        errs = self._err_texts(slot)
+        assert any("fallback-model" in t and "also unavailable" in t for t in errs), errs
 
     @pytest.mark.asyncio
     async def test_candidate_budget_routes_through_shared_rewind_body(self, tmp_path, monkeypatch):
@@ -1097,7 +1382,7 @@ class TestFallbackServedTurnAttribution:
 
     @pytest.mark.asyncio
     async def test_non_fallback_turn_still_records_the_slot_model(self, tmp_path, monkeypatch):
-        """With no fallback active the row keeps recording the slot's own model."""
+        """With no fallback active, a pin the session serves is the row's model."""
         from kiro_crew.acp.types import TurnUsage
         from kiro_crew.dashboard.chat import _run_chat
         from kiro_crew.dashboard.handlers import usage as usage_mod
@@ -1111,7 +1396,11 @@ class TestFallbackServedTurnAttribution:
             yield LLMEvent(kind=EVENT_COMPLETE, usage=TurnUsage(credits=4.0))
 
         state = self._make_state(tmp_path, monkeypatch)
-        client, _handle = _deep_chain_client(_stream)
+        # The session advertises and serves the pin, so the spawn does not
+        # withhold it.
+        client, _handle = _deep_chain_client(
+            _stream, primary="pinned-model", advertised=("pinned-model", "fallback-model")
+        )
         self._wire_sessions(state, client)
         slot = state.get_or_create_slot("s1")
         slot._titled = True

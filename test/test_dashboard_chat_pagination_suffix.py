@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
+
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestSlotDetailPaginationPersistedSuffix:
@@ -33,7 +37,7 @@ class TestSlotDetailPaginationPersistedSuffix:
 
         slot.append("user", "w1", ts="2020-01-01T00:00:00.000000+00:00")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # Another writer appends between saves; its ts is "now", between the two
         # window rows below, so the merge must place it in the middle.
@@ -42,7 +46,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.append("user", "w2", ts="2030-01-01T00:00:00.000000+00:00")
         slot.drain()
         # This save preserves the foreign row and merges it back in time order.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         disk = [m.get("content") for m in state.conversation_log.read_messages_chained(key)]
         assert disk == [
@@ -85,7 +89,7 @@ class TestSlotDetailPaginationPersistedSuffix:
             redact_exfiltration_urls,
         )
 
-        secret = "key AKIAIOSFODNN7EXAMPLE here"
+        secret = f"key {github_classic(seed=317)} here"
         redacted, _ = redact_exfiltration_urls(secret)
         redacted, _ = redact_credentials(redacted)
         assert redacted != secret, "fixture needs content the real redactor changes"
@@ -100,14 +104,14 @@ class TestSlotDetailPaginationPersistedSuffix:
         # drops the foreign line. Do not collapse these back to clock defaults.
         slot.append("user", "q1", ts="2020-01-01T00:00:00.000000+00:00")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # An id-less foreign row is what puts this region on the ordered path.
         state.conversation_log.append(key, "assistant", "foreign row")
 
         slot.append("assistant", secret, ts="2030-01-01T00:00:00.000000+00:00")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         disk = state.conversation_log.read_messages_chained(key)
         has_id = [
@@ -157,8 +161,8 @@ class TestSlotDetailPaginationPersistedSuffix:
 
         # Two credential KINDS that redact to the same tag, so no second key-shaped
         # literal is needed.
-        mine = "key AKIAIOSFODNN7EXAMPLE here"
-        theirs = "key aws_secret_access_key=x here"
+        mine = f"key {github_classic(seed=317)} here"
+        theirs = f"key {github_classic(seed=51)} here"
         assert mine != theirs, "fixture needs two DISTINCT bodies"
         assert (
             red(mine) == red(theirs) != mine
@@ -171,7 +175,7 @@ class TestSlotDetailPaginationPersistedSuffix:
 
         slot.append("user", "q1", ts="2020-01-01T00:00:00.000000+00:00")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # A foreign, id-less row carrying a DIFFERENT secret. Id-less is what puts
         # this region on the ordered path.
@@ -264,7 +268,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.append("user", "q1")
         slot.append("assistant", "a1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         disk = state.conversation_log.read_messages_chained(key)
         disk_mids = {
@@ -319,7 +323,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.append("queued", "queued-notice")
         slot.append("assistant", "a1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         disk = state.conversation_log.read_messages_chained(key)
         assert [m.get("content") for m in disk] == ["q1", "a1"], (
@@ -368,7 +372,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.append("user", "q1")
         slot.append("assistant", "a1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # Same call shape the runner uses: the approval metadata rides in ``cls``.
         slot.append("permission", "Run a shell command?", _json.dumps({"request_id": "req-1"}))
@@ -427,7 +431,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.mark_permission_resolved("req-1", "approved")
         slot.append("assistant", "a1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         disk = state.conversation_log.read_messages_chained(key)
         mids = [
@@ -480,7 +484,7 @@ class TestSlotDetailPaginationPersistedSuffix:
         slot.append("user", "q1")
         slot.append("assistant", "a1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         partial = "partial answer so far"
         slot.append("chunk", partial, "chunk")

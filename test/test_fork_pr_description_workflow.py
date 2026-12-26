@@ -54,7 +54,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "fork-pr-description.yml"
-# The rules themselves: one script, shared with PR Hygiene in code-review.yml.
+# The rules themselves: one script, shared with PR Hygiene in pr-hygiene.yml.
 SCRIPT = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 
 pytestmark = pytest.mark.skipif(
@@ -80,6 +80,10 @@ Users hit it daily.
 ## What changed (motivation -> approach -> change)
 
 Fixed the thing.
+
+## Real-machine verification
+
+N/A -- the diff runs nothing.
 
 ## Tests
 
@@ -171,13 +175,14 @@ def test_a_complete_description_passes_with_the_templates_suffixed_heading(
 def test_an_empty_description_reports_every_required_section(tmp_path: Path) -> None:
     outputs = _evaluate(tmp_path, "", False)
     assert outputs["conclusion"] == "failure"
-    assert outputs["title"] == "5 required description sections are missing"
+    assert outputs["title"] == "6 required description sections are missing"
     for section in (
         "## Problem / Motivation",
         "## Why it matters",
         "## Not a goal",
         "## What changed",
         "## Tests",
+        "## Real-machine verification",
     ):
         assert section in outputs["summary"]
     # The section is missing, so its Goal line is not reported separately.
@@ -399,7 +404,7 @@ def test_a_heading_inside_a_fenced_code_block_does_not_count(tmp_path: Path) -> 
     body = "Question about the template:\n\n```\n" + COMPLETE_BODY + "\n```\n"
     outputs = _evaluate(tmp_path, body, False)
     assert outputs["conclusion"] == "failure"
-    assert outputs["title"] == "5 required description sections are missing"
+    assert outputs["title"] == "6 required description sections are missing"
 
 
 def test_a_tilde_fence_is_honoured_too(tmp_path: Path) -> None:
@@ -425,7 +430,7 @@ def test_a_longer_fence_containing_shorter_ones_stays_closed(tmp_path: Path) -> 
     body = "````\n```\n" + COMPLETE_BODY + "\n```\n````\n"
     outputs = _evaluate(tmp_path, body, False)
     assert outputs["conclusion"] == "failure"
-    assert outputs["title"] == "5 required description sections are missing"
+    assert outputs["title"] == "6 required description sections are missing"
 
 
 def test_a_longer_closing_fence_does_close(tmp_path: Path) -> None:
@@ -457,6 +462,15 @@ def test_up_to_three_leading_spaces_still_reads_as_a_heading(tmp_path: Path) -> 
     body = "\n".join("   " + line for line in COMPLETE_BODY.splitlines())
     outputs = _evaluate(tmp_path, body, False)
     assert outputs["conclusion"] == "success"
+
+
+def test_a_description_without_real_machine_verification_fails(tmp_path: Path) -> None:
+    body = COMPLETE_BODY.replace("## Real-machine verification", "## Verification")
+    outputs = _evaluate(tmp_path, body, False)
+    assert outputs["conclusion"] == "failure"
+    assert outputs["annotation"].startswith(
+        "Missing from the PR description: ## Real-machine verification."
+    )
 
 
 def test_a_required_heading_only_inside_a_comment_is_missing(tmp_path: Path) -> None:
@@ -705,13 +719,18 @@ def test_it_never_checks_out_fork_code() -> None:
     On `pull_request_target` checkout's default ref is the base; naming any ref
     (the PR head above all) would run fork-controlled rules with a write token.
     """
-    checkouts = [s for s in _doc()["jobs"]["describe"]["steps"] if "uses" in s]
-    assert len(checkouts) == 1
+    uses = [s["uses"] for s in _doc()["jobs"]["describe"]["steps"] if "uses" in s]
+    # The only other action is the rate-limit wrapper, read from that same
+    # base checkout.
+    assert uses[1:] == ["./.github/actions/gh-rate-limit"]
+    checkouts = [s for s in _doc()["jobs"]["describe"]["steps"] if "uses" in s][:1]
     assert checkouts[0]["uses"].startswith("actions/checkout@")
     # The whole `with` mapping, so neither `ref` nor `repository` can point it at the fork.
     assert checkouts[0]["with"] == {
         "persist-credentials": False,
-        "sparse-checkout": ".github/scripts/pr-description-check.sh",
+        "sparse-checkout": (
+            ".github/scripts/pr-description-check.sh\n.github/actions/gh-rate-limit/action.yml\n"
+        ),
         "sparse-checkout-cone-mode": False,
     }
     assert _step("Evaluate PR description")["run"].strip() == (
@@ -727,7 +746,7 @@ def test_pr_hygiene_runs_the_same_rules_for_every_pr() -> None:
     """Fork and same-repo PRs must follow one rule set, so PR Hygiene -- which
     blocks PR Readiness -- runs the same script and fails on its verdict."""
     doc = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "code-review.yml").read_text(encoding="utf-8")
+        (ROOT / ".github" / "workflows" / "pr-hygiene.yml").read_text(encoding="utf-8")
     )
     steps = doc["jobs"]["pr-hygiene"]["steps"]
     step = next(s for s in steps if s.get("name") == "Require the PR template sections")
@@ -757,5 +776,6 @@ def test_the_required_sections_match_the_shipped_template() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
     declared = script.split("REQUIRED_SECTIONS='", 1)[1].split("'", 1)[0].split("\n")
     assert "## Not a goal" in declared
+    assert "## Real-machine verification" in declared
     for section in (s for s in declared if s.strip()):
         assert section in template, f"{section!r} is not a heading in the PR template"

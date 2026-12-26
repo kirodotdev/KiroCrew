@@ -43,7 +43,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_handlers, chat_runner
-from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.handlers.agent_capabilities import _SERVICE
 from kiro_crew.dashboard.routes.agents import register
 from kiro_crew.history import ConversationLog
@@ -247,6 +247,7 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
     monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     monkeypatch.setattr(chat_runner, "_arm_generation", 0)
     monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
@@ -361,7 +362,13 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
                 {"agent": world.template, "project": str(world.project)},
             )
             state = world.new_state(supported=supported)
-            slot = _rehydrate_slot_from_history(state, "template-chat")
+            # The production restore path, which commits its tab-id backfill
+            # before returning: left in flight, that replace overlaps the
+            # turn's admission reads below.
+            slot = await await_until(
+                asyncio.ensure_future(rehydrate_slot_from_history_async(state, "template-chat")),
+                what="template-chat slot rehydrated",
+            )
             assert slot is not None
             assert slot.agent == world.template
         if entry == "eager":
@@ -379,6 +386,10 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
 
         # Assert what the real allocation boundary gave the external process,
         # not just the agent argument that chat_runner gave SessionManager.
+        assert world.made, (
+            f"{entry}: no provider was allocated for selected template {world.template!r}; "
+            "the turn ended before allocation (see the captured log)"
+        )
         assert [provider.template for provider in world.made] == [world.template], (
             f"{entry}: real manager substituted default A's enrolled generation "
             f"{world.prepared['template']!r} for selected template {world.template!r}"
@@ -460,17 +471,34 @@ async def test_dashboard_enrolled_member_controls_through_real_manager(
             ]
             assert refusals and all(r.levelname == "WARNING" for r in refusals)
             assert not [r for r in caplog.records if "Dashboard chat error" in r.getMessage()]
-            # The row names the setting that decides, and the saved spec.
+            # A chat that is not a Bot's DM runs on Settings -> Agent Harness, so
+            # the row names that, and the saved spec, never the member setting.
             row = next(m for m in slot.messages if m.get("role") == "error")
-            assert "agent.member_acp_backend" in row["content"]
+            assert "in Settings → Agent Harness pick a harness that can (" in row["content"]
+            assert "agent.member_acp_backend" not in row["content"]
             assert "saved capabilities" in row["content"]
-            # The remedy names every backend that can load the spec, not a fixed
-            # pair; kiro-cli is left out, since a member set to kiro runs on KAS.
-            for backend in ACP_BACKENDS_MEMBER_CAPABILITIES - {ACP_BACKEND_KIRO}:
-                assert backend in row["content"]
-            assert " kiro" not in row["content"]
+            # The remedy names every selectable backend that can load the spec.
+            from kiro_crew.acp_backends import backend_to_stored, selectable_backends
+            from kiro_crew.crewmate_harness import harness_label
+
+            for backend in ACP_BACKENDS_MEMBER_CAPABILITIES & selectable_backends():
+                assert harness_label(backend_to_stored(backend)) in row["content"]
     finally:
         await _close_capability_dashboards(world)
+
+
+@pytest.mark.asyncio
+async def test_an_enrolled_member_given_no_cwd_starts_in_its_workspace_default(world):
+    """What a member chat whose project was cleared passes, so the clear lands where a fresh chat does."""
+    service, cfg, factory, made, project, stores, log = world
+    await asyncio.to_thread(save, service, enroll=True)
+    manager = SessionManager(cfg, provider_factory=factory)
+    try:
+        await manager.get_or_create("dashboard:A", agent="A", cwd=None)
+        assert made[-1]._cwd == config_loader.default_project_dir(cfg.agents["A"].workspace)
+        assert Path(made[-1]._cwd).resolve() == project.resolve()
+    finally:
+        await manager.close_all(drain_timeout=0)
 
 
 @pytest.mark.asyncio
@@ -924,7 +952,12 @@ async def test_http_reports_observed_runtime_without_applying_preview(world):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", sessions=manager, push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        sessions=manager,
+        push_refresh=lambda _: None,
+        _agent_folder_signatures={},
+    )
     app[_SERVICE] = service
     register(app)
     endpoint = "/api/agents/A/capabilities"
@@ -1390,14 +1423,16 @@ def test_the_kiro_construction_path_carries_no_member_confirmation():
     assert "await asyncio.to_thread(require_unchanged_derived_spec, sent_snapshot)" in init
 
     # The confirmation sits on ONE arm of the provider's existing backend split: the
-    # legacy AcpClient path. The Kiro/KAS arm above it reaches none of it.
+    # legacy AcpClient path. The Kiro/KAS arm above it reaches none of it. The split
+    # may widen the runtime arm with an ``or`` (a harness shared only for chats).
+    def _runtime_split(test: ast.expr) -> bool:
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            test = test.values[0]
+        return isinstance(test, ast.Attribute) and test.attr == "is_acp_runtime_backend"
+
     tree = ast.parse(textwrap.dedent(inspect.getsource(AcpProvider.start)))
     split = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Attribute)
-        and node.test.attr == "is_acp_runtime_backend"
+        node for node in ast.walk(tree) if isinstance(node, ast.If) and _runtime_split(node.test)
     ]
     assert len(split) == 1, "the provider's backend split is the arm this rides"
     client_arm = split[0].orelse

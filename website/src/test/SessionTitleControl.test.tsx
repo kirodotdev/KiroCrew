@@ -19,7 +19,7 @@
  *       moves nothing, and a confirmed rename is announced through a polite
  *       status region.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { Provider, useSelector } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -39,6 +39,8 @@ import { generateSlotTitle } from '../hooks/slotTitleGeneration'
 import { MOVE_UNDO_MS } from '../components/MoveUndoBar'
 import { api } from '../api/client'
 import { sseSlotTitle, updateSlotPin, sseDisconnected, sseConnected } from '../store/dashboardSlice'
+import { i18next } from '../i18n/all'
+import { i18nT } from '../i18n/t'
 
 const SLOT = 'pane-a'
 const TITLE = 'Alpha session'
@@ -49,10 +51,10 @@ const REFUSED = (name: string) => `Couldn't rename the session to “${name}” 
 // keeps the visible title inside the name).
 const RENAME = `${TITLE} (rename session)`
 
-function makeStore(memoryMode?: string, connected = true) {
+function makeStore(memoryMode?: string, connected = true, firstSocketPending = false) {
   return createTestStore({
     dashboard: {
-      status: null, connected, slotsLoaded: true,
+      status: null, connected, firstSocketPending, slotsLoaded: true,
       slots: [
         { key: SLOT, title: TITLE, messages: 0, running: false, mode: '', ...(memoryMode ? { memory_mode: memoryMode } : {}) },
         { key: 'other', title: 'Other session', messages: 0, running: false, mode: '' },
@@ -63,8 +65,8 @@ function makeStore(memoryMode?: string, connected = true) {
   })
 }
 
-function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean } = {}) {
-  const store = makeStore(opts.memoryMode, opts.connected ?? true)
+function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean; firstSocketPending?: boolean } = {}) {
+  const store = makeStore(opts.memoryMode, opts.connected ?? true, opts.firstSocketPending)
   // Mirrors the real hosts: the title prop follows the store. `slot` is a
   // prop so a test can re-target the same instance like the main header does.
   // `compact` (the pane header's typography) is the default here; the main
@@ -279,6 +281,15 @@ describe('SessionTitleControl', () => {
     expect(undo.getAttribute('title')).toBe('Untitled session')
     await act(async () => { fireEvent.click(undo) })
     expect(storeTitle(store)).toBe(SLOT)
+  })
+
+  it('names the Undo by one catalog sentence, so each language punctuates it (French: U+202F before the colon)', async () => {
+    await act(async () => { await i18next.changeLanguage('fr') })
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    const { store } = renderControl()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: i18nT('pages.chatPage.regenerate_title_with_llm') })) })
+    await waitFor(() => expect(storeTitle(store)).toBe('Generated title'))
+    expect(await screen.findByRole('button', { name: `Annuler\u202f: ${TITLE}` })).toBeTruthy()
   })
 
   it('a refused Undo of an untitled session names it "Untitled session" in the notice, never its key', async () => {
@@ -955,6 +966,17 @@ describe('SessionTitleControl offline rename gate', () => {
     expect(api.renameSlot).not.toHaveBeenCalled()
   })
 
+  it('while the first socket opens, keeps the name, refuses, and says what the top bar says (#53269)', () => {
+    renderControl({ connected: false, firstSocketPending: true })
+    const trigger = screen.getByRole('button', { name: RENAME })
+    expect(trigger.getAttribute('aria-disabled')).toBe('true')
+    expect(trigger.getAttribute('title')).toBe(i18nT('app.gateway_connecting'))
+    act(() => { fireEvent.click(screen.getByText(TITLE)) })
+    expect(screen.queryByDisplayValue(TITLE)).toBeNull()
+    expect(screen.getByTestId('session-title-offline').textContent).toBe(i18nT('app.gateway_connecting'))
+    expect(api.renameSlot).not.toHaveBeenCalled()
+  })
+
   it('dims the trigger and names the reason while offline', () => {
     renderControl({ connected: false })
     const trigger = screen.getByRole('button', { name: `${RENAME} disabled — gateway offline` })
@@ -1078,5 +1100,23 @@ describe('SessionTitleControl offline rename gate', () => {
     renderControl({ connected: false })
     act(() => { fireEvent.click(screen.getByText(TITLE)) })
     expect(screen.getByTestId('session-title-offline').className).not.toContain('basis-full')
+  })
+})
+
+
+describe('SessionTitleControl content direction', () => {
+  it('isolates the title and auto-directs rename without directing the control row', () => {
+    const { store } = renderControl()
+    const title = 'שלום (API 42)'
+    act(() => { store.dispatch(sseSlotTitle({ key: SLOT, title })) })
+    const label = screen.getByText(title)
+    expect(label.closest('bdi')?.getAttribute('dir')).toBe('auto')
+    expect(label.closest('[role="button"]')?.hasAttribute('dir')).toBe(false)
+    const input = openEditorFor(title)
+    expect(input.getAttribute('dir')).toBe('auto')
+    expect(input.style.unicodeBidi).toBe('isolate')
+    expect(input.value).toBe(title)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(api.renameSlot).not.toHaveBeenCalled()
   })
 })

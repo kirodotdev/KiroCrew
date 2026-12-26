@@ -1,6 +1,7 @@
 """The life of a terminal session's shell child: whether it is alive, how it exited, the
 failure notice a shell that died at once raises, and tearing a session down -- on a
-delete, on reader EOF, or when the orphan reaper finds no socket for too long.
+delete, on reader EOF, when the orphan reaper finds no socket for too long, or when
+``dashboard.terminal.enabled`` is switched off.
 
 An owner of :mod:`kiro_crew.dashboard.handlers.terminal`: callers and tests import and
 patch these names through that facade, which mirrors a patch into every module of the
@@ -15,10 +16,17 @@ import math
 import os
 import signal
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_session import _read_terminal_config, _sel
+from kiro_crew.dashboard.handlers.terminal_session import (
+    _enabled_cache,
+    _policy_refuses_terminal,
+    _read_terminal_config,
+    _sel,
+    _terminal_enabled,
+    run_editor_open,
+)
 from kiro_crew.dashboard.handlers.terminal_transport import (
     _close_terminal_ws_bounded,
     _send_owner_control_frame,
@@ -119,24 +127,29 @@ async def _child_exit_status(sess: _TerminalSession) -> int | None:
     return proc.returncode
 
 
-def _shell_failure_note(status: int) -> tuple[str, str]:
-    """Title and body of the bell note for a shell that exited non-zero.
+def _shell_failure_note(status: int) -> tuple[str, str, dict[str, Any]]:
+    """Title, body and dashboard copy of the bell note for a shell that exited non-zero.
 
     The title is fixed; the body says how the shell ended, and asyncio reports
     a death by signal as a negative code, so that case names the signal
-    instead. The note carries
+    instead. The copy names the same words in the dashboard's language. The note carries
     nothing about the session itself -- no id, shell path or directory --
     because the notification feed reaches every dashboard session, including
     ones that are not the terminal's owner.
     """
     if status < 0:
         try:
-            how = f"was killed by {signal.Signals(-status).name}"
+            name = signal.Signals(-status).name
         except ValueError:
-            how = f"was killed by signal {-status}"
+            body = f"The shell was killed by signal {-status}."
+            copy = {"id": "terminal_exited_signal_number", "params": {"signal": -status}}
+        else:
+            body = f"The shell was killed by {name}."
+            copy = {"id": "terminal_exited_signal", "params": {"signal": name}}
     else:
-        how = f"exited with code {status}"
-    return "Terminal exited abnormally", f"The shell {how}."
+        body = f"The shell exited with code {status}."
+        copy = {"id": "terminal_exited_code", "params": {"code": status}}
+    return "Terminal exited abnormally", body, copy
 
 
 def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: int) -> None:
@@ -146,7 +159,7 @@ def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: i
     left to read. One ``group_key`` for all sessions, so a shell dying in a
     loop stacks. Best-effort: a refusing bus is logged and the reap goes on.
     """
-    title, body = _shell_failure_note(status)
+    title, body, copy = _shell_failure_note(status)
     try:
         bus.push(
             NotificationPayload(
@@ -156,6 +169,7 @@ def _notify_shell_failed(bus: NotificationBus, sess: _TerminalSession, status: i
                 body=body,
                 group_key="terminal-exit",
                 meta={"status": status},
+                i18n=copy,
             )
         )
     except Exception:  # noqa: BLE001 -- the reap must not depend on the feed
@@ -295,6 +309,8 @@ async def _kill_session(sess: _TerminalSession) -> None:
     # ignores SIGTERM, which alone would cost the 5 s escalation wait); SIGTERM
     # follows for everything else, SIGKILL after the wait as before.
     if sess.proc is not None and sess.proc.returncode is None:
+        sess.run_editor_reading_at_close = run_editor_open(sess)
+        sess.killed = True
         # Route through platform_compat.kill_process_tree so the whole terminal
         # handler stays platform-portable (killpg on POSIX, taskkill /T on
         # Windows). This PTY teardown is POSIX-only in practice — api_terminal_
@@ -399,7 +415,6 @@ def _format_idle(seconds: float) -> str:
 
 
 def _record_orphan_reap(
-    app: web.Application,
     sid: str,
     pid: int | None,
     idle_s: float,
@@ -407,34 +422,22 @@ def _record_orphan_reap(
     timeout_s: float | None = None,
     max_sessions: int | None = None,
 ) -> None:
-    """Say that a detached live shell was ended: a warning, an audit event and a
-    bell note. ``timeout_s`` names the sweep's timeout; ``max_sessions`` names the
-    cap a new terminal needed room under.
+    """Say that a detached live shell was ended: a warning and an audit event, one
+    per shell. ``timeout_s`` names the sweep's timeout; ``max_sessions`` names the
+    cap a new terminal needed room under. The bell note is the caller's, through
+    ``_push_reap_note``: one per sweep, however many shells it ended.
 
     The shell and everything it ran are gone, and the tab that held it is dropped
-    silently on the next load, so these are the only places the reason survives.
-    The bell note carries no session id or path, because the feed reaches every
-    dashboard session. Each step is best-effort: the caller must go on regardless.
+    silently on the next load, so these and the note are the only places the
+    reason survives. Each step is best-effort: the caller must go on regardless.
     """
     if max_sessions is not None:
         why = f"to make room for a new terminal (dashboard.terminal.max_sessions={max_sessions})"
         detail = f"max_sessions={max_sessions}"
-        body = (
-            f"A terminal shell, and everything running in it, was ended to make room for "
-            f"a new terminal: {max_sessions} were open, and this one had had no browser "
-            f"attached the longest ({_format_idle(idle_s)}). Raise "
-            f"dashboard.terminal.max_sessions to keep more shells open."
-        )
     else:
         timeout_s = _ORPHAN_TIMEOUT_S if timeout_s is None else timeout_s
         why = f"(dashboard.terminal.orphan_timeout_s={int(timeout_s)})"
         detail = f"timeout_s={int(timeout_s)}"
-        body = (
-            f"A terminal shell, and everything running in it, was ended after "
-            f"{_format_idle(timeout_s)} with no browser attached. Raise "
-            f"dashboard.terminal.orphan_timeout_s to keep detached shells longer, "
-            f"or run long jobs inside tmux."
-        )
     logger.warning(
         "terminal %s: ended its shell (pid %s) after %s with no browser attached %s",
         sid,
@@ -452,6 +455,12 @@ def _record_orphan_reap(
         )
     except Exception:  # noqa: BLE001 -- teardown must not depend on the audit sink
         logger.warning("terminal %s: could not record the reap audit event", sid, exc_info=True)
+
+
+def _push_reap_note(app: web.Application, body: str, meta: dict[str, int]) -> None:
+    """Post a "Terminal closed" bell note. It carries no session id or path,
+    because the feed reaches every dashboard session. Best-effort: the caller
+    must go on regardless."""
     bus: NotificationBus | None = getattr(app.get("state"), "notification_bus", None)
     if bus is None:
         return
@@ -463,34 +472,44 @@ def _record_orphan_reap(
                 title="Terminal closed",
                 body=body,
                 group_key="terminal-reaped",
-                meta={"idle_s": int(idle_s)},
+                meta=meta,
             )
         )
     except Exception:  # noqa: BLE001 -- teardown must not depend on the feed
-        logger.warning("terminal %s: could not publish the reap notification", sid, exc_info=True)
+        logger.warning("terminal: could not publish the reap notification", exc_info=True)
 
 
-def _take_shell_to_evict(
+def _timed_out_note_body(count: int, timeout_s: float) -> str:
+    """The body of the one note a sweep posts for the ``count`` shells it ended."""
+    if count == 1:
+        ended = "A terminal shell, and everything running in it, was ended"
+    else:
+        ended = f"{count} terminal shells, and everything running in them, were ended"
+    return (
+        f"{ended} after {_format_idle(timeout_s)} with no browser attached. Raise "
+        f"dashboard.terminal.orphan_timeout_s to keep detached shells longer, "
+        f"or run long jobs inside tmux."
+    )
+
+
+def _shell_to_evict(
     registry: dict[str, _TerminalSession | None],
     max_sessions: int,
     now: float,
 ) -> tuple[str, _TerminalSession, float] | None:
-    """At the session cap, remove from ``registry`` the live shell that has had no
-    browser attached the longest, and return it with its idle span for
-    ``_end_evicted_shell``.
+    """At the session cap, name the live shell that has had no browser attached
+    the longest, with its idle span, without removing it.
 
     A detached shell may belong to a browser that will never come back for it
     (another device, a closed private window); with a timeout measured in hours,
     such shells would otherwise hold every slot and refuse each new terminal
-    until they expire. Synchronous, so an opener can take the slot and reserve
-    its own in one step with no other opener in between. Never taken: a
-    reservation, a connected shell, an exited one, one detached for less than
-    ``_ORPHAN_TIMEOUT_MIN_S`` (a tab mid-reload), or one whose reconnect is
-    mid-takeover (``replace_lock`` held). None unless the registry is exactly at
-    the cap, or when nothing qualifies; the caller's own cap check still decides.
-    Above the cap (``max_sessions`` lowered while more shells run) one eviction
-    would not free a slot, the caller would refuse anyway, and the shell taken
-    here would never be torn down.
+    until they expire. Never named: a reservation, a connected shell, an exited
+    one, one detached for less than ``_ORPHAN_TIMEOUT_MIN_S`` (a tab mid-reload),
+    or one whose reconnect is mid-takeover (``replace_lock`` held). None unless
+    the registry is exactly at the cap, or when nothing qualifies; the caller's
+    own cap check still decides. Above the cap (``max_sessions`` lowered while
+    more shells run) one eviction would not free a slot, the caller would refuse
+    anyway, and a shell ``_take_shell_to_evict`` popped would never be torn down.
     """
     if len(registry) != max_sessions:
         return None
@@ -505,8 +524,22 @@ def _take_shell_to_evict(
     if oldest is None:
         return None
     detached_at, sid, sess = oldest
-    registry.pop(sid)
     return sid, sess, now - detached_at
+
+
+def _take_shell_to_evict(
+    registry: dict[str, _TerminalSession | None],
+    max_sessions: int,
+    now: float,
+) -> tuple[str, _TerminalSession, float] | None:
+    """Remove from ``registry`` the shell ``_shell_to_evict`` names, and return it
+    for ``_end_evicted_shell``. Synchronous, so an opener can take the slot and
+    reserve its own in one step with no other opener in between.
+    """
+    evicted = _shell_to_evict(registry, max_sessions, now)
+    if evicted is not None:
+        registry.pop(evicted[0])
+    return evicted
 
 
 def _restore_evicted_shell(
@@ -515,11 +548,12 @@ def _restore_evicted_shell(
 ) -> bool:
     """Put back, untouched, a shell ``_take_shell_to_evict`` removed for an open
     that did not go ahead. Synchronous, so no opener sees the slot in between.
-    False when its id was opened afresh meanwhile: the shell cannot go back, and
-    the caller must end it with ``_end_evicted_shell`` instead.
+    False when its id was opened afresh meanwhile, or the panel was switched off
+    while it was away: the shell cannot go back, and the caller must end it with
+    ``_end_evicted_shell`` instead.
     """
     sid, sess, _idle_s = evicted
-    if sid in registry:
+    if sid in registry or not _terminal_enabled(_read_terminal_config()):
         return False
     registry[sid] = sess
     return True
@@ -534,7 +568,15 @@ async def _end_evicted_shell(
     sid, sess, idle_s = evicted
     pid = _sess_pid(sess)
     await _kill_session(sess)
-    _record_orphan_reap(app, sid, pid, idle_s, max_sessions=max_sessions)
+    _record_orphan_reap(sid, pid, idle_s, max_sessions=max_sessions)
+    _push_reap_note(
+        app,
+        f"A terminal shell, and everything running in it, was ended to make room for "
+        f"a new terminal: {max_sessions} were open, and this one had had no browser "
+        f"attached the longest ({_format_idle(idle_s)}). Raise "
+        f"dashboard.terminal.max_sessions to keep more shells open.",
+        {"idle_s": int(idle_s)},
+    )
 
 
 async def _sweep_terminals(app: web.Application, now: float) -> None:
@@ -547,30 +589,43 @@ async def _sweep_terminals(app: web.Application, now: float) -> None:
     if not registry:
         return
     # Read per sweep, off the loop, so an edit applies without a restart. On the
-    # pool reserved for periodic sweeps: every live PTY reader parks a blocking
-    # read on the default executor, and browser-driven scans share the discovery
+    # pool reserved for periodic sweeps: every to_thread caller in the gateway
+    # queues on the default executor, and browser-driven scans share the discovery
     # one, so either could starve the very sweep that ends idle shells.
     cfg = await asyncio.get_running_loop().run_in_executor(
         maintenance_executor(), _read_terminal_config
     )
     timeout_s = _orphan_timeout_s(cfg)
-    for sid, sess in list(registry.items()):
-        # Earlier teardown can yield to DELETE, a new opener, or reconnect.
-        if sess is None or registry.get(sid) is not sess:
-            continue
-        alive = _sess_alive(sess)
-        detached_at = sess.last_ws_disconnect
-        idle_s = now - detached_at if detached_at is not None else 0.0
-        orphaned = alive and detached_at is not None and idle_s > timeout_s
-        if alive and not orphaned:
-            continue
-        registry.pop(sid)
-        pid = _sess_pid(sess)
-        await _kill_session(sess)
-        if orphaned:
-            _record_orphan_reap(app, sid, pid, idle_s, timeout_s=timeout_s)
-        else:
-            logger.info("Reaped exited terminal session %s", sid)
+    reaped_idle_s: list[float] = []
+    try:
+        for sid, sess in list(registry.items()):
+            # Earlier teardown can yield to DELETE, a new opener, or reconnect.
+            if sess is None or registry.get(sid) is not sess:
+                continue
+            alive = _sess_alive(sess)
+            detached_at = sess.last_ws_disconnect
+            idle_s = now - detached_at if detached_at is not None else 0.0
+            orphaned = alive and detached_at is not None and idle_s > timeout_s
+            if alive and not orphaned:
+                continue
+            registry.pop(sid)
+            pid = _sess_pid(sess)
+            await _kill_session(sess)
+            if orphaned:
+                _record_orphan_reap(sid, pid, idle_s, timeout_s=timeout_s)
+                reaped_idle_s.append(idle_s)
+            else:
+                logger.info("Reaped exited terminal session %s", sid)
+    finally:
+        # One note for the whole sweep: shells left detached together expire
+        # together, and a note each would bury the bell. Posted even when a later
+        # teardown raises, so the shells already ended are still announced.
+        if reaped_idle_s:
+            _push_reap_note(
+                app,
+                _timed_out_note_body(len(reaped_idle_s), timeout_s),
+                {"count": len(reaped_idle_s), "idle_s": int(max(reaped_idle_s))},
+            )
 
 
 async def reap_orphaned_terminals(app: web.Application) -> None:
@@ -581,3 +636,51 @@ async def reap_orphaned_terminals(app: web.Application) -> None:
             await _sweep_terminals(app, time.monotonic())
     except asyncio.CancelledError:
         pass
+
+
+async def apply_terminal_enabled(
+    registry: dict[str, _TerminalSession | None], terminal_cfg: dict
+) -> None:
+    """Adopt a live ``dashboard.terminal.enabled`` change; switched off, end every shell.
+
+    The routes re-read the switch at once rather than after ``_is_enabled``'s 30 s
+    cache, so a tab that redials after the teardown is refused instead of handed a
+    new shell. An attached socket gets the shell-exited close, so its tab closes
+    rather than redials. A reservation (``None``) has no shell yet and is skipped: its
+    opener reads the switch again once it publishes a shell or puts back one it displaced.
+    The answer is stored too: a re-read that cannot read the file keeps it.
+    """
+    _enabled_cache[0] = _terminal_enabled(terminal_cfg)
+    _enabled_cache[1] = float("-inf")
+    if _enabled_cache[0]:
+        return
+    for sid, sess in list(registry.items()):
+        # Earlier teardown can yield to DELETE, the sweep, or a shell exit.
+        if sess is None or registry.get(sid) is not sess:
+            continue
+        del registry[sid]
+        ws = sess.ws
+        if ws is not None:
+            await _close_terminal_ws_bounded(ws, close_code=_TERMINAL_WS_CLOSE_SHELL_EXITED)
+        await _kill_session(sess)
+        logger.info(
+            "Ended terminal session %s: dashboard.terminal.enabled or boot.allow_terminal is false",
+            sid,
+        )
+
+
+def end_shells_if_policy_refuses(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
+    """Post-install hook: a ceiling that now refuses the terminal ends every open shell.
+
+    An open shell is admitted once, when it opens, so a live policy refresh that
+    turns ``boot.allow_terminal`` off would otherwise leave it running. Runs on the
+    refresher thread; the teardown runs on *loop*, where the registry lives.
+    """
+    if not _policy_refuses_terminal():
+        return
+    registry = app["state"]._terminal_sessions
+    # An empty config reads as "enabled", so the policy alone decides the teardown.
+    future = asyncio.run_coroutine_threadsafe(apply_terminal_enabled(registry, {}), loop)
+    # Waited for so a failure reaches the hook runner's incident; bounded so a stuck
+    # shell exit cannot hold the refresher thread.
+    future.result(timeout=60)

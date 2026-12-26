@@ -13,6 +13,7 @@ kickoff, not a prompt, and fits a user who already has other crewmates.
 from __future__ import annotations
 
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
+from conftest import requires_symlinks
 from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
 from kiro_crew.dashboard import mate_welcome as cg
 from kiro_crew.members import (
@@ -28,6 +30,7 @@ from kiro_crew.members import (
     WELCOME_KIND_GOAL,
     mark_welcome_owed,
     member_slot_key,
+    members_root,
     write_dm_binding,
 )
 
@@ -276,6 +279,59 @@ class TestGoalWelcome:
         assert "described as: 'Watch the queue'" in kickoff
         assert "in place of asking what your goal should be" in kickoff
 
+    def test_the_kickoff_reads_the_name_for_goal_guesses_the_user_may_pass_over(self):
+        row = SimpleNamespace(display_name="Release Watcher", description="")
+        kickoff = cg.goal_kickoff(row, "release-watcher")
+        assert "You are Release Watcher," in kickoff
+        assert "They chose that name, so read it for what they may want from you" in kickoff
+        assert "offer two or three different guesses at that goal" in kickoff
+        # The guesses are an offer: the user may still state a goal of their own.
+        assert "say they can pick one or tell you a goal of their own" in kickoff
+        # A plain name (Alex) is left to the model to tell apart: no guess, only the question.
+        assert "When your name points at no work, as a plain personal name does" in kickoff
+        assert "offer no guess and only ask" in kickoff
+        # The same reading of the name without the goal tool.
+        no_tools = cg.goal_kickoff(row, "release-watcher", has_mate_tools=False)
+        assert "offer two or three different guesses at that goal" in no_tools
+
+    def test_a_written_goal_still_comes_first_and_the_guesses_follow_it(self):
+        row = SimpleNamespace(display_name="Release Watcher", description="Watch our releases")
+        kickoff = cg.goal_kickoff(row, "release-watcher")
+        draft = kickoff[kickoff.index("described as: 'Watch our releases'") :]
+        assert "put it first: right after the hello, your message restates it" in draft
+        assert "Guesses from your name follow that draft as other choices" in draft
+        assert "never replace it" in draft
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            '{0} "Quote" {name!r} {missing}',
+            "x" * 500,  # the longest name a create or a rename accepts
+            "发布助手 🚀",
+        ],
+    )
+    def test_a_typed_name_reaches_the_kickoff_as_typed(self, name):
+        """Braces and quotes in a name or a description are text, never a format field."""
+        kickoff = cg.goal_kickoff(SimpleNamespace(display_name=name, description="{x} 'y'"), "k")
+        assert f"You are {name}, and the user just created you." in kickoff
+        assert "{x} 'y'" in kickoff
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("label", ["", "Release Watcher"])
+    async def test_the_first_bot_keeps_its_own_hello_whatever_it_is_named(
+        self, tmp_path, dispatched, roster, label
+    ):
+        """Its welcome kind decides, never its label: no goal guess from a name it was given."""
+        mate = SimpleNamespace(display_name=label, description="")
+        roster.agents = {**_ROWS, ASSISTANT_MEMBER_NAME: mate}
+        state = _make_state(tmp_path)
+        _bind_thread(state, MATE_SLUG, ASSISTANT_MEMBER_NAME)
+        assert await cg.maybe_start_first_greeting(state, MATE_SLUG) == cg.STARTED
+        [kickoff] = dispatched.kickoffs
+        assert kickoff == cg.FIRST_WELCOME_WITH_CREW.format(name=label or "Bot", key="mate")
+        assert "what would you like to call me" in kickoff
+        assert "guess" not in kickoff
+
 
 class TestHiddenKickoff:
     @pytest.mark.asyncio
@@ -296,7 +352,16 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway"},
+                {
+                    "_synthetic_payload": True,
+                    "_text_injected": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
+                },
             )
         ]
         # The kickoff is never written to the transcript: the only row is the
@@ -323,7 +388,16 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway"},
+                {
+                    "_synthetic_payload": True,
+                    "_text_injected": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
+                },
             )
         ]
         assert "Review my PRs" in kickoff
@@ -335,10 +409,28 @@ class TestHiddenKickoff:
             name="Skipper", key="mate"
         )
 
-    def test_the_welcome_says_other_mates_still_reach_it_by_its_short_name(self):
+    def test_the_welcome_never_names_its_short_name(self):
         renamed = SimpleNamespace(display_name="Skipper", description="")
         kickoff = cg.welcome_kickoff(renamed, has_other_crewmates=True)
-        assert "other Bots still reach you by your short name, mate" in kickoff
+        assert "short name" not in kickoff
+        assert "{key}" not in kickoff
+
+    def test_each_tour_stop_note_is_a_sentence_the_bot_can_say(self):
+        # The guide card shows the note alone, so a fragment such as
+        # "(what wakes you)" would be the whole card.
+        kickoff = cg.welcome_kickoff(
+            SimpleNamespace(display_name="", description=""), has_other_crewmates=False
+        )
+        for location, sentence in (
+            ("members.profile-tab", '"This is who I am and where my settings live."'),
+            (
+                "members.schedule-tab",
+                '"This is what wakes me up, like reminders and daily check-ins."',
+            ),
+            ("members.goals-tab", '"These are the goals I track and their milestones."'),
+        ):
+            assert kickoff.index(location) < kickoff.index(sentence)
+        assert "(what wakes you)" not in kickoff
 
 
 def _with_language(roster, language: str) -> None:
@@ -460,6 +552,42 @@ class TestGreetRoute:
             assert first.status == 200 and (await first.json()) == {"outcome": cg.STARTED}
             assert (await second.json()) == {"outcome": cg.ALREADY_GREETED}
         assert len(dispatched.slots) == 1
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_link_at_the_marker_answers_500_and_starts_nothing(self, tmp_path, dispatched):
+        state = _make_state(tmp_path)
+        _bind_thread(state, MATE_SLUG, ASSISTANT_MEMBER_NAME)
+        target = tmp_path / "elsewhere.txt"
+        target.write_text("untouched", encoding="utf-8")
+        os.symlink(target, cg.greeting_marker_path(MATE_SLUG))
+        async with TestClient(TestServer(_greet_app(state))) as client:
+            resp = await client.post(f"/api/members/{MATE_SLUG}/greet")
+            assert resp.status == 500
+            assert (await resp.json())["code"] == "member_greet_failed"
+        assert dispatched.slots == []
+        assert target.read_text(encoding="utf-8") == "untouched"
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_link_at_members_that_names_itself_answers_500_and_starts_nothing(
+        self, tmp_path, dispatched
+    ):
+        state = _make_state(tmp_path)
+        _bind_thread(state, MATE_SLUG, ASSISTANT_MEMBER_NAME)
+        named = members_root()
+        named.rename(tmp_path / "members-aside")
+        os.symlink(named.name, named)
+        before = sorted(p.name for p in named.parent.iterdir())
+        with patch.object(cg.members_mod, "owed_welcome_kind", return_value=""):
+            async with TestClient(TestServer(_greet_app(state))) as client:
+                resp = await client.post(f"/api/members/{MATE_SLUG}/greet")
+                assert resp.status == 500
+                assert (await resp.json())["code"] == "member_greet_failed"
+        assert dispatched.slots == []
+        assert named.is_symlink()
+        assert os.readlink(named) == named.name
+        assert sorted(p.name for p in named.parent.iterdir()) == before
 
     @pytest.mark.asyncio
     async def test_route_greets_a_crewmate_its_create_owed_a_goal_welcome(

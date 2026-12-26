@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import shlex
@@ -55,10 +56,16 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids
 from kiro_crew.agent_sdk.kas_tool_view import clean_names, kas_tool_view
 from kiro_crew.security import redact
-from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+from kiro_crew.security.paths import (
+    as_written_refusal,
+    is_unverifiable_path_refusal,
+    sensitive_path_refusal,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+logger = logging.getLogger(__name__)
 
 #: The commands this module answers (see :func:`answers_locally` for their arguments).
 KAS_LOCAL_INSPECT_COMMANDS = frozenset(
@@ -114,7 +121,8 @@ def local_harness_menu(backend: str) -> frozenset[str]:
     """What the ``/`` menu lists, and ``/help`` prints, on a harness with no command
     channel: the commands the dashboard serves for *backend*, plus ``/compact``,
     which has a gate of its own. ``GET /api/slash-commands`` and ``/help`` both read
-    this one function."""
+    this one function. On a harness with an ``ACP_BACKEND_PROMPT_HANDLER_COMMANDS``
+    row, ``GET /api/slash-commands`` lists this and that row."""
     from kiro_crew.dashboard.chat_utils import (
         _BLOCKED_SLASH_COMMANDS,
         _DASHBOARD_SERVED_SLASH_COMMANDS,
@@ -209,7 +217,7 @@ async def _inspect_model_text(
         return await _inspect_switch_model_text(state, slot, argument)
     current = slot.model or "auto"
     served = str(getattr(slot, "served_model", "") or "")
-    line = f"🧠 Model: `{current}`"
+    line = f"Model: `{current}`"
     if served and served != current:
         line += f" (running `{served}`)"
     lines = [line]
@@ -242,9 +250,9 @@ async def _inspect_switch_model_text(
     if resp.status == 200 and body.get("ok"):
         model = str(body.get("model") or "auto")
         if body.get("deferred"):
-            text = f"🧠 Model set to `{model}`. It applies when the current turn ends."
+            text = f"Model set to `{model}`. It applies when the current turn ends."
         else:
-            text = f"🧠 Model set to `{model}`."
+            text = f"Model set to `{model}`."
         warning = str(body.get("warning") or "")
         if warning:
             text += f"\n⚠ {warning}"
@@ -257,14 +265,14 @@ async def _inspect_tools_text(state: DashboardState, session_key: str) -> tuple[
     provider = await _inspect_live_provider(state, session_key)
     if provider is None:
         return (
-            "🔧 No tool list yet: this chat has no running session. "
+            "No tool list yet: this chat has no running session. "
             "Send a message first, then run `/tools` again.",
             "no_session",
         )
     view = kas_tool_view(provider)
     if view is None:
         return (
-            "🔧 This session holds no agent batch registered with KAS, "
+            "This session holds no agent batch registered with KAS, "
             "so there is no tool list for it here.",
             "no_batch",
         )
@@ -273,12 +281,12 @@ async def _inspect_tools_text(state: DashboardState, session_key: str) -> tuple[
         mode_id = view.get("mode_id")
         mode = f" (`{mode_id}`)" if isinstance(mode_id, str) and mode_id else ""
         return (
-            f"🔧 This session runs an agent{mode} that Kiro Crew did not register, "
+            f"This session runs an agent{mode} that Kiro Crew did not register, "
             "so there is no tool list for it here.",
             "unregistered_agent",
         )
     agent = str(entry.get("id") or "")
-    lines = [f"🔧 Tools for agent `{agent}`:" if agent else "🔧 Tools:"]
+    lines = [f"Tools for agent `{agent}`:" if agent else "Tools:"]
     tools = entry.get("tools")
     if tools == "*":
         lines.append("- Tools: all tools (`*`)")
@@ -315,13 +323,15 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
     report = slot.mcp_report_payload()
     if not isinstance(report, dict):
         return (
-            "🔌 No MCP report yet: this chat has no running session. "
+            "No MCP report yet: this chat has no running session. "
             "Send a message first, then run `/mcp` again.",
             "no_session",
         )
     ready = set(clean_names(report.get("ready")))
     failed = set(clean_names(report.get("failed")))
     awaiting = set(clean_names(report.get("awaiting_auth")))
+    states = report.get("states")
+    off = set(clean_names(states.get("disabled") if isinstance(states, dict) else None))
     no_tools = set(clean_names(report.get("no_tools")))
     restart = set(clean_names(report.get("restart_to_load")))
     raw_failures = report.get("failures")
@@ -333,14 +343,18 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
             *sorted(ready),
             *sorted(failed),
             *sorted(awaiting),
+            *sorted(off),
             *sorted(no_tools),
         ]
     )
     if not names:
-        return "🔌 This session has no MCP servers.", "shown"
-    lines = ["🔌 MCP servers:"]
+        return "This session has no MCP servers.", "shown"
+    lines = ["MCP servers:"]
     for name in names[:_INSPECT_LIST_CAP]:
-        if name in failed:
+        # A switched-off server that waits for a sign-in keeps the sign-in reading.
+        if name in off and name not in ready and name not in awaiting:
+            status = "switched off"
+        elif name in failed:
             reason = failures.get(name) if isinstance(failures.get(name), str) else ""
             status = f"failed: {reason}" if reason else "failed"
         elif name in awaiting:
@@ -360,9 +374,14 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
 
 
 def _amount(number: float) -> str:
-    """A credit or token figure: whole numbers bare, others to two decimals."""
+    """A credit or token figure: whole numbers bare, others to two decimals.
+
+    A positive figure too small for two decimals reads ``<0.01``, never ``0.00``.
+    """
     if number.is_integer():
         return f"{int(number):,}"
+    if 0 < number < 0.005:
+        return "<0.01"
     return f"{number:,.2f}"
 
 
@@ -384,10 +403,10 @@ async def _inspect_context_text(state: DashboardState, slot: _ChatSlot) -> tuple
     pct = _number(fields.get("context_pct"))
     if pct is None:
         return (
-            "📊 No context reading yet. Send a message first, then run `/context` again.",
+            "No context reading yet. Send a message first, then run `/context` again.",
             "no_reading",
         )
-    line = f"📊 Context: {round(pct, 1):g}% full"
+    line = f"Context: {round(pct, 1):g}% full"
     used = _number(fields.get("context_used_tokens"))
     window = _number(fields.get("context_window_tokens"))
     if used and window:
@@ -410,19 +429,24 @@ async def _inspect_usage_text() -> tuple[str, str]:
     is never shown as this one's.
     """
     # Call-time import: the session handlers import the chat package.
+    from kiro_crew.dashboard.handlers.kiro_usage_fields import window_lines
     from kiro_crew.dashboard.handlers.sessions import cached_usage_for_current_signin
 
     usage = await cached_usage_for_current_signin()
     used = _number(usage.get("credits_used"))
     plan = _number(usage.get("credits_plan"))
-    if used is None or not plan:
-        if usage.get("reason") == "signin_required":
-            return "💳 No credit reading: sign in again to see your credits.", "signin_required"
-        return "💳 No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
-    line = f"💳 Credits: {_amount(used)} of {_amount(plan)} used"
-    pct = _number(usage.get("percentage"))
-    if pct is not None:
-        line += f" ({round(pct, 1):g}%)"
+    windows = window_lines(usage)
+    # A shared credit pool's user with no personal limit: the used amount is the reading.
+    no_limit = usage.get("credits_no_limit") is True
+    if used is None or not (plan or no_limit):
+        return _usage_without_credits(usage, windows)
+    if no_limit:
+        line = f"Credits: {_amount(used)} used, with no personal limit (shared credit pool)"
+    else:
+        line = f"Credits: {_amount(used)} of {_amount(plan or 0.0)} used"
+        pct = _number(usage.get("percentage"))
+        if pct is not None:
+            line += f" ({round(pct, 1):g}%)"
     plan_name = usage.get("plan")
     if isinstance(plan_name, str) and plan_name:
         line += f" on {plan_name}"
@@ -433,16 +457,95 @@ async def _inspect_usage_text() -> tuple[str, str]:
     resets = usage.get("resets")
     if isinstance(resets, str) and resets:
         lines.append(f"- Resets: {resets}")
+    packs = _add_on_left(usage.get("add_on_credits"))
+    if packs is not None:
+        lines.append(f"- Additional credits: {_amount(packs[0])} left of {_amount(packs[1])}")
+    pool_line = _organization_pool_line(usage.get("credit_pool"))
+    if pool_line:
+        lines.append(pool_line)
+    lines.extend(windows)
     if usage.get("stale"):
         lines.append("This reading is from an earlier refresh; the latest one did not finish.")
     return "\n".join(lines), "shown"
+
+
+def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
+    """The ``/usage`` text for a reading with no credit figure: its windows, or why there is none."""
+    if windows:
+        # A reading of usage windows: the windows stand in for the monthly numbers,
+        # and the add-on packs and the organization's pool still show.
+        lines = ["Usage limits:", *windows]
+        currency = usage.get("currency")
+        grants = usage.get("bonus_credits")
+        for grant in grants if isinstance(grants, list) else []:
+            if not isinstance(grant, dict) or not isinstance(grant.get("name"), str):
+                continue
+            spent, granted = _number(grant.get("used_amount")), _number(grant.get("limit_amount"))
+            used, total = _number(grant.get("used")), _number(grant.get("total"))
+            if spent is not None and granted and isinstance(currency, str):
+                lines.append(
+                    f"- {grant['name']}: {_amount(spent)} of {_amount(granted)} {currency} used"
+                )
+            elif used is not None and total:
+                lines.append(f"- {grant['name']}: {_amount(used)} of {_amount(total)} credits used")
+        packs = _add_on_left(usage.get("add_on_credits"))
+        if packs is not None:
+            raw = usage.get("add_on_credits") or {}
+            spent, granted = _number(raw.get("used_amount")), _number(raw.get("limit_amount"))
+            if spent is not None and granted and isinstance(currency, str):
+                # Money as the service sent it; never converted from credits.
+                text = f"{_amount(spent)} of {_amount(granted)} {currency} used"
+            else:
+                text = f"{_amount(packs[0])} left of {_amount(packs[1])}"
+            lines.append(f"- Additional credits: {text}")
+        pool_line = _organization_pool_line(usage.get("credit_pool"))
+        if pool_line:
+            lines.append(pool_line)
+        if usage.get("stale"):
+            lines.append("This reading is from an earlier refresh; the latest one did not finish.")
+        return "\n".join(lines), "shown"
+    if usage.get("reason") == "signin_required":
+        return "No credit reading: sign in again to see your credits.", "signin_required"
+    if usage.get("reason") == "plan_without_limit":
+        return (
+            "Kiro's usage service reports credits used but no credit limit for the "
+            "signed-in account, so there is no balance to show."
+        ), "plan_without_limit"
+    if usage.get("reason") == "api_key":
+        return (
+            "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
+            "key's account. No balance is shown here."
+        ), "api_key"
+    return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
+
+
+def _organization_pool_line(pool: object) -> str | None:
+    """``- Organization's shared pool: N of M used`` (or ``N used``), ``None`` when there is no pool."""
+    if not isinstance(pool, dict):
+        return None
+    used, total = _number(pool.get("used")), _number(pool.get("total"))
+    if used is None:
+        return None
+    if total is not None and total > 0:
+        return f"- Organization's shared pool: {_amount(used)} of {_amount(total)} used"
+    return f"- Organization's shared pool: {_amount(used)} used"
+
+
+def _add_on_left(packs: object) -> tuple[float, float] | None:
+    """The gateway's ``add_on_credits`` sum as ``(left, total)``, ``None`` when there is none."""
+    if not isinstance(packs, dict):
+        return None
+    left, size = _number(packs.get("left")), _number(packs.get("total"))
+    if left is None or size is None or size <= 0:
+        return None
+    return min(max(left, 0.0), size), size
 
 
 def _inspect_help_text() -> tuple[str, str]:
     """The commands this chat runs, as the ``/`` menu lists them here."""
     from kiro_crew.dashboard.chat_utils import SLASH_COMMAND_DESCRIPTIONS
 
-    lines = ["❓ Commands in this chat:"]
+    lines = ["Commands in this chat:"]
     for command in sorted(local_harness_menu(ACP_BACKEND_KAS)):
         description = SLASH_COMMAND_DESCRIPTIONS.get(command, "")
         lines.append(f"- `{command}`: {description}" if description else f"- `{command}`")
@@ -459,7 +562,7 @@ async def _inspect_agent_text(slot: _ChatSlot) -> tuple[str, str]:
         names = clean_names(await asyncio.to_thread(pickable_agent_names))
     except Exception:  # noqa: BLE001 - an unreadable agent directory lists none
         names = []
-    lines = [f"🤖 Agent: `{current}`" if current else "🤖 Agent: the default agent"]
+    lines = [f"Agent: `{current}`" if current else "Agent: the default agent"]
     for name in names[:_INSPECT_LIST_CAP]:
         lines.append(f"- `{name}` (current)" if name == current else f"- `{name}`")
     if len(names) > _INSPECT_LIST_CAP:
@@ -479,9 +582,15 @@ async def _inspect_hooks_text(
     agent spec's own hooks (``turn_spec_hooks``), which need a running session.
     """
     from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
 
     store = getattr(state, "_hook_store", None)
     hooks = list(store.list_all()) if store is not None else []
+    if any(is_scoped(h) for h in hooks):
+        # The same decision ``fire`` makes for this chat; off the loop, as it reads
+        # the config.
+        scope = await asyncio.to_thread(scope_of, session_key)
+        hooks = [h for h in hooks if not is_scoped(h) or in_scope(h, scope, session_key)]
     provider = await _inspect_live_provider(state, session_key)
     note = ""
     if provider is None:
@@ -491,7 +600,7 @@ async def _inspect_hooks_text(
         if found.unreadable:
             note = "⚠ The agent's own hooks could not be read."
         hooks += found.hooks
-    lines = ["🪝 Hooks for this chat:"]
+    lines = ["Hooks for this chat:"]
     for hook in hooks[:_INSPECT_LIST_CAP]:
         name = str(getattr(hook, "name", "") or getattr(hook, "id", "") or "hook")
         event = str(getattr(hook, "event", "") or "")
@@ -505,7 +614,7 @@ async def _inspect_hooks_text(
     if len(hooks) > _INSPECT_LIST_CAP:
         lines.append(f"- and {len(hooks) - _INSPECT_LIST_CAP} more")
     if not hooks:
-        lines = ["🪝 No hooks are set up for this chat."]
+        lines = ["No hooks are set up for this chat."]
     if note:
         lines.append(note)
     return "\n".join(lines), "shown"
@@ -552,7 +661,7 @@ def _checked_path(raw: str, cwd: str) -> tuple[str | None, str]:
     path = _absolute(raw, cwd)
     if path is None:
         return None, f"`{raw}`: use a full path, since this session has no folder."
-    refusal = sensitive_path_refusal(path)
+    refusal = sensitive_path_refusal(path) or as_written_refusal(path)
     if refusal is not None and is_unverifiable_path_refusal(refusal):
         return None, f"`{raw}`: Kiro Crew could not check this path in time. Try again."
     if refusal is not None:
@@ -568,7 +677,14 @@ async def _kas_call(provider: Any, command: str, params: dict[str, Any]) -> dict
     try:
         answer = await call(command, params)
     except Exception as exc:  # noqa: BLE001 - a dead or refusing engine is shown, not raised
-        return {"success": False, "message": str(exc)}
+        logger.warning("KAS %s command failed", command, exc_info=True)
+        # Matched by name, as chat_threads._is_auth_required does: the ACP type
+        # sits behind the agent-SDK import boundary. Its text is the host-written
+        # sign-in remedy, so it is shown. Any other exception text can carry
+        # local detail, so it gets a fixed line.
+        if type(exc).__name__ == "AcpAuthRequired":
+            return {"success": False, "message": redact(str(exc))}
+        return {"success": False, "message": "The engine could not run the command."}
     return answer if isinstance(answer, dict) else None
 
 
@@ -595,13 +711,13 @@ async def _kas_context_text(state: DashboardState, session_key: str, rest: str) 
         return f"⚠ Name at most {_INSPECT_LIST_CAP} paths at once. Nothing was changed.", "usage"
     provider = await _inspect_live_provider(state, session_key)
     if provider is None:
-        return "📎 No context change: " + _NO_SESSION.format("/context"), "no_session"
+        return "No context change: " + _NO_SESSION.format("/context"), "no_session"
     cwd = str(getattr(provider, "cwd", "") or "")
     if sub == "clear":
         answer = await _kas_call(provider, "context", {"subcommand": "clear"})
         if answer is None:
             return "⚠ " + _NO_VERB.format("/context clear"), "unsupported_backend"
-        return "📎 " + _kas_message(answer, "Context cleared."), _ok(answer)
+        return _kas_message(answer, "Context cleared."), _ok(answer)
     lines: list[str] = []
     outcome = "shown"
     for raw in paths:
@@ -620,10 +736,10 @@ async def _kas_context_text(state: DashboardState, session_key: str, rest: str) 
         answer = await _kas_call(provider, "context", params)
         if answer is None:
             return "⚠ " + _NO_VERB.format(f"/context {sub}"), "unsupported_backend"
-        mark = "📎" if answer.get("success") is True else "⚠"
+        mark = "" if answer.get("success") is True else "Warning: "
         if answer.get("success") is not True:
             outcome = "error"
-        lines.append(f"{mark} {_kas_message(answer, 'Done.')}")
+        lines.append(f"{mark}{_kas_message(answer, 'Done.')}")
     return "\n".join(lines), outcome
 
 
@@ -662,7 +778,7 @@ async def _kas_knowledge_text(
     params: dict[str, Any] = {"subcommand": sub}
     provider = await _inspect_live_provider(state, session_key)
     if provider is None:
-        return "📚 No knowledge reading: " + _NO_SESSION.format("/knowledge"), "no_session"
+        return "No knowledge reading: " + _NO_SESSION.format("/knowledge"), "no_session"
     cwd = str(getattr(provider, "cwd", "") or "")
     if sub in ("add", "update"):
         flags, plain = _flags_and_words(args)
@@ -690,12 +806,12 @@ async def _kas_knowledge_text(
     if answer is None:
         return "⚠ " + _NO_VERB.format("/knowledge"), "unsupported_backend"
     if sub != "show" or answer.get("success") is not True:
-        mark = "📚" if answer.get("success") is True else "⚠"
-        return f"{mark} {_kas_message(answer, 'Done.')}", _ok(answer)
+        mark = "" if answer.get("success") is True else "Warning: "
+        return f"{mark}{_kas_message(answer, 'Done.')}", _ok(answer)
     entries = [e for e in answer.get("entries") or () if isinstance(e, dict)]
     if not entries:
-        return "📚 No knowledge bases yet. Add one with `/knowledge add <name> <path>`.", "shown"
-    lines = ["📚 Knowledge bases:"]
+        return "No knowledge bases yet. Add one with `/knowledge add <name> <path>`.", "shown"
+    lines = ["Knowledge bases:"]
     for entry in entries[:_INSPECT_LIST_CAP]:
         name = str(entry.get("name") or entry.get("id") or "")
         line = f"- `{name}`"
@@ -720,16 +836,16 @@ async def _kas_code_text(state: DashboardState, session_key: str, rest: str) -> 
     sub = words[0].lower() if words else "status"
     provider = await _inspect_live_provider(state, session_key)
     if provider is None:
-        return "🧩 No code reading: " + _NO_SESSION.format("/code"), "no_session"
+        return "No code reading: " + _NO_SESSION.format("/code"), "no_session"
     answer = await _kas_call(provider, "code", {"subcommand": sub})
     if answer is None:
         return "⚠ " + _NO_VERB.format("/code"), "unsupported_backend"
     status = answer.get("status")
     if sub != "status" or answer.get("success") is not True or not isinstance(status, dict):
-        mark = "🧩" if answer.get("success") is True else "⚠"
-        return f"{mark} {_kas_message(answer, 'Done.')}", _ok(answer)
+        mark = "" if answer.get("success") is True else "Warning: "
+        return f"{mark}{_kas_message(answer, 'Done.')}", _ok(answer)
     ready = "set up" if status.get("initialized") is True else "not set up (run `/code init`)"
-    lines = [f"🧩 Code intelligence: {ready}"]
+    lines = [f"Code intelligence: {ready}"]
     languages = clean_names(status.get("languages"))
     if languages:
         lines.append(f"- Languages: {_inspect_code_list(languages)}")

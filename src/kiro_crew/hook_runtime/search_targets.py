@@ -53,7 +53,7 @@ def _expand_home_vars(value: str) -> str:
     return value
 
 
-def _normalize_search_path(value: str) -> str:
+def _normalize_search_path(value: str, *, trim: bool = True, loopback: bool = True) -> str:
     """Canonicalize a search root so one spelling reaches a rule.
 
     ``~``, ``$HOME``, and ``.``/``..`` segments all name a tree a rule must be able
@@ -62,12 +62,20 @@ def _normalize_search_path(value: str) -> str:
     only the latter. Mirrors what the sensitive-path keystone on this same gate
     already does with ``raw_params['path']``.
 
-    Steps: expand the home variables and ``~``, ``normpath``, rewrite separators to
-    ``/``, and collapse a leading ``//`` to ``/`` on POSIX. The separator rewrite keeps
-    the emitted grammar OS-independent: ``normpath`` produces backslash separators on
-    Windows, so a rule authored with ``/`` — the form the spec documents — would
-    silently stop matching there, which fails OPEN. The collapse is POSIX-only
-    because POSIX leaves a path beginning with exactly two slashes
+    Steps: expand the home variables and ``~``, fold a Windows alias of a local path
+    (``//?/C:/x``, a ``::$DATA`` stream suffix) to its plain spelling with the
+    keystone's own ``_fold_windows_alias``, ``normpath``, drop each name's trailing dots
+    and spaces with its ``_trim_windows_name_ends`` (a superset of what Win32 trims on
+    open) and ``normpath`` again, rewrite separators to ``/``, and collapse a leading
+    ``//`` to ``/`` on POSIX. The trim runs on the path after ``..`` is resolved, as
+    Win32 resolves it: a name of only dots or spaces trimmed first would let the ``..``
+    after it remove the parent instead. ``trim=False`` skips the trim, and
+    ``loopback=False`` folds with ``_fold_windows_namespace``, which leaves a loopback
+    admin share as written, so the gate can also judge the root as written. The
+    separator rewrite keeps the emitted grammar OS-independent: ``normpath`` produces
+    backslash separators on Windows, so a rule authored with ``/`` — the form the spec
+    documents — would silently stop matching there, which fails OPEN. The collapse is
+    POSIX-only because POSIX leaves a path beginning with exactly two slashes
     implementation-defined while on Windows a leading ``//`` is a UNC or
     extended-length root that must survive intact.
 
@@ -116,6 +124,12 @@ def _normalize_search_path(value: str) -> str:
     fixed HOME spellings and the current user's own home, and once the home prefix is
     chosen nothing later in the string can displace it.
     """
+    from kiro_crew.security.paths_resolver import (
+        _fold_windows_alias,
+        _fold_windows_namespace,
+        _trim_windows_name_ends,
+    )
+
     try:
         expanded = _expand_home_vars(value)
         if expanded == "~" or expanded.startswith(("~/", "~" + os.sep)):
@@ -123,7 +137,10 @@ def _normalize_search_path(value: str) -> str:
             if home:
                 rest = expanded[1:].lstrip(os.sep + (os.altsep or ""))
                 expanded = home + os.sep + rest if rest else home
-        path = os.path.normpath(expanded)
+        fold = _fold_windows_alias if loopback else _fold_windows_namespace
+        path = os.path.normpath(fold(expanded))
+        if trim:
+            path = os.path.normpath(_trim_windows_name_ends(path, loopback=loopback))
     except (OSError, ValueError):
         return value
     path = path.replace(os.sep, "/")
@@ -147,7 +164,27 @@ def _is_search_shaped(raw_params: Mapping) -> bool:
     return isinstance(operation, str) and operation in _RECURSIVE_SEARCH_OPERATIONS
 
 
-def _search_deny_target(raw_params: dict | None) -> str:
+def _search_deny_targets(raw_params: dict | None) -> tuple[str, ...]:
+    """Every distinct deny target of a file-search call, one per spelling of its root.
+
+    A rule is text matched against the target, so it cannot be folded the way a
+    governance path pattern is. The root is built with and without the trim and with
+    and without the loopback admin-share fold, so a rule naming any of those spellings
+    refuses: one authored in a share spelling (``path=//localhost/C$/private*``) still
+    meets the root as written, and the fold only adds roots a rule refuses. Empty when
+    the arguments are not search-shaped.
+    """
+    targets = (
+        _search_deny_target(raw_params, trim=t, loopback=lb)
+        for t in (True, False)
+        for lb in (True, False)
+    )
+    return tuple(filter(None, dict.fromkeys(targets)))
+
+
+def _search_deny_target(
+    raw_params: dict | None, *, trim: bool = True, loopback: bool = True
+) -> str:
     """Synthesize a deny-matcher target from a file-search call's scope arguments.
 
     Both deny tiers match TEXT, and they are handed the display title plus — for a
@@ -164,7 +201,9 @@ def _search_deny_target(raw_params: dict | None) -> str:
 
     Every emitted value is encoded so it cannot forge a field (``_encode_search_field``);
     without that, model-authored text disarms the very rule shape this mechanism exists
-    to serve.
+    to serve. ``trim`` and ``loopback`` reach ``_normalize_search_path``; the gate builds
+    the target each way (``_search_deny_targets``), so a rule naming any spelling of a
+    root refuses.
 
     Residual limits, deliberately not closed here — this is a defense-in-depth layer
     over the always-on sensitive-path keystone, not a complete sandbox:
@@ -194,7 +233,7 @@ def _search_deny_target(raw_params: dict | None) -> str:
             if not text:
                 continue
             if canonical == _SEARCH_PATH_FIELD:
-                text = _normalize_search_path(text)
+                text = _normalize_search_path(text, trim=trim, loopback=loopback)
             fields.append(f"{canonical}={_encode_search_field(text)}")
             break
     return " ".join(fields)

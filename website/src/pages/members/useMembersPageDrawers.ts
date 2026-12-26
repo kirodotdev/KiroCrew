@@ -19,7 +19,7 @@ import { useMotionValue, useTransform } from 'framer-motion'
 import {
   useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft,
 } from '../../hooks/useDrawerSwipe'
-import { idleTrackpadDrag, moveTrackpadDrag, releaseTrackpadDrag, settleTrackpadDrag, speedCommitTrackpadDrag, type TrackpadPanelDrag } from '../../hooks/trackpadPanelDrag'
+import { idleTrackpadDrag, leadTrackpadSamples, moveTrackpadDrag, releaseTrackpadDrag, settleTrackpadDrag, speedCommitTrackpadDrag, type TrackpadPanelDrag } from '../../hooks/trackpadPanelDrag'
 import { useMobileNavRail } from '../../components/MobileNavRailContext'
 import { useVisualViewport } from '../../hooks/useVisualViewport'
 import { isTrapEntry } from '../../lib/routeHistoryPosition'
@@ -29,7 +29,9 @@ import { type MembersPageTeamsRead } from './useMembersPageTeams'
 import type { MembersPageProfileState } from './MembersPageProfile'
 import type { MembersPageSidePanelState } from './MembersPageSidePanel'
 import { shownWithin, useTrackpadSwipe } from '../../hooks/useTrackpadSwipe'
+import { useSidePanelSwipe } from '../../hooks/useSidePanelSwipe'
 import { beginPanelSlide, retirePanelSlide } from '../../utils/panelSlide'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** How long a drawer pick waits for the router to report the pop of the
  *  drawer's duplicate entry. Past it the pick is dropped, never run on the
@@ -52,6 +54,8 @@ export function useMembersPageDrawers({
   teamsRead, layout, navigate, location, activeName, createOpen, navigationType, active,
 }: MembersPageDrawersOptions) {
   const { activeTeam } = teamsRead
+  // An open bot messaging channel is a screen of its own on a phone, as a chat is.
+  const channelOpen = useOpenChannel() !== null
   const { isMobile, overlayOpen } = layout
   /**
    * Phone: the roster as a LEFT drawer over the open chat, the chat page's
@@ -349,7 +353,7 @@ export function useMembersPageDrawers({
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [isMobile])
-  const rosterDrawerAvailable = isMobile && !!(activeName || activeTeam) && !createOpen
+  const rosterDrawerAvailable = isMobile && !!(activeName || activeTeam || channelOpen) && !createOpen
   const sidePanelSwipeAvailable = isMobile && !!active && !createOpen
   /** The roster aside's home: the drawer while it is the roster's place, the
    *  page otherwise. Nothing renders while the drawer is closed — the chat is
@@ -514,7 +518,8 @@ interface MembersPageTrackpadSwipeOptions {
  * the Dashboard tab is on screen.
  *
  * Under reduced motion there is no live drag; a clear swipe switches the panel
- * once, when the run ends.
+ * once, when the run ends. Nothing listens while Settings → Chat → Side panel
+ * turns the swipe off (`useSidePanelSwipe`).
  */
 export function useMembersPageTrackpadSwipe({
   layout, profileCard, sidePanel, drawers, active, createOpen, membersRootRef,
@@ -527,7 +532,8 @@ export function useMembersPageTrackpadSwipe({
     syncDeskSpacer,
   } = drawers
   const onDashboard = panelVisible && activeTabId === CREW_DASHBOARD_TAB_ID
-  const enabled = !isMobile && !!active && !createOpen
+  const swipeAllowed = useSidePanelSwipe()
+  const enabled = swipeAllowed && !isMobile && !!active && !createOpen
   /** Everything the gesture's callbacks read, current at call time. */
   const now = useRef({ panelVisible, onDashboard, beside, togglePanel, revealPanelThen, closeDocked, closeOverlay, focusPanelTab })
   now.current = { panelVisible, onDashboard, beside, togglePanel, revealPanelThen, closeDocked, closeOverlay, focusPanelTab }
@@ -591,7 +597,10 @@ export function useMembersPageTrackpadSwipe({
       if (settleTo.current !== null) return true
       return dir === 'left' ? !n.onDashboard : n.panelVisible
     },
-    onDragStart: (dir) => {
+    // A reveal or a Dashboard jump from rest waits for a real swipe; a grab
+    // mid-settle never does.
+    reveals: (dir) => dir === 'left' && settleTo.current === null,
+    onDragStart: (dir, lead) => {
       const n = now.current
       if (settleTo.current !== null) {
         // Grabbed mid-settle: stop the settle where it is presenting the panel
@@ -637,7 +646,8 @@ export function useMembersPageTrackpadSwipe({
       deskTravelRef.current = travel
       sidePanelX.set(startedOpen ? 0 : travel)
       syncDeskSpacer()
-      drag.current = { on: true, startedOpen, travel, base: startedOpen ? 0 : travel, samples: [] }
+      const base = startedOpen ? 0 : travel
+      drag.current = { on: true, startedOpen, travel, base, samples: leadTrackpadSamples(base, lead) }
     },
     onDragMove: (sumX, at) => {
       const d = drag.current

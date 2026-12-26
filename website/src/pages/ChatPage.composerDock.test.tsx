@@ -6,7 +6,7 @@
  * session control.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, act, screen, fireEvent } from '@testing-library/react'
+import { render, act, screen } from '@testing-library/react'
 import { forwardRef, type ReactNode } from 'react'
 
 type Captured = Record<string, (...args: never[]) => unknown> & Record<string, unknown>
@@ -21,10 +21,22 @@ vi.mock('../components/AgentDropdownList', () => ({
 }))
 vi.mock('../components/ProjectPicker', () => ({ default: (p: Captured & { footer?: ReactNode }) => { seen.projectPicker = p; return <>{p.footer}</> } }))
 vi.mock('../components/ProjectAwsProfile', () => ({ ProjectAwsProfileSection: (p: Captured) => { seen.awsProfile = p; return null } }))
-vi.mock('../components/ModelEffortDropdown', () => ({ default: (p: Captured) => { seen.modelDropdown = p; return null } }))
+// The model picker's props are captured; a case that sets `realModelPicker.on` also
+// draws the real picker, to see which session switches the dock's props give it.
+const realModelPicker = vi.hoisted(() => ({ on: false }))
+vi.mock('../components/ModelEffortDropdown', async (orig) => {
+  const { default: RealModelEffortDropdown } = await orig<typeof import('../components/ModelEffortDropdown')>()
+  return {
+    default: (p: Captured) => {
+      seen.modelDropdown = p
+      return realModelPicker.on ? <RealModelEffortDropdown {...(p as unknown as Parameters<typeof RealModelEffortDropdown>[0])} /> : null
+    },
+  }
+})
 vi.mock('../components/ChatInput', () => ({ default: (p: Captured) => { seen.chatInput = p; return null } }))
-vi.mock('../components/SessionControlHost', () => ({ default: (p: Captured) => { seen.sessionControl = p; return null } }))
+vi.mock('../components/LazySessionControlHost', () => ({ default: (p: Captured) => { seen.sessionControl = p; return null } }))
 vi.mock('../components/ErrorNotice', () => ({ default: () => null }))
+vi.mock('../components/KiroSignInPrompt', () => ({ default: () => null }))
 vi.mock('../components/FollowUpCard', () => ({ default: (p: Captured) => { seen.followUp = p; return null } }))
 vi.mock('../components/PendingQuestionCard', () => ({ default: () => null }))
 vi.mock('../components/FlyingQuote', () => ({ default: () => null }))
@@ -34,7 +46,10 @@ vi.mock('../components/MemoryModeChip', () => ({ MemoryModeChip: () => null }))
 vi.mock('../components/crew/useCrewRoot', () => ({ useCrewRoot: () => ({ rootClosed: false, rootTitle: '', workers: undefined, failed: false }) }))
 vi.mock('../chat-core/composer/Composer', () => ({ useComposerDraftText: () => null, Composer: forwardRef(({ children }: { children: ReactNode }, _ref) => <>{children}</>) }))
 vi.mock('../composerActions/useComposerActionItems', () => ({ useComposerActionItems: () => [] }))
+vi.mock('./chat/McpLoadingBar', () => ({ default: () => null }))
 vi.mock('./chat/SubagentProgressBar', () => ({ default: () => null }))
+// Background tasks are always on now; the dock has its own tests (ActivityDock.test.tsx).
+vi.mock('./chat/backgroundTasks/ActivityDock', () => ({ default: () => null }))
 vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
@@ -46,8 +61,19 @@ vi.mock('../components/sessionEnvironmentHooks', async (orig) => ({
   useSlotRunsHere: () => runsHere.value,
 }))
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+
+const postOptionNote = vi.hoisted(() => vi.fn())
+vi.mock('../api/client', async (orig) => {
+  const real = await orig<typeof import('../api/client')>()
+  return { ...real, api: { ...real.api, postOptionNote } }
+})
+
 import ComposerDockView from './chat/page/ComposerDockView'
 import { dismissFollowupItem } from '../store/chatSlice'
+import { i18nT } from '../i18n/t'
+import { OVERLAY_Z_MAX } from '../lib/themeDecorLayer'
 
 type DockProps = Parameters<typeof ComposerDockView>[0]
 
@@ -55,7 +81,7 @@ function dockProps(over: Partial<DockProps> = {}): DockProps {
   return {
     activeSlot: 'slot-a', currentSlot: { key: 'slot-a', project: '/p', folder_id: 'f1' } as never, dispatch: vi.fn() as never,
     navigate: vi.fn() as never, messages: [], embedded: false, knowledgeFetch: { results: [], loading: false, error: null } as never,
-    historySuggestions: [], sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
+    sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
     agentDropdown: false, modelDropdown: false, projectPickerOpen: false, openSessionControl: null, followUpOptions: [],
     pasteSlice: {} as never, composerChips: {} as never, chatConfig: {} as never, messageQuote: { pendingQuote: null, clearQuote: vi.fn() } as never,
     dropTargetProps: {} as never, followUpPickedRef: { current: new Set() } as never, effectiveAgents: [] as never,
@@ -65,7 +91,7 @@ function dockProps(over: Partial<DockProps> = {}): DockProps {
   } as DockProps
 }
 
-beforeEach(() => { for (const k of Object.keys(seen)) seen[k] = null; runsHere.value = true })
+beforeEach(() => { for (const k of Object.keys(seen)) seen[k] = null; runsHere.value = true; realModelPicker.on = false })
 
 describe('ComposerDockView', () => {
   it.each([
@@ -76,6 +102,22 @@ describe('ComposerDockView', () => {
     runsHere.value = here
     render(<ComposerDockView {...dockProps()} />)
     expect(seen.chatInput!.terminalCommands).toBe(target)
+  })
+
+  // The phone mute toggle portals into this slot (#43431). Theme overlays paint
+  // in the shell's decor slot at OVERLAY_Z_MAX, and one with pointer events
+  // would swallow taps on a toggle beneath it, so the slot must outrank it, and
+  // nothing between the slot and the dock root may trap it in a lower context.
+  it('lifts the theme mute slot above every theme overlay (OVERLAY_Z_MAX)', () => {
+    render(<ComposerDockView {...dockProps()} />)
+    const slot = screen.getByTestId('theme-mute-slot')
+    expect(Number(slot.style.zIndex)).toBeGreaterThan(OVERLAY_Z_MAX)
+    const root = screen.getByTestId('composer-dock-root')
+    for (let el = slot.parentElement; el; el = el.parentElement) {
+      expect(el.style.zIndex).toBe('')
+      expect(el.className).not.toMatch(/(^|\s)(z-|transform|filter|isolate|backdrop-)/)
+      if (el === root) break
+    }
   })
 
   it('dismisses the prefill hint from the composer', () => {
@@ -130,6 +172,38 @@ describe('ComposerDockView', () => {
     expect(mutate).toHaveBeenCalledWith({ agent: 'helper', model: '' })
   })
 
+  it.each([
+    [{ fastMode: false }, true],
+    [{}, false],
+  ])("draws the model picker's Fast mode switch only while the slot's read carries it (%o)", (over, shown) => {
+    realModelPicker.on = true
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ComposerDockView {...dockProps({ modelDropdown: true, modelBtnRect: { top: 0, left: 0, width: 10, height: 10 } as never, filteredModels: [], ...over })} />
+      </QueryClientProvider>,
+    )
+    const toggle = screen.queryByRole('switch', { name: i18nT('components.fastModeToggle.label') })
+    expect(toggle !== null).toBe(shown)
+    if (toggle) expect(toggle.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it("draws a Fast mode switch the harness says cannot be turned on disabled, with the harness's reason", () => {
+    realModelPicker.on = true
+    const reason = 'disabled by environment configuration'
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ComposerDockView {...dockProps({
+          modelDropdown: true, modelBtnRect: { top: 0, left: 0, width: 10, height: 10 } as never, filteredModels: [],
+          fastMode: false, fastUnavailable: reason,
+        })} />
+      </QueryClientProvider>,
+    )
+    const toggle = screen.getByRole('switch', { name: i18nT('components.fastModeToggle.label') })
+    expect(toggle.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.textContent)
+      .toBe(i18nT('components.fastModeToggle.unavailable', { reason }))
+  })
+
   it('closes the project picker when its AWS profile footer hands off', () => {
     const setProjectPickerOpen = vi.fn()
     render(<ComposerDockView {...dockProps({ _slotProject: '/p', projectPickerOpen: true, setProjectPickerOpen })} />)
@@ -149,27 +223,56 @@ describe('ComposerDockView', () => {
     expect(refreshSessionControlStatuses).toHaveBeenCalled()
   })
 
-  it('labels an untitled history suggestion "Untitled session" and resumes its key (#20877)', () => {
-    const handleResumeSession = vi.fn()
-    render(<ComposerDockView {...dockProps({
-      showHistorySuggestions: true,
-      handleResumeSession,
-      historySuggestions: [
-        { key: 'chat-9-1785440411', title: '' },
-        { key: 'chat-8-1785440400', title: 'chat-8-1785440400' },
-        { key: 's-named', title: 'Named work' },
-      ] as never,
-    })} />)
-    const options = screen.getAllByRole('option')
-    // The name line never shows the key; an untitled row's second line does,
-    // so two untitled rows stay distinct.
-    expect(options.map(o => o.querySelector('.text-\\[13px\\]')?.textContent)).toEqual(['Untitled session', 'Untitled session', 'Named work'])
-    expect(options.map(o => o.querySelector('.text-\\[11px\\]')?.textContent ?? null)).toEqual(['chat-9-1785440411', 'chat-8-1785440400', null])
+  it('hands the transcript quote jump to the composer, so the staged card jumps like a sent one (#34335)', () => {
+    const onJumpToQuote = vi.fn()
+    render(<ComposerDockView {...dockProps({ onJumpToQuote })} />)
+    const quote = { role: 'user' as const, text: 'q', ts: 't1' }
+    act(() => { (seen.chatInput!.onJumpToQuote as (q: typeof quote) => void)(quote) })
+    expect(onJumpToQuote).toHaveBeenCalledWith(quote)
+  })
 
-    // Mouse and keyboard resume still send the key and the old `title || key`.
-    fireEvent.mouseDown(options[0])
-    expect(handleResumeSession).toHaveBeenLastCalledWith('chat-9-1785440411', 'chat-9-1785440411')
-    fireEvent.keyDown(options[1], { key: 'Enter' })
-    expect(handleResumeSession).toHaveBeenLastCalledWith('chat-8-1785440400', 'chat-8-1785440400')
+  it('hands the composer no close chip, so no reply can offer one', () => {
+    render(<ComposerDockView {...dockProps({ followUpOptions: ['Show the log'], followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
+    for (const prop of ['followUpAction', 'onFollowUpAction', 'followUpActionNeedsSecondClick']) {
+      expect(seen.chatInput!, prop).not.toHaveProperty(prop)
+    }
+    expect(seen.chatInput!.followUpOptions).toEqual(['Show the log'])
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+  })
+
+  it("posts a note chip to the active slot's note route, then offers nothing from that row", async () => {
+    postOptionNote.mockReset().mockResolvedValue({ ok: true })
+    render(<ComposerDockView {...dockProps({
+      followUpOptions: ['Show the log'], followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1',
+    })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    await act(async () => { await (seen.chatInput!.onFollowUpNote as (l: string) => Promise<unknown>)('Wait for CI') })
+    expect(postOptionNote).toHaveBeenCalledWith('slot-a', 'Wait for CI')
+    expect(seen.chatInput!.followUpOptions).toEqual([])
+    expect(seen.chatInput!.followUpNotes).toEqual([])
+  })
+
+  it('offers note chips in an embedded panel', () => {
+    render(<ComposerDockView {...dockProps({ embedded: true, followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    expect(seen.chatInput!.onFollowUpNote).toEqual(expect.any(Function))
+  })
+})
+
+describe('ComposerDockView app composer spots', () => {
+  it("hands the main chat page's composer the region for the session it shows", () => {
+    render(<ComposerDockView {...dockProps()} />)
+    const appSpots = seen.chatInput!.appSpots as (s: { empty: boolean; canSend: boolean }) => { props: Record<string, unknown> }
+
+    expect(appSpots({ empty: true, canSend: true }).props).toMatchObject({ sessionKey: 'slot-a', empty: true, canSend: true })
+  })
+
+  it.each([
+    ['embedded', { embedded: true, forkUnavailable: true }],
+    ['pop-out', { embedded: true, forkUnavailable: false }],
+  ] as const)('gives an %s chat page no region', (_kind, over) => {
+    render(<ComposerDockView {...dockProps(over)} />)
+
+    expect(seen.chatInput!.appSpots).toBeUndefined()
   })
 })

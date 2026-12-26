@@ -1,14 +1,15 @@
 import type { NavigateFunction } from 'react-router-dom'
 import { useRef, useEffect, useMemo, useState, useCallback } from 'react'
+import { shallowEqual } from 'react-redux'
 import { toolDisclosureKey } from '../transcriptRenderers'
-import { useAppSelector } from '../../../store'
-import { selectComposerBusy, selectProjectChipLocked, selectSlotSubagentsActive, pendingQuestionFor, type FollowupItem } from '../../../store/chatSlice'
+import { useAppSelector, type RootState } from '../../../store'
+import { selectComposerBusy, selectProjectChipLocked, selectSlotPendingApproval, selectSlotSubagentsActive, pendingQuestionFor, wireTurnIdentity, type FollowupItem } from '../../../store/chatSlice'
 import type { TurnItem } from '../types'
 import { messageRowKey } from '../ChatPageMessageContent'
 import { devWatchMessages, inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { useSentPromptHistory } from '../../../components/useSentPromptHistory'
 import { countCompletedTurns } from '../../../lib/completedTurns'
-import { runBelongsToSlot } from '../../../apps/workflows/runModel'
+import { runBelongsToSlot } from '../../../components/workflows/runModel'
 import { useTipTrigger } from '../../../components/TipCard'
 import { useKnowledgeFetch } from '../useKnowledgeFetch'
 import { closeCrewWindow, useCrewWindow } from '../crew-window/crewWindowStore'
@@ -16,10 +17,44 @@ import { useGuideRevealScope } from '../../../guide/GuideRevealScope'
 import { slotRowByKey } from '../../../store/slotIndex'
 import { crewRootOf } from '../../../lib/crewMode'
 import { useEnvironmentStartLabel } from '../../../components/sessionEnvironmentHooks'
+import { useTipSurfaceScope } from '../tipSurfaceArbitration'
 
 // Stable identity for the "no follow-up cards" case: returning a fresh {} from
 // the selector would make it a new reference on every store update.
 const EMPTY_FOLLOWUPS: Record<string, { items: FollowupItem[]; ts: number }> = {}
+
+/** Whether a functional surface of the active session owns the band around the
+ *  composer, so the ambient tip yields to it. */
+export const selectTipYieldsToComposerSurface = (s: RootState): boolean =>
+  s.chat.messages.some(m => m.role === 'queued') ||
+  // The approval bar fuses to the top of the composer, directly under the
+  // tip's band: a tip left above it reads as the thing being approved, with
+  // the bar's Allow / Trust / Reject as its buttons. Slot-aware like the bar
+  // itself, so a request waiting in another session does not hide tips here.
+  !!selectSlotPendingApproval(s, s.chat.activeSlot) ||
+  // Question card only renders for its OWNING slot (see the render-site
+  // slot check in ChatPage) -- suppression must match, or a question pending in
+  // another running slot suppresses tips here forever.
+  !!pendingQuestionFor(s.chat.pendingQuestions, s.chat.activeSlot) ||
+  // The follow-up card occupies the same above-composer band. Cards are
+  // slot-keyed, so read only the ACTIVE slot's entry — a card parked in
+  // another session must not suppress tips here.
+  (!!s.chat.activeSlot && !!s.chat.followups?.[s.chat.activeSlot]) ||
+  // The folder-suggestion card takes the same slot inside the composer box the
+  // tip does, and it can land on the FIRST turn — exactly when a tip is most
+  // likely to be offered. It is actionable and one-shot where the tip is
+  // ambient and re-offered, so the tip yields. Slot-keyed like the follow-up
+  // card, so a card parked in another session must not suppress tips here.
+  (!!s.chat.activeSlot && !!s.chat.folderSuggestions?.[s.chat.activeSlot]) ||
+  // Active subagents render the progress bar in the same above-composer
+  // zone the floating tip occupies — the tip always yields: never crowd
+  // the queue/subagent surfaces.
+  (!!s.chat.activeSlot && selectSlotSubagentsActive(s, s.chat.activeSlot)) ||
+  // Workflow runs render WorkflowProgressBar in the same band — but only
+  // runs belonging to THIS slot show a bar here, so filter by ownership or
+  // a terminal run parked in another slot would suppress tips everywhere
+  // forever.
+  Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot, slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.linked_session_key) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
 
 interface ActiveSlotStateOptions {
   embedded?: boolean
@@ -133,33 +168,8 @@ export function useActiveSlotState({
   const pendingFollowup = useAppSelector(s => (s.chat.activeSlot ? s.chat.followups?.[s.chat.activeSlot] : undefined))
   const folderSuggestion = useAppSelector(s => (s.chat.activeSlot ? s.chat.folderSuggestions?.[s.chat.activeSlot] : undefined))
   const followupTsBySlot = useAppSelector(s => s.chat.followups) ?? EMPTY_FOLLOWUPS
-  // The ambient tip yields to functional surfaces that own the above-composer band
-  const tipSuppressed = useAppSelector(s =>
-    s.chat.messages.some(m => m.role === 'queued') ||
-    // Question card only renders for its OWNING slot (see the render-site
-    // slot check in ChatPage) -- suppression must match, or a question pending in
-    // another running slot suppresses tips here forever.
-    !!pendingQuestionFor(s.chat.pendingQuestions, s.chat.activeSlot) ||
-    // The follow-up card occupies the same above-composer band. Cards are
-    // slot-keyed, so read only the ACTIVE slot's entry — a card parked in
-    // another session must not suppress tips here.
-    (!!s.chat.activeSlot && !!s.chat.followups?.[s.chat.activeSlot]) ||
-    // The folder-suggestion card takes the same slot inside the composer box the
-    // tip does, and it can land on the FIRST turn — exactly when a tip is most
-    // likely to be offered. It is actionable and one-shot where the tip is
-    // ambient and re-offered, so the tip yields. Slot-keyed like the follow-up
-    // card, so a card parked in another session must not suppress tips here.
-    (!!s.chat.activeSlot && !!s.chat.folderSuggestions?.[s.chat.activeSlot]) ||
-    // Active subagents render the progress bar in the same above-composer
-    // zone the floating tip occupies — the tip always yields: never crowd
-    // the queue/subagent surfaces.
-    (!!s.chat.activeSlot && selectSlotSubagentsActive(s, s.chat.activeSlot)) ||
-    // Workflow runs render WorkflowProgressBar in the same band — but only
-    // runs belonging to THIS slot show a bar here, so filter by ownership or
-    // a terminal run parked in another slot would suppress tips everywhere
-    // forever.
-    Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
-  ) || knowledgeFetch.loading || knowledgeFetch.results.length > 0
+  const tipSuppressed = useAppSelector(selectTipYieldsToComposerSurface)
+    || knowledgeFetch.loading || knowledgeFetch.results.length > 0
   // Split View state is declared up here (not at its usage site) because the
   // tip hook below must know about it: in split mode SessionGridView replaces
   // the composer, TipCard never renders, and an unblocked hook would fetch a
@@ -202,6 +212,15 @@ export function useActiveSlotState({
     seenResumeRef.current = lastResumeActivation
     if (lastResumeActivation?.leaveSplit) setSplitMode(false)
   }, [lastResumeActivation])
+  // A slot switch can ask to replace Split View with the requested session.
+  // The value present at mount is not a request for this page instance.
+  const leaveSplitSeq = useAppSelector(s => s.chat.leaveSplitSeq)
+  const seenLeaveSplitRef = useRef(leaveSplitSeq)
+  useEffect(() => {
+    if (leaveSplitSeq === seenLeaveSplitRef.current) return
+    seenLeaveSplitRef.current = leaveSplitSeq
+    setSplitMode(false)
+  }, [leaveSplitSeq])
   // A crew session opens as a window over the pane (see CrewChatWindow); a
   // local session taking focus closes it. Only a MOVE between two local
   // sessions counts, so the reload restore (none -> restored) keeps it open.
@@ -226,7 +245,7 @@ export function useActiveSlotState({
   }, [activeSlot])
   // A Crew Mode worker opened from its root's Workers panel leaves Split View, as
   // a sidebar pick does: the grid never shows a worker, so it would hide it.
-  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(s.dashboard.slots.find(sl => sl.key === s.chat.activeSlot)))
+  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(slotRowByKey(s.dashboard.slots, s.chat.activeSlot)))
   useEffect(() => { if (activeIsCrewWorker) setSplitMode(false) }, [activeIsCrewWorker, activeSlot])
   /** Same contract as `clearSplitOnSelect`, for the `embedMode === 'sessions'`
    *  frame where the sidebar IS the whole page. */
@@ -236,9 +255,34 @@ export function useActiveSlotState({
   // memory-personalized tips.
   const tipTemporary = useAppSelector(s => slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.memory_mode === 'temporary')
   const tipBlocked = tipTemporary || splitMode || embedMode === 'sessions'
-  const { tip: activeTip, dismiss: dismissTip } = useTipTrigger(!!slotRunning, tipSuppressed, activeSlot, tipBlocked)
+  const { rawTipTurnId, tipDashboardRunning, tipSlotIncarnation } = useAppSelector(s => {
+    const row = slotRowByKey(s.dashboard.slots, s.chat.activeSlot)
+    const identity = row ? wireTurnIdentity(row) : null
+    return {
+      rawTipTurnId: identity ? `${identity.gen}:${identity.turn}` : null,
+      tipDashboardRunning: row?.running,
+      tipSlotIncarnation: row?.incarnation ?? null,
+    }
+  }, shallowEqual)
+  // A cached pane can make slotLoading false while its switch detail is still
+  // pending. Until that target clears, neither its row nor local false state is
+  // an authoritative idle observation.
+  const tipTurnProvisional = !!slotLoading || slotSwitchTarget === activeSlot
+  const tipTurnId = useTipSurfaceScope({
+    running: !!slotRunning,
+    provisional: tipTurnProvisional,
+    dashboardRunning: tipDashboardRunning,
+    slotKey: activeSlot,
+    rawTurnId: rawTipTurnId,
+    slotIncarnation: tipSlotIncarnation,
+  })
+  const { tip: activeTip, dismiss: dismissTip, error: tipError } = useTipTrigger(
+    !!slotRunning, tipSuppressed, activeSlot, tipBlocked, tipTurnId,
+  )
   const slotState = useAppSelector(s => s.chat.slotState)
-  const contextPct = useAppSelector(s => s.chat.slotContextPct[s.chat.activeSlot ?? ''] ?? 0)
+  // Undefined until the slot has a reading: the meter renders that as unknown,
+  // not as a measured 0%.
+  const contextPct = useAppSelector(s => s.chat.slotContextPct[s.chat.activeSlot ?? ''])
   const contextTokens = useAppSelector(s => s.chat.slotContextTokens?.[s.chat.activeSlot ?? ''])
   // Length only. The two arrays themselves are mutated per streamed sub-agent /
   // tool chunk, and their only consumer is the Activity panel (SidePanel), which
@@ -262,7 +306,7 @@ export function useActiveSlotState({
   return {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   }
 }

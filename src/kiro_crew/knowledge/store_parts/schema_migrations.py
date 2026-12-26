@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from kiro_crew import _sqlite_compat
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.knowledge.store_parts.entity_graph import ENTITY_ALIAS_INDEX, index_entity_aliases
 from kiro_crew.knowledge.store_parts.fulltext_index import FTS_INDEX_VERSION
 from kiro_crew.knowledge.store_parts.source_rows import _without_sync_status
 
@@ -26,8 +28,20 @@ if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
+_ITEMS_FTS_TABLE = """CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+                title, content, tags, content=items, content_rowid=rowid
+            )"""
+
+_ENTITY_TEXT_WRITERS_TABLE = """CREATE TABLE IF NOT EXISTS entity_text_writers (
+                entity_id TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                PRIMARY KEY (entity_id, audience)
+            ) WITHOUT ROWID"""
+
+
 def _init_schema(self: KnowledgeStore):
-    self.db.executescript("""
+    self.db.executescript(
+        """
             CREATE TABLE IF NOT EXISTS sources (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -59,9 +73,9 @@ def _init_schema(self: KnowledgeStore):
             CREATE INDEX IF NOT EXISTS idx_items_source_id ON items(source_id);
             CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                title, content, tags, content=items, content_rowid=rowid
-            );
+            """
+        + _ITEMS_FTS_TABLE
+        + """;
 
             CREATE TABLE IF NOT EXISTS entities (
                 id TEXT PRIMARY KEY,
@@ -74,6 +88,40 @@ def _init_schema(self: KnowledgeStore):
             );
 
             CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
+
+            -- One row per (casefolded alias, entity): the indexed alias lookup
+            -- find_entity uses instead of parsing every entity's aliases. The
+            -- key is Python's str.casefold(), which SQL cannot compute, so the
+            -- writers of entities.aliases (add_entity, add_entity_aliases,
+            -- import_bundle) write it through index_entity_aliases; the
+            -- trigger drops an entity's rows with the entity, whoever deletes
+            -- it. Its key index is created only by _ensure_entity_alias_index,
+            -- after a full fill: see there.
+            CREATE TABLE IF NOT EXISTS entity_aliases (
+                alias_key TEXT NOT NULL,
+                entity_id TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_entity_aliases_entity ON entity_aliases(entity_id);
+
+            CREATE TRIGGER IF NOT EXISTS entity_aliases_del AFTER DELETE ON entities
+            FOR EACH ROW BEGIN
+                DELETE FROM entity_aliases WHERE entity_id = old.id;
+            END;
+
+            -- One row per (entity, audience of a document that wrote its
+            -- description or aliases; '' is Global): knowledge/audience.py
+            -- shows that text to a bot or an app only when it may read every
+            -- audience listed. A row outlives its document, so the text stays
+            -- hidden from readers that never could read the writer.
+            """
+        + _ENTITY_TEXT_WRITERS_TABLE
+        + """;
+
+            CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
+            FOR EACH ROW BEGIN
+                DELETE FROM entity_text_writers WHERE entity_id = old.id;
+            END;
 
             CREATE TABLE IF NOT EXISTS entity_relations (
                 id TEXT PRIMARY KEY,
@@ -236,7 +284,8 @@ def _init_schema(self: KnowledgeStore):
                 dismissed_at TEXT NOT NULL
             );
 
-        """)
+        """
+    )
     self.db.commit()
 
 
@@ -260,8 +309,8 @@ def _ensure_search_indexes_if_empty(self: KnowledgeStore) -> None:
         self.ensure_search_indexes()
 
 
-#: Indexes that only make knowledge search faster. Results never depend on
-#: them, so a store may serve queries before they exist.
+#: Indexes that only make knowledge reads and deletes faster. Results never
+#: depend on them, so a store may serve queries before they exist.
 _SEARCH_INDEXES = (
     # find_entity's case-insensitive fallback; without it every query term
     # that misses the exact name scans the whole table.
@@ -281,6 +330,17 @@ _SEARCH_INDEXES = (
     # memory preparation, and slowed both.
     "CREATE INDEX IF NOT EXISTS idx_items_embed_state "
     "ON items(status, embedding_sig, embedded_at)",
+    # entity_relations.source_item_id references items(id). With foreign keys on,
+    # SQLite checks that reference for every item row a delete removes; without
+    # an index on the child column each check, and the item delete's own
+    # "DELETE FROM entity_relations WHERE source_item_id IN", scans the whole
+    # relations table once per deleted chunk.
+    "CREATE INDEX IF NOT EXISTS idx_entity_relations_source_item "
+    "ON entity_relations(source_item_id)",
+    # The sources list asks which documents were cut (knowledge/partial_index.py)
+    # on every poll. Few or none are, so this keeps it off the items table.
+    "CREATE INDEX IF NOT EXISTS idx_items_partial ON items(source_id) "
+    "WHERE document_lines IS NOT NULL",
 )
 
 
@@ -294,6 +354,7 @@ def has_pending_one_time_work(self: KnowledgeStore) -> bool:
         row[0] for row in self.db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'")
     }
     wanted = {stmt.split(" IF NOT EXISTS ", 1)[1].split()[0] for stmt in self._SEARCH_INDEXES}
+    wanted.add(ENTITY_ALIAS_INDEX)
     if not wanted <= names:
         return True
     version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -311,16 +372,119 @@ def has_embed_state_index(self: KnowledgeStore) -> bool:
 
 
 def ensure_search_indexes(self: KnowledgeStore) -> None:
-    """Create the search-only indexes if missing. O(data) the first time, then a no-op."""
+    """Create the ``_SEARCH_INDEXES`` indexes if missing. O(data) the first time, then a no-op."""
     for stmt in self._SEARCH_INDEXES:
         self.db.execute(stmt)
     self.db.commit()
+    self._ensure_entity_alias_index()
+
+
+def _ensure_entity_alias_index(self: KnowledgeStore) -> None:
+    """Fill ``entity_aliases`` from every entity row, then index it. Once per library.
+
+    Every writer of ``entities.aliases`` keeps the table current from the moment
+    it exists, but a library that predates it holds entities whose aliases were
+    never copied in. Until this has run ``find_entity`` keeps its old scan, so
+    results never depend on it: the index is created in the SAME transaction as
+    the fill, and its presence is the only signal that the table is complete.
+    The fill starts from an empty table so rows the writers already added are
+    not doubled. O(entities with aliases) the first time, a metadata read after.
+    """
+    if self.entity_alias_index_ready():
+        return
+    self.db.execute("BEGIN IMMEDIATE")
+    try:
+        if not self.entity_alias_index_ready():
+            self.db.execute("DELETE FROM entity_aliases")
+            rows = self.db.execute(
+                "SELECT id, aliases FROM entities "
+                "WHERE aliases IS NOT NULL AND aliases NOT IN ('', '[]')"
+            ).fetchall()
+            for row in rows:
+                try:
+                    aliases = json.loads(row["aliases"])
+                except (TypeError, ValueError, RecursionError):
+                    # A damaged legacy value indexes nothing.
+                    continue
+                if isinstance(aliases, list):
+                    index_entity_aliases(self.db, row["id"], aliases, replace=False)
+            self.db.execute(f"CREATE INDEX {ENTITY_ALIAS_INDEX} ON entity_aliases(alias_key)")
+        self.db.execute("COMMIT")
+    except BaseException:
+        _sqlite_compat.rollback_if_open(self.db)
+        raise
 
 
 #: Columns the vector leg's candidate query reads or filters on. A write that
 #: touches none of them (a title or content edit, a job row) leaves every
 #: cached vector matrix valid.
 _VECTOR_ITEM_COLUMNS = "id, embedding, embedding_sig, status, source_id, namespace"
+
+_VECTOR_GENERATION_TABLE = (
+    "CREATE TABLE IF NOT EXISTS vector_generation ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
+)
+
+_VECTOR_GENERATION_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW "
+    "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
+    for name, event in (
+        ("vector_gen_items_ins", "AFTER INSERT ON items"),
+        ("vector_gen_items_del", "AFTER DELETE ON items"),
+        ("vector_gen_items_upd", f"AFTER UPDATE OF {_VECTOR_ITEM_COLUMNS} ON items"),
+        ("vector_gen_locations_ins", "AFTER INSERT ON source_locations"),
+        ("vector_gen_locations_del", "AFTER DELETE ON source_locations"),
+        ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
+    )
+)
+
+
+def _is_as_made(db: sqlite3.Connection, table: str, made: str) -> bool:
+    """Whether *table* is stored as the library makes it, with nothing else defined on it."""
+    return [" ".join(row[0].split()) for row in _defined_on(db, table)] == [_as_stored(made)]
+
+
+def _defined_on(db: sqlite3.Connection, table: str) -> list[tuple[str]]:
+    return db.execute(
+        "SELECT sql FROM sqlite_schema WHERE tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL",
+        (table,),
+    ).fetchall()
+
+
+def _as_stored(made: str) -> str:
+    return " ".join(made.replace(" IF NOT EXISTS", "", 1).split())
+
+
+def own_counter_triggers(db: sqlite3.Connection) -> frozenset[str]:
+    """The stored text of the counter triggers, or none when their table is not the library's.
+
+    The snapshot redactor lets a trigger with this text fire: it only puts a new random
+    number into the one row of ``vector_generation``.
+    """
+    if not _is_as_made(db, "vector_generation", _VECTOR_GENERATION_TABLE):
+        return frozenset()
+    return frozenset(_as_stored(trigger) for trigger in _VECTOR_GENERATION_TRIGGERS)
+
+
+def has_own_text_writers(db: sqlite3.Connection) -> bool:
+    """Whether ``entity_text_writers`` is the library's own table without row ids."""
+    return _is_as_made(db, "entity_text_writers", _ENTITY_TEXT_WRITERS_TABLE)
+
+
+def mark_items_fts_rebuilt_from_rows(db: sqlite3.Connection) -> bool:
+    """Say that SQLite's own ``'rebuild'`` filled the library's ``items_fts``.
+
+    That indexes the rows as they are, without the CJK segmenter, which is the format of
+    version 0, so the next search indexes them again. Another index keeps its number. False
+    when the library's index has a version this build does not know, whose meaning a rebuild
+    would change unseen.
+    """
+    if not _is_as_made(db, "items_fts", _ITEMS_FTS_TABLE):
+        return True
+    if db.execute("PRAGMA user_version").fetchone()[0] > FTS_INDEX_VERSION:
+        return False
+    db.execute("PRAGMA user_version = 0")
+    return True
 
 
 def _ensure_vector_generation(self: KnowledgeStore) -> None:
@@ -335,15 +499,6 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
     repeat a value a cache already holds for different rows.
     """
     db = self.db
-    bump = "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
-    triggers = (
-        ("vector_gen_items_ins", "AFTER INSERT ON items"),
-        ("vector_gen_items_del", "AFTER DELETE ON items"),
-        ("vector_gen_items_upd", f"AFTER UPDATE OF {self._VECTOR_ITEM_COLUMNS} ON items"),
-        ("vector_gen_locations_ins", "AFTER INSERT ON source_locations"),
-        ("vector_gen_locations_del", "AFTER DELETE ON source_locations"),
-        ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
-    )
     # Every open runs this, and a write here would make each open wait on
     # any writer in another process; once everything exists it only reads.
     present = {
@@ -354,17 +509,14 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         ).fetchall()
     }
     if (
-        len(present) == len(triggers) + 1
+        len(present) == len(_VECTOR_GENERATION_TRIGGERS) + 1
         and db.execute("SELECT 1 FROM vector_generation WHERE id = 1").fetchone()
     ):
         return
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS vector_generation ("
-        "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
-    )
+    db.execute(_VECTOR_GENERATION_TABLE)
     db.execute("INSERT OR IGNORE INTO vector_generation (id, gen) VALUES (1, random())")
-    for name, event in triggers:
-        db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW {bump}")
+    for trigger in _VECTOR_GENERATION_TRIGGERS:
+        db.execute(trigger)
 
 
 def vector_generation(self: KnowledgeStore) -> int | None:
@@ -397,6 +549,16 @@ def _migrate(self: KnowledgeStore):
     # NULL on legacy rows -> they fall back to the fuzzy (embedding) dedup tier.
     if "content_hash" not in cols:
         self.db.execute("ALTER TABLE items ADD COLUMN content_hash TEXT")
+    # When this chunk was stored from a failed extraction call (no entities, no
+    # summary, through no fault of the text). NULL on legacy rows and on every
+    # chunk whose call returned a reply, so a NULL claims what the row always did.
+    if "extraction_failed_at" not in cols:
+        self.db.execute("ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
+    # Line figures of a document the chunker cut (knowledge/partial_index.py). NULL
+    # on every chunk of a whole document, and on legacy rows, which never said.
+    for col in ("indexed_lines", "document_lines"):
+        if col not in cols:
+            self.db.execute(f"ALTER TABLE items ADD COLUMN {col} INTEGER")
     # Index created here (not in the CREATE TABLE DDL) so it runs only after the
     # column is guaranteed to exist: on a pre-existing DB the DDL block's
     # CREATE TABLE IF NOT EXISTS is a no-op and the column is added by the ALTER
@@ -487,6 +649,10 @@ def _migrate(self: KnowledgeStore):
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_topic TEXT")
     if "summary_themes" not in src_cols:
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+    # Who reads the source: NULL is Global (every bot, and every row made before
+    # this column), a member id is that one bot (``knowledge/audience.py``).
+    if "audience" not in src_cols:
+        self.db.execute("ALTER TABLE sources ADD COLUMN audience TEXT")
     # Backfill columns on the document-state tables. Each table itself is
     # created by ``_init_schema``, which runs first on every construction, so
     # only the per-column ALTERs belong here.

@@ -71,7 +71,9 @@ def _wire_hold_settlement(orch, slot, mgr):
     settled: list[list[str]] = []
 
     async def _record_settle(deliveries):
-        settled.append([delivery.agent_id for delivery in deliveries])
+        # A held stopped or failed member rides for the give-up notice only, and
+        # the manager's settle skips it (``_settle_owed_reports``).
+        settled.append([delivery.agent_id for delivery in deliveries if not delivery.notice_only])
 
     mgr.settle_queued_delivery = MagicMock(side_effect=_record_settle)
     orch.dashboard_state.subagents = mgr
@@ -169,7 +171,7 @@ class TestWaveDigest:
         # Chunk 2 (final): summary counts + release guidance, and ONLY the
         # remaining members' lines (chunk buffers reset between flushes).
         assert "Batch results 2/2" in final
-        assert "11 ✅" in final and "1 ❌" in final and "of 12 agents" in final
+        assert "11 completed" in final and "1 failed" in final and "of 12 agents" in final
         assert "before spawning any follow-up" in final
         assert "/tmp/w10/result.txt" in final and "/tmp/w11/result.txt" in final
         assert "/tmp/w0/result.txt" not in final  # already delivered in chunk 1
@@ -265,7 +267,7 @@ class TestWaveDigest:
             await _settle(lambda: len(injected) >= 1, what="the wave digest injected")
 
         lines = "\n".join(injected).splitlines()
-        tag = "✅ (partial: backend failed to generate the final response)"
+        tag = "completed (partial: backend failed to generate the final response)"
         assert any(f"`{m0.id}` {tag}" in line for line in lines)
         assert not any(f"`{m1.id}`" in line and "partial" in line for line in lines)
 
@@ -456,7 +458,10 @@ class TestWaveDigest:
         neither is a refusal, which resubmitting would only repeat."""
         import re
 
-        from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
+        from kiro_crew.subagent_wait_reasons import (
+            LANE_SHARE_NEVER_STARTED,
+            QUEUED_WAIT_EXPIRED_TEXT,
+        )
 
         orch = _make_orchestrator()
         orch.sessions = _mock_sessions()
@@ -471,7 +476,7 @@ class TestWaveDigest:
         slot._subagent_deliveries_inflight = 0
         orch.dashboard_state.get_slot = MagicMock(return_value=slot)
         mgr, on_done = self._capture_on_done(orch)
-        total = 4
+        total = 5
         injected: list[str] = []
 
         async def _fake_run_chat(_state, _slot, text, *, _directive_user_origin, **_kw):
@@ -486,6 +491,10 @@ class TestWaveDigest:
         refused = self._member(3, total, error="spawn refused: approval denied")
         refused.result = ""
         refused.result_path = ""
+        # The per-lane share held it to the bound: no memory was short.
+        share_held = self._member(4, total, error=LANE_SHARE_NEVER_STARTED)
+        share_held.result = ""
+        share_held.result_path = ""
         with (
             patch("kiro_crew.dashboard.chat_runner._run_chat", side_effect=_fake_run_chat),
             patch("kiro_crew.subagent_persistence.mark_delivered"),
@@ -494,22 +503,28 @@ class TestWaveDigest:
             # by its own count.
             mgr.batch_members_pending = MagicMock(return_value=True)
             mgr.wave_has_live_nested_spawns = MagicMock(return_value=nested_live)
-            for member in (ran, failed_after_running, never_started, refused):
+            for member in (ran, failed_after_running, never_started, refused, share_held):
                 await on_done(member)
                 await asyncio.sleep(0)
             await _settle(lambda: len(injected) >= 1, what="the wave-close digest injected")
             await _drain_injections(orch)
 
         body = "\n".join(injected)
-        assert "1 ✅ · 3 ❌ · 0 ⏹" in body
-        assert "1 of the ❌ never started" in body
+        assert "1 completed · 4 failed · 0 stopped" in body
+        assert "1 of the failed runs never started, so their" in body
         # A member the spent episode ended is counted too, so the advice waits
         # for memory to ease rather than resubmitting into the same episode.
         assert "resubmit them once memory eases" in body
+        # The share-held member is counted apart, with its own way out.
+        assert (
+            "1 of the failed runs never started because subagents in another lane "
+            "held their turn, so their work was not done: resubmit them once a "
+            "running agent finishes"
+        ) in body
         if not nested_live:
             # The card's own parser still reads the tally line.
             assert re.search(
-                r"^Batch results \d+/\d+ — wave finished: 1 ✅ · 3 ❌ · 0 ⏹ of 4 agents\.",
+                r"^Batch results \d+/\d+ — wave finished: 1 completed · 4 failed · 0 stopped of 5 agents\.",
                 body,
                 re.M,
             )
@@ -865,8 +880,7 @@ class TestWaveDigest:
             "settle on the bare _on_done return is a no-op for this route too"
         )
         assert members[9]._delivery_queued is True, (
-            "the flushing member's own tombstone is deferred to the drain with "
-            "the same debt (issue #4839)"
+            "the flushing member's own tombstone is deferred to the drain with " "the same debt"
         )
         # The debt is parked in the ledger, keyed on the queued announce, and
         # names the flushing member itself plus its held siblings — so the
@@ -1031,7 +1045,7 @@ class TestWaveDigest:
         digest = injected[0]
         assert digest.startswith("[Subagent batch completion event]")
         assert "Batch results 1/1" in digest
-        assert "3 ✅" in digest and "of 3 agents" in digest
+        assert "3 completed" in digest and "of 3 agents" in digest
         assert "before spawning any follow-up" in digest
 
     @pytest.mark.asyncio

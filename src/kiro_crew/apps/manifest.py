@@ -12,7 +12,6 @@ app-specific fields.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 import sys  # noqa: F401 -- callers patch manifest.sys.platform, which PlatformConfig reads
@@ -22,6 +21,37 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX  # noqa: F401
+from kiro_crew.apps import agent_readonly_dirs, credential_masks
+from kiro_crew.apps.desktop_manifest import DesktopConfig
+from kiro_crew.apps.manifest_agent_tools import (  # noqa: F401
+    _BLOCK_KEYS,
+    _ITEM_KEYS,
+    _OBJECT_KEYS,
+    _SCALAR_KEYS,
+    _TOOL_KEYS,
+    DEFAULT_RESULT_CHARS,
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_AGENT_TOOLS_PER_APP,
+    MAX_ARRAY_ITEMS,
+    MAX_NAMESPACE_CHARS,
+    MAX_RESULT_CHARS,
+    MAX_STRING_ARGUMENT_CHARS,
+    MAX_TIMEOUT_SECONDS,
+    MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOL_PROPERTIES,
+    MAX_TOOL_TITLE_CHARS,
+    NAMESPACE_RE,
+    RESULT_MODES,
+    ROUTE_RE,
+    TOOL_NAME_RE,
+    AgentToolDecl,
+    AgentToolsConfig,
+    _is_int,
+    _parse_tool,
+    _property_errors,
+    _schema_errors,
+    tool_namespace,
+)
 from kiro_crew.apps.manifest_containment import (  # noqa: F401
     _AGENT_TEMPLATE_PLACEHOLDER_RE,
     PATH_SCREEN_REFUSAL,
@@ -32,6 +62,7 @@ from kiro_crew.apps.manifest_containment import (  # noqa: F401
     _declared_agent_names,
     _has_dotdot_segment,
     _is_rooted_path,
+    _is_shipped_builtin_root,
     app_root_containment,
     contain_command_agents,
     contained_in_screened_root,
@@ -51,7 +82,6 @@ from kiro_crew.apps.manifest_contributes import (  # noqa: F401
     _MAX_KEYWORD,
     _MAX_KEYWORDS,
     _MAX_LINK_OPEN_HOSTS,
-    _MAX_LINK_PREVIEW_HOSTS,
     _MAX_MESSAGE_ACTION_TITLE,
     _MAX_PANEL_TABS_PER_APP,
     _MAX_PROMPT_TEMPLATE,
@@ -105,6 +135,29 @@ from kiro_crew.apps.manifest_contributes import (  # noqa: F401
     _normalize_status_path,
     _strict_int,
 )
+from kiro_crew.apps.manifest_guide_targets import (  # noqa: F401
+    _CONTROL_RE,
+    _GUIDE_TARGET_KEYS,
+    GUIDE_TARGET_ID_RE,
+    MAX_GUIDE_TARGET_ID,
+    MAX_GUIDE_TARGET_LABEL,
+    MAX_GUIDE_TARGET_PAGE,
+    MAX_GUIDE_TARGETS_PER_APP,
+    GuideTarget,
+    GuideTargetsConfig,
+    normalize_page,
+)
+from kiro_crew.apps.manifest_memory_providers import (  # noqa: F401
+    _MEMORY_PROVIDER_KEYS,
+    MAX_MEMORY_PROVIDERS_PER_APP,
+    MEMORY_PROVIDER_DESCRIPTION_MAX,
+    MEMORY_PROVIDER_ID_RE,
+    MEMORY_PROVIDER_NAME_MAX,
+    MEMORY_PROVIDER_PAGE_RE,
+    MEMORY_PROVIDER_ROUTE_RE,
+    MemoryProviderDecl,
+    MemoryProvidersConfig,
+)
 from kiro_crew.apps.manifest_names import (  # noqa: F401
     APP_NAME_MAX_LENGTH,
     KEBAB_RE,
@@ -115,6 +168,7 @@ from kiro_crew.apps.manifest_names import (  # noqa: F401
     SEMVER_RE,
     UNPORTABLE_APP_NAMES,
     app_name_error,
+    is_app_dir_name,
     is_reserved_app_name,
 )
 from kiro_crew.apps.manifest_sections import (  # noqa: F401
@@ -122,6 +176,9 @@ from kiro_crew.apps.manifest_sections import (  # noqa: F401
     _L10N_QUOTED_CHARS,
     _L10N_QUOTED_KEYS,
     _OVERLAY_SLUG_RE,
+    BOT_GRANT_FAMILIES,
+    BOT_GRANT_FAMILY,
+    BOT_SCOPE_NAMES,
     L10N_LOCALE_RE,
     L10N_TEXT_CAPS,
     LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT,
@@ -149,17 +206,29 @@ from kiro_crew.apps.manifest_sections import (  # noqa: F401
     UIOverlay,
     UIPage,
     UISidebar,
+    _bot_scopes,
     _granted_list,
     _l10n_quoted,
     _sidebar_order,
-    clamp_lifecycle_timeout,
+    bot_grant_entries,
     lifecycle_timeout_error,
-    lifecycle_timeout_seconds,
     logger,
+)
+from kiro_crew.apps.manifest_session_create import (  # noqa: F401
+    _SESSION_CREATE_KEYS,
+    MAX_SESSION_CREATE_ENDPOINT,
+    MAX_SESSION_CREATE_ID,
+    MAX_SESSION_CREATE_ITEMS_PER_APP,
+    MAX_SESSION_CREATE_LABEL,
+    SESSION_CREATE_ID_RE,
+    SessionCreateItem,
+    SessionCreateItemsConfig,
+    _session_create_len,
 )
 from kiro_crew.apps.store_links import sanitize_links
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
+from kiro_crew.user_json import loads_user_json
 
 # This module is the facade of the app manifest: every name is reached through it as
 # ``kiro_crew.apps.manifest.<name>``. It keeps ``AppManifest`` itself, the cron grant rule
@@ -172,6 +241,8 @@ from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 #   ``manifest_containment`` -- app-root path containment and contributed-agent containment
 #   ``manifest_sections`` -- the typed ``app.json`` blocks other than ``contributes``
 #   ``manifest_contributes`` -- the ``contributes`` block and its caps
+#   ``manifest_session_create`` -- the ``contributes.sessionCreateItems`` rows
+#   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
 
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
@@ -187,6 +258,8 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout": "a whole number of seconds",
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
+    "auto_pause_after_failures": "a whole number of failed runs",
+    "alert_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -221,11 +294,14 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #: Enumerated from the core registrations of that namespace, which are the only place
 #: this list can be derived from:
 #:
-#: * ``apps/routes.py`` ``setup_routes`` -- ``manifest``, ``config``, and the lifecycle
+#: * ``apps/routes.py`` ``register_app_routes`` -- ``manifest``, ``config``, and the lifecycle
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
-#:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``
+#:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
+#:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
+#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
+#: * ``apps/sel_routes.py`` -- ``_sel``
 #:
 #: A NEW core route mounted under ``/api/apps/{name}/`` MUST be added here in the same
 #: commit, or an app can claim it; ``test_file_menu_items.py`` scans those sources and
@@ -235,14 +311,20 @@ def cron_permission_error(manifest: AppManifest) -> str:
 CORE_APP_ROUTE_SEGMENTS = frozenset(
     {
         "_jobs",
+        "_sel",
+        "artifacts",
+        "bot-grants",
+        "browser-sites",
         "config",
         "dev",
         "disable",
         "enable",
         "frames",
+        "kiro",
         "manifest",
         "migrate-cleanup",
         "open",
+        "owner-ceilings",
         "token",
         "uninstall",
         "update",
@@ -339,7 +421,8 @@ def app_endpoint_allowed(
     # at install, so those apps could not contribute a row at all.
     #
     # It is a per-caller flag rather than a blanket widening because this is the ONE
-    # shared endpoint check (see ``test_app_endpoint_allowed_is_the_one_shared_check``)
+    # shared endpoint check (its edges are pinned by
+    # ``test_app_endpoint_allowed_is_the_one_shared_check``)
     # and its other caller, the publish-provider registry in ``routes_listing.py``, states
     # ``/api/apps/<app>/`` as its contract in its own refusal message. Widening the
     # helper for everyone would have broadened that surface silently.
@@ -360,6 +443,34 @@ def app_endpoint_allowed(
         segment = _SEGMENT_BOUNDARY_RE.split(normalized.removeprefix(prefix), 1)[0]
         return segment not in reserved
     return False
+
+
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+
+def api_entry_errors(app_name: str, entries: list[str]) -> list[str]:
+    """Refuse a ``permissions.api`` prefix entry that names fewer than two path
+    segments before its first ``*``.
+
+    ``dashboard.token_auth_app_scope._api_pattern_matches`` reads such an entry
+    (``*``, ``/*``, ``/api``, ``/api/*``, ``/api*``, ``/a*``, ``/*/*``) as a grant of
+    every dashboard route. An ``=`` exact entry names one path and is kept, and so is
+    an inner one-segment ``*`` after two literal segments (``/api/crons/*/enable``).
+    """
+    errors: list[str] = []
+    for entry in entries:
+        pattern = entry.strip()
+        # A blank entry matches nothing at runtime, and an ``=`` entry names one path.
+        if not pattern or pattern.startswith("="):  # EXACT_API_ENTRY_MARK
+            continue
+        literal = pattern.split("*", 1)[0]
+        if len([seg for seg in literal.split(_URL_PATH_SEP) if seg]) < 2:
+            errors.append(
+                f"permissions.api entry {entry!r} covers too wide a prefix: name at "
+                f"least two path segments before any '*', such as '/api/apps/{app_name}/*'"
+            )
+    return errors
 
 
 #: Bounds for top-level config ownership declarations. These mirror the generic
@@ -397,8 +508,34 @@ _KNOWN_FIELDS = frozenset(
         "notifications",
         "contributes",
         "l10n",
+        "desktop",
+        "agentTools",
+        "credentialMasks",
+        "agentReadOnlyDirs",
+        "ownerCeilings",
     }
 )
+
+
+def _owner_ceilings(data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The ``ownerCeilings`` declaration and its errors (``apps.owner_ceiling_shape``).
+
+    The grammar is imported only for a manifest that declares one, so a process that
+    parses manifests without it (an MCP server's listing) loads no module for it.
+    """
+    if data.get("ownerCeilings") is None:
+        return [], []
+    from kiro_crew.apps import owner_ceiling_shape  # noqa: PLC0415
+
+    return owner_ceiling_shape.parse_declaration(data["ownerCeilings"], data.get("name"))
+
+
+def _optional_text(value: Any) -> str:
+    """An optional display string from app.json: JSON ``null`` is no value.
+
+    ``str(None)`` would show the word "None" as the app's author or licence.
+    """
+    return "" if value is None else str(value)
 
 
 @dataclass
@@ -474,6 +611,20 @@ class AppManifest:
     # --- Listing copy per locale (content, never trust; see L10nConfig) ---
     l10n: L10nConfig = field(default_factory=L10nConfig)
 
+    # --- Windows and global shortcuts the desktop shell hosts (desktop_manifest) ---
+    desktop: DesktopConfig = field(default_factory=DesktopConfig)
+    # --- MCP tools the app serves from its own process (see manifest_agent_tools) ---
+    agentTools: AgentToolsConfig = field(default_factory=AgentToolsConfig)  # noqa: N815
+    # --- Files under the app's own data dir the sandbox hides (apps.credential_masks) ---
+    credentialMasks: list[str] = field(default_factory=list)  # noqa: N815
+    credential_masks_errors: list[str] = field(default_factory=list, repr=False)
+    # --- Dirs under the app's own data dir agents may read, never write (agent_readonly_dirs) ---
+    agentReadOnlyDirs: list[str] = field(default_factory=list)  # noqa: N815
+    agent_readonly_dirs_errors: list[str] = field(default_factory=list, repr=False)
+    # --- Data-home files only the owner edits, in core (owner_ceiling_shape) ---
+    ownerCeilings: list[dict[str, Any]] = field(default_factory=list)  # noqa: N815
+    owner_ceilings_errors: list[str] = field(default_factory=list, repr=False)
+
     # --- Discovery ---
     tags: list[str] = field(default_factory=list)
     jobFamilies: list[str] = field(default_factory=list)  # noqa: N815
@@ -520,6 +671,9 @@ class AppManifest:
             name_error = app_name_error(self.name)
             if name_error:
                 errors.append(name_error)
+            elif self.backend.webOrigin and len(self.name) > 63:
+                # The name becomes a DNS label in its web origin's host name.
+                errors.append("backend.webOrigin needs an app name of at most 63 characters")
 
         if not self.version:
             errors.append("missing required field: version")
@@ -534,6 +688,9 @@ class AppManifest:
 
         if self.config_keys_error:
             errors.append(self.config_keys_error)
+        errors.extend(self.credential_masks_errors)
+        errors.extend(self.agent_readonly_dirs_errors)
+        errors.extend(self.owner_ceilings_errors)
 
         # Path containment check on all app-root-relative resource paths.
         # Canonical (screened canonicalisation + is_relative_to) when app_root is known; lexical
@@ -555,6 +712,19 @@ class AppManifest:
         if refusal:
             report_path(refusal, f"ui.entry {refusal}: {self.ui.entry!r}")
 
+        if self.ui.startup:
+            refusal = path_refusal(self.ui.startup)
+            if refusal:
+                report_path(refusal, f"ui.startup {refusal}: {self.ui.startup!r}")
+            # The same rule admission applies on every read: a plain script path the
+            # browser cannot normalize out of ui/. Local import: startup_modules
+            # imports the app records module, which imports this one.
+            from kiro_crew.apps.startup_modules import entry_refusal
+
+            startup_refusal = entry_refusal(self.ui.startup)
+            if startup_refusal:
+                errors.append(f"ui.startup refused: {startup_refusal}")
+
         refusal = path_refusal(self.backend.entryPoint)
         if refusal:
             report_path(refusal, f"backend.entryPoint {refusal}: {self.backend.entryPoint!r}")
@@ -565,6 +735,12 @@ class AppManifest:
             refusal = path_refusal(tab.entry)
             if refusal:
                 report_path(refusal, f"contributes.panelTabs entry {refusal}: {tab.entry!r}")
+        # A desktop window's entry is mounted by the same ESM host as a panel tab.
+        errors.extend(self.desktop.validate())
+        for window in self.desktop.windows:
+            refusal = path_refusal(window.entry)
+            if refusal:
+                report_path(refusal, f"desktop.windows entry {refusal}: {window.entry!r}")
         # A link-preview entry is imported by the same ESM host, so same check.
         for preview in self.contributes.linkPreviews:
             refusal = path_refusal(preview.entry)
@@ -578,9 +754,15 @@ class AppManifest:
                     refusal, f"contributes.messageActions entry {refusal}: {action.entry!r}"
                 )
         for link_open in self.contributes.linkOpen:
-            refusal = path_refusal(link_open.entry)
+            refusal = path_refusal(link_open.entry) if link_open.entry else ""
             if refusal:
                 report_path(refusal, f"contributes.linkOpen entry {refusal}: {link_open.entry!r}")
+            # The link opens on the app's own page, so there must be one (AppHost
+            # mounts ``ui.entry``; without it the page is a placeholder).
+            if link_open.page_param and not (self.ui.entry and self.ui.pages):
+                errors.append(
+                    f"contributes.linkOpen[{link_open.id}]: page needs ui.entry and ui.pages"
+                )
         # A composer-action entry is imported by the same frame bootstrap.
         for composer in self.contributes.composerActions:
             refusal = path_refusal(composer.entry)
@@ -604,21 +786,25 @@ class AppManifest:
             refusal = path_refusal(page.entryPoint)
             if refusal:
                 report_path(refusal, f"ui page entryPoint {refusal}: {page.entryPoint!r}")
+            errors.extend(page.opens_path_param_errors())
 
         # UI overlay validation
+        errors.extend(self.ui.frame_source_errors())
+        errors.extend(self.permissions.list_errors())
+        errors.extend(api_entry_errors(self.name, self.permissions.api))
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:
                 errors.append("ui overlay missing required field: id")
                 continue
-            if not _OVERLAY_SLUG_RE.match(overlay.id):
+            if not _OVERLAY_SLUG_RE.fullmatch(overlay.id):
                 errors.append(f"ui overlay id must be kebab-case: {overlay.id!r}")
             if overlay.id in seen_overlay_ids:
                 errors.append(f"ui overlay duplicate id: {overlay.id!r}")
             seen_overlay_ids.add(overlay.id)
             if not overlay.replaces:
                 errors.append(f"ui overlay {overlay.id!r} missing required field: replaces")
-            elif not _OVERLAY_SLUG_RE.match(overlay.replaces):
+            elif not _OVERLAY_SLUG_RE.fullmatch(overlay.replaces):
                 errors.append(
                     f"ui overlay {overlay.id!r}: replaces must be kebab-case: "
                     f"{overlay.replaces!r}"
@@ -669,7 +855,12 @@ class AppManifest:
         # at start-up, for its config keys, and the cron service is heavy.
         if self.crons:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
+            from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
+            from kiro_crew.cron_service.model import (
+                validate_alert_after_failures,
+                validate_auto_pause_after_failures,
+            )
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -681,6 +872,8 @@ class AppManifest:
                 errors.append(
                     f"cron entry {cron.name!r}: 'command' and 'script' are mutually exclusive"
                 )
+            if script_error := cron.script_spec_error():
+                errors.append(script_error)
             # Calendar fields are validated HERE as well as at the persistence
             # owner. register_app_crons_with_service catches a per-job
             # ValueError, logs it and moves on, so a bad zone shipped in a
@@ -694,6 +887,15 @@ class AppManifest:
                     f"(expected {_CRON_FIELD_JSON_TYPES.get(_bad, 'a different type')}); "
                     f"the value was ignored"
                 )
+            # The scheduler strips these names from job.env before every run
+            # (cron_job_env_without_reserved), so an entry here never applies;
+            # saying so at validate time is the only channel the author reads.
+            for _key in cron.env:
+                if _key.upper() in CRON_RESERVED_ENV_KEYS:
+                    errors.append(
+                        f"cron entry {cron.name!r}: env {_key!r} cannot be set from an "
+                        f"app manifest and is removed before the job runs; delete it from env"
+                    )
             if cron.timezone and not is_valid_timezone(cron.timezone):
                 errors.append(
                     f"cron entry {cron.name!r}: unknown timezone: {cron.timezone!r} "
@@ -714,6 +916,16 @@ class AppManifest:
                 )
             except ValueError as exc:
                 errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.auto_pause_after_failures is not None:
+                try:
+                    validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.alert_after_failures is not None:
+                try:
+                    validate_alert_after_failures(cron.alert_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:
                 errors.append(
                     f"cron entry {cron.name!r}: 'enabled' must be a JSON boolean "
@@ -746,6 +958,18 @@ class AppManifest:
         # prompt/argument agreement, matcher kind, entry paths, and the file-menu
         # surfaces / when-filter grammar.
         errors.extend(self.contributes.validate())
+
+        # Agent tools: shape, the core-enforced schema subset, the app's namespace, and
+        # no strictSession on a process-backed app. Imported here: app_frame imports
+        # the manager, which imports this module.
+        from kiro_crew.apps.app_frame import process_backed
+
+        errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
+        errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
         # The prompt is app-authored, so letting it name any host agent would let an
@@ -789,6 +1013,15 @@ class AppManifest:
                     f"or /apps/{self.name}/api/ "
                     "(no traversal, no other app's namespace, no core route)"
                 )
+        # Same check for a Sessions New row, kept to the in-gateway namespace
+        # (`/api/apps/<app>/`), the one shape the row's contract documents.
+        for row in self.contributes.sessionCreateItems.items:
+            if not app_endpoint_allowed(self.name, row.endpoint):
+                errors.append(
+                    f"contributes.sessionCreateItems[{row.id}]: endpoint {row.endpoint!r} "
+                    f"must route under /api/apps/{self.name}/ "
+                    "(no traversal, no other app's namespace, no core route)"
+                )
 
         return errors
 
@@ -806,6 +1039,18 @@ class AppManifest:
         }
         if self.config_keys:
             body["config_keys"] = sorted(self.config_keys)
+        if self.credentialMasks:
+            # Dropping an entry unmasks one of the app's credential files, so tampering
+            # must invalidate the signature. Only when non-empty, so a manifest signed
+            # before this key existed keeps producing the identical payload.
+            body["credentialMasks"] = sorted(self.credentialMasks)
+        if self.agentReadOnlyDirs:
+            # Dropping an entry lets agents write a directory the app fences, so tampering
+            # must invalidate the signature. Only when non-empty, like the masks above.
+            body["agentReadOnlyDirs"] = sorted(self.agentReadOnlyDirs)
+        if self.ownerCeilings:
+            # Which data-home file the owner's page writes, and what it may hold.
+            body["ownerCeilings"] = self.ownerCeilings
         if self.notifications.channels:
             # Channel declarations gate what an app may push and at which
             # default priority -- tampering must invalidate the signature.
@@ -838,6 +1083,8 @@ class AppManifest:
             or self.contributes.linkOpen
             or self.contributes.composerActions
             or self.contributes.selectionActions
+            # A Sessions New row's `endpoint` decides which project a new session opens on.
+            or self.contributes.sessionCreateItems.items
         ):
             # A contributed command's `prompt` is sent to an agent with tools as if
             # the reader typed it, and `autoSend` fires it without a further
@@ -973,12 +1220,24 @@ class AppManifest:
             # Included only when non-empty so manifests signed before platform was
             # covered keep producing the identical payload.
             body["platform"] = platform_d
+        desktop_d = self.desktop.to_dict()
+        if desktop_d:
+            # Each window's `entry` is an ESM module run in the dashboard's origin, and
+            # each shortcut claims a system-wide chord, so both are publisher intent.
+            # Included only when non-empty so earlier manifests keep their payload.
+            body["desktop"] = desktop_d
         publish_provider_d = self.publishProvider.to_dict()
         if publish_provider_d:
             # `endpoint` is where the artifact page POSTs the reader's artifact, like the
             # signed `contributes.fileMenuItems[].endpoint`. Non-empty only, so manifests
             # that never declared it keep producing the identical payload.
             body["publishProvider"] = publish_provider_d
+        agent_tools_d = self.agentTools.to_dict()
+        if agent_tools_d:
+            # A tool's description is text every agent reads as an instruction, and
+            # `route` decides which of the app's routes its calls reach. Non-empty only,
+            # so manifests that never declared tools keep producing the identical payload.
+            body["agentTools"] = agent_tools_d
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     # -----------------------------------------------------------------
@@ -1013,6 +1272,12 @@ class AppManifest:
             d["mcpServers"] = self.mcpServers
         if self.config_keys:
             d["config_keys"] = self.config_keys
+        if self.credentialMasks:
+            d["credentialMasks"] = list(self.credentialMasks)
+        if self.agentReadOnlyDirs:
+            d["agentReadOnlyDirs"] = list(self.agentReadOnlyDirs)
+        if self.ownerCeilings:
+            d["ownerCeilings"] = list(self.ownerCeilings)
         if self.crons:
             d["crons"] = [c.to_dict() for c in self.crons]
         ui_d = self.ui.to_dict()
@@ -1045,6 +1310,12 @@ class AppManifest:
         l10n_d = self.l10n.to_dict()
         if l10n_d:
             d["l10n"] = l10n_d
+        desktop_d = self.desktop.to_dict()
+        if desktop_d:
+            d["desktop"] = desktop_d
+        agent_tools_d = self.agentTools.to_dict()
+        if agent_tools_d:
+            d["agentTools"] = agent_tools_d
         if self.tags:
             d["tags"] = self.tags
         if self.jobFamilies:
@@ -1141,6 +1412,20 @@ class AppManifest:
             else NotificationsConfig()
         )
 
+        # ``mcpServers`` accepts exactly what ``dict(...)`` accepts -- an object, and
+        # the empty ``[]`` / ``""`` forms that yield ``{}`` -- and turns a genuine
+        # non-object (a scalar or bool, where ``dict`` raises TypeError; a non-empty
+        # list or string, where it raises ValueError) into ONE clear ``ValueError``.
+        # The raise is deliberate: a reader that skips ``validate`` then fails
+        # closed, because ``get_app_manifest`` returns ``None`` on a parse error, so
+        # the ownership PUT and the boot prune treat the manifest as UNREADABLE and
+        # keep the app's live bridges rather than reading an empty map as "declares
+        # none". The install path surfaces this ``ValueError`` as a clean refusal.
+        try:
+            mcp_servers = dict(data.get("mcpServers", {}))  # noqa: N806
+        except (TypeError, ValueError) as exc:
+            raise ValueError("mcpServers must be an object") from exc
+
         contrib_raw = data.get("contributes", {})
         contributes = (
             Contributes.from_dict(contrib_raw)
@@ -1151,14 +1436,15 @@ class AppManifest:
             # error and no rows. `bad_block` carries it to `validate`.
             else Contributes(bad_block=True)
         )
+        owner_ceilings, owner_ceilings_errors = _owner_ceilings(data)
 
         return cls(
             name=str(data.get("name", "")),
             version=str(data.get("version", "")),
             displayName=str(data.get("displayName", "")),  # noqa: N815
             description=str(data.get("description", "")),
-            author=str(data.get("author", "")),
-            license=str(data.get("license", "")),
+            author=_optional_text(data.get("author")),
+            license=_optional_text(data.get("license")),
             minKiroCrewVersion=str(data.get("minKiroCrewVersion", "")),  # noqa: N815
             signer=str(data.get("signer", "")),
             signature=str(data.get("signature", "")),
@@ -1175,7 +1461,7 @@ class AppManifest:
             sops=[
                 str(s) for s in (data["sops"] if isinstance(data.get("sops"), list) else []) if s
             ],
-            mcpServers=dict(data.get("mcpServers", {})),  # noqa: N815
+            mcpServers=mcp_servers,  # noqa: N815
             config_keys=config_keys,
             config_keys_error=config_keys_error,
             crons=crons,
@@ -1189,6 +1475,26 @@ class AppManifest:
             notifications=notifications,
             contributes=contributes,
             l10n=L10nConfig.from_value(data.get("l10n")),
+            desktop=DesktopConfig.from_value(data.get("desktop")),
+            agentTools=AgentToolsConfig.from_value(data.get("agentTools")),  # noqa: N815
+            credentialMasks=list(  # noqa: N815
+                credential_masks.valid_entries(data.get(credential_masks.MANIFEST_KEY))
+            ),
+            credential_masks_errors=credential_masks.declaration_errors(
+                data.get(credential_masks.MANIFEST_KEY)
+            ),
+            agentReadOnlyDirs=list(  # noqa: N815
+                agent_readonly_dirs.valid_entries(data.get(agent_readonly_dirs.MANIFEST_KEY))
+            ),
+            agent_readonly_dirs_errors=[
+                *agent_readonly_dirs.declaration_errors(data.get(agent_readonly_dirs.MANIFEST_KEY)),
+                *agent_readonly_dirs.mask_conflict_errors(
+                    data.get(agent_readonly_dirs.MANIFEST_KEY),
+                    data.get(credential_masks.MANIFEST_KEY),
+                ),
+            ],
+            ownerCeilings=owner_ceilings,  # noqa: N815
+            owner_ceilings_errors=owner_ceilings_errors,
             tags=[
                 str(t) for t in (data["tags"] if isinstance(data.get("tags"), list) else []) if t
             ],
@@ -1203,7 +1509,7 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)
@@ -1233,7 +1539,7 @@ NODE_ENTRY_POINT_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
 
 #: The suffix the backend spawn launches as a shell script (``backend.type:
 #: "exec"`` chooses the same branch by declaration, and so does an extensionless
-#: executable whose first line is a shebang naming no ``python``).
+#: file whose first line is a shebang naming no ``python``).
 SHELL_ENTRY_POINT_SUFFIX = ".sh"
 
 
@@ -1248,28 +1554,29 @@ def spawn_launches_entry_point_as_python(manifest: AppManifest, app_root: Path) 
     transport block after the launch is built) -- and a node or shell child gets
     none of the three: its dependencies land beside it, unreachable. Mirrors the
     spawn's own dispatch (``_start_app_backend_body``, ``_is_shell_entry``): an
-    explicit ``backend.type`` of ``node`` or ``exec``, a node suffix, or ``.sh``
-    is not Python; an extensionless EXECUTABLE whose first line is a shebang
-    naming no ``python`` is a shell launcher; everything else -- ``.py``, a dotted
+    explicit ``backend.type`` alone decides, and only ``node`` and ``exec`` are
+    not Python. With none, a node suffix or ``.sh`` is not Python; an
+    extensionless file whose first line is a shebang naming no ``python`` is a
+    shell launcher, executable or not; everything else -- ``.py``, a dotted
     file name such as ``server.main``, an extensionless script the spawn feeds
     to the interpreter -- is Python. Asked of the tree the spawn will resolve
-    the name under, like :func:`file_entry_point_refusal`; an extensionless
-    entry that is not there yet is judged by name alone.
+    the name under; an extensionless entry :func:`file_entry_point_refusal`
+    refuses, one that is not there yet included, is judged by name alone.
     """
     entry_point = manifest.backend.entryPoint
-    if manifest.backend.type in ("node", "exec"):
-        return False
+    if manifest.backend.type:
+        return manifest.backend.type not in ("node", "exec")
     if entry_point.endswith(NODE_ENTRY_POINT_SUFFIXES) or entry_point.endswith(
         SHELL_ENTRY_POINT_SUFFIX
     ):
         return False
     if "." in entry_point.rsplit("/", 1)[-1]:
         return True
-    entry = app_root / entry_point
+    # Never open what the spawn would refuse: a FIFO with no writer blocks the open.
+    if file_entry_point_refusal(entry_point, app_root):
+        return True
     try:
-        if not os.access(entry, os.X_OK):
-            return True
-        with open(entry, "rb") as fh:
+        with open(app_root / entry_point, "rb") as fh:
             first_line = fh.readline(256)
     except OSError:
         return True
@@ -1386,13 +1693,10 @@ def requirements_in_tree(app_root: Path, req_file: Path) -> tuple[Path, Path] | 
     """The strictly-resolved ``(app_root, requirements.txt)`` pair when *req_file*
     is one the runtime will read, else ``None``.
 
-    The provisioner's own acceptance rule for the file, spelled once: the entry
-    must strictly resolve (a dangling link is ``None``) to a regular file (a
-    directory is ``None``) inside the strictly-resolved app root (a link that
-    escapes it is ``None``), no larger than :data:`REQUIREMENTS_TXT_MAX_BYTES`
-    (an oversized file is ``None``; the provisioner's bounded read refuses it).
-    ``requirements.txt -> requirements/prod.txt`` is legitimate layout and
-    resolves.
+    The provisioner's acceptance rule for the file, spelled once in :func:`requirements_verdict`
+    with the cause of each refusal: the entry must strictly resolve to a regular file inside the
+    strictly-resolved app root, no larger than :data:`REQUIREMENTS_TXT_MAX_BYTES`. A link such as
+    ``requirements.txt -> requirements/prod.txt`` that stays inside the root resolves.
 
     Three callers, one rule. ``backend_runtime/provisioning.py``'s provisioning read and its
     activation gate use it as the fast refusal before their descriptor-pinned,
@@ -1402,29 +1706,38 @@ def requirements_in_tree(app_root: Path, req_file: Path) -> tuple[Path, Path] | 
     gate uses it to predict what those two will do, so it never waives a file the
     provisioner would refuse. ``None`` on any resolution error, so no caller catches here.
     """
+    return requirements_verdict(app_root, req_file)[0]
+
+
+def requirements_verdict(app_root: Path, req_file: Path) -> tuple[tuple[Path, Path] | None, str]:
+    """The rule itself: ``(pair, "")`` on accept, else ``(None, cause)`` naming no path."""
+    cause = "the app directory could not be resolved"
     try:
         root_resolved = app_root.resolve(strict=True)
+        cause = "it is missing, a dangling symlink or a symlink loop"
         target = req_file.resolve(strict=True)
-        if not target.is_file() or not target.is_relative_to(root_resolved):
-            return None
+        cause = "it could not be read"
+        if not target.is_file():
+            return None, "it is not a regular file"
+        if not target.is_relative_to(root_resolved):
+            return None, "it resolves outside the app directory (only in-tree links are followed)"
         if target.stat().st_size > REQUIREMENTS_TXT_MAX_BYTES:
-            return None
-    except (OSError, RuntimeError):
-        # RuntimeError: a symlink loop, which Path.resolve raises as such before
-        # Python 3.13 (ELOOP, an OSError, from then on). Either way "not a file
-        # the runtime will read", never an exception for a caller to turn into a
-        # 500.
-        return None
-    return root_resolved, target
+            return None, f"it is larger than the {REQUIREMENTS_TXT_MAX_BYTES}-byte size cap"
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop before Python 3.13
+        return None, cause
+    return (root_resolved, target), ""
 
 
-#: Cron helpers served as attributes of this module on first access, so
+#: Helpers served as attributes of this module on first access, so
 #: ``kiro_crew.apps.manifest.<name>`` is the object its home module holds. The
-#: cron service is heavy and the stdio MCP servers read manifests at start-up.
+#: cron service is heavy and the stdio MCP servers read manifests at start-up; the
+#: lifecycle-timeout bound runs only when a script is about to run.
 _LAZY_CRON_NAMES: dict[str, str] = {
     "is_valid_skip_date": "kiro_crew.cron",
     "is_valid_timezone": "kiro_crew.cron",
     "validate_create_timeouts": "kiro_crew.cron_service.fields",
+    "clamp_lifecycle_timeout": "kiro_crew.apps.manifest_lifecycle_timeouts",
+    "lifecycle_timeout_seconds": "kiro_crew.apps.manifest_lifecycle_timeouts",
 }
 
 

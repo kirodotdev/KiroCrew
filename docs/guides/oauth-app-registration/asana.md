@@ -9,7 +9,7 @@ Kiro Crew connects to the Asana V2 MCP server at `https://mcp.asana.com/v2/mcp`.
 - An Asana account that is a member of the workspace or organization the agents should work in. The developer console is available to any Asana user; no paid developer program is needed.
 - Know whether your Asana domain is on the Enterprise+ or Legacy Enterprise tier with app management turned on. Asana's MCP page says the MCP client app "must not be blocked in your workspace via Asana app management. If it is, you will be prompted to send a request for your admin to unblock the app for your domain when trying to authorize." If that is your situation, find out who your super admin is before you start.
 - A running Kiro Crew gateway with the dashboard open.
-- Note the exact redirect URI you will register: `http://127.0.0.1:48102/callback`. It is plain HTTP on the loopback interface. Kiro Crew's callback listener runs inside kiro-cli on the loopback interface over plain HTTP only; an https loopback is not possible.
+- Note the exact redirect URI you will register: `http://127.0.0.1:48102/callback`. It is plain HTTP on the loopback interface. The callback listener (kiro-cli's own, or the gateway's when the **MCP sign-in by Kiro Crew** feature preview runs the sign-in) binds `127.0.0.1` on that port over plain HTTP only; an https loopback is not possible.
 - Tokens from an MCP app work only against the MCP server: "Tokens issued for MCP apps only work with the MCP server ... If you need to make standard Asana API requests, create a separate API app." Do not reuse an existing Asana API app for this.
 
 ## 1. Create the app
@@ -61,7 +61,7 @@ Two protocol details worth knowing when reading Kiro Crew logs:
 
 ## 5. Enter the credentials in Kiro Crew
 
-1. Open the Kiro Crew dashboard and go to **Settings → OAuth Apps → Asana card**.
+1. Open the Kiro Crew dashboard and go to **Settings → Connections → Asana card**.
 2. Paste the value from step 1.6 into **Client ID**.
 3. Paste the client secret into **Client secret**.
 4. Use the card's copy button for the redirect URI to double-check that the Asana app holds exactly `http://127.0.0.1:48102/callback`.
@@ -73,7 +73,7 @@ Asana requires the secret at token exchange (`client_secret` is marked "required
 
 ## 6. Verify the connection
 
-1. Open **Customize → Connections**. The Asana card should read **Connect** instead of **Needs configuration**.
+1. Open **Settings → Connections**. The Asana card should read **Connect** instead of **Needs configuration**.
 2. Click **Connect**. An app.asana.com page opens. Sign in if prompted, review the request, and click **Allow**. The page shows the **App name** from step 1.3 and the account being authorized; if the wrong Asana account is shown, sign out of Asana in that browser first and start again from the card.
 3. Local installs return to the dashboard automatically; remote installs show the paste box described in section 2. If the browser instead shows a plain-text error before any consent page, Asana says that happens when "either the `client_id` or `redirect_uri` do not match": compare the Client ID on the card with the console, and the redirect URL with `http://127.0.0.1:48102/callback` character by character.
 4. The card should now read **Connected**.

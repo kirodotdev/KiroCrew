@@ -19,6 +19,7 @@ import { appsMutingSessions } from '../../hooks/sessionMute'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 type Overlay = ReturnType<typeof useOptimisticConfigPaths>
 
@@ -39,17 +40,20 @@ function AppMuteRow({
 }) {
   const path = ['apps', app.name, 'mute_sessions'].join('.')
   const name = appDisplayName(app)
-  const mut = useMutation(
-    overlay.mutationOpts<boolean>({
+  const mut = useMutation({
+    ...overlay.mutationOpts<boolean>({
       queryKey: ['kirocrewConfig'],
       mutationFn: (value: boolean) => api.patchConfig(path, value),
       path: () => path,
       displayValue: value => value,
       applyToCache: (cached, value) => setConfigPathValue(cached, path, value),
-      onFailure: () => onFailure(path, i18nT('pages.settings.appSessionMutes.failed_to_save', { app: name })),
+      onFailure: (err: unknown) => onFailure(path, saveFailureText(err, i18nT('pages.settings.appSessionMutes.failed_to_save', { app: name }))),
       onSupersede,
     }),
-  )
+    // One save per path at a time, so two quick clicks reach the server in
+    // click order and the later one is stored.
+    scope: { id: path },
+  })
   return (
     <SettingsToggle
       label={i18nT('pages.settings.appSessionMutes.row_label', { app: name })}
@@ -79,8 +83,7 @@ export function AppSessionMuteSection() {
       : ''
 
   return (
-    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')}>
-      <div className="text-[12px] text-muted -mt-1 mb-2">{i18nT('pages.settings.appSessionMutes.description')}</div>
+    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')} hint={i18nT('pages.settings.appSessionMutes.description')}>
       {/* askAgent on: the Sources pane holds no draft, and a refused switch rolls back. */}
       <ErrorNotice
         variant="inline"

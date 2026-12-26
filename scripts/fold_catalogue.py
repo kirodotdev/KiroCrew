@@ -121,7 +121,6 @@ _ANSWERS: dict[str, str] = {
         "One workstream's goal, phase and next step, what was tried and rejected, and "
         "its artifacts"
     ),
-    "radar": "An issue crew's items, counts, phase lines and recorded skips",
     "work": "A conductor's board: the header, every work item, and what the fold dropped",
     "panel": "The publisher's own record, in the shape the crew drawer consumes",
     "agentic": (
@@ -148,6 +147,10 @@ _ANSWERS: dict[str, str] = {
         "The latest record per type a script cron bound to this Bot appended with "
         "ctx.crew_log_append: the record's data, when it landed, which job wrote it, "
         "when it goes stale and whether that job's run has failed since"
+    ),
+    "objects": (
+        "What gateway code last read about each object outside the session, such as "
+        "a pull request: per producer, its facts and when they were read"
     ),
     "workers": (
         "The worker sessions this Bot created: each one's task, whether it is "

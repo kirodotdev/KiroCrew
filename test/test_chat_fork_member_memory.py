@@ -60,7 +60,7 @@ async def test_member_fork_inherits_identity_before_copy_and_keeps_bodies_under_
     parent.memory_mode = memory_mode
     parent_key = effective_session_key(parent)
     captured = execution.read_session_execution(parent_key).with_mode(memory_mode)
-    execution.bind_session_execution(parent_key, captured)
+    await asyncio.to_thread(execution.bind_session_execution, parent_key, captured)
     await chat_persistence.save_slot_off_loop(state, parent)
     parent_bytes = state.conversation_log._path(parent_key).read_bytes()
     appended = []
@@ -143,8 +143,11 @@ async def test_member_fork_carries_only_the_vouch_its_source_holds(fork_source, 
     _cfg, state, parent, _store, _peer_store = fork_source
     parent_key = effective_session_key(parent)
     if source_vouched:
-        execution.bind_session_execution(
-            parent_key, execution.read_session_execution(parent_key), vouch=True
+        await asyncio.to_thread(
+            execution.bind_session_execution,
+            parent_key,
+            execution.read_session_execution(parent_key),
+            vouch=True,
         )
     await chat_persistence.save_slot_off_loop(state, parent)
 
@@ -170,9 +173,15 @@ async def test_member_fork_refuses_inconsistent_parent_before_creating_child(for
     await chat_persistence.save_slot_off_loop(state, parent)
     parent_key = effective_session_key(parent)
     if damage == "missing-identity":
-        state.conversation_log.update_metadata(parent_key, {"execution_context": None})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, parent_key, {"execution_context": None}
+        )
     elif damage == "malformed-identity":
-        state.conversation_log.update_metadata(parent_key, {"execution_context": {"member_id": 7}})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            parent_key,
+            {"execution_context": {"member_id": 7}},
+        )
     else:
         parent.memory_store = peer_store
     before = set(state._slots)
@@ -338,6 +347,9 @@ async def test_legacy_fork_keeps_the_identity_the_parent_ran_as(tmp_path):
         child = state._slots[body["key"]]
         child_key = effective_session_key(child)
         carrier = execution.read_session_execution(child_key)
+        child_record, readable = ConversationLog().get_metadata_status(child_key)
+        assert readable
+        assert child_record.get("agent_kind", "") == agent_kind
         assert (carrier.selection_kind, carrier.template_id) == (kind, template)
         if kind == "member":
             assert carrier.selection_name == alias

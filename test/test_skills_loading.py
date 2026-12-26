@@ -8,6 +8,10 @@ of a relocated builtin skill's old copy. The family's other files are described 
 
 from __future__ import annotations
 
+import errno
+import logging
+import os
+import re
 import time
 from pathlib import Path
 
@@ -20,8 +24,15 @@ from skills_helpers import (  # noqa: F401 -- the autouse fixtures register by i
 )
 
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
+from kiro_crew.hooks import FileTooLargeError
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.skills import SkillsLoader
+
+
+def _backslash_escaped(path: str) -> str:
+    """*path* as one shell word with each character the shell reads as syntax escaped."""
+    return re.sub(r"([^\w/.,:@%+=~-])", r"\\\1", path)
 
 
 class TestNoteToolRead:
@@ -85,21 +96,62 @@ class TestNoteToolRead:
 
     def test_shell_cat_credits_a_hit(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        cmd = f"cat {skills_dir / 'beta' / 'SKILL.md'}"
+        cmd = f"cat {shell_quoted(skills_dir / 'beta' / 'SKILL.md')}"
         assert self._read(loader, command=cmd) == ["beta"]
         assert loader._usage.score("beta")[0] == 1.0
+
+    def test_a_quoted_or_escaped_path_holding_a_space_is_credited(self, tmp_path):
+        # The shell reads a quoted or escaped path as one word, and so does the
+        # credit; an apostrophe in a `#` comment opens no quote.
+        root = tmp_path / "s pace"
+        root.mkdir()
+        loader, skills_dir = self._loader(root)
+        # A POSIX spelling on every host: a native backslash is an escape here.
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat '{p}'",
+            f'cat "{p}"',
+            "cat " + _backslash_escaped(p),
+            f"cat < '{p}'",
+            f"cat <'{p}'",
+            f'cat 0<"{p}"',
+            "cat <" + _backslash_escaped(p),
+            f"cat <>'{p}'",
+            f"# let's read\ncat '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+        assert loader.resolve_tool_read_keys(command=f"cat notes # don't\nrm '{p}'") == []
+
+    def test_a_write_or_a_here_string_naming_the_skill_is_not_credited(self, tmp_path):
+        # Only a stdin redirection hands `cat` the file: a write to the skill, a
+        # here-string naming it, or another fd opened on it delivers no body.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat > '{p}' <<'EOF'\n# Beta\nEOF",
+            f"cat notes.md > '{p}'",
+            f"cat <<< '{p}'",
+            f"cat 3< '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == [], cmd
+
+    def test_a_path_named_only_inside_a_substitution_is_not_credited(self, tmp_path):
+        # The `cat` reads a file beside the skill, not the skill named in `$(...)`.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        assert loader.resolve_tool_read_keys(command=f'cat "$(dirname {p})/notes.md"') == []
 
     def test_resolution_alone_records_nothing(self, tmp_path):
         # The ACP layer resolves at call time and credits only once the tool
         # reports completion, so resolving must have no side effect.
         loader, skills_dir = self._loader(tmp_path)
-        cmd = f"cat {skills_dir / 'alpha' / 'SKILL.md'}"
+        cmd = f"cat {shell_quoted(skills_dir / 'alpha' / 'SKILL.md')}"
         assert loader.resolve_tool_read_keys(command=cmd) == ["alpha"]
         assert loader._usage.snapshot() == {}
 
     def test_one_command_naming_a_file_twice_counts_once(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         assert self._read(loader, command=f"cat {p} && cat {p}") == ["alpha"]
         assert loader._usage.score("alpha")[0] == 1.0
 
@@ -108,7 +160,7 @@ class TestNoteToolRead:
         # would be the same mention-as-use conflation the searches tally avoids:
         # a maintenance session could push an unread skill up the ranking.
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         for cmd in (
             f"rm {p}",
             f"mv {p} /tmp/x",
@@ -125,14 +177,83 @@ class TestNoteToolRead:
         # `cat` applies to its OWN segment only; without per-segment verb
         # attribution this would credit the deleted skill.
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         assert loader.resolve_tool_read_keys(command=f"cat /etc/hosts && rm {p}") == []
 
     def test_read_verb_variants_are_credited(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "beta" / "SKILL.md"
-        for cmd in (f"head -20 {p}", f"tail -5 {p}", f"/bin/cat {p}", f"LC_ALL=C cat {p}"):
+        p = shell_quoted(skills_dir / "beta" / "SKILL.md")
+        for cmd in (
+            f"head -20 {p}",
+            f"tail -5 {p}",
+            f"/bin/cat {p}",
+            f"LC_ALL=C cat {p}",
+            f'c"at" {p}',
+            f"/bin/'cat' {p}",
+            f"c\\at {p}",
+        ):
             assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+
+    def test_windows_read_spellings_are_credited(self, tmp_path):
+        # PowerShell's Get-Content and gc, cmd's type and a full path to more.com
+        # print the file, as cat does; a Windows shell reads a verb in any case.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"Get-Content '{p}' -Raw",
+            f"Get-Content -Path '{p}' -Raw",
+            f"get-content {p}",
+            f"gc {p}",
+            f'cmd /c type "{p}"',
+            f'CMD.EXE /K TYPE "{p}"',
+            f'cmd /s/c type "{p}"',
+            f'cmd /c "type {p}"',
+            f"cmd /c 'type \"{p}\"'",
+            f'cmd /c "type \\"{p}\\""',
+            f'cmd /c"type {p}"',
+            f'cmd /c "type" "{p}"',
+            f'cmd /c "cd x && type {p}"',
+            f'cmd /c "more < {p}"',
+            f"cmd /c more < {p}",
+            f"A=1 cmd /c cmd /c type {p}",
+            f"C:\\Windows\\System32\\more.com {p}",
+            f"CAT {p}",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+
+    def test_windows_non_read_commands_are_not_credited(self, tmp_path):
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"Remove-Item '{p}'",
+            f"Select-String x '{p}'",
+            f'cmd /c del "{p}"',
+            f'cmd type "{p}"',
+            f'cmd /c "type notes.md & del {p}"',
+            "A=1",
+            # An alternate stream, or a file with a longer name, is not the body.
+            f"Get-Content '{p}' -Stream Zone.Identifier",
+            f"gc -s:Zone.Identifier {p}",
+            f"Get-Content {p}:Zone.Identifier",
+            f'cmd /c "more < {p}:Zone.Identifier"',
+            f"cat {p}.bak",
+            "Get-Content " + (tmp_path / "notes.md").as_posix(),
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == [], cmd
+
+    def test_windows_paths_in_a_get_content_read_are_candidates(self):
+        from kiro_crew.skill_runtime.read_credit import _tool_read_path_candidates
+
+        for cmd in (
+            "Get-Content -Path 'D:\\skills\\beta\\SKILL.md' -Raw",
+            "gc D:\\skills\\beta\\SKILL.md",
+            'cmd /c type "D:\\skills\\beta\\SKILL.md"',
+            'cmd /c "type D:\\skills\\beta\\SKILL.md"',
+            "C:\\Windows\\System32\\more.com D:\\skills\\beta\\SKILL.md",
+        ):
+            assert "D:\\skills\\beta\\SKILL.md" in _tool_read_path_candidates("", None, cmd), cmd
+        spaced = 'cmd /c "type "D:\\my skills\\beta\\SKILL.md""'
+        assert "D:\\my skills\\beta\\SKILL.md" in _tool_read_path_candidates("", None, spaced)
 
     def test_non_read_tool_name_is_not_credited(self, tmp_path):
         # Structured tools are allowlisted: an edit/write tool carrying a path
@@ -188,6 +309,172 @@ class TestNoteToolRead:
             str((skills_dir / "alpha" / "SKILL.md").resolve())
         ]
         assert recorded == [canonical] == ["alpha"]
+
+    def test_openings_hold_the_start_of_each_read_file_as_the_loader_decodes_it(self, tmp_path):
+        loader, skills_dir = self._loader(tmp_path)
+        crlf = skills_dir / "alpha" / "SKILL.md"
+        crlf.write_bytes(b"\xef\xbb\xbf---\r\nname: alpha\r\ndescription: A\r\n---\r\n# Alpha\r\n")
+        beta = skills_dir / "beta" / "SKILL.md"
+        command = f"cat {shell_quoted(crlf)} {shell_quoted(beta)}; false"
+
+        assert loader.resolve_tool_read_openings(command=command) == {
+            "alpha": "---\nname: alpha\ndescription: A\n---\n# Alpha\n",
+            "beta": "---\nname: beta\ndescription: B\n---\n# Beta\n",
+        }
+        assert loader._usage.snapshot() == {}
+
+    def test_an_opening_is_read_through_the_sensitive_path_gate(self, tmp_path, monkeypatch):
+        # Through the skill-body reader's validated reader, with its hardlink
+        # admission: a SKILL.md swapped for a link to a credential file, a FIFO or
+        # a foreign hardlink is refused there, and an empty opening proves no
+        # delivery.
+        import kiro_crew.hooks as hooks
+        from kiro_crew.skills_discovery import _installed_package_bytes_match
+
+        loader, skills_dir = self._loader(tmp_path)
+        path = skills_dir / "alpha" / "SKILL.md"
+        asked: list[str] = []
+        options: list[dict] = []
+
+        def _refuse(raw: str, within_root: object = None, **kwargs: object) -> None:
+            asked.append(raw)
+            options.append(kwargs)
+            return None
+
+        monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", _refuse)
+
+        assert loader.resolve_tool_read_openings(command=f"cat {shell_quoted(path)}") == {
+            "alpha": ""
+        }
+        assert asked == [str(path.resolve())]
+        assert [o["admit_hardlinked"] for o in options] == [_installed_package_bytes_match]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OSError(errno.EINVAL, "Invalid argument"),
+            FileTooLargeError("File is over the safety cap", size=1),
+        ],
+        ids=["os-error", "file-too-large"],
+    )
+    def test_an_opening_whose_read_raises_is_empty(self, tmp_path, monkeypatch, error):
+        # A SKILL.md flipping between a file and a link can make the gate's path
+        # resolution raise, and one grown past the shared cap is refused: the key
+        # still resolves, with no proof of delivery, so a later completed frame
+        # still credits it.
+        import kiro_crew.hooks as hooks
+
+        loader, skills_dir = self._loader(tmp_path)
+        path = skills_dir / "alpha" / "SKILL.md"
+
+        def _raise(raw: str, within_root: object = None, **kwargs: object) -> None:
+            raise error
+
+        monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", _raise)
+
+        assert loader.resolve_tool_read_openings(command=f"cat {shell_quoted(path)}") == {
+            "alpha": ""
+        }
+
+    def test_an_opening_is_not_read_from_a_file_outside_every_skills_root(self, tmp_path):
+        # A served SKILL.md swapped for a link out of every skills root: the
+        # loader's admission refuses the path it now resolves to, so no opening
+        # is read; the key still resolves, with no proof of delivery.
+        loader, skills_dir = self._loader(tmp_path)
+        outside = tmp_path / "elsewhere" / "SKILL.md"
+        outside.parent.mkdir()
+        outside.write_text("---\nname: elsewhere\ndescription: E\n---\n", encoding="utf-8")
+        path = skills_dir / "alpha" / "SKILL.md"
+        path.unlink()
+        try:
+            path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable on this platform")
+
+        assert loader.resolve_tool_read_openings(command=f"cat {shell_quoted(path)}") == {
+            "alpha": ""
+        }
+
+    def test_an_opening_is_not_read_from_a_link_swapped_in_as_it_is_opened(
+        self, tmp_path, monkeypatch
+    ):
+        # The admission judges the file the descriptor holds, so a served SKILL.md
+        # replaced by a link out of every skills root just before the open yields
+        # no opening.
+        import kiro_crew.hooks as hooks
+
+        loader, skills_dir = self._loader(tmp_path)
+        outside = tmp_path / "elsewhere" / "SKILL.md"
+        outside.parent.mkdir()
+        outside.write_text("---\nname: elsewhere\ndescription: E\n---\n", encoding="utf-8")
+        try:
+            (tmp_path / "probe").symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable on this platform")
+        path = skills_dir / "alpha" / "SKILL.md"
+        real = hooks.safe_read_file_bytes_nolink
+        swapped: list[bool] = []
+
+        def _swap_then_read(*args, **kwargs):
+            if not swapped:
+                swapped.append(True)
+                path.unlink()
+                path.symlink_to(outside)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", _swap_then_read)
+
+        assert loader.resolve_tool_read_openings(command=f"cat {shell_quoted(path)}") == {
+            "alpha": ""
+        }
+        assert swapped == [True]
+
+    def test_an_opening_is_not_read_from_a_hardlinked_file(self, tmp_path):
+        # A served SKILL.md replaced by a hardlink to another file keeps its own
+        # path inside the skills root; the body reader's hardlink admission still
+        # refuses it, so no opening is read.
+        loader, skills_dir = self._loader(tmp_path)
+        outside = tmp_path / "elsewhere" / "SKILL.md"
+        outside.parent.mkdir()
+        outside.write_text("---\nname: elsewhere\ndescription: E\n---\n", encoding="utf-8")
+        path = skills_dir / "alpha" / "SKILL.md"
+        path.unlink()
+        try:
+            os.link(outside, path)
+        except (OSError, NotImplementedError):
+            pytest.skip("hardlinks unavailable on this platform")
+
+        assert loader.resolve_tool_read_openings(command=f"cat {shell_quoted(path)}") == {
+            "alpha": ""
+        }
+
+    def test_a_call_naming_a_skill_that_credits_none_is_logged_at_info_with_a_count(
+        self, tmp_path, caplog
+    ):
+        from kiro_crew.skill_runtime import read_credit
+
+        loader, skills_dir = self._loader(tmp_path)
+        path = str(skills_dir / "alpha" / "SKILL.md")
+        relative = f"{tmp_path.name}/SKILL.md"  # resolves to no served skill
+        with caplog.at_level(logging.INFO, logger="kiro_crew.skills"):
+            assert (
+                loader.resolve_tool_read_keys("fs_write", {"path": path, "file_text": "BODY"}) == []
+            )
+            assert loader.resolve_tool_read_keys(command=f"cat {shell_quoted(relative)}") == []
+
+        logged = [
+            r
+            for r in caplog.records
+            if r.name == read_credit.logger.name and "credits no served skill" in r.getMessage()
+        ]
+        assert [r.levelno for r in logged] == [logging.INFO, logging.INFO]
+        assert [r.getMessage() for r in logged] == [
+            "skill-read: 'fs_write' names a SKILL.md but credits no served skill (candidate paths: 0)",
+            "skill-read: '' names a SKILL.md but credits no served skill (candidate paths: 1)",
+        ]
+        assert not [
+            r for r in logged for text in (path, relative, "BODY") if text in r.getMessage()
+        ]
 
 
 class TestBoundedSkillReads:
@@ -376,6 +663,31 @@ class TestSkillsLoader:
         assert "memory" in always
         assert "weather" not in always
 
+    def test_inclusion_always_without_always_true_is_named_once(self, tmp_path, caplog):
+        """``inclusion: always`` is the steering key: a skill carrying it alone stays
+        on demand, and the listing says so once instead of ignoring it silently."""
+        skills_dir = tmp_path / "skills"
+        _create_skill(
+            skills_dir,
+            "talk",
+            "---\nname: talk\ndescription: Talk\ninclusion: always\n---\n# Talk\n",
+        )
+        _create_skill(
+            skills_dir,
+            "both",
+            "---\nname: both\ndescription: Both\ninclusion: always\nalways: true\n---\n# Both\n",
+        )
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False))
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+            loader.list_skills()
+            rows = loader.list_skills()
+
+        assert {row["key"]: row["always"] for row in rows} == {"talk": False, "both": True}
+        named = [r.getMessage() for r in caplog.records if "inclusion: always" in r.getMessage()]
+        assert len(named) == 1, named
+        assert str(Path("talk") / "SKILL.md") in named[0]
+        assert "always: true" in named[0]
+
     def test_get_context(self, tmp_path):
         skills_dir = tmp_path / "skills"
         _create_skill(
@@ -557,7 +869,7 @@ class TestRelocatedSkillCleanup:
         assert not (provider / "SKILL.md.pre-relocation").exists()
 
     def test_repeated_migration_never_overwrites_prior_quarantine(self, tmp_path: Path) -> None:
-        # HIGH regression (GPT 5.6): a rollback/reinstall can recreate
+        # A rollback/reinstall can recreate
         # SKILL.md AFTER a prior migration quarantined a user-edited copy.
         # The second migration must NOT os.replace over the first quarantine
         # — both preserved copies must survive under distinct names.
@@ -705,7 +1017,8 @@ class TestSkillsLoaderExtraPaths:
         legacy = loader.get_context()
         assert legacy.count("**tool**") == 1
         lazy = loader.get_context(budget=10_000)
-        assert lazy.count("**tool**") == 1
+        # The budgeted row leads with the surviving copy's key, which may be nested.
+        assert lazy.count("tool**: One tool") == 1
 
     def test_same_name_different_content_not_deduped(self, tmp_path):
         """Same frontmatter name with different content is a legitimate
@@ -786,7 +1099,7 @@ class TestSkillsLoaderExtraPaths:
         # validate_file_path — flagging it there blocks both.
         monkeypatch.setattr(
             "kiro_crew.skills.validate_file_path",
-            lambda p: None if str(p).endswith("SKILL.md") else p,
+            lambda p, **_kw: None if str(p).endswith("SKILL.md") else p,
         )
         loader = _settled(
             SkillsLoader(
@@ -797,3 +1110,128 @@ class TestSkillsLoaderExtraPaths:
         )
         assert "x" not in {s["name"] for s in loader.list_skills()}
         assert loader.load_skill("x") is None
+
+
+def _unresolvable_extra_paths() -> list[str]:
+    # An embedded NUL cannot be resolved on any platform; an unknown ``~user``
+    # has no home to expand to on POSIX.
+    bad = ["a\x00b"]
+    if os.name != "nt":
+        bad.append("~kirocrew-no-such-user-for-test/skills")
+    return bad
+
+
+def test_an_unresolvable_extra_path_is_skipped_not_fatal(tmp_path):
+    """One bad ``skills.extra_paths`` entry is skipped; the loader and the good roots stay."""
+    good = tmp_path / "extra"
+    (good / "x").mkdir(parents=True)
+    (good / "x" / "SKILL.md").write_text(
+        "---\nname: x\ndescription: d\n---\nbody\n", encoding="utf-8"
+    )
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[*_unresolvable_extra_paths(), str(good)]))
+
+    loader = _settled(
+        SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False, config=cfg)
+    )
+
+    assert loader._configured_extra_paths == [good.resolve()]
+    assert "x" in {s["name"] for s in loader.list_skills()}
+
+
+def test_an_unresolvable_extra_path_is_skipped_on_reload(tmp_path):
+    good = tmp_path / "extra"
+    good.mkdir()
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[*_unresolvable_extra_paths(), str(good)]))
+
+    assert SkillsLoader._screen_extra_paths(cfg) == [good.resolve()]
+
+
+def test_a_missing_extra_path_is_skipped_with_a_warning_naming_its_position(tmp_path, caplog):
+    """A root whose share is down is dropped visibly, so its missing skills have a reason."""
+    good = tmp_path / "extra"
+    good.mkdir()
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(tmp_path / "offline"), str(good)]))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False, config=cfg)
+
+    assert loader._configured_extra_paths == [good.resolve()]
+    assert [r.getMessage() for r in caplog.records if "extra_paths" in r.getMessage()] == [
+        "skills.extra_paths[0] is not a reachable directory; skipped"
+    ]
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(116, "stale handle")])
+def test_an_extra_path_whose_stat_fails_is_skipped_not_fatal(tmp_path, monkeypatch, caplog, error):
+    """``is_dir()`` re-raises EACCES/ESTALE/EIO; that root is skipped like a missing one."""
+    good = tmp_path / "extra"
+    good.mkdir()
+    blocked = (tmp_path / "blocked").resolve()
+    real_is_dir = Path.is_dir
+
+    def is_dir(self, *args, **kwargs):
+        if self == blocked:
+            raise error
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(blocked), str(good)]))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        screened = SkillsLoader._screen_extra_paths(cfg)
+
+    assert screened == [good.resolve()]
+    assert [r.getMessage() for r in caplog.records if "extra_paths" in r.getMessage()] == [
+        "skills.extra_paths[0] is not a reachable directory; skipped"
+    ]
+
+
+def test_an_unresolvable_extra_path_keeps_the_other_canonical_roots(tmp_path, monkeypatch):
+    """The dashboard's canonical roots skip one bad entry instead of dropping every root."""
+    from kiro_crew.dashboard.handlers import _shared_skill_roots as roots_mod
+
+    good = tmp_path / "extra"
+    good.mkdir()
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[*_unresolvable_extra_paths(), str(good)]))
+    monkeypatch.setattr(roots_mod.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+
+    assert good.resolve() in roots_mod._canonical_skill_roots()
+
+
+def _skills_with_one_latin1_file(tmp_path: Path) -> Path:
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "good").mkdir(parents=True)
+    (skills_dir / "good" / "SKILL.md").write_text(
+        "---\nname: good\ndescription: deploy the payments service\nalways: true\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "bad").mkdir()
+    # Saved as Latin-1: the single byte 0xE9 is not valid UTF-8.
+    (skills_dir / "bad" / "SKILL.md").write_bytes(
+        b"---\nname: bad\ndescription: caf\xe9 deploy the payments service\nalways: true\n---\nx\n"
+    )
+    return skills_dir
+
+
+def test_one_undecodable_skill_costs_its_own_always_row(tmp_path):
+    loader = _settled(
+        SkillsLoader(skills_path=_skills_with_one_latin1_file(tmp_path), install_builtins=False)
+    )
+
+    try:
+        always = loader.get_always_skills()
+    except UnicodeDecodeError as exc:
+        pytest.fail(f"one undecodable SKILL.md cost every always-on skill: {exc}")
+    assert always == ["good"]
+
+
+def test_one_undecodable_skill_is_left_out_of_find_similar(tmp_path):
+    loader = _settled(
+        SkillsLoader(skills_path=_skills_with_one_latin1_file(tmp_path), install_builtins=False)
+    )
+
+    try:
+        similar = loader.find_similar("deploy the payments service")
+    except UnicodeDecodeError as exc:
+        pytest.fail(f"one undecodable SKILL.md cost the whole dedupe: {exc}")
+    assert similar == "good"

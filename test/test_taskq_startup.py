@@ -280,6 +280,33 @@ async def test_the_reaper_sweep_is_what_retries_the_store_open(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_reaper_sweep_checks_the_stores_write_ahead_log_off_the_loop(monkeypatch):
+    """The wiring for ``store_wal``: a store whose -wal was deleted is checked every sweep."""
+    import kiro_crew.subagent as subagent_mod
+
+    asked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    on_loop: list[bool] = []
+
+    def check():
+        on_loop.append(TaskStore._on_running_loop_thread())
+        loop.call_soon_threadsafe(asked.set)
+
+    monkeypatch.setattr(store_mod, "reopen_where_wal_was_deleted", check, raising=False)
+    monkeypatch.setattr(subagent_mod, "_REAPER_INTERVAL", 0.01)
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+    try:
+        await manager.wait_taskq_ready()
+        manager.start_reaper()
+        await await_until(asked, what="the reaper checking the task store's write-ahead log")
+        assert on_loop and not any(on_loop)
+    finally:
+        await manager.cancel_all()
+        if manager._taskq is not None:
+            await asyncio.to_thread(manager._taskq.close)
+
+
+@pytest.mark.asyncio
 async def test_the_reopen_backoff_follows_the_shared_recovery_schedule(monkeypatch):
     """The delay is ``RecoveryPolicy``'s equal-jitter step, not a local constant."""
     from types import SimpleNamespace

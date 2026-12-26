@@ -43,8 +43,10 @@ from pathlib import Path
 from typing import Any, Iterator, List, Optional
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.hooks import (
     FileTooLargeError,
+    _darwin_case_alias_matches,
     is_unc_shape,
     safe_read_file_bytes_nolink,
     unc_probe_allowed,
@@ -52,7 +54,12 @@ from kiro_crew.hooks import (
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform.interfaces import MemoryEntry, MemoryRoots
-from kiro_crew.platform_compat import file_lock, first_linked_ancestor, is_link_or_junction
+from kiro_crew.platform_compat import (
+    file_lock,
+    first_linked_ancestor,
+    is_link_or_junction,
+    strip_extended_length_prefix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -558,13 +565,25 @@ class LocalMemoryFiles:
                 raise OSError("Manual profile file has multiple hard links")
             if opened is None:
                 raise OSError("Cannot verify the opened manual profile file's location")
-            root = os.path.normcase(os.path.realpath(self._roots.memory_dir))
-            actual = os.path.normcase(opened)
-            expected = os.path.normcase(self._expected_opened_path(path))
+            # ``fd_real_path`` reports a Windows path without ``\\?\`` while
+            # ``realpath`` keeps it on a root spelled with it, so the prefix is
+            # folded off every operand. Lexical: a link below the root still
+            # yields a different path and is refused.
+            root = os.path.normcase(
+                strip_extended_length_prefix(os.path.realpath(self._roots.memory_dir))
+            )
+            actual = os.path.normcase(strip_extended_length_prefix(opened))
+            expected = os.path.normcase(
+                strip_extended_length_prefix(self._expected_opened_path(path))
+            )
+            # macOS reports the on-disk letter case, which can differ from the
+            # data home's spelling; the no-follow walk of *expected* decides.
+            if actual != expected and _darwin_case_alias_matches(descriptor, expected, opened):
+                actual = expected
             if actual != expected or os.path.commonpath([actual, root]) != root:
                 raise OSError("Opened manual profile file is outside its expected bound path")
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                data = handle.read(self._HISTORY_SNAPSHOT_MAX_BYTES + 1)
+                data = bounded_read(handle, self._HISTORY_SNAPSHOT_MAX_BYTES + 1)
             if len(data) > self._HISTORY_SNAPSHOT_MAX_BYTES:
                 raise FileTooLargeError("Manual profile file exceeds the 8 MiB read limit")
             return data

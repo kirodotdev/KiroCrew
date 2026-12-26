@@ -11,6 +11,7 @@ from chat_test_helpers import _make_state, chat_done_frames
 
 from kiro_crew import autonudge
 from kiro_crew.dashboard import chat_runner as cr
+from kiro_crew.dashboard.chat_utils_injected_rows import mark_signout_retained
 
 
 @pytest.fixture
@@ -123,6 +124,7 @@ async def test_auth_blocked_queue_requires_input_not_automatic_work(completion_s
     state, slot = completion_state
     slot.queue_append("held until the user signs in")
     slot._last_turn_auth_required = True
+    mark_signout_retained(slot)
     frame = await finish_frame(state, slot)
     assert frame.get("continuing", False) is False
 
@@ -157,3 +159,20 @@ async def test_workflow_activity_is_captured_in_completion_frame(completion_stat
     state.broadcast_ws.reset_mock()
     frame = await finish_frame(state, slot)
     assert frame["continuing"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_turn_whose_retry_did_not_start_ends_the_desktop_run_as_failed(
+    completion_state, monkeypatch, held
+):
+    """A sign-in holds the turn's own retry at the queue's head, so the cycle ends with it
+    there. What the turn drew on the screen goes then; after a turn that ended well it stays."""
+    state, slot = completion_state
+    ended = []
+    monkeypatch.setattr(cr, "_next_queued_is_recovery_continuation", lambda _slot: held)
+    monkeypatch.setattr(
+        cr, "_end_desktop_agent_turn", lambda _slot, *, failed=False: ended.append(failed)
+    )
+    await finish_frame(state, slot)
+    assert ended == [held]

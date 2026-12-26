@@ -18,6 +18,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
 import SidePanelLayout, { useSidePanelLeaveGuard } from '../components/SidePanelLayout'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
@@ -132,7 +133,7 @@ const renderDashboard = (store = createTestStore({
 const typeDraft = (value: string) =>
   fireEvent.change(screen.getByLabelText('draft'), { target: { value } })
 const draftValue = () => (screen.getByLabelText('draft') as HTMLInputElement).value
-const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument())
+const paneReady = () => waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
 const openBell = () => fireEvent.click(screen.getByRole('button', { name: /^Notifications$/ }))
 
 describe('notification panel navigation leave guard', () => {
@@ -160,7 +161,7 @@ describe('notification panel navigation leave guard', () => {
     typeDraft('half-written prompt')
     openBell()
     fireEvent.click(await screen.findByRole('button', { name: /^Open inbox$/ }))
-    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it('does not ask when the page has nothing at stake', async () => {
@@ -170,7 +171,7 @@ describe('notification panel navigation leave guard', () => {
     openBell()
     fireEvent.click(await screen.findByRole('button', { name: /^Open inbox$/ }))
     expect(confirmSpy).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('inbox-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
   it("keeps the page on screen when the detail panel's own jump is declined", async () => {
@@ -181,8 +182,8 @@ describe('notification panel navigation leave guard', () => {
     openBell()
     // The detail panel takes its own `navigate`, so wiring the bell's footer
     // says nothing about it: every button in here is a separate exit.
-    fireEvent.click(await screen.findByText('Backup finished'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }))
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }, LAZY_ROUTE_CHUNK))
     expect(confirmSpy).toHaveBeenCalled()
     expect(draftValue()).toBe('half-written prompt')
     expect(screen.queryByTestId('schedule-page')).toBeNull()
@@ -194,9 +195,9 @@ describe('notification panel navigation leave guard', () => {
     await paneReady()
     typeDraft('half-written prompt')
     openBell()
-    fireEvent.click(await screen.findByText('Backup finished'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }))
-    await waitFor(() => expect(screen.getByTestId('schedule-page')).toBeInTheDocument())
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open$/ }, LAZY_ROUTE_CHUNK))
+    await waitFor(() => expect(screen.getByTestId('schedule-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
   it('asks the gateway to mark an opened note read ONCE, even when the ack is refused', async () => {
     // A refused ack flips the row back to unread (`ackNotification.rejected`).
@@ -210,7 +211,7 @@ describe('notification panel navigation leave guard', () => {
     renderDashboard(store)
     await paneReady()
     openBell()
-    fireEvent.click(await screen.findByText('Backup finished'))
+    fireEvent.click(await screen.findByText('Backup finished', {}, LAZY_ROUTE_CHUNK))
     await waitFor(() => expect(mockAckNotification).toHaveBeenCalledTimes(1))
     // Let the rejection land and any re-render settle.
     await waitFor(() => expect(store.getState().notifications.items[0].acked).toBe(false))

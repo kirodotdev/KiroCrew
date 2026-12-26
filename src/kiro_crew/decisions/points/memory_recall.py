@@ -70,18 +70,24 @@ number below means exactly this, everywhere -- in the row, in the publish, in th
 strip's copy -- and nothing else:
 
 ``candidates`` -- OFFERED. The rows this point put in front of the oracle: the ones
-the store's ``fit`` walk had already selected, capped at :data:`MAX_CANDIDATES` and
-screened for a usable id. A row the screen dropped is still in ``baseline_keys``,
-because the baseline is what the recall would have returned rather than what was
-asked about.
+the store's ``fit`` walk had already selected, capped at :data:`MAX_CANDIDATES` (or
+:data:`LOCAL_MAX_CANDIDATES` on this machine) and screened for a usable id. A row
+the screen dropped is still in ``baseline_keys``, because the baseline is what the
+recall would have returned rather than what was asked about.
 
 ``baseline_keys`` -- what the recall returns WITHOUT this point. The candidate list
 itself.
 
-``jev_keys`` -- KEPT BY JEV. The memories Jev's answer kept, in the search's order.
-The DECISION's own output, before anything downstream touches it. It is not the set
-that shipped, and it must not be quietly narrowed into one: a receipt whose kept
-count silently absorbed a later removal is what makes the numbers stop adding up.
+``jev_keys`` -- KEPT BY JEV. The memories Jev's answer kept, in the search's order,
+plus every row it was never offered (``unasked_keys`` names those). The DECISION's
+own output, before anything downstream touches it. It is not the set that shipped,
+and it must not be quietly narrowed into one: a receipt whose kept count silently
+absorbed a later removal is what makes the numbers stop adding up.
+
+``unasked_keys`` -- NOT ASKED. The rows of ``baseline_keys`` the screen never
+offered, so they are in ``jev_keys`` without Jev having chosen them. ``jev_keys``
+minus these is what Jev's answer itself kept; a receipt that skipped the
+subtraction would credit Jev with rows it never saw.
 
 ``bounded_omitted`` -- DROPPED BY BOUNDING. How many of ``jev_keys`` the response
 budget then removed (``memory_recall.bound_recall_payload`` clips the largest text
@@ -121,8 +127,12 @@ import uuid
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head
+from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
+from kiro_crew.decisions.local_models import is_loopback_endpoint
+from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
+from kiro_crew.decisions.scan_text import UNREAD, redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -140,11 +150,19 @@ POINT = "memory.recall"
 #: ``list[dict]``, and the type now states what the docstrings promise.
 RowT = TypeVar("RowT", bound=Mapping[str, Any])
 
-#: Cap on how many recalled memories are described to the oracle. One question per
-#: candidate, so this bounds the request's question count as well as its size. The
-#: shipped ``memory.episodic_max_results`` is well under it; a configuration that
-#: raised it far higher would have the tail dropped rather than sent.
+#: Cap on how many recalled memories are described to the oracle, unless the endpoint
+#: is on this machine (:data:`LOCAL_MAX_CANDIDATES`). One question per candidate, so
+#: this bounds the request's question count as well as its size. The shipped
+#: ``memory.episodic_max_results`` is well under it; a configuration that raised it far
+#: higher would have the tail left off the menu and returned unjudged.
 MAX_CANDIDATES = 20
+
+#: Cap on the menu when the decision endpoint is on this machine
+#: (:func:`~kiro_crew.decisions.local_models.is_loopback_endpoint`). A local server
+#: reads every memory once per question, so its time grows with the square of the
+#: menu: Plumb-4B on 4 CPU threads took 2.7 s for 2 memories, 8 s for 4 and 27 s for 8,
+#: against the preset's 5 s wait. A row past the cap is kept, never dropped.
+LOCAL_MAX_CANDIDATES = 2
 
 #: The message excerpt that leaves the machine, same bound ``skills.select`` and
 #: ``message.steer`` apply, so one owner reviewed one number.
@@ -210,10 +228,10 @@ def kept_memories(
 
     1. this is not an owner dashboard call — refuse, before anything else. The
        CALLER decides this (``handlers/memory_member._memory_recall_keep``, gated
-       on ``session_surface.dashboard_surfaced_keys()``): the receipt rides a reply
-       someone is looking at, so a cron, sub-agent, integration or closed tab is
-       never asked about. A channel-born session with its dashboard tab open does
-       qualify;
+       on ``session_surface.dashboard_surfaced_keys()`` and an open owner dashboard
+       socket): the receipt rides a reply someone is looking at, so a cron,
+       sub-agent, integration or closed tab is never asked about. A channel-born
+       session with its dashboard tab open does qualify;
     2. no usable loop, or this thread is running one — refuse. Waiting on a
        future from the loop's own thread would deadlock the loop;
     3. there are no candidates — refuse. An empty block is what both arms
@@ -320,9 +338,16 @@ def kept_memories(
         # ``_recall_once`` validates the embedding generation AFTER applying this hook,
         # and answers a moved generation by running the whole recall again.
         if pending is not None:
+            offered = {row["key"] for row in screened}
             pending.append(
                 (
-                    build_outcome(baseline=rows, injected=injected, trace=trace, store=store),
+                    build_outcome(
+                        baseline=rows,
+                        injected=injected,
+                        unasked=[row for row in rows if key_of(row) not in offered],
+                        trace=trace,
+                        store=store,
+                    ),
                     int((time.monotonic() - started) * 1000),
                 )
             )
@@ -358,9 +383,9 @@ async def keep_decision(
     IS the egress of the owner's remembered notes. Earlier checks only save work;
     the tab can close while the search runs. ``None`` asserts nothing further.
 
-    *candidates* are WIRE rows (``{key, snippet}`` from :func:`screen_candidates`),
+    *candidates* are SCREENED rows (``{key, snippet}`` from :func:`screen_candidates`),
     already capped, key-screened and redacted, and not re-screened here. A store
-    row carries ``id`` instead of ``key``, so it cannot pass for a wire row.
+    row carries ``id`` instead of ``key``, so it cannot pass for a screened row.
 
     *trace* receives the outcome row's fields (turn id, menu size, excerpt cost,
     mean keep probability).
@@ -410,12 +435,21 @@ def question_id(index: int) -> str:
     return f"m{index}"
 
 
+def memory_label(index: int) -> str:
+    """The name candidate *index* goes by on the wire, in its question and in its state row.
+
+    One label on both sides, so the model can tell which row a question asks about.
+    The episode id stays off the wire for the reason :func:`question_id` gives.
+    """
+    return f"Memory {index + 1}"
+
+
 def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
     """One keep/drop question per screened candidate, in candidate order."""
     return [
         Choice(
             question_id(index),
-            f"Memory {index + 1} is offered to this turn's prompt. "
+            f"{memory_label(index)} is offered to this turn's prompt. "
             f"Answer {KEEP_OPTION} if it helps with this message, "
             f"{DROP_OPTION} if it is not worth its place in the prompt.",
             options=list(KEEP_OPTIONS),
@@ -431,8 +465,15 @@ def scrubbed(text: object, limit: int) -> str:
     one old memory quoting an env file would then stop the point firing on that
     store for good. Replacing the match keeps the question answerable.
 
+    A memory can quote JSON text, so it is also read with its escapes undone
+    (``scan_text.redact_readings``). It runs under ``redaction_switch.always_scan``: the
+    decision model is not the owner, so a caller inside a chat turn's seam gets the same
+    result.
+
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
+    The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
+    leave some that only the gate's scan reads (a short vendor key).
 
     Never raises: a failed redactor yields ``""``, never unredacted text.
     """
@@ -441,15 +482,17 @@ def scrubbed(text: object, limit: int) -> str:
         return ""
     try:
         from kiro_crew.security import redact
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact(raw)
+        with always_scan():
+            cleaned = redact_readings(raw, lambda value: redact(value))
     except Exception:
         # A scan that did not complete cannot clear text for the wire. Dropping
         # the snippet is a worse question, not a worse outcome: the gate would
         # refuse the request anyway, and this keeps the refusal free of a call.
         logger.debug("memory.recall: redaction failed; dropping the snippet", exc_info=True)
         return ""
-    return cleaned[:limit]
+    return cut_head(cleaned, limit)
 
 
 def key_of(row: Mapping[str, Any]) -> str:
@@ -466,21 +509,29 @@ def key_of(row: Mapping[str, Any]) -> str:
 def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
     """The rows that may be sent: capped, key-screened, redacted and clipped.
 
-    A row with no id, an over-long id or a duplicate id is DROPPED rather than
-    repaired: the id is what maps an answer back to a memory, so a row that cannot
-    carry one cannot be decided about, and it stays in the baseline block exactly
-    as it is today.
+    The cap is :data:`LOCAL_MAX_CANDIDATES` when the decision endpoint is on this
+    machine and :data:`MAX_CANDIDATES` otherwise. A row with no id, an over-long id
+    or a duplicate id is DROPPED rather than repaired: the id is what maps an answer
+    back to a memory, so a row that cannot carry one cannot be decided about, and it
+    stays in the baseline block exactly as it is today. So does a row whose text the clip
+    leaves nothing of (one long run with no space, or one escaped too deep to read).
     """
+    local = is_loopback_endpoint(_gate.configured_endpoint())
+    cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
-    for candidate in list(candidates)[:MAX_CANDIDATES]:
+    for candidate in list(candidates)[:cap]:
         if not isinstance(candidate, Mapping):
             continue
         key = key_of(candidate)
         if not key or len(key) > MAX_KEY_CHARS or key in seen:
             continue
         seen.add(key)
-        rows.append({"key": key, "snippet": scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)})
+        snippet = scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)
+        if snippet == MARK or not snippet.replace(UNREAD, "").strip():
+            # Nothing of it can be sent, so nothing is asked and the memory is kept.
+            continue
+        rows.append({"key": key, "snippet": snippet})
     return rows
 
 
@@ -492,9 +543,9 @@ def surviving_rows(
     """The candidate rows that reach the prompt, in candidate order.
 
     A row survives when Jev KEPT it (its key is in *kept_keys*) or was never
-    OFFERED it (absent from *screened*: capped at :data:`MAX_CANDIDATES` or its id
-    refused). Only an answer naming an offered row may drop it; absence from the
-    answer is not "Jev said no".
+    OFFERED it (absent from *screened*: past the cap :func:`screen_candidates`
+    applied, or its id refused). Only an answer naming an offered row may drop it;
+    absence from the answer is not "Jev said no".
 
     Rows come back BY IDENTITY, never copied: ``vector_memory._kept_episodes``
     tests membership with ``id()`` (equal dicts can be distinct episodes), so a
@@ -512,7 +563,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state` sends this and :func:`message_chars`
     measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:
@@ -527,11 +578,16 @@ def build_state(text: str, rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
     conversation, already chosen by relevance to this message, so spending the
     consented history ceiling on a second, unranked copy of the same transcript
     would make the question worse and the egress larger.
+
+    Each row's ``key`` is its :func:`memory_label`, the name its question uses, so
+    *rows* must be in the order and count :func:`build_questions` is given. The
+    episode id in the screened row is not sent.
     """
     return {
         "message": message_excerpt(text),
         "candidates": [
-            {"key": str(row.get("key", "")), "snippet": str(row.get("snippet", ""))} for row in rows
+            {"key": memory_label(index), "snippet": str(row.get("snippet", ""))}
+            for index, row in enumerate(rows)
         ],
     }
 
@@ -623,11 +679,15 @@ def build_outcome(
     injected: Sequence[Mapping[str, Any]],
     trace: Mapping[str, Any],
     store: str | None = None,
+    unasked: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Both arms of one turn as the fields the row and the publish hook share.
 
     ``store`` lets the strip's id popover look ids up in the right store; ``None``
     reads as the default store on the wire.
+
+    *unasked* is the baseline rows the oracle was never offered; they become
+    ``unasked_keys``, so a reader can tell them apart from what Jev kept.
 
     The lists are ``baseline_keys`` and ``jev_keys``, not ``baseline`` and ``jev``:
     the skill strip's reader keys on those two names and would render this record
@@ -651,6 +711,7 @@ def build_outcome(
         "store": store,
         "baseline_keys": baseline_keys,
         "jev_keys": jev_keys,
+        "unasked_keys": [key for key in (key_of(row) for row in unasked) if key],
         "agree": set(baseline_keys) == set(jev_keys),
         "p": trace.get("p"),
         # Non-negative by construction: the point only ever removes, so a negative

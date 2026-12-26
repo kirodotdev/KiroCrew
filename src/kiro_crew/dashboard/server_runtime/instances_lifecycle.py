@@ -15,12 +15,15 @@ from aiohttp import web
 if TYPE_CHECKING:
     from kiro_crew.dashboard.server import (
         DashboardState,
+        InstanceDisabledError,
         InstancesRegistry,
         KiroCrewConfig,
         SshTunnelManager,
         TunnelState,
+        _sweep_remote_closes,
         logger,
         register_pre_exec_stop,
+        shutdown_event,
     )
 
 
@@ -28,6 +31,9 @@ async def _retake_hops_then_revive(
     registry: InstancesRegistry,
     manager: SshTunnelManager,
     state: DashboardState | None = None,
+    *,
+    max_attempts: int = 1,
+    backoff_max_secs: float = 0.0,
 ) -> None:
     """Re-take the lent hop ports, then revive. Both off the boot path, in this order.
 
@@ -61,13 +67,23 @@ async def _retake_hops_then_revive(
                 len(unheld),
                 sorted(unheld),
             )
-    await _revive_intended_instances(registry, manager, state)
+    await _revive_intended_instances(
+        registry, manager, state, max_attempts=max_attempts, backoff_max_secs=backoff_max_secs
+    )
+    if state is not None:
+        # Remote dispatch (preview): close retired remote worker slots once, now that
+        # the revived crews read connected. Off, it does nothing. After the retries,
+        # not the first pass, so a crew that came back on a retry is swept too.
+        await _sweep_remote_closes(state)
 
 
 async def _revive_intended_instances(
     registry: InstancesRegistry,
     manager: SshTunnelManager,
     state: DashboardState | None = None,
+    *,
+    max_attempts: int = 1,
+    backoff_max_secs: float = 0.0,
 ) -> None:
     """Auto-reconnect every instance the operator left connected.
 
@@ -81,11 +97,22 @@ async def _revive_intended_instances(
     (mirrored) ports, and each attempt is wrapped so one unreachable host can
     neither abort the rest nor crash startup. A failed revive leaves
     ``was_connected`` true (the connect path never clears it on failure) and
-    records a retained error, so its tab persists showing *why* it is down — the
-    user re-authenticates in their own environment (SSH agent / SSO /
-    whatever the host needs) and clicks Retry from the instance page. We do NOT
-    pre-gate on any credential-staleness check: a failed connect simply surfaces
-    its error, which is exactly the recovery affordance we want.
+    records a retained error, so its tab persists showing *why* it is down. We do
+    NOT pre-gate on any credential-staleness check: a failed connect simply
+    surfaces its error.
+
+    The crews that failed are tried again, up to *max_attempts* passes in all, the
+    wait between passes doubling from one second up to *backoff_max_secs*: the
+    self-heal budget (``instances.max_recovery_attempts`` and
+    ``instances.recover_backoff_max_secs``), passed in by the startup hook. A cause
+    that clears on its own a minute after the gateway starts (an SSH agent or a
+    short-lived SSH certificate still being set up) then needs no click. Each pass
+    reaches every crew still failing before the next wait, so one down host holds
+    up no other. A crew still down after the last pass keeps its retained error,
+    and the user re-authenticates and clicks Retry from the instance page. Every
+    connect passes ``only_if_intended``, so a crew disconnected since
+    the revive began is not reopened, and a removed, disabled or stopped crew
+    raises and is not tried again.
 
     Extracted to module level (rather than an inline closure) so the revive
     policy — which instances are picked and the per-instance failure isolation —
@@ -94,31 +121,72 @@ async def _revive_intended_instances(
     Stops at the first instance it reaches once a gateway restart has claimed
     ``state``: the restart's pre-exec seam has already stopped every tunnel, and
     one connected now would outlive the exec as an orphaned forwarder. The
-    intent flag is untouched, so the next gateway revives the rest.
+    intent flag is untouched, so the next gateway revives the rest. A gateway
+    shutting down stops it the same way: the cleanup hook tears every tunnel
+    down, and nothing would stop one connected after that.
     """
-    # A disabled crew keeps its intent so enabling it brings it back, but it is
-    # not revived while it stays disabled.
-    intended = [inst for inst in registry.list() if inst.was_connected and not inst.disabled]
-    if not intended:
+    # A disabled or cloud-stopped crew keeps its intent so enabling or starting it
+    # brings it back, but it is not revived until then.
+    pending = [
+        inst.id
+        for inst in registry.list()
+        if inst.was_connected and not inst.disabled and not inst.cloud_stopped
+    ]
+    if not pending:
         return
-    logger.info("Auto-reconnecting %d instance(s) on startup", len(intended))
-    for inst in intended:
-        if getattr(state, "_gateway_restart_in_progress", False) is True:
-            logger.info("Gateway restart in progress; startup auto-reconnect stops")
-            return
-        try:
-            st = await manager.connect(inst.id)
+    logger.info("Auto-reconnecting %d instance(s) on startup", len(pending))
+    attempt = 1
+    while True:
+        failed: list[str] = []
+        for instance_id in pending:
+            if shutdown_event.is_set():
+                logger.info("Gateway shutting down; startup auto-reconnect stops")
+                return
+            if getattr(state, "_gateway_restart_in_progress", False) is True:
+                logger.info("Gateway restart in progress; startup auto-reconnect stops")
+                return
+            try:
+                st = await manager.connect(instance_id, only_if_intended=True)
+            except (KeyError, InstanceDisabledError) as e:
+                logger.info("Startup auto-reconnect of %s stops: %s", instance_id, e)
+                continue
+            except Exception:
+                logger.warning("Startup auto-reconnect of %s failed", instance_id, exc_info=True)
+                failed.append(instance_id)
+                continue
             if st.state == TunnelState.CONNECTED:
-                logger.info("Auto-reconnected instance %s", inst.id)
+                logger.info("Auto-reconnected instance %s", instance_id)
+            elif st.state == TunnelState.DISCONNECTED:
+                logger.info("Startup auto-reconnect of %s stops: it was disconnected", instance_id)
             else:
                 logger.warning(
                     "Startup auto-reconnect of %s did not connect (%s): %s",
-                    inst.id,
+                    instance_id,
                     st.state.value,
                     st.error,
                 )
-        except Exception:
-            logger.warning("Startup auto-reconnect of %s failed", inst.id, exc_info=True)
+                failed.append(instance_id)
+        if not failed:
+            return
+        if attempt >= max_attempts:
+            if max_attempts > 1:
+                logger.warning(
+                    "Startup auto-reconnect gave up after %d attempts on: %s",
+                    max_attempts,
+                    ", ".join(failed),
+                )
+            return
+        delay = min(2.0 ** (attempt - 1), backoff_max_secs)
+        attempt += 1
+        logger.info(
+            "Retrying startup auto-reconnect of %d instance(s) in %.0fs (attempt %d of %d)",
+            len(failed),
+            delay,
+            attempt,
+            max_attempts,
+        )
+        await asyncio.sleep(delay)
+        pending = failed
 
 
 def _register_instances_hooks(app: web.Application, state: DashboardState, port: int) -> None:
@@ -131,11 +199,11 @@ def _register_instances_hooks(app: web.Application, state: DashboardState, port:
 
     The registry + SSH tunnel manager are created lazily inside the startup
     hook (which fires during ``runner.setup()``), gated on ``instances.enabled``
-    (default off). We then auto-reconnect every instance the operator left
+    (default on). We then auto-reconnect every instance the operator left
     connected (``was_connected``) via :func:`_revive_intended_instances`, which
-    isolates per-instance failures so a down host's tab persists in an error
-    state instead of vanishing; the user re-authenticates and retries from the
-    instance page.
+    isolates per-instance failures and retries them within the self-heal budget,
+    so a down host's tab persists in an error state instead of vanishing; the
+    user re-authenticates and retries from the instance page.
     """
 
     # The startup hook's pre-exec registration, undone by the cleanup hook.
@@ -190,16 +258,30 @@ def _register_instances_hooks(app: web.Application, state: DashboardState, port:
         # the port bind immediately; tunnels reconnect (or surface their error
         # on the instance tab, which persists on failure) without gating
         # startup.
-        revive_task = asyncio.create_task(_retake_hops_then_revive(registry, manager, state))
+        revive_task = asyncio.create_task(
+            _retake_hops_then_revive(
+                registry,
+                manager,
+                state,
+                max_attempts=_cfg.instances.max_recovery_attempts,
+                backoff_max_secs=_cfg.instances.recover_backoff_max_secs,
+            )
+        )
         state._background_tasks.add(revive_task)
         revive_task.add_done_callback(state._background_tasks.discard)
 
     async def _instances_shutdown(app_: web.Application) -> None:
-        if unregister_pre_exec_stop is not None:
-            unregister_pre_exec_stop()
         manager = getattr(state, "instances_manager", None)
         if manager is not None:
-            await manager.shutdown()
+            try:
+                await manager.shutdown()
+            except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+                logger.warning("Instance tunnel shutdown failed", exc_info=True)
+        # After the teardown, not before: a graceful shutdown that runs out of
+        # time cancels this hook mid-teardown, and the gateway's exit path then
+        # runs it again through the pre-exec seam while it is still registered.
+        if unregister_pre_exec_stop is not None:
+            unregister_pre_exec_stop()
 
     async def _crew_log_drain(app_: web.Application) -> None:
         """Write out the session's log buffered appends before the process goes.

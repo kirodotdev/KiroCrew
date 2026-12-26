@@ -291,11 +291,10 @@ def _refuse_or_absent(p: Path, exc: OSError, *, pin: bool) -> None:
     """``None`` for the exempt caller, a refusal for the pinned one.
 
     The ONE place that rule is spelled, and it is a function rather than two matching ``except``
-    bodies for a measured reason: the first version of this module applied it to the ``open``
-    and not to the ``read``, because they were separate handlers and only one of them had been
-    written. A review caught the read side still answering "no record" on the pinned path --
-    reachable by swapping a directory in, since ``open`` on a directory succeeds and the ``read``
-    then fails with ``EISDIR``. With the rule in one callable there is no second copy to forget.
+    bodies because the ``open`` and the ``read`` both need it: without it on the read, the pinned
+    path answers "no record" when a directory is swapped in, since ``open`` on a directory
+    succeeds and the ``read`` then fails with ``EISDIR``. With the rule in one callable there is
+    no second copy to forget.
     """
     if not pin:
         return None
@@ -361,8 +360,8 @@ def _writer_lock(p: Path) -> "Iterator[None]":
     Strict is safe here only because every writer's caller already answers an ``OSError``, and
     the two answers are the ones that make an unlockable mount harmless:
 
-    * ``wizard._record_launch`` runs after a confirmed deploy and WARNS, so the instance is
-      still reachable and only the pointer is missing;
+    * ``wizard._record_launch`` runs before a new stack is provisioned or after a resume, and
+      WARNS, so the launch goes on and only the pointer is missing;
     * ``wizard._clear_prior_pointer`` runs before provisioning and ABORTS, with nothing
       created and nothing billing;
     * ``cli_cloud._cloud_destroy``'s clear runs after the stack is gone and WARNS, leaving a
@@ -370,9 +369,9 @@ def _writer_lock(p: Path) -> "Iterator[None]":
 
     So a filesystem with no lock support degrades to "no pointer, with a warning", never to a
     failed command and never to a silently overwritten pointer. That is the opposite of the
-    spawn-path refusal this PR downgraded, and for a concrete reason rather than a preference:
-    there the cost of strictness was every sandboxed spawn on the host, with no caller in a
-    position to absorb it. Here three callers already do.
+    spawn path, which warns instead of refusing, and for a concrete reason rather than a
+    preference: there the cost of strictness would be every sandboxed spawn on the host, with
+    no caller in a position to absorb it. Here three callers already do.
 
     The lock file's own name is not sealed: an agent that unlinks it can make two legitimate
     writers race, but it cannot CHOOSE what either writes, which is what the seal on the

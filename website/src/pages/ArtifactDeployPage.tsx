@@ -16,11 +16,15 @@ import InfoTip from '../components/InfoTip'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { formatCost } from '../utils/formatCost'
+import { shlexQuote } from '../utils/posixQuote'
 
 import { i18nT } from '../i18n/t'
+import { Trans } from 'react-i18next'
 import { fmtNumber, fmtRelative } from '../i18n/format'
-import { ApiError, toApiError } from '../api/apiError'
+import { ApiError, statusErrText, toApiError } from '../api/apiError'
 import { errMessage } from '../utils/thunkError'
+import { apiTransport } from '../api/apiTransport'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 const BASE = '/api/deploy'
 
 // Shared copy affordance for this page's three copy sites. `code` routes a
@@ -52,8 +56,23 @@ function CopyBtn({ text, code, size, children }: { text: string; code?: boolean;
 function CmdRow({ text }: { text: string }) {
   return (
     <div style={cmd}>
-      <code style={{ overflow: 'auto', whiteSpace: 'nowrap' }}>{text}</code>
+      {/* The command scrolls sideways on a narrow screen, so it takes a tab stop: a keyboard
+          user otherwise cannot reach the end of it (axe scrollable-region-focusable). */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: a scroller that holds nothing focusable cannot be reached by keyboard otherwise */}
+      <code tabIndex={0} style={{ overflow: 'auto', whiteSpace: 'nowrap' }}>{text}</code>
       <CopyBtn text={text} code size={11}>{i18nT('pages.artifactDeployPage.copy')}</CopyBtn>
+    </div>
+  )
+}
+
+/** The AWS sign-in commands, placed by the `<options/>` tag of the setup step's message.
+ *  It takes no children: `<Trans>` wraps a self-closing component that has children in a
+ *  new component type on every render, which would remount the rows and drop a copy check. */
+function AwsLoginCommands() {
+  return (
+    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
+      <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
     </div>
   )
 }
@@ -104,7 +123,7 @@ async function jget<T>(path: string): Promise<T> {
   return (await r.json()) as T
 }
 async function jsend<T>(path: string, body: unknown, method = 'POST'): Promise<{ status: number; data: T }> {
-  const r = await fetch(BASE + path, { method, headers: { 'Content-Type': 'application/json', ..._sk }, body: JSON.stringify(body) })
+  const r = await apiTransport.request(BASE + path, { method, headers: { 'Content-Type': 'application/json', ..._sk }, body: JSON.stringify(body) })
   if (!r.ok) throw await toApiError(r)
   return { status: r.status, data: (await r.json()) as T }
 }
@@ -116,7 +135,7 @@ async function pendingActionError(
   failedKey: 'pages.artifactDeployPage.pending_deploy_failed_status' | 'pages.artifactDeployPage.dismiss_failed_status',
 ): Promise<ApiError> {
   const err = await toApiError(r)
-  if (err.message === `HTTP ${r.status}`) err.message = i18nT(failedKey, { status: r.status })
+  if (err.message === statusErrText(r.status, err.body)) err.message = i18nT(failedKey, { status: r.status })
   return err
 }
 // The top-level fields of a JSON object body, or `{}` for any other body.
@@ -155,7 +174,11 @@ export default function ArtifactDeployPage() {
   const [npRole, setNpRole] = useState('')
   const [npCreate, setNpCreate] = useState(false)
 
-  const cfgQ = useQuery<{ cloudDeploymentEnabled?: boolean; reaperInstallScript?: string }>({
+  const cfgQ = useQuery<{
+    cloudDeploymentEnabled?: boolean
+    cloudDeploymentDisabledReason?: string
+    reaperInstallScript?: string
+  }>({
     queryKey: ['deploy-web', 'config'],
     queryFn: () => jget('/config'),
   })
@@ -249,6 +272,7 @@ export default function ArtifactDeployPage() {
     },
     onError: (e) => setFailure((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
   })
+  const profilesHeld = useOwnerOnlyAction('saved_credentials.write')
   const setDefaultProfile = useMutation({
     mutationFn: (name: string) => jsend<{ error?: string }>(`/profiles/${encodeURIComponent(name)}`, { default: true }, 'PUT'),
     onSuccess: () => {
@@ -390,7 +414,7 @@ export default function ArtifactDeployPage() {
           uses the shared `Btn` primitive with no className of its own: the
           layout contract wants the primitive, and restyling one would add a site
           to the restyle ratchet, so the spacing lives on the wrapper. */}
-      <div className="mb-4">
+      <div className="mb-4 pl-rail-offset-0 pr-rail-offset-0">
         <Btn
           onClick={() => navigate('/artifacts')}
           aria-label={i18nT('pages.artifactDeployPage.back_to_artifacts')}
@@ -411,16 +435,18 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.cloud_deployment_disabled')}
           </CardTitle>
           <p style={{ fontSize: 13, color: 'var(--muted)', margin: 0 }}>
-            {i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
+            {deployCfg?.cloudDeploymentDisabledReason === 'native_windows'
+              ? i18nT('pages.artifactDeployPage.cloud_deployment_disabled_windows_detail')
+              : i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
           </p>
         </Card>
       )}
 
       {/* StatCard row — mirrors AgentsPage/ArtifactsPage pattern */}
       <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
-        <StatCard label={i18nT('pages.artifactDeployPage.profiles')} value={profiles.length} />
-        <StatCard label={i18nT('pages.artifactDeployPage.active_deployments')} value={totalDeployments} accent />
-        <StatCard label={i18nT('pages.artifactDeployPage.ready_to_deploy')} value={draftWebapps.length} delay={60} />
+        <StatCard label={i18nT('pages.artifactDeployPage.profiles')} value={fmtNumber(profiles.length)} />
+        <StatCard label={i18nT('pages.artifactDeployPage.active_deployments')} value={fmtNumber(totalDeployments)} accent />
+        <StatCard label={i18nT('pages.artifactDeployPage.ready_to_deploy')} value={fmtNumber(draftWebapps.length)} delay={60} />
         <StatCard label={i18nT('pages.artifactDeployPage.est_cost_not_a_bill')} value={estCost > 0 ? `≤ ${formatCost(estCost)}` : formatCost(0)} delay={120} />
       </div>
 
@@ -463,22 +489,23 @@ export default function ArtifactDeployPage() {
         {showGuide && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.1_authenticate_to_aws')}</b> {i18nT('pages.artifactDeployPage.in_your_terminal_kirocrew_never_sees_your_keys_p')}
-              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
-                <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
-              </div>
-              <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--warn-border, #fde68a)', background: 'var(--warn-subtle, #fffbeb)', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.5 }}>
+              {/* The command list is part of the message so the "pick one" lead-in never ends a catalog value. */}
+              <Trans i18nKey="pages.artifactDeployPage.authenticate_in_your_terminal" components={{ b: <b />, options: <AwsLoginCommands /> }} />
+              <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--warn-border, #fde68a)', background: 'var(--warn-subtle, #fffbeb)', color: 'var(--warn-text)', fontSize: 11.5, lineHeight: 1.5 }}>
                 <b>{i18nT('pages.artifactDeployPage.two_things_that_trip_people_up')}</b>
                 <ul style={{ margin: '4px 0 0', paddingLeft: 16 }}>
-                  <li>{i18nT('pages.artifactDeployPage.configure_the_profile_on_the')} <b>{i18nT('pages.artifactDeployPage.machine_running_the_gateway')}</b> {i18nT('pages.artifactDeployPage.your_host_not_your_laptop_artifact_deploy_shells')} <code>{i18nT('pages.artifactDeployPage.aws')}</code> {i18nT('pages.artifactDeployPage.from_the_gateway_process')}</li>
-                  <li>{i18nT('pages.artifactDeployPage.sso_needs')} <b>{i18nT('pages.artifactDeployPage.aws_cli_v2')}</b>{i18nT('pages.artifactDeployPage.v1_fails_with')} <code>{i18nT('pages.artifactDeployPage.missing_sso_start_url_sso_region')}</code>{i18nT('pages.artifactDeployPage.make_sure_the_gateway_s')} <code>{i18nT('pages.artifactDeployPage.path')}</code> {i18nT('pages.artifactDeployPage.resolves_v2_before_any_v1')}</li>
+                  <li><Trans i18nKey="pages.artifactDeployPage.configure_profile_on_gateway_host" components={{ b: <b />, aws: <code>{i18nT('pages.artifactDeployPage.aws')}</code> }} /></li>
+                  <li><Trans i18nKey="pages.artifactDeployPage.sso_needs_cli_v2" components={{ b: <b />, error: <code>{i18nT('pages.artifactDeployPage.missing_sso_start_url_sso_region')}</code>, path: <code>{i18nT('pages.artifactDeployPage.path')}</code> }} /></li>
                 </ul>
               </div>
             </div>
-            <div><b>{i18nT('pages.artifactDeployPage.2_enter_the_profile_name_region_below')}</b> {i18nT('pages.artifactDeployPage.and_click')} <b>{i18nT('pages.artifactDeployPage.save')}</b>{i18nT('pages.artifactDeployPage.then')} <b>{i18nT('pages.artifactDeployPage.verify_access')}</b>.</div>
+            <div><Trans i18nKey="pages.artifactDeployPage.enter_profile_then_save_and_verify" components={{ b: <b /> }} /></div>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.3_apply_the_iam_policy')}</b> {i18nT('pages.artifactDeployPage.click')} <b>{i18nT('pages.artifactDeployPage.get_iam_policy')}</b>{i18nT('pages.artifactDeployPage.then_apply_it_yourself_to_a_dedicated_role_ident')} <code>{i18nT('pages.artifactDeployPage.aws_iam')}</code> {i18nT('pages.artifactDeployPage.command_kirocrew_never_edits_your_iam_the_first')}
+              <b>{i18nT('pages.artifactDeployPage.3_apply_the_iam_policy')}</b>{' '}
+              <Trans
+                i18nKey="pages.artifactDeployPage.apply_iam_policy_yourself"
+                components={{ action: <b>{i18nT('pages.artifactDeployPage.get_iam_policy')}</b>, iam: <code>{i18nT('pages.artifactDeployPage.aws_iam')}</code> }}
+              />
             </div>
             {/* Step 4 exists because its absence was a trap: the deploy TTL
                 defaults to a finite window, a finite window needs this stack, and
@@ -495,7 +522,10 @@ export default function ArtifactDeployPage() {
               <b>{i18nT('pages.artifactDeployPage.4_optional_install_auto_cleanup')}</b>
               <div>{i18nT('pages.artifactDeployPage.auto_cleanup_explainer')}</div>
               <div style={{ marginTop: 6 }}>
-                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile || '<profile>'} --region ${npRegion || 'us-west-2'}`} />
+                {/* The script path arrives already shlex-quoted from the gateway; the
+                    profile and region are quoted here the same way, so a value with a
+                    space or `;` stays one argument when the line is pasted. */}
+                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile ? shlexQuote(defaultProfile) : '<profile>'} --region ${shlexQuote(npRegion.trim() || 'us-west-2')}`} />
               </div>
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>
@@ -513,28 +543,38 @@ export default function ArtifactDeployPage() {
           {showSecurity ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
           <CardTitle className="!mb-0"><Lock size={15} aria-hidden="true" /> {i18nT('pages.artifactDeployPage.how_this_is_secured')}</CardTitle>
         </Clickable>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--warn) 30%, transparent)', background: 'var(--warn-subtle)', color: 'var(--warn)', fontSize: 12.5, lineHeight: 1.5, marginBottom: showSecurity ? 12 : 0 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--warn) 30%, transparent)', background: 'var(--warn-subtle)', color: 'var(--warn-text)', fontSize: 12.5, lineHeight: 1.5, marginBottom: showSecurity ? 12 : 0 }}>
           <AlertTriangle className="lucide-inline" style={{ flexShrink: 0, marginTop: 2 }} />
           <span style={{ fontWeight: 600 }}>{i18nT('pages.artifactDeployPage.public_by_link_warning')}</span>
         </div>
         {showSecurity && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5, lineHeight: 1.55 }}>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.your_credentials_never_touch_kirocrew')}</b> {i18nT('pages.artifactDeployPage.only_the')} <b>{i18nT('pages.artifactDeployPage.profile_name')}</b> {i18nT('pages.artifactDeployPage.is_stored_every_aws_call_runs_through_the')} <code>{i18nT('pages.artifactDeployPage.aws')}</code> {i18nT('pages.artifactDeployPage.cli_with')} <code>{i18nT('pages.artifactDeployPage.profile')}</code> {i18nT('pages.artifactDeployPage.never_boto3_so_credential_resolution_stays_in_yo')}
+              <b>{i18nT('pages.artifactDeployPage.your_credentials_never_touch_kirocrew')}</b>{' '}
+              <Trans
+                i18nKey="pages.artifactDeployPage.only_profile_name_is_stored"
+                components={{ b: <b />, aws: <code>{i18nT('pages.artifactDeployPage.aws')}</code>, profile: <code>{i18nT('pages.artifactDeployPage.profile')}</code> }}
+              />
             </div>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.the_origin_bucket_is_private')}</b> {i18nT('pages.artifactDeployPage.it_is_created_with_block_public_access_on')}
-              <code>{i18nT('pages.artifactDeployPage.bucketownerenforced')}</code> {i18nT('pages.artifactDeployPage.ownership_and_sse_aes256_with')} <b>{i18nT('pages.artifactDeployPage.no_public_bucket_policy')}</b>{i18nT('pages.artifactDeployPage.only_cloudfront_can_read_it_via_an_origin_access')}
-              <code>{i18nT('pages.artifactDeployPage.aws_sourcearn')}</code> {i18nT('pages.artifactDeployPage.pins_your_specific_distribution_the_bucket_name')}
+              <b>{i18nT('pages.artifactDeployPage.the_origin_bucket_is_private')}</b>{' '}
+              <Trans
+                i18nKey="pages.artifactDeployPage.bucket_created_private"
+                components={{ b: <b />, ownership: <code>{i18nT('pages.artifactDeployPage.bucketownerenforced')}</code>, arn: <code>{i18nT('pages.artifactDeployPage.aws_sourcearn')}</code> }}
+              />
             </div>
             {/* The exposure claim itself lives in the always-visible banner above;
                 this line carries only the facts that banner does not state. */}
             <div>{i18nT('pages.artifactDeployPage.random_domain_note')}</div>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.pre_publish_scan_sensitive_path_guard')}</b> {i18nT('pages.artifactDeployPage.content_is_scanned_for_secrets_and_internal_data')}<code>{i18nT('pages.artifactDeployPage.aws_2')}</code>, <code>{i18nT('pages.artifactDeployPage.ssh')}</code>{i18nT('pages.artifactDeployPage.before_any_upload')}
+              <b>{i18nT('pages.artifactDeployPage.pre_publish_scan_sensitive_path_guard')}</b>{' '}
+              <Trans
+                i18nKey="pages.artifactDeployPage.content_scanned_before_upload"
+                components={{ aws: <code>{i18nT('pages.artifactDeployPage.aws_2')}</code>, ssh: <code>{i18nT('pages.artifactDeployPage.ssh')}</code> }}
+              />
             </div>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.confirm_gate_audit')}</b> {i18nT('pages.artifactDeployPage.deploy_recall_destroy_each_require_explicit_conf')} <b>{i18nT('pages.artifactDeployPage.recall')}</b> {i18nT('pages.artifactDeployPage.takes_a_site_down_fast_url_404_reversible')} <b>{i18nT('pages.artifactDeployPage.destroy')}</b> {i18nT('pages.artifactDeployPage.tears_down_all_infra_irreversible')}
+              <Trans i18nKey="pages.artifactDeployPage.confirm_gate_audit_detail" components={{ b: <b /> }} />
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>
               {i18nT('pages.artifactDeployPage.full_setup_security_docs')}
@@ -550,7 +590,7 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.aws_profiles_count', { count: profiles.length })} <InfoTip text={i18nT('pages.artifactDeployPage.aws_profiles_tip')} />
           </CardTitle>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <Btn aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
+            <Btn disabled={profilesHeld} aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
             <SimpleSelect
               options={['static', 'fullstack']}
               value={policyTier}
@@ -588,6 +628,7 @@ export default function ArtifactDeployPage() {
                 <tr key={p.name} className="hover:bg-bg-hover transition-colors">
                   <td className="px-2.5 py-2 border-b border-border">
                     <Btn
+                      disabled={profilesHeld}
                       title={p.name === defaultProfile ? i18nT('pages.artifactDeployPage.default_profile') : i18nT('pages.artifactDeployPage.make_default')}
                       aria-label={p.name === defaultProfile
                         ? i18nT('pages.artifactDeployPage.is_the_default_profile', { name: p.name })
@@ -608,9 +649,15 @@ export default function ArtifactDeployPage() {
                   </td>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
                     <span style={{ display: 'flex', gap: 6 }}>
-                      {/* Locked while this row's own check runs; another row stays free to check. */}
-                      <Btn disabled={verifying.has(p.name)} onClick={() => verify.mutate(p.name)}><ShieldCheck size={11} /> {i18nT('pages.artifactDeployPage.verify')}</Btn>
-                      <Btn aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
+                      {/* Locked while this row's own check runs; another row stays free to check.
+                          `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
+                          order and drops a keyboard user's focus while the check runs. */}
+                      <Btn
+                        aria-disabled={verifying.has(p.name) || undefined}
+                        className="aria-disabled:opacity-30 aria-disabled:cursor-default"
+                        onClick={() => { if (!verifying.has(p.name)) verify.mutate(p.name) }}
+                      ><ShieldCheck size={11} /> {i18nT('pages.artifactDeployPage.verify')}</Btn>
+                      <Btn disabled={profilesHeld} aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
                         onClick={async () => {
                           if (await confirm({
                             title: i18nT('pages.artifactDeployPage.remove_profile_title'),
@@ -631,7 +678,7 @@ export default function ArtifactDeployPage() {
           <div style={{ marginTop: 10, fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span>{i18nT('pages.artifactDeployPage.found_in_your_aws_config')}</span>
             {availableProfiles.slice(0, 8).map((n) => (
-              <Btn key={n} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
+              <Btn key={n} disabled={profilesHeld} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
                 <Plus size={10} /> {n}
               </Btn>
             ))}
@@ -652,7 +699,7 @@ export default function ArtifactDeployPage() {
             </div>
             <div style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
               <Toggle checked={npCreate} onChange={setNpCreate} label={i18nT('pages.artifactDeployPage.also_create_in_aws_config')} />
-              <span style={{ color: 'var(--muted)', fontSize: 11 }}>{i18nT('pages.artifactDeployPage.writes_only_region_credential_process_via')} <code>{i18nT('pages.artifactDeployPage.aws_configure_set')}</code> {i18nT('pages.artifactDeployPage.never_credentials')}</span>
+              <span style={{ color: 'var(--muted)', fontSize: 11 }}><Trans i18nKey="pages.artifactDeployPage.writes_only_region_via_command" components={{ cmd: <code>{i18nT('pages.artifactDeployPage.aws_configure_set')}</code> }} /></span>
             </div>
             {npCreate && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
@@ -696,14 +743,16 @@ export default function ArtifactDeployPage() {
               {i18nT('pages.artifactDeployPage.apply_this_policy_yourself_kirocrew_never_edits')}
               {policyTier === 'fullstack' && <span style={{ color: 'var(--accent)' }}> {i18nT('pages.artifactDeployPage.fullstack_tier_includes_lambda_api_gateway_dynam')}</span>}
             </div>
-            <pre style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, padding: 10, fontSize: 11, maxHeight: 240, overflow: 'auto' }}>{policy}</pre>
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: a capped scroller that holds nothing focusable cannot be reached by keyboard otherwise */}
+            <pre tabIndex={0} style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, padding: 10, fontSize: 11, maxHeight: 240, overflow: 'auto' }}>{policy}</pre>
             <CopyBtn text={policy} size={12}>{i18nT('pages.artifactDeployPage.copy_policy')}</CopyBtn>
             {boundaryPolicy && (
               <div style={{ marginTop: 10 }}>
-                <div style={{ fontSize: 11, color: 'var(--warn)', marginBottom: 4 }}>
+                <div style={{ fontSize: 11, color: 'var(--warn-text)', marginBottom: 4 }}>
                   {boundaryNote || i18nT('pages.artifactDeployPage.fullstack_also_requires_the_permissions_boundary')}
                 </div>
-                <pre style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, padding: 10, fontSize: 11, maxHeight: 200, overflow: 'auto' }}>{boundaryPolicy}</pre>
+                {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: a capped scroller that holds nothing focusable cannot be reached by keyboard otherwise */}
+                <pre tabIndex={0} style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, padding: 10, fontSize: 11, maxHeight: 200, overflow: 'auto' }}>{boundaryPolicy}</pre>
                 <CopyBtn text={boundaryPolicy} size={12}>{i18nT('pages.artifactDeployPage.copy_boundary_policy')}</CopyBtn>
               </div>
             )}
@@ -860,8 +909,16 @@ export default function ArtifactDeployPage() {
         {/* Account-level total */}
         {(sites.length + deployedWebapps.length > 0) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 12, fontSize: 12.5, fontWeight: 600 }}>
-            <span>{i18nT('pages.artifactDeployPage.estimated_total')} {i18nT('pages.artifactDeployPage.static_site', { count: sites.length })} + {i18nT('pages.artifactDeployPage.webapp', { count: deployedWebapps.length })}:</span>
-            <span style={{ color: 'var(--accent)' }}>~${totalWebappUsd.toFixed(4)}</span>
+            <span>
+              <Trans
+                i18nKey="pages.artifactDeployPage.estimated_total_line"
+                values={{
+                  sites: i18nT('pages.artifactDeployPage.static_site', { count: sites.length }),
+                  webapps: i18nT('pages.artifactDeployPage.webapp', { count: deployedWebapps.length }),
+                }}
+                components={{ cost: <span style={{ color: 'var(--accent)' }}>~${totalWebappUsd.toFixed(4)}</span> }}
+              />
+            </span>
             <span style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 11 }}>
               {i18nT('pages.artifactDeployPage.worst_case_tiers_over_each_ttl_window_estimate_n')}
             </span>
@@ -1044,7 +1101,7 @@ function PendingConfirmations({ qc, askAgent }: { qc: ReturnType<typeof useQuery
       // Entries flagged override_scan_required are blocked by
       // overridable (non-credential) findings — the human's explicit
       // "Deploy anyway" sends override_scan so the backend clears them.
-      const res = await fetch(BASE + `/pending/${id}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' }, body: JSON.stringify(overrideScan ? { override_scan: true } : {}) })
+      const res = await apiTransport.request(BASE + `/pending/${id}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' }, body: JSON.stringify(overrideScan ? { override_scan: true } : {}) })
       if (!res.ok) {
         // Carry the two technical fields alongside the message so the banner can
         // stay the plain sentence and the stack names go behind Details. A
@@ -1077,7 +1134,7 @@ function PendingConfirmations({ qc, askAgent }: { qc: ReturnType<typeof useQuery
 
   const dismissMut = useMutation({
     mutationFn: async (id: string) => {
-      const res = await fetch(BASE + `/pending/${id}/dismiss`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' } })
+      const res = await apiTransport.request(BASE + `/pending/${id}/dismiss`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' } })
       if (!res.ok) throw await pendingActionError(res, 'pages.artifactDeployPage.dismiss_failed_status')
       return res.json()
     },
@@ -1115,7 +1172,13 @@ function PendingConfirmations({ qc, askAgent }: { qc: ReturnType<typeof useQuery
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 500 }}>{e.site_id}</div>
                   <div style={{ color: 'var(--muted)', fontSize: 11 }}>
-                    {i18nT('pages.artifactDeployPage.source')} {source} {i18nT('pages.artifactDeployPage.profile_2')} {e.profile || i18nT('pages.artifactDeployPage.default')} {i18nT('pages.artifactDeployPage.ttl')} {e.ttl_hours}{i18nT('pages.artifactDeployPage.h_scan')} {e.scan_summary} &middot; {age}{i18nT('pages.artifactDeployPage.m_ago')}
+                    {i18nT('pages.artifactDeployPage.pending_site_line', {
+                      source,
+                      profile: e.profile || i18nT('pages.artifactDeployPage.default'),
+                      ttl: e.ttl_hours,
+                      scan: e.scan_summary,
+                      age,
+                    })}
                   </div>
                   {/* Clamped like the age above: a gateway clock behind the
                       browser's must read "now", never a deadline "ago". */}
@@ -1127,12 +1190,12 @@ function PendingConfirmations({ qc, askAgent }: { qc: ReturnType<typeof useQuery
                   {/* Confirming commits a public publish — the warning sits inside
                       each entry so it stays beside its own confirm button even
                       when many entries make the list scroll. */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, color: 'var(--warn)', fontSize: 11, marginTop: 2 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, color: 'var(--warn-text)', fontSize: 11, marginTop: 2 }}>
                     <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
                     <span>{i18nT('components.publishHub.public_exposure_warning')}</span>
                   </div>
                   {e.override_scan_required && (
-                    <div style={{ color: 'var(--warn)', fontSize: 11, marginTop: 2 }}>
+                    <div style={{ color: 'var(--warn-text)', fontSize: 11, marginTop: 2 }}>
                       {i18nT('pages.artifactDeployPage.blocked_by_non_credential_scan_findings_review_a')}
                     </div>
                   )}

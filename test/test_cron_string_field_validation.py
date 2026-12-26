@@ -273,13 +273,35 @@ class TestCapAlignment:
         # CRON_ADD_SCHEMA (grants cannot be created through cron_add).
         "secret_env_pin",
         "secret_env_pending_pin",
+        # Written only by the scheduler when it resurfaces a stale grant's
+        # re-approval request; never via CRON_ADD_SCHEMA.
+        "secret_env_resurfaced_pin",
+        # The pin over a job's allowed deny rules: minted only by the owner's
+        # deny-rules route, never via CRON_ADD_SCHEMA.
+        "deny_rule_allows_pin",
         # The app bridge's stamp of the manifest entry an app job was built
         # from: written by register_app_crons_with_service alone, never via
         # CRON_ADD_SCHEMA or any operator update. General ID cap applies.
         "app_manifest_digest",
+        # A Crew API schedule's conv_ and resp_ ids: written by the Crew API
+        # schedule routes and their run path alone, never via CRON_ADD_SCHEMA.
+        # General ID cap applies.
+        "crew_api_conversation",
+        "crew_api_response",
+        # That run's status, written beside the resp_ id by the same run path.
+        "crew_api_status",
         # A job's project directory: set from the CLI only, never via
         # CRON_ADD_SCHEMA (MCP cron_add does not take it). General ID cap applies.
         "project_path",
+        # The caption a job's result posts start with: set from the CLI only,
+        # never via CRON_ADD_SCHEMA. General ID cap applies.
+        "header",
+        # A job's pinned channel destination: chosen on the Schedule page, so it
+        # is accepted on POST/PATCH /api/crons and has no CRON_ADD_SCHEMA entry.
+        "channel_type",
+        "target_id",
+        # The chat a job also posts into: named on POST /api/crons only.
+        "target_session_key",
     }
 
     def test_table_caps_match_cron_add_schema(self):
@@ -331,6 +353,7 @@ class TestAntiDrift:
     # - last_posted_hash: set by dedup logic when a Slack post is delivered
     # - last_failure_hash: set by dedup logic when a failure notification fires
     # - approval_mode: validated by a separate finite-set check, not length
+    # - on_tab_close: the same, through validate_on_tab_close
     # - memory_store: resolved internally from trusted member/session identity;
     #   never accepted from a cron creation or update caller
     # - managed_by: caller-supplied, but create-only, so it must stay OUT of the
@@ -345,14 +368,30 @@ class TestAntiDrift:
             "last_error",
             "last_result",
             "last_result_stamp",
+            # Set only by the script run, from what the child printed.
+            "run_output",
+            # Set only by the gateway's cron approver, from the waiting call's title.
+            "awaiting_approval",
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",
+            "on_tab_close",
             "memory_store",
             # Computed by ack_job / unack_job from acked_items; no caller sets it.
             "acked_item_ids_digest",
             # add_job copies the already-validated session_key; no caller sets it.
             "person_owner_key",
+            # add_job copies the creator Bot's grant (owner_grant.creator_grant),
+            # read from the verified caller session; no caller sets either.
+            "owner_member_id",
+            "owner_approval_mode",
+            # Written only by the release of a job's maker, from the maker chain's
+            # app; no create or update path takes it.
+            "released_app_origin",
+            # Set only by the run, from the raised error's transport tags.
+            "last_error_kind",
+            # Set only by a run that met a Kiro limit: a digest the gateway computes.
+            "usage_hold_account",
         }
     )
 

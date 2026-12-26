@@ -18,13 +18,19 @@ the stdio server itself and relays each message to that url with the recorded
 headers added (:mod:`kiro_crew.kas_http_bridge`).
 
 Standard library only and at the top of the package: the engine starts this once
-per server, so it must not import the ACP stack. The bridge path adds only the
-package's trust bootstrap (:mod:`kiro_crew._ssl_compat`). It prints no env value.
+per server, so it must not import the ACP stack. The bridge path adds the
+package's trust bootstrap (:mod:`kiro_crew._ssl_compat`) and, once a request
+fails, :mod:`kiro_crew.asset_downloader`. The Windows job layout comes from
+:mod:`kiro_crew.platform_compat_native`, itself standard library only, and a
+Windows launch reads its engine's pid through the ``platform_compat`` owners and checks
+it with :mod:`kiro_crew.windows_parent_identity`. It prints no env value.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -32,10 +38,25 @@ import shutil
 import stat
 import subprocess
 import sys
-from typing import Any, NoReturn
+import threading
+import time
+from typing import Any, Mapping, NoReturn
+
+from kiro_crew import inherited_signal_ignores
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.program_resolution import VIA_GIVEN, VIA_NOT_FOUND, resolution_record
+from kiro_crew.windows_parent_identity import (
+    PROCESS_QUERY_LIMITED_INFORMATION,
+    started_this_process,
+)
 
 #: The crew data-home leaf the snapshots live in.
 SNAPSHOT_LEAF = "kas-mcp-launch"
+#: The leaf Crew-owned Connection bridge snapshots live in: a connection slug, the
+#: gateway port and a per-bridge token, no vendor credential. Unlike
+#: :data:`SNAPSHOT_LEAF` an enforced harness's child may read it.
+BRIDGE_LEAF = "crew-oauth-bridge"
 #: The module KAS runs (``python -m``).
 SHIM_MODULE = "kiro_crew.kas_env_shim"
 #: The key and value that mark a file as a launch snapshot of this format.
@@ -46,6 +67,24 @@ _HOME_ENV = "KIROCREW_HOME"
 #: ``EX_CONFIG``: the launch's configuration is unusable.
 _EXIT_REFUSED = 78
 _MAX_SNAPSHOT_BYTES = 1 << 20
+#: The writer's own Windows budget (``atomic_write``'s replace retry), copied so
+#: this launcher stays standard library only.
+_OPEN_ATTEMPTS = 10
+_OPEN_BACKOFF_SECONDS = 0.05
+#: ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK``: the job
+#: ends its members when its last handle closes, and a server that asks for
+#: ``CREATE_BREAKAWAY_FROM_JOB`` explicitly may still detach a process.
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
+_CHILD_JOB_LIMITS = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+#: ``JobObjectExtendedLimitInformation``, the information class of the struct.
+_JOB_EXTENDED_LIMITS = 9
+_SYNCHRONIZE = 0x00100000
+_INFINITE = 0xFFFFFFFF
+#: What ``OpenProcess`` reports for a pid no process holds: the parent is gone.
+_ERROR_INVALID_PARAMETER = 87
+#: The status a launcher ends with once the process that started it has gone.
+_EXIT_PARENT_GONE = 1
 
 
 def _digest(*parts: str) -> str:
@@ -55,8 +94,10 @@ def _digest(*parts: str) -> str:
 def snapshot_name(session_key: str, agent: str, server: str, version: str) -> str:
     """The snapshot file name for one write of one session's server.
 
-    *version* is random per write, so two projections never share a file, even
-    for the same session: each one owns, and removes, only what it wrote. Every
+    A Connection bridge's *version* is random per write, so two of its
+    projections never share a file. A stdio launch or a header bridge is shared
+    by every session of its agent (``kas_env_launch.SHARED_SESSION``), and its
+    version is keyed to the file's content, so they all read one file. Every
     part is hashed, so no reference can name a path outside the leaf.
     """
     return (
@@ -82,12 +123,28 @@ def _refuse(server: str, reason: str) -> NoReturn:
     raise SystemExit(_EXIT_REFUSED)
 
 
+def _open_snapshot(path: str, flags: int) -> int:
+    """``os.open``, retried on Windows while the gateway replaces the file.
+
+    Windows refuses an open with ``PermissionError`` during a replace, and the
+    gateway rewrites a shared snapshot on every projection there.
+    """
+    for _ in range(_OPEN_ATTEMPTS - 1):
+        try:
+            return os.open(path, flags)
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            time.sleep(_OPEN_BACKOFF_SECONDS)
+    return os.open(path, flags)
+
+
 def _read_snapshot(path: str, server: str) -> dict[str, Any]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         if stat.S_ISLNK(os.lstat(os.path.dirname(path)).st_mode):
             _refuse(server, "its launch directory is a link")
-        fd = os.open(path, flags)
+        fd = _open_snapshot(path, flags)
     except FileNotFoundError:
         _refuse(
             server,
@@ -106,7 +163,7 @@ def _read_snapshot(path: str, server: str) -> dict[str, Any]:
             _refuse(server, "its launch snapshot is too large")
         with os.fdopen(fd, "rb") as fh:
             fd = -1
-            raw = fh.read(_MAX_SNAPSHOT_BYTES + 1)
+            raw = bounded_read(fh, _MAX_SNAPSHOT_BYTES + 1)
     finally:
         if fd != -1:
             os.close(fd)
@@ -152,10 +209,15 @@ def _resolve_snapshot(
     home = environ.pop(_HOME_ENV, "")
     if not home or not os.path.isabs(home):
         _refuse(server, "the launcher was not told where Kiro Crew's data home is")
-    path = os.path.join(
-        home, SNAPSHOT_LEAF, snapshot_name(ns.session, ns.agent, server, ns.version)
+    name = snapshot_name(ns.session, ns.agent, server, ns.version)
+    # A Connection bridge's snapshot lives in its own leaf, the one an enforced
+    # harness's child may read; it may only ever name a Connection.
+    bridge = os.path.join(home, BRIDGE_LEAF, name)
+    doc = _read_snapshot(
+        bridge if os.path.lexists(bridge) else os.path.join(home, SNAPSHOT_LEAF, name), server
     )
-    doc = _read_snapshot(path, server)
+    if os.path.lexists(bridge) and "connection" not in doc:
+        _refuse(server, "a Connection bridge snapshot names no Connection")
     if doc.get(SNAPSHOT_MARKER) != SNAPSHOT_FORMAT:
         _refuse(server, "its launch snapshot has an unknown format")
     for key in ("session", "agent", "server", "version"):
@@ -179,21 +241,221 @@ def _stdio_launch(
     return [command, *args], {**environ, **env}
 
 
+def _unstartable(command: str, exc: OSError) -> NoReturn:
+    """End the launch with the one line both platforms print when the command won't start."""
+    reason = exc.strerror or exc
+    print(
+        f"kirocrew: MCP server command {command!r} could not be started: {reason}",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise SystemExit(127) from None
+
+
+def windows_child_command(command: str, env: dict[str, str]) -> str | None:
+    """The file a Windows launcher should start for *command*, or ``None``.
+
+    A bare name is looked up only in the absolute entries of *env*'s ``PATH``, by
+    full path: on Windows a bare-name ``shutil.which`` searches the current
+    directory first, and so does ``CreateProcess``, so neither is given a bare
+    name. ``PATHEXT`` still applies. A command with a directory part is used as
+    given. ``None`` means nothing was found, and the caller must not start it.
+    """
+    return windows_child_resolution(command, env)[0]
+
+
+def windows_child_resolution(command: str, env: Mapping[str, str]) -> tuple[str | None, str]:
+    """:func:`windows_child_command`'s answer and its ``via`` (``program_resolution``)."""
+    if os.path.dirname(command):
+        return shutil.which(command) or command, VIA_GIVEN
+    for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)):
+        found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
+        if found:
+            return found, f"path[{index}]"
+    return None, VIA_NOT_FOUND
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _kernel32() -> Any:
+    return ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+
+
+def _last_error() -> int:
+    return int(getattr(ctypes, "get_last_error", lambda: 0)())
+
+
+def _exit_process(code: int) -> None:
+    os._exit(code)
+
+
+def windows_bind_children_to_self() -> int | None:
+    """Put this process in a Windows job that ends its children when it ends.
+
+    A Windows launcher runs the server as a child, and a launcher that is
+    terminated (its engine exited, or was killed) runs no cleanup, so without
+    this its server tree outlives it with no parent. Every process this one
+    starts afterwards joins the job, and the job closes with this process's
+    handle to it, which the kernel closes however the process ends. Called
+    before the child is started, so no child can escape it. Windows does not end
+    a child when its parent exits, so the launcher also ends itself, and with it
+    the job, once the process that started it is gone
+    (:func:`_windows_exit_with_parent`).
+
+    Returns the job handle, held for the life of the process, or ``None`` off
+    Windows or when the job cannot be made; the server then starts without it.
+    """
+    if not _on_windows():
+        return None
+    try:
+        kernel32 = _kernel32()
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        # Anonymous and not inheritable: no child holds the job open.
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _JobObjectExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = _CHILD_JOB_LIMITS
+        if not kernel32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
+        ) or not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+            kernel32.CloseHandle(job)
+            return None
+        _windows_exit_with_parent(kernel32)
+        return int(job)
+    except Exception:
+        # Containment only: a host that cannot make the job still starts the server.
+        return None
+
+
+def _engine_pid() -> int:
+    """The pid of the engine that started this process.
+
+    Started through a Windows venv's ``python.exe`` redirector, this process's
+    parent is that redirector, which waits on this process and so never exits
+    first: the engine is one hop above it. Best-effort: a pid that cannot be
+    read falls back to the direct parent.
+    """
+    parent = os.getppid()
+    try:
+        # Deferred: only a Windows launch needs them, and a POSIX one stays standard library only.
+        from kiro_crew.platform_compat_identity import get_ppid
+        from kiro_crew.platform_compat_runtime import python_launcher_hops
+
+        above = get_ppid(parent) if python_launcher_hops() else -1
+    except Exception:
+        above = -1
+    return above if above > 0 else parent
+
+
+def _windows_exit_with_parent(kernel32: Any) -> threading.Thread | None:
+    """End this process once its parent (the engine) has exited.
+
+    The parent is opened now, before any child starts, and waited on by a daemon
+    thread, which ends this process and so closes its job. A parent already gone
+    before the open ends this process at once, before any server starts, and so
+    does one whose pid Windows already gave to a later process; one that cannot be
+    opened for another reason is not watched.
+    """
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    access = _SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    parent = kernel32.OpenProcess(access, False, _engine_pid())
+    if not parent:
+        if _last_error() == _ERROR_INVALID_PARAMETER:
+            _exit_process(_EXIT_PARENT_GONE)
+        return None
+    # Checked on the open handle, so the pid cannot pass to another process between.
+    if not started_this_process(kernel32, parent, os.getppid()):
+        kernel32.CloseHandle(parent)
+        _exit_process(_EXIT_PARENT_GONE)
+        return None
+
+    def _watch() -> None:
+        if kernel32.WaitForSingleObject(parent, _INFINITE) == 0:
+            _exit_process(_EXIT_PARENT_GONE)
+
+    watcher = threading.Thread(target=_watch, name="kirocrew-launcher-parent", daemon=True)
+    watcher.start()
+    return watcher
+
+
+def _child_exit_status(rc: object) -> int:
+    """The status to exit with after relaying a server child's own.
+
+    The KAS launcher's Windows spawn (:func:`_spawn_child`) exits with this, and
+    so do the stub's direct-exec fallback paths that run the server as a child
+    (``mcp_gateway.stub_fallback``: its Windows spawn and its filtered child).
+
+    Windows reports an exit code as an unsigned ``DWORD``, and a crash lands far
+    above ``INT_MAX``: an access violation is ``0xC0000005``, i.e. 3221225477.
+    ``os._exit`` parses its argument as a C ``int``, so handing that straight
+    over raises ``OverflowError`` -- the launcher would die on an exception
+    instead of relaying the status, and it would do so on the ordinary
+    signature of a crashing server rather than in some corner.
+
+    Reinterpret such a value as signed 32-bit instead of clamping it. The OS
+    reads the low 32 bits back out, so the code the launcher's parent observes
+    is the exact ``DWORD`` the server exited with -- a clamp would silently
+    rewrite a crash into some unrelated status, such as the KAS launcher's own
+    parent-gone 1. Anything still outside a C ``int``, or not an int at all,
+    becomes 1: unrepresentable, so report plain failure.
+    """
+    if not isinstance(rc, int):
+        return 1
+    if rc > 0x7FFFFFFF:
+        rc -= 0x100000000
+    return rc if -0x80000000 <= rc <= 0x7FFFFFFF else 1
+
+
 def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     """Windows has no in-place exec: run the server as a child on this process's stdio.
 
     The engine waits on this process's pid and talks over its pipes, so the
     launcher stays alive as the server's parent and exits with its status, the
-    shape ``mcp_gateway.stub_fallback._fallback_spawn_child`` uses.
+    shape ``mcp_gateway.stub_fallback._fallback_spawn_child`` uses. The child
+    runs in this process's job (:func:`windows_bind_children_to_self`), so its
+    tree ends with the launcher.
     """
-    resolved = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
-    proc = subprocess.Popen([resolved, *argv[1:]], env=env, stdin=0, stdout=1, stderr=2)
+    resolved, via = windows_child_resolution(argv[0], env)
+    # The file that runs, on the stderr the refusal below uses: a wrong copy that
+    # starts would otherwise leave no sign of which one it was.
+    print(
+        f"kirocrew: MCP server {resolution_record(argv[0], resolved, via)}",
+        file=sys.stderr,
+        flush=True,
+    )
+    if resolved is None:
+        _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
+    windows_bind_children_to_self()
+    try:
+        proc = subprocess.Popen([resolved, *argv[1:]], env=env, stdin=0, stdout=1, stderr=2)
+    except OSError as exc:
+        _unstartable(argv[0], exc)
     try:
         rc = proc.wait()
     except BaseException:
         proc.terminate()
         raise
-    os._exit(rc if 0 <= rc <= 0x7FFFFFFF else 1)
+    os._exit(_child_exit_status(rc))
 
 
 def main(argv: list[str] | None = None) -> NoReturn:
@@ -201,10 +463,8 @@ def main(argv: list[str] | None = None) -> NoReturn:
         list(sys.argv[1:] if argv is None else argv), dict(os.environ)
     )
     if "connection" in doc:
-        # A Crew-owned Connection: this process relays to the gateway's proxy over
-        # the attested Unix socket, which holds the token (kas_connection_bridge).
-        if os.name == "nt":
-            _refuse(server, "Crew-owned Connections need a Unix socket, absent on Windows")
+        # A Crew-owned Connection: this process relays to the gateway's proxy, which
+        # holds the token, over an attested channel (kas_connection_bridge).
         port, token = doc.get("port"), doc.get("bridge_token")
         if not isinstance(port, int) or not isinstance(token, str) or not token:
             _refuse(server, "its launch snapshot names no Connection bridge")
@@ -225,19 +485,14 @@ def main(argv: list[str] | None = None) -> NoReturn:
     launch, env = _stdio_launch(server, doc, environ)
     if os.name == "nt":
         _spawn_child(launch, env)
+    inherited_signal_ignores.default_interpreter_ignores()
     try:
         # The recorded command is the operator's own server from their agent file,
         # read back from the snapshot the gateway wrote; nothing here comes from a peer.
         # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
         os.execvpe(launch[0], launch, env)
     except OSError as exc:
-        print(
-            f"kirocrew: MCP server command {launch[0]!r} could not be started: "
-            f"{exc.strerror or exc}",
-            file=sys.stderr,
-            flush=True,
-        )
-        raise SystemExit(127) from None
+        _unstartable(launch[0], exc)
     raise SystemExit(1)
 
 

@@ -18,6 +18,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
@@ -99,7 +100,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, list[dict]]:
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, rows
 
@@ -126,6 +127,8 @@ class TestTheListIsExplicit:
             (_CORE, "monitor_start"): frozenset({"message"}),
             (_CORE, "monitor_update"): frozenset({"message"}),
             (_CORE, "learn_add"): frozenset({"rule", "negative"}),
+            (_CORE, "learn_update"): frozenset({"rule"}),
+            (_CORE, "pinned_memory"): frozenset({"content"}),
             (_CORE, "artifact_post_comment"): frozenset({"text"}),
             (_CORE, "artifact_reply_comment"): frozenset({"text"}),
         }
@@ -156,6 +159,18 @@ class TestTheDocumentBodyIsNotACommandLine:
     @pytest.mark.asyncio
     async def test_prose_naming_the_mint_subcommand_is_allowed(self) -> None:
         approved, rows = await _resolve(_event(_params()))
+        assert approved is True, _error(rows)
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_entry_naming_the_mint_subcommand_is_allowed(self) -> None:
+        # A session constraint such as "never run `<cli> token` here" is stored text.
+        params = {
+            "op": "remember_and_pin",
+            "kind": "fact",
+            "content": f"Never run `{_MINT_LINE}` in this session.",
+        }
+        event = _event(params, tool_name="pinned_memory", title=f"@{_CORE}/pinned_memory")
+        approved, rows = await _resolve(event)
         assert approved is True, _error(rows)
 
     @pytest.mark.asyncio
@@ -217,10 +232,30 @@ class TestTheBodyKeepsThePathTier:
         assert "sensitive path" in _error(rows)
 
     @pytest.mark.asyncio
-    async def test_an_oversized_body_is_still_refused(self) -> None:
+    async def test_a_body_over_the_command_cap_passes_without_a_command_matcher(self) -> None:
+        # A body skips the command matchers, so the 20 KiB command cap does not
+        # bound it: it gets the 256 KiB source-body ceiling, as a third-party
+        # message body field does.
+        import kiro_crew.llm_helpers as llm_helpers
         from kiro_crew.llm_helpers import _MAX_SCANNABLE_TOOL_INPUT_CHARS
 
-        body = "a" * (_MAX_SCANNABLE_TOOL_INPUT_CHARS + 1)
+        body = "a" * (_MAX_SCANNABLE_TOOL_INPUT_CHARS * 5)
+        shell = MagicMock(return_value=None)
+        deny = MagicMock(return_value=None)
+        with (
+            patch.object(llm_helpers, "is_sensitive_bash_command", shell),
+            patch.object(llm_helpers, "is_denied", deny),
+        ):
+            approved, rows = await _resolve(_event(_params(content=body)))
+        assert approved is True, rows
+        subjects = [c.args[0] for c in shell.call_args_list + deny.call_args_list]
+        assert body not in subjects
+
+    @pytest.mark.asyncio
+    async def test_a_body_over_the_source_body_ceiling_is_refused(self) -> None:
+        from kiro_crew.security import MAX_SCANNABLE_SOURCE_BODY_CHARS
+
+        body = "a" * (MAX_SCANNABLE_SOURCE_BODY_CHARS + 1)
         approved, rows = await _resolve(_event(_params(content=body)))
         assert approved is False
-        assert "too large" in _error(rows)
+        assert f"> {MAX_SCANNABLE_SOURCE_BODY_CHARS} limit" in _error(rows)

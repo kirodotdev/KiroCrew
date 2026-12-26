@@ -168,10 +168,44 @@ def test_valid_port_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── start-up steps, in process ──
 
 
+class _GcRecorder:
+    """Stands in for ``mcp_entry.gc``: records each call, so no test freezes this process."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.on = True
+
+    def isenabled(self) -> bool:
+        return self.on
+
+    def disable(self) -> None:
+        self.calls.append("disable")
+        self.on = False
+
+    def enable(self) -> None:
+        self.calls.append("enable")
+        self.on = True
+
+    def freeze(self) -> None:
+        self.calls.append("freeze")
+
+    def collect(self) -> int:
+        self.calls.append("collect")
+        return 0
+
+    def get_threshold(self) -> tuple[int, int, int]:
+        return (700, 10, 10)
+
+    def set_threshold(self, *values: int) -> None:
+        self.calls.append(f"set_threshold{values}")
+
+
 @pytest.fixture
 def startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list]:
     """Isolate every side effect of ``slim_server`` and record the steps it ran."""
-    seen: dict[str, list] = {"boot": [], "log": [], "lock": []}
+    seen: dict[str, list] = {"boot": [], "log": [], "lock": [], "relay": [], "answer": []}
+    # Boot freezes the heap and retunes the collector: never this test process's.
+    monkeypatch.setattr(mcp_entry, "gc", _GcRecorder())
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
@@ -188,6 +222,12 @@ def startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list]:
     monkeypatch.setattr(mcp_entry, "_setup_logging", lambda d: seen["log"].append(Path(d)))
     monkeypatch.setattr(kc_platform, "boot_platform", lambda cfg: seen["boot"].append(cfg))
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: False)
+    # The two steps that talk to a client: one dials the gateway this process's
+    # environment names and both read this process's stdin and keep its stdout.
+    monkeypatch.setattr(mcp_entry, "_relay_before_boot", lambda c: seen["relay"].append(c))
+    monkeypatch.setattr(
+        mcp_entry, "_answer_before_handlers", lambda c, relayed=None: seen["answer"].append(c)
+    )
     return seen
 
 
@@ -198,6 +238,7 @@ def test_slim_server_runs_the_cli_steps_and_returns_the_entry(startup: dict) -> 
     assert server is mcp_guide.run_mcp_server
     assert startup["lock"] == [True] and len(startup["boot"]) == 1
     assert startup["log"] and startup["log"][0].is_dir()
+    assert startup["relay"] == ["mcp-guide"] and startup["answer"] == ["mcp-guide"]
     assert "KIROCREW_SANDBOX_ACTIVE" not in os.environ
     assert "KIROCREW_SANDBOX_LEVEL" not in os.environ
     assert os.environ["OPENBLAS_NUM_THREADS"] == "1" and os.environ["OMP_NUM_THREADS"] == "1"
@@ -239,6 +280,75 @@ def test_detached_stderr_falls_back_before_logging(
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: True)
     assert mcp_entry.slim_server(["mcp-core"]) is None
     assert startup["log"] == [] and startup["boot"] == []
+
+
+def test_a_refused_root_run_falls_back_before_the_data_home_is_touched(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import config as kc_config
+    from kiro_crew import data_home_owner
+
+    seen: list[tuple] = []
+
+    def refuse(home, command, argv):
+        seen.append((command, argv))
+        return "refused"
+
+    def touched():
+        raise AssertionError("the data home was touched before the refusal")
+
+    monkeypatch.setattr(data_home_owner, "root_run_refusal", refuse)
+    monkeypatch.delenv("KIROCREW_PROJECT_DIR")
+    monkeypatch.setattr(project_dir, "detect_project_dir", lambda saved: touched())
+    monkeypatch.setattr(kc_config, "ensure_data_home", touched)
+    assert mcp_entry.slim_server(["mcp-core"]) is None
+    assert seen == [("mcp-core", ["mcp-core"])]
+    assert startup["lock"] == [] and startup["log"] == [] and startup["relay"] == []
+
+
+def test_boot_runs_with_gc_off_then_freezes_its_heap_and_turns_gc_back_on(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    on_during_boot: list[bool] = []
+    monkeypatch.setattr(
+        kc_platform, "boot_platform", lambda cfg: on_during_boot.append(recorder.on)
+    )
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert on_during_boot == [False]
+    assert recorder.calls == [
+        "disable",
+        "freeze",
+        "collect",
+        "set_threshold(700, 10, 1)",
+        "enable",
+    ]
+    assert recorder.on
+
+
+def test_a_failed_boot_turns_gc_back_on_without_freezing(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+
+    def _refuse(cfg):
+        raise PlatformCompositionError("overlay missing")
+
+    monkeypatch.setattr(kc_platform, "boot_platform", _refuse)
+    with pytest.raises(PlatformCompositionError):
+        mcp_entry.slim_server(["mcp-guide"])
+    assert recorder.calls == ["disable", "enable"] and recorder.on
+
+
+def test_boot_leaves_gc_off_when_it_found_it_off(startup: dict) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    recorder.on = False
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert recorder.calls == ["disable", "freeze", "collect", "set_threshold(700, 10, 1)"]
+    assert not recorder.on
 
 
 def test_run_if_slim_calls_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,7 +446,21 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     def rec(name: str, result=None):
         return lambda *a, **k: steps.append(name) or result
 
+    # The slim path runs kiro_crew.cli's module-scope CA-bundle step in-window,
+    # while cli.main's ran when cli was imported. An operator's own bundle makes
+    # that step a no-op on every platform, so neither path writes the CA-bundle
+    # variables and monkeypatch restores whatever the process held before.
+    bundle = tmp_path / "operator-ca.pem"
+    bundle.write_text("")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    for name in _ssl_compat._CA_BUNDLE_ENV:
+        monkeypatch.delenv(_ssl_compat._provenance_env(name), raising=False)
+
     monkeypatch.setattr(platform_compat, "ensure_utf8_console", rec("utf8"))
+    from kiro_crew import data_home_owner
+
+    monkeypatch.setattr(data_home_owner, "root_run_refusal", rec("root_refusal", ""))
     monkeypatch.setattr(cli, "_detect_project_dir", rec("project_dir", str(tmp_path / "p")))
     monkeypatch.setattr(project_dir, "detect_project_dir", rec("project_dir", str(tmp_path / "p")))
     monkeypatch.setattr(tree_liveness, "hold_running_tree_lock", rec("tree_lock"))
@@ -354,6 +478,11 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setattr(kc_platform, "boot_platform", rec("boot"))
     monkeypatch.setattr(mcp_guide, "run_mcp_server", rec("server"))
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: False)
+    # The two steps that talk to a client are the slim path's alone and are not
+    # start-up steps: one dials the gateway this process's environment names and
+    # both read this process's stdin and keep its stdout.
+    monkeypatch.setattr(mcp_entry, "_relay_before_boot", lambda _command: None)
+    monkeypatch.setattr(mcp_entry, "_answer_before_handlers", lambda _command, relayed=None: None)
     return steps
 
 
@@ -376,10 +505,10 @@ def test_cli_and_slim_start_run_the_same_steps_for_an_mcp_server(
             m.delenv("KIROCREW_PORT", raising=False)
             m.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
             m.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
-            for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+            for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "KIROCREW_SEL_CLIENT_PID"):
                 m.delenv(var, raising=False)
-            before = dict(os.environ)
             steps = _spy_steps(m, tmp_path)
+            before = dict(os.environ)
             path()
             after = dict(os.environ)
         keys = set(before) | set(after)

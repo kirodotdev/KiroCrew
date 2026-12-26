@@ -5,10 +5,13 @@
  * apps appear ("pinned") in the sidebar. Persistence stores the HIDDEN set
  * — a JSON string array of app nav ids under `mc-app-nav-hidden` — not the
  * visible set, so a newly installed app defaults to pinned with no
- * migration: an id absent from the list is visible.
+ * migration: an id absent from the list is visible. The same set holds
+ * Discover's own nav id (`apps`) while Settings > Display > View > "Show
+ * Discover in the sidebar" is off.
  *
- * Both writers/readers (LibraryPage tiles and the sidebar filter in
- * shell/nav/appRail.tsx)
+ * Every writer and reader (LibraryPage tiles, the app row menu, the Display
+ * settings, the sidebar filter in shell/nav/appRail.tsx and the shell's
+ * `discoverInRail`)
  * MUST go through this module so the contract lives in one place. Writes
  * dispatch `mc:app-nav-hidden-changed` on window because same-tab
  * localStorage writes do not fire the `storage` event — the sidebar
@@ -17,7 +20,8 @@
  */
 import { useEffect, useState } from 'react'
 
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { safeGetItem } from '../utils/safeStorage'
+import { savePrefExplicitly } from './uiPrefs'
 
 /** localStorage key holding the JSON string array of HIDDEN app nav ids. */
 export const APP_NAV_HIDDEN_KEY = 'mc-app-nav-hidden'
@@ -170,7 +174,7 @@ export function mergeVisibleReorder(
 }
 
 function writeAppNavHidden(ids: Set<string>): void {
-  safeSetItem(APP_NAV_HIDDEN_KEY, JSON.stringify([...ids].sort()))
+  savePrefExplicitly(APP_NAV_HIDDEN_KEY, JSON.stringify([...ids].sort()))
   // Same-tab sync: localStorage writes only fire `storage` in OTHER tabs,
   // and mc-app-nav-order has no live propagation to piggyback on (Step 1
   // finding), so dispatch our own event after every write.

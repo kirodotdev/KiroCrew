@@ -51,11 +51,25 @@ SHARED_BINDINGS_CHECKS = (
     "the_field_scan_counts_every_read_and_write_shape",
     "the_signature_digest_ignores_an_object_address_in_either_spelling",
     "the_bound_function_scans_include_every_static_method",
+    "the_class_only_scan_can_fail",
+    "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
+    "_create_session_with_harness_state": (
+        "function",
+        True,
+        "e3d37eb50120",
+        "runtime_session_create",
+    ),
+    "_load_session_with_harness_state": (
+        "function",
+        True,
+        "56b8e5999417",
+        "runtime_session_load",
+    ),
     "_DESCENDANT_RESCAN_DELAY": ("data", False, "", "runtime_class"),
     "_EXIT_DRAIN_GRACE": ("data", False, "", "runtime_class"),
     "_EXIT_DRAIN_MAX": ("data", False, "", "runtime_class"),
@@ -68,8 +82,10 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_REVIVE_ANSWER_DRAIN_TIMEOUT": ("data", False, "", "runtime_class"),
     "_ROOT_UNREACHED_REASON_BY_VERDICT": ("data", False, "", "runtime_class"),
     # Takes ``launch_agent``: the app launch copy kiro-cli is asked for (``apps.agent_launch``),
-    # and ``native_skill_projection``: off for the warm mint process, whose specs sit in ``run/``.
-    "__init__": ("function", False, "7da71c4f7900", "runtime_class"),
+    # and ``native_skill_projection``: off for the warm mint process, whose specs sit in ``run/``,
+    # ``harness_pin``: the session's own Bot pin, which KAS's route rule 2 reads,
+    # and ``governance_scope``: the (session key, app) its KAS projection meets the profiles of.
+    "__init__": ("function", False, "8d08157c92b8", "runtime_class"),
     "_activate_mode_bracketed": ("function", True, "3dc699e8b0af", "runtime_mode_activation"),
     "_activates_agent_by_mode": ("function", False, "a6632a57e602", "runtime_mode_activation"),
     "_adopt_skill_projection": ("function", False, "5c4748bee6c5", "runtime_mode_activation"),
@@ -87,8 +103,15 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_answer_unroutable_permission": ("function", True, "3c88fb3b5f4d", "runtime_host_requests"),
     "_audit_denied_off_loop": ("function", False, "bc403500636d", "runtime_host_requests"),
     # Both take ``request_identity``: the vault identity the ``session/new`` went out
-    # under, for the KAS catalog recorder (``kas_model_catalog``).
-    "_collect_late_start": ("function", False, "1c91d322411d", "runtime_session_create"),
+    # under, for the KAS catalog recorder (``kas_model_catalog``), and ``zero_tools``:
+    # the mirror's ``"tools": []`` answer the handle refuses every permission request on,
+    # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
+    # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
+    # ``spec_dropped``: the servers Crew left out, recorded when the report opens, and
+    # ``views_before_request``: the skill-view aliases adopted when it went out, and
+    # ``notice_names_refusal``: whether the start notice names a refused tool. This one
+    # also takes ``start_t0``, the time an adopted session's MCP start summary counts from.
+    "_collect_late_start": ("function", False, "1909cea76c0e", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),
@@ -99,14 +122,15 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_exit_reason": ("function", False, "5ea8f751c789", "runtime_liveness"),
     "_exit_watch_loop": ("function", True, "b60c5fea256e", "runtime_liveness"),
     "_failed_start_cleanup": ("function", True, "b60c5fea256e", "runtime_spawn_launch"),
-    "_finish_create_session": ("function", True, "417fe88faef2", "runtime_session_create"),
+    "_finish_create_session": ("function", True, "49d28f5609b4", "runtime_session_create"),
     "_finish_session_init": ("function", False, "eb69f6ac3aa6", "runtime_session_registry"),
     "_flush_dropped_frames": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
     "_flush_roster_overflow": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
-    "_guard_unresolved_mcp_refs": ("function", False, "124371616ca9", "runtime_session_setup"),
+    "_guard_unresolved_mcp_refs": ("function", False, "417a1661421e", "runtime_session_setup"),
     "_handshake_client_capabilities": ("function", True, "16d9fe32838b", "runtime_spawn_launch"),
     "_harness": ("property", False, "482ead03a978", "runtime_class"),
-    "_initialize_handshake": ("function", True, "9a2155299a08", "runtime_spawn_launch"),
+    # Takes ``timeout``: the budget scope admission left of the cold-start window.
+    "_initialize_handshake": ("function", True, "f47102811505", "runtime_spawn_launch"),
     "_is_stale": ("function", True, "f21e39ec5ffb", "runtime_liveness"),
     "_issue_skill_projection_generation": (
         "function",
@@ -114,7 +138,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "fa6cfecd5574",
         "runtime_mode_activation",
     ),
-    "_kas_custom_agents": ("function", True, "1cacd0d91137", "runtime_session_setup"),
+    "_kas_custom_agents": ("function", True, "cceb389a5970", "runtime_session_setup"),
     "_kill_failed_start_escapees": ("function", True, "ccaec8d76f05", "runtime_spawn_launch"),
     "_kill_inner": ("function", True, "4f9ced5c4b86", "runtime_tree_kill"),
     "_mark_dead": ("function", False, "e8c36427bffd", "runtime_liveness"),
@@ -125,11 +149,13 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "ead9c31b8aca",
         "runtime_session_setup",
     ),
-    "_mirrored_session_mcp": ("function", True, "2db14e85d828", "runtime_session_setup"),
+    "_mirrored_session_mcp": ("function", True, "c74c409d2ef6", "runtime_session_setup"),
     "_mirrored_spec_check_needed": ("function", False, "3cd7cb3cf81a", "runtime_session_setup"),
     "_mode_available": ("staticmethod", False, "08e0d5cbf178", "runtime_mode_activation"),
     "_mount_member_panel": ("function", True, "bcc6c7135aaa", "runtime_session_setup"),
-    "_note_dropped_frame": ("function", False, "65da3cb3ad9e", "runtime_frame_accounting"),
+    "_note_announced_child": ("function", False, "ae18ce00a59d", "runtime_frame_accounting"),
+    # Takes ``replay``: a load's own replayed turn, counted apart from ``update``.
+    "_note_dropped_frame": ("function", False, "cead0de215d9", "runtime_frame_accounting"),
     "_note_reaped": ("function", False, "65a401984277", "runtime_liveness"),
     "_note_reaped_after_kill": ("function", False, "0d4bde9dbb0a", "runtime_liveness"),
     "_note_roster_overflow": ("function", False, "72f2430f414f", "runtime_frame_accounting"),
@@ -142,7 +168,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     ),
     "_notification_aliases": ("function", False, "513465b2035b", "runtime_reader_loop"),
     "_one_at_a_time_ahead": ("function", False, "1250d8670681", "runtime_wire"),
-    "_own_stub_session": ("function", True, "a5917f2a34a7", "runtime_session_setup"),
+    "_own_stub_session": ("function", True, "cc5d632c99dc", "runtime_session_setup"),
     "_projected_spawn_spec": ("function", False, "e7ed4605a35e", "runtime_spawn_launch"),
     "_reader_has_buffered_input": ("function", False, "a6632a57e602", "runtime_liveness"),
     "_reader_loop": ("function", True, "b60c5fea256e", "runtime_reader_loop"),
@@ -162,6 +188,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_resolve_spawn_plan": ("function", True, "a6093c8b82cf", "runtime_spawn_launch"),
     "_resolve_start_alias": ("function", False, "12ab76a15b9b", "runtime_mode_activation"),
     "_retire_tracking_after_exit": ("function", True, "b60c5fea256e", "runtime_liveness"),
+    "_route_owned_child_frame": ("function", True, "ba59d8598812", "runtime_reader_loop"),
     "_returncode_label": ("function", False, "bb418bb7ece8", "runtime_liveness"),
     "_revive_after_failed_start": ("function", True, "a6632a57e602", "runtime_spawn_entry"),
     "_root_identity": ("function", False, "bb418bb7ece8", "runtime_tree_kill"),
@@ -198,29 +225,31 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "runtime_mode_activation",
     ),
     "_unclaimed_new_sessions": ("property", False, "67a56d539800", "runtime_class"),
+    "_unconfirmed_teardowns": ("property", False, "67a56d539800", "runtime_class"),
     "_unpooled_control_planes": ("function", True, "5255b093c0d2", "runtime_session_setup"),
     "_verify_spawn_agent_active": ("function", True, "3d143e45e940", "runtime_mode_activation"),
     "_wait_for_answer_capacity": ("function", True, "609119a8d63a", "runtime_host_requests"),
-    "_wait_managed_mcp": ("function", True, "318828f7ab77", "runtime_session_load"),
-    "_write_request_bounded": ("function", True, "4ea88874f686", "runtime_wire"),
+    "_wait_managed_mcp": ("function", True, "2c5f0860e531", "runtime_session_load"),
+    "_write_request_bounded": ("function", True, "905771de4943", "runtime_wire"),
     "_write_response_bounded": ("function", True, "325c14124282", "runtime_wire"),
     "acp_backend": ("property", False, "bb418bb7ece8", "runtime_class"),
     "agent_version": ("property", False, "bb418bb7ece8", "runtime_class"),
-    "begin_mcp_reattempt": ("function", False, "dc7c165669b1", "runtime_host_requests"),
+    "begin_mcp_reattempt": ("function", False, "a583b92295c4", "runtime_host_requests"),
     "begin_mcp_sign_in": ("function", False, "dc7c165669b1", "runtime_host_requests"),
-    "create_session": ("function", True, "155a6120083d", "runtime_session_create"),
+    "create_session": ("function", True, "e29899ad80c8", "runtime_session_create"),
     "death_summary": ("function", False, "f21e39ec5ffb", "runtime_liveness"),
     "entitlement_probe_result_at": ("property", False, "59162e39f6f1", "runtime_class"),
-    "evict_session": ("function", True, "c284282f8a1d", "runtime_session_registry"),
+    "evict_session": ("function", True, "762cb291397b", "runtime_session_registry"),
+    # Returns bool (True = session/close confirmed by KAS, False = timed out /
+    # refused). Trust-revocation paths use the return value to decide whether to
+    # retry the remote close before confirming teardown.
     "forget_request": ("function", False, "a0b46301fd2c", "runtime_wire"),
     "has_active_or_initializing_sessions": ("function", False, "a6632a57e602", "runtime_liveness"),
     "has_active_sessions": ("function", False, "a6632a57e602", "runtime_liveness"),
-    "hold_cloud_resume": ("function", False, "1106e4b55d16", "runtime_remote_workspace"),
     "is_alive": ("function", False, "a6632a57e602", "runtime_liveness"),
-    "is_cloud_sandbox": ("property", False, "a6632a57e602", "runtime_class"),
     "keep_record_on_teardown": ("function", False, "4f730038263e", "runtime_session_registry"),
     "kill": ("function", True, "4f9ced5c4b86", "runtime_tree_kill"),
-    "load_session": ("function", True, "e76bae1fa2fd", "runtime_session_load"),
+    "load_session": ("function", True, "a350fce5ae31", "runtime_session_load"),
     "mark_turn_active": ("function", False, "a3b3a732c817", "runtime_session_registry"),
     "mcp_sign_in_holds": ("function", False, "dc7c165669b1", "runtime_host_requests"),
     "pid": ("property", False, "8dc15be1dfda", "runtime_class"),
@@ -237,11 +266,10 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "saw_sandbox_init_failure": ("function", False, "a6632a57e602", "runtime_liveness"),
     "send_error": ("function", True, "f8eeeb44db9e", "runtime_wire"),
     "send_notification": ("function", True, "78b195a50312", "runtime_wire"),
-    "send_request": ("function", True, "60d06c03f35b", "runtime_wire"),
-    "send_request_for_answer": ("function", True, "f3fe127a3feb", "runtime_wire"),
+    "send_request": ("function", True, "5d6b16e9d26f", "runtime_wire"),
+    "send_request_for_answer": ("function", True, "61b3833fc64e", "runtime_wire"),
     "send_response": ("function", True, "74f287d889d6", "runtime_wire"),
     "session_activity_at": ("function", False, "8912ecd7f5d6", "runtime_session_registry"),
-    "set_cloud_sandbox": ("function", False, "4ae712c0a572", "runtime_remote_workspace"),
     "settle_stderr": ("function", True, "8fe4e298f96b", "runtime_liveness"),
     "spawn": ("function", True, "dbecd2a33a23", "runtime_spawn_entry"),
     "spawn_monotonic": ("property", False, "c2eec8a41739", "runtime_class"),
@@ -250,7 +278,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "stdin_stall_death": ("property", False, "a6632a57e602", "runtime_class"),
     "supports_image_prompt": ("property", False, "a6632a57e602", "runtime_class"),
     "take_switched_model": ("function", False, "99d948c35ed6", "runtime_mode_activation"),
-    "terminate_session": ("function", True, "e811c64539dd", "runtime_session_registry"),
+    "terminate_session": ("function", True, "c284282f8a1d", "runtime_session_registry"),
     "turn_active_at_stall": ("function", False, "762cb291397b", "runtime_liveness"),
     "unregister_session": ("function", False, "c284282f8a1d", "runtime_session_registry"),
     "uses_kiro_identity_store": ("property", False, "a6632a57e602", "runtime_class"),
@@ -569,11 +597,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", _OWNERS)
@@ -978,26 +1001,22 @@ def test_every_base_import_stays_bound_on_the_facade() -> None:
     assert sorted(_BASE_IMPORTS - set(vars(runtime))) == []
 
 
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    import source_corpus
-
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    this_file = Path(__file__).resolve()
-    assert this_file.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
-
-
 #: ``typing.get_type_hints(AcpRuntime.__init__)`` before the class left ``runtime.py``.
 _INIT_HINTS = {
     "acp_backend": "<class 'str'>",
     "agent": "<class 'str'>",
+    "agent_env": "dict[str, str] | None",
+    "background_qos": "<class 'bool'>",
+    "codex_external_sandbox": "bool | None",
     "crew_agent": "<class 'str'>",
     "expect_mcp_reports": "<class 'bool'>",
     "extra_env": "dict[str, str] | None",
+    "forward_ssh_auth_sock": "bool | None",
+    "founder_hosts_other_sessions": "<class 'bool'>",
+    "founder_session_key": "<class 'str'>",
+    "governance_scope": "tuple[str, str] | None",
+    "harness_pin": "<class 'str'>",
+    "kas_telemetry": "bool | None",
     "max_age_secs": "<class 'float'>",
     "max_rss_mb": "<class 'float'>",
     "mcp_gateway_overlay": "str | pathlib.Path | None",

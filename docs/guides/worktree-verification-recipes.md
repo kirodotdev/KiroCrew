@@ -6,12 +6,15 @@ from the worktree root after the normal build and test gates pass.
 
 ## Command availability
 
-The pod lifecycle, packaged scenarios, diagnostic commands, and pod-e2e harness
-are on `main`:
+The pod lifecycle, packaged scenarios and diagnostic commands are on `main`. The
+pod-e2e harness ships with the Dev Fleet app (its repository,
+`KiroCrewCaptain/kirocrew-app-dev-fleet`), which links its skills into the data
+home's `skills/dev-fleet/` once the app is enabled:
 
 - `kirocrew pod scenarios [--json]`
 - `kirocrew pod up/down/ls/status/logs/prune/api`
-- `src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-e2e.sh`
+- `$KIROCREW_HOME/skills/dev-fleet/pod-e2e/scripts/pod-e2e.sh` (`~/.kiro/crew` when
+  `KIROCREW_HOME` is unset)
 
 `kirocrew pod api` prints a stable JSON object with `name`, `method`, `path`,
 `status`, `ok`, and `body`. It permits `GET` and `HEAD` by default; `POST`,
@@ -46,7 +49,7 @@ fast path answers `has_more=false` unless a session has size-rotated `archive/`
 segments, and rotation only happens once a transcript outgrows a 10 MiB budget,
 so every scenario built from a handful of messages leaves "load earlier"
 structurally unreachable. Seed `sessions-long-history` for anything on that
-seam - it ships one pinned session whose oldest 60 rows sit below a real
+seam - it ships one pinned session whose oldest 120 rows sit below a real
 rotation boundary, so the initial slot load answers `has_more=true` with a
 cursor that pages into the archive. Its archive segment is real
 `ConversationLog` rotation output rather than authored bytes; regenerate it by
@@ -114,7 +117,7 @@ A successful boot without the `jq` API assertion is not backend verification.
 
 ## Recipe 2: prove a frontend change
 
-The [pod-e2e skill](../../src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/SKILL.md)
+The Dev Fleet app's pod-e2e skill (`skills/dev-fleet/pod-e2e/SKILL.md` in the data home)
 owns the harness flags, manifest syntax, authenticated Playwright context, and
 artifact contract. Follow that skill for harness details. This recipe adds the
 worktree-specific proof delta: a seeded boot, a passing verdict assertion, and
@@ -124,7 +127,7 @@ changed surface includes onboarding or another first-run overlay.
 ```bash
 set -euo pipefail
 WT="$(basename "$PWD")"
-HARNESS="$PWD/src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-e2e.sh"
+HARNESS="${KIROCREW_HOME:-$HOME/.kiro/crew}/skills/dev-fleet/pod-e2e/scripts/pod-e2e.sh"
 ARTIFACT_DIR="$HOME/.kirocrew-pods/.e2e-artifacts/$WT"
 
 HANDLE="$(kirocrew pod up "$WT" --seed rich --json)"
@@ -320,6 +323,67 @@ Use `kirocrew pod prune --all` only when every reported orphan should be
 removed regardless of age. Reclamation is destructive to the isolated pod home,
 so keep a fresh crash home until its logs and sessions are no longer needed.
 
+## Recipe 4b: fake a spent usage limit and a usage answer
+
+Three test doubles show the usage-limit paths with no real account and no spent
+limit. Unset, none changes anything.
+
+| Variable | The file holds | What changes |
+|---|---|---|
+| `KIROCREW_BUNDLED_KAS_DIR` | a fake KAS engine root (a directory) | the pod's KAS chats run the packaged fake ACP backend instead of the engine; `pod up` refuses a root the pod's gateway would not run (no complete engine for the checkout's pin, or another engine found first) |
+| `KIROCREW_FAKE_ACP_SCRIPT` | a reply script for the packaged fake ACP backend ([scripted-test-model](../../src/kiro_crew/docs/scripted-test-model.md)) | the first chat turn of each session fails with the script's JSON-RPC `error` object, over the real ACP transport |
+| `KIROCREW_DEV_FAKE_USAGE_FILE` | one GetUsageLimits body | the credit refresh reads it through the real mapping, with no credential or network call ([`usage_limit_dev_fakes.py`](../../src/kiro_crew/usage_limit_dev_fakes.py)); ignored, with a warning, unless `KIROCREW_HOME` is an isolated home, which a pod always is |
+
+[`test/usage_limit_fakes.py`](../../test/usage_limit_fakes.py) is the one place
+the fake bodies live, built from
+[`usage_limit_contract.py`](../../src/kiro_crew/usage_limit_contract.py). Its
+`write` command writes `kas-402-script.json` (the KAS 402,
+`data.errorType: UsageLimitReachedError`, with no window and no reset),
+`window-402-script.json` (the same, carrying `WINDOW_LIMIT_EXCEEDED`),
+`usage-today.json` (no windows), `usage-windows.json` (a spent "5-hour limit" and a
+"Weekly limit" on the plan pool) and `usage-amounts.json` (those windows with USD
+amounts). It also writes `engine`, a fake KAS engine root
+([`fake_kas_engine.py`](../../src/kiro_crew/testing/fake_kas_engine.py)) whose
+chats run the fake backend, so the turn runs on no model. The credit refresh
+publishes a reading only for a signed-in account, so the recipe puts a
+placeholder sign-in in the pod's own home; it never leaves that home and no
+request uses it. Run it from a worktree that has no pod and no pod home: the
+block stops before `pod up` when one exists, so it never touches an existing
+pod, and it removes only the pod it created.
+
+```bash
+set -euo pipefail
+WT="$(basename "$PWD")"
+POD_HOME="$(.venv/bin/python -c 'import sys; from kiro_crew.pod.config import PodConfig; print(PodConfig.load().home_dir(sys.argv[1]))' "$WT")"
+if [ -e "$POD_HOME" ]; then
+  echo "A pod home exists for $WT ($POD_HOME); use a fresh worktree for this recipe." >&2
+  exit 1
+fi
+FAKES="$(mktemp -d)"
+.venv/bin/python test/usage_limit_fakes.py write "$FAKES"
+
+kirocrew pod up "$WT" --seed minimal \
+  --env KIROCREW_BUNDLED_KAS_DIR="$FAKES/engine" \
+  --env KIROCREW_FAKE_ACP_SCRIPT="$FAKES/kas-402-script.json" \
+  --env KIROCREW_DEV_FAKE_USAGE_FILE="$FAKES/usage-windows.json"
+trap 'kirocrew pod down "$WT"' EXIT
+.venv/bin/python -c 'import pathlib, sys; from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in; seed_placeholder_sign_in(pathlib.Path(sys.argv[1]))' "$POD_HOME"
+
+# The usage answer: the fake body's two windows reach the endpoint, with no
+# monthly credit fields beside them.
+kirocrew pod api "$WT" POST /api/sessions/usage/refresh --allow-write | jq -e '
+  .status == 200 and ([.body.usage.windows[].name] == ["5-hour limit", "Weekly limit"])
+  and (.body.usage | has("credits_used") | not)
+' >/dev/null
+```
+
+For the 402, send any message in a new chat in the pod's dashboard
+(`kirocrew pod status "$WT" --json` gives its URL): the turn ends on the error,
+and the next message in that chat gets the fake's ordinary reply. Use
+`usage-today.json` for the monthly reading and `usage-amounts.json` for money. A `pod up` without those `--env` entries
+clears them: the turn ends on the reply, and the refresh answers
+`available: false`.
+
 ## Recipe 5: the scenario phase
 
 The recipes above prove one worktree by hand. The scenario phase is the same
@@ -362,8 +426,9 @@ SHORT deliberately: a pod's private dashboard socket lives at
 gateway fall back to TCP-only, after which every `kirocrew pod api` call refuses
 correctly and permanently while the pod still answers health.
 
-CI runs this phase nightly on Linux, macOS and Windows. See
-[../ci/e2e-gate.md](../ci/e2e-gate.md) for that job.
+CI runs this phase nightly on Linux, macOS and Windows. A pull request that
+carries the `ci:pod-scenarios` label before its push also runs it on Windows.
+See [../ci/e2e-gate.md](../ci/e2e-gate.md) for that job.
 
 ## Restarting a harness-owned gateway
 

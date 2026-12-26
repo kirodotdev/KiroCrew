@@ -87,6 +87,14 @@ _GITLAB_MERGE_STATE_MAP = {
     "policies_denied": "blocked",
     "security_policy_violations": "blocked",
     "merge_request_blocked": "blocked",
+    # Further documented reasons an open MR cannot merge. An unmapped value reads as
+    # "unknown" (still computing), which re-reads the MR and shows no banner.
+    "commits_status": "blocked",
+    "merge_time": "blocked",
+    "locked_paths": "blocked",
+    "locked_lfs_files": "blocked",
+    "title_regex": "blocked",
+    "security_policy_pipeline_check": "blocked",
     "draft_status": "draft",
 }
 
@@ -222,6 +230,7 @@ async def _fetch_gitlab(ref: SourceRef) -> dict[str, Any]:
         )
     )
     partial_sections: list[str] = []
+    failed_sections: list[str] = []
     for raw_value, section in (
         (commits_raw, "commits"),
         (discussions_raw, "review discussions"),
@@ -229,7 +238,7 @@ async def _fetch_gitlab(ref: SourceRef) -> dict[str, Any]:
         (pipelines_raw, "checks"),
     ):
         if isinstance(raw_value, BaseException):
-            projection._mark_partial(partial_sections, section)
+            projection._mark_failed(partial_sections, failed_sections, section)
     commits = projection._or_empty(commits_raw)
     discussions = projection._or_empty(discussions_raw)
     changes = projection._or_empty(changes_raw)
@@ -252,7 +261,7 @@ async def _fetch_gitlab(ref: SourceRef) -> dict[str, Any]:
                 host=ref.host,
             )
         except SourceProviderError:
-            projection._mark_partial(partial_sections, "checks")
+            projection._mark_failed(partial_sections, failed_sections, "checks")
             jobs = []
     if len(projection._as_list(jobs)) >= projection._SECONDARY_PAGE_SIZE:
         # A full page of jobs may be truncated — a failed job on a later page
@@ -295,6 +304,11 @@ async def _fetch_gitlab(ref: SourceRef) -> dict[str, Any]:
                     if line.startswith("-") and not line.startswith("---")
                 ),
                 "patch": patch,
+                # The mode of the file as the change leaves it is ``b_mode``; a
+                # deletion leaves nothing (``b_mode`` is ``"0"``), so the
+                # removed file's own mode, ``a_mode``, says what it was.
+                "symlink": str(item.get("a_mode" if status == "deleted" else "b_mode") or "")
+                == "120000",
             }
         )
 
@@ -378,6 +392,7 @@ async def _fetch_gitlab(ref: SourceRef) -> dict[str, Any]:
         "comments": gitlab_comments,
         "files": normalized_files,
         "partialSections": partial_sections,
+        "failedSections": failed_sections,
     }
     if gitlab_ci is not None:
         # Authoritative aggregate CI for the glyph; consumed by
@@ -477,7 +492,11 @@ async def _fetch_gitlab_issue(ref: SourceRef) -> dict[str, Any]:
         runner._run_json(
             "glab",
             "api",
-            f"{issue_api}/notes?per_page={projection._SECONDARY_PAGE_SIZE}",
+            # GitLab lists notes newest first (`sort` defaults to desc). Ask for that
+            # order explicitly so the page holds the newest notes, then turn it around
+            # below: the panel renders comments oldest first, as the other providers send them.
+            f"{issue_api}/notes?order_by=created_at&sort=desc"
+            f"&per_page={projection._SECONDARY_PAGE_SIZE}",
             max_output_bytes=runner._DISCUSSION_OUTPUT_BYTES,
             host=ref.host,
         ),
@@ -490,13 +509,15 @@ async def _fetch_gitlab_issue(ref: SourceRef) -> dict[str, Any]:
         return_exceptions=True,
     )
     partial_sections: list[str] = []
+    failed_sections: list[str] = []
     if isinstance(notes_raw, BaseException):
-        projection._mark_partial(partial_sections, "comments")
+        projection._mark_failed(partial_sections, failed_sections, "comments")
     if isinstance(related_raw, BaseException):
-        projection._mark_partial(partial_sections, "linked changes")
+        projection._mark_failed(partial_sections, failed_sections, "linked changes")
     note_rows = projection._as_list(projection._or_empty(notes_raw))
     if len(note_rows) >= projection._SECONDARY_PAGE_SIZE:
         projection._mark_partial(partial_sections, "comments")
+    note_rows.reverse()
 
     comments = []
     for note in note_rows:
@@ -552,4 +573,5 @@ async def _fetch_gitlab_issue(ref: SourceRef) -> dict[str, Any]:
         "comments": comments,
         "linkedChanges": _gitlab_linked_changes(projection._or_empty(related_raw)),
         "partialSections": partial_sections,
+        "failedSections": failed_sections,
     }

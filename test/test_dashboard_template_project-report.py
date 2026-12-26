@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew.dashboard_templates.manifest import ManifestError, load_template
 
@@ -768,6 +770,15 @@ class TestNeedsYouCardsOfferChoices:
         assert "type: 'kirocrew-dashboard:act'" in script
         assert "fetch(" not in script.split("function act(text)")[1].split("\n  }")[0]
 
+    def test_a_finished_choice_asks_to_send_and_write_my_own_fills(self, script: str) -> None:
+        """A finished choice posts ``send``: the host sends only when the person turned
+        one-click sends on, and otherwise fills the composer exactly as ``act`` does.
+        "Write my own" posts a starter the person finishes, so it stays ``act``. Fails
+        if a finished choice goes back to ``act``."""
+        assert "type: 'kirocrew-dashboard:send'" in script
+        assert "fetch(" not in script.split("function send(text)")[1].split("\n  }")[0]
+        assert "if (c.own) act(c.say); else send(c.say);" in script
+
     def test_every_kind_gets_choices_and_a_write_my_own(self, script: str) -> None:
         assert script.count("choices: choicesFor(") == 3
         assert "'Write my own'" in script
@@ -929,3 +940,38 @@ def test_the_published_field_reads_the_crewmates_own_panel_data(loaded: tuple[An
     assert spec.type == "object"
     assert (spec.fold, spec.path) == ("panel", "data")
     assert not spec.agentic, "a publish is the crewmate's record, not an agentic write"
+
+
+@pytest.fixture(scope="module")
+def node_child():
+    """One ``node`` for this module's script runs, always reaped."""
+    child = NodeVmChild()
+    try:
+        yield child
+    finally:
+        child.close()
+
+
+@pytest.mark.parametrize(
+    ("why", "expected"),
+    [
+        (
+            "Shipped the fix. Waiting on approval from the owner.",
+            "Waiting on approval from the owner.",
+        ),
+        ("डिप्लॉय पूरा हुआ। approval अभी बाकी है।", "Approval अभी बाकी है।"),
+        ("部署完成了！？Waiting for approval。", "Waiting for approval。"),
+    ],
+    ids=["english", "hindi-danda", "chinese-run-of-two-marks"],
+)
+def test_the_headline_picks_the_sentence_naming_the_stop_in_any_script(
+    script: str, node_child: NodeVmChild, why: str, expected: str
+) -> None:
+    """The page's own ``headline`` is RUN here: it splits at a CJK mark, a danda, the
+    Arabic question mark or the Urdu full stop as it splits at ". " before a capital."""
+    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
+        pytest.fail("node is required to run the page's headline function")
+    start = script.index("var STOP_WORDS")
+    end = script.index("\n  }", script.index("function headline(text)")) + len("\n  }")
+    program = script[start:end] + f"\nconsole.log(JSON.stringify(headline({json.dumps(why)})));"
+    assert node_child.run(program) == expected

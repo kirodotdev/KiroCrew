@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import sys
 from datetime import datetime
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.testing.wait import await_until, finished
 from kiro_crew.workflows.registry import (
@@ -69,9 +71,7 @@ GOOD_SCRIPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # (1) HOST per-event clock, separate from the fixed script ctx.now
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -109,9 +109,7 @@ async def test_host_event_clock_is_deterministic_when_patched(monkeypatch) -> No
     assert all(s != NOW_SENTINEL for s in stamps)
 
 
-# --------------------------------------------------------------------------- #
 # (2) Restart writeback through a real WorkflowRunStore on disk
-# --------------------------------------------------------------------------- #
 
 
 def _seed_running(base_dir, run_id: str = "wf_r1", **overrides) -> None:
@@ -215,9 +213,7 @@ def test_demoted_host_run_remains_reopenable_after_writeback(tmp_path) -> None:
     assert reg.get("wf_host").status == STATUS_RUNNING
 
 
-# --------------------------------------------------------------------------- #
 # (3) Caller cancellation drains cleanup BEFORE the terminal event
-# --------------------------------------------------------------------------- #
 
 
 def _assert_terminal_after_cleanup(res) -> None:
@@ -345,9 +341,7 @@ async def test_cancel_drains_async_cleanup_that_raises_without_unhandled_error()
     assert unhandled == []
 
 
-# --------------------------------------------------------------------------- #
 # (4a) Agent-return matrix: the engine pins the payload, not its business meaning
-# --------------------------------------------------------------------------- #
 
 _ONE_CALL = (
     'META = {"name": "one"}\n' "async def workflow(ctx):\n" '    return await ctx.agent("go")\n'
@@ -393,9 +387,7 @@ async def test_agent_return_matrix_pins_payloads_and_errors(
         assert res.agent_errors.get(0) == expected_error
 
 
-# --------------------------------------------------------------------------- #
 # (4b) One held call must not starve independent fast calls at concurrency=2
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -448,9 +440,7 @@ async def test_concurrency_two_one_held_call_does_not_block_later_fast_calls() -
     assert res.result[1:] == ["fast:f0", "fast:f1", "fast:f2", "fast:f3", "fast:f4"]
 
 
-# --------------------------------------------------------------------------- #
 # (4c) A FINISHED run exposes its settled per-call outputs additively
-# --------------------------------------------------------------------------- #
 
 
 def test_finished_snapshot_exposes_agent_results_in_full_detail() -> None:
@@ -522,7 +512,7 @@ def test_mcp_result_exposes_redacted_finished_agent_outputs(monkeypatch, aggrega
     from kiro_crew import mcp_core
     from kiro_crew.mcp_tools import workflows
 
-    token = "AKIA" + "L" * 16
+    token = github_classic(seed=160)
     handle = RunHandle(run_id="wf_mcp", name="example", status=STATUS_FINISHED)
     handle.result = aggregate
     handle.agent_results = {0: {"answer": "kept", "credential": token}, 1: None}
@@ -547,6 +537,69 @@ def test_mcp_result_exposes_redacted_finished_agent_outputs(monkeypatch, aggrega
     assert token not in raw
     assert payload["agent_errors"] == {"1": "agent returned no result"}
     assert payload["result"] == aggregate
+
+
+def test_mcp_result_leaves_out_a_running_calls_progress(monkeypatch) -> None:
+    import json
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import workflows
+    from kiro_crew.workflows.events import EventStream
+
+    stream = EventStream("wf_prog")
+    handle = RunHandle(run_id="wf_prog", name="example", status=STATUS_FINISHED)
+    handle.events = [
+        stream.agent_started("t", agent_id="a0", label="L", phase="", call_index=0),
+        stream.agent_progress("t", agent_id="a0", turns=1, last_tool="Read a.txt", elapsed_s=0.1),
+        stream.agent_finished("t", agent_id="a0", result_summary="ok", ok=True),
+    ]
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "wf-worker:wf_prog:r")
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *, session_key: handle.snapshot())
+    monkeypatch.setattr(workflows, "_wf_return", lambda tool, text, **kw: text)
+
+    payload = json.loads(workflows.workflow_result("workflow_result", {"run_id": "wf_prog"}))
+    assert [e["type"] for e in payload["events"]] == ["agent_started", "agent_finished"]
+
+
+def _finished_run_result_reply(monkeypatch, event_result) -> tuple[dict, str]:
+    import json
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import workflows
+    from kiro_crew.workflows.events import EventStream
+
+    stream = EventStream("wf_once")
+    handle = RunHandle(run_id="wf_once", name="example", status=STATUS_FINISHED)
+    handle.result = {"report": ["REPORT-0 " + "x" * 200, "REPORT-1 " + "y" * 200]}
+    handle.events = [stream.run_finished("t", result=event_result(handle.result), duration_s=1.5)]
+    # What GET /api/workflows/runs/{id} hands the tool, as JSON.
+    snapshot = json.loads(json.dumps(handle.snapshot(include_events=True)))
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "wf-worker:wf_once:r")
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *, session_key: snapshot)
+    monkeypatch.setattr(workflows, "_wf_return", lambda tool, text, **kw: text)
+    return snapshot, workflows.workflow_result("workflow_result", {"run_id": "wf_once"})
+
+
+def test_mcp_result_sends_a_finished_runs_result_once(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: result)
+    assert raw.count('"REPORT-0 ') == 1
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["type"] == "run_finished"
+    assert finished["data"] == {"duration_s": 1.5}
+
+
+def test_mcp_result_keeps_a_run_finished_copy_that_differs(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: {"other": True})
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["data"] == {"result": {"other": True}, "duration_s": 1.5}
 
 
 def test_completion_summary_distinguishes_calls_from_verified_artifacts() -> None:
@@ -638,7 +691,13 @@ async def test_repeated_registry_cancel_preserves_ordinary_cleanup(timeout, phas
         assert handle.events[-1].type == terminal
         assert sum(e.type == terminal for e in handle.events) == 1
         assert handle.status == (STATUS_FAILED if timeout else STATUS_CANCELLED)
-        assert handle.error == ("timeout" if timeout else "cancelled")
+        if timeout:
+            # The ceiling forwards the enriched text (stalled agent + silence) to
+            # the registry, not a bare "timeout".
+            assert handle.error is not None and handle.error.startswith("run exceeded ")
+            assert "still running" in handle.error
+        else:
+            assert handle.error == "cancelled"
         assert any(
             e.type == "log" and e.data.get("message") == "cleanup finished" for e in handle.events
         )
@@ -777,14 +836,23 @@ async def test_real_store_failures_reach_registry_durability_reporting(
 
             patch.setattr(Path, "mkdir", mkdir)
         elif failure == "write":
-            original = Path.write_text
+            # The record is written while its random temp is staged; fail that.
+            def write(*args, **kwargs):
+                raise OSError(sentinel)
 
-            def write(candidate, *args, **kwargs):
-                if candidate == path.with_suffix(".json.tmp"):
-                    raise OSError(sentinel)
-                return original(candidate, *args, **kwargs)
+            if sys.platform == "win32":
+                # Windows writes through the handle that creates the temp; fail that open.
+                original_open = store_module.os.open
 
-            patch.setattr(Path, "write_text", write)
+                def open_failing_temp(name, *args, **kwargs):
+                    candidate = Path(name)
+                    if candidate.parent == store.runs_dir and candidate.name.endswith(".tmp"):
+                        raise OSError(sentinel)
+                    return original_open(name, *args, **kwargs)
+
+                patch.setattr(store_module.os, "open", open_failing_temp)
+            else:
+                patch.setattr(store_module, "atomic_write", write)
         else:
             original = store_module.os.replace
 
@@ -801,6 +869,7 @@ async def test_real_store_failures_reach_registry_durability_reporting(
         assert snapshot["result"] == {"kept": True}
         assert path.read_bytes() == saved
         assert not path.with_suffix(".json.tmp").exists()
+        assert not list(store.runs_dir.glob("*.tmp"))
         assert sentinel not in caplog.text
         assert str(tmp_path) not in caplog.text
         assert all(

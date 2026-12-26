@@ -58,6 +58,13 @@ class _Sessions:
     async def try_acquire(self, key: str) -> bool:
         return self.idle
 
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
+
     def release(self, key: str) -> None:
         self.released.append(key)
 
@@ -203,7 +210,7 @@ async def test_a_failed_switch_says_so_keeps_the_preference_and_releases() -> No
 @pytest.mark.asyncio
 async def test_a_live_switch_reaches_the_session_and_releases_it() -> None:
     client = _Client()
-    host = _host(_Sessions(SimpleNamespace(client=client), live=True))
+    host = _host(_Sessions(SimpleNamespace(client=client, model_pin_refused=""), live=True))
     outcome = await DiscordDispatcher._apply_model(host, "user:u1", "k", "m-1")
     assert outcome == "✅ Now using m-1."
     assert client.models == ["m-1"]

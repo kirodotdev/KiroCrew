@@ -1,6 +1,6 @@
 /** The sidebar shell's interface: the props `ChatSidebar` takes, and the scope it
  *  hands the render owners it composes. */
-import type { useConnected } from '../../hooks/useConnected'
+import type { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import type { useDndSensors } from '../../hooks/useDndSensors'
 import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
@@ -18,14 +18,15 @@ import type { SessionRow } from './SessionRow'
 import type { useBoardColumnMutations, useBoardColumns, useBoardFolderCollapse, useColumnMatches, useColumnPopover } from './board'
 import type { useBulkModelSwitch } from './bulkModelSwitch'
 import type { useConductorLane } from './conductor'
-import type { useFolderChatCreate, useSessionCreate } from './create'
+import type { NewChatNotice, useFolderChatCreate, useSessionCreate } from './create'
 import type { useFolderDropOps, useNativeSessionDrag, useSidebarDragHandlers, useSidebarMoveUndo } from './dnd/useSidebarDrag'
 import type { useSessionFilterState, useSessionStatusFilters } from './filters'
-import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes } from './folders'
+import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes, useUnfiledAboveFolders } from './folders'
 import type { useHistoryPane } from './history'
 import type { useHoverHold } from './hoverHold'
 import type { useLaneCycle, useSidebarLane } from './lanes'
 import type { useSidebarModels } from './models'
+import type { CreatorFilterMenuView } from './creatorFilterMenu'
 import type { usePinnedKeyboardReorder, usePinnedSessionOrder } from './pinnedOrder'
 import type { useFolderRename, useSessionAutoTitle, useSessionRename } from './rename'
 import type { useSidebarResize } from './resize'
@@ -33,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -73,6 +75,10 @@ export interface ChatSidebarProps {
    *  When provided, this fires AFTER the switchSlot dispatch so consumers
    *  can react to user-driven selection (e.g. to navigate the URL). */
   onSelectSlot?: (key: string) => void
+  /** The chat page is in Split View. A click on the open chat's row then means
+   *  "leave the split for this chat", so it does not toggle the side panel and
+   *  the row offers no tooltip saying it would. */
+  splitMode?: boolean
   /**
    * Render session rows WITHOUT Framer layout projection (`layout`/`layoutId`).
    *
@@ -125,13 +131,17 @@ export interface ChatSidebarProps {
    *  incognito/temporary sessions or for the already-active session. */
   onDropSessionRef?: (ref: { key: string; title: string; messages?: number }) => void
   /** Whether staging a session reference has a composer to land in right now —
-   *  the same predicate `chatDropTarget` is gated on, passed through on its own
+   *  `chatDropTarget`'s gate outside Split View, passed through on its own
    *  because the row menu's "Reference in chat" item needs the boolean (the drop
    *  zone needs the element). False/omitted hides the menu item: an embed
    *  sessions list, split view, or no active slot has no composer, so the row
    *  would stage a reference nothing renders. The per-row incognito/temporary/
    *  self refusals are decided in the row from `sessionRefBlockReason`. */
   canStageSessionRef?: boolean
+  /** Split View only: show a session dropped on a pane (`leafId`) in that pane.
+   *  Set, the drag's targets in `chatDropTarget` are the panes, not the
+   *  composer; unset, Split View panes take no drop. */
+  onShowSessionInPane?: (leafId: string, key: string) => void
   /** Where a crew row's window opens, for a host with no chat pane of its
    *  own (embed/sessions). Omit to open it over this page's pane. */
   onOpenPeerSession?: (instanceId: string, key: string) => void
@@ -152,7 +162,9 @@ export type FolderModalTarget = { mode: 'create'; parentId: string } | { mode: '
 export interface SidebarScope {
   // Its props
   localSlots: ChatSidebarProps['slots']
-  activeSlot: ChatSidebarProps['activeSlot']
+  /** The open session while a session drag is in flight, else null: the chat-pane
+   *  drop zone refuses a reference to the open chat itself. */
+  dragOpenSlot: string | null
   history: ChatSidebarProps['history']
   historyHasMore: ChatSidebarProps['historyHasMore']
   defaultAgent: ChatSidebarProps['defaultAgent']
@@ -160,9 +172,8 @@ export interface SidebarScope {
   onSelectSlot: ChatSidebarProps['onSelectSlot']
   onOpenSlotInNewTab: ChatSidebarProps['onOpenSlotInNewTab']
   collapsible: ChatSidebarProps['collapsible']
-  chatDropTarget: ChatSidebarProps['chatDropTarget']
   onDropSessionRef: ChatSidebarProps['onDropSessionRef']
-  canStageSessionRef: ChatSidebarProps['canStageSessionRef']
+  onShowSessionInPane: ChatSidebarProps['onShowSessionInPane']
   staticRows: ChatSidebarProps['staticRows']
 
   // Its own state and what it derives
@@ -179,6 +190,8 @@ export interface SidebarScope {
   setFolderOfflineNotice: SetState<string>
   newChatError: string
   setNewChatError: SetState<string>
+  newChatNotice: NewChatNotice | null
+  setNewChatNotice: SetState<NewChatNotice | null>
   prStatusRefreshError: string
   setPrStatusRefreshError: SetState<string>
   remoteCrewErrorId: string
@@ -187,7 +200,14 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
+  /** The list may still be missing chats (`selectSlotListLoading`). */
+  slotListLoading: boolean
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean
@@ -213,6 +233,8 @@ export interface SidebarScope {
   setFolderCleanupOpen: SetState<boolean>
   /** Opens the folder cleanup on one folder's tree (folder ⋮ → "Close sessions and delete…"). */
   setFolderCleanupRoot: SetState<ChatFolder | null>
+  /** Opens the close-only panel on one folder's tree (folder ⋮ → "Close all sessions"); no folder is deleted. */
+  setFolderCloseAllRoot: SetState<ChatFolder | null>
   setManageTagsOpen: SetState<boolean>
   broadcastOpen: boolean
   setBroadcastOpen: SetState<boolean>
@@ -220,10 +242,15 @@ export interface SidebarScope {
   filterSortOpen: boolean | 'folders'
   setFilterSortOpen: SetState<boolean | 'folders'>
   folders: ChatFolder[]
+  /** Every folder, including the Bot homes `folders` leaves out: for readers
+   *  that name a folder the Sessions list may not draw (History search groups). */
+  allFolders: ChatFolder[]
   foldersFailed: boolean
   foldersError: Error | null
   refetchFolders: UseQueryResult<ChatFolder[]>['refetch']
   modelFilterInverted: boolean
+  /** The "Sort & filter" menu's "Started by" section and chip. */
+  creatorFilter: CreatorFilterMenuView
   shownCrewGroups: CrewGroup[]
   sidebarRows: SidebarRows
   listNarrowed: SidebarRows['listNarrowed']
@@ -236,6 +263,10 @@ export interface SidebarScope {
   filterCounts: SidebarRows['statusCounts']
   boardLaneActive: boolean
   flatLaneActive: boolean
+  /** The flat lane is drawn for an active search: rows in relevance order. */
+  searchLaneActive: boolean
+  /** The count / clear-filters line above the search lane's rows; null otherwise. */
+  searchHeader: React.ReactNode
   folderRowsDrawn: boolean
   setLaneScrollEl: (el: HTMLDivElement | null) => void
   rowAnimEnabled: boolean
@@ -249,13 +280,18 @@ export interface SidebarScope {
   rowActions: React.ComponentProps<typeof SessionRow>['actions']
   tintAgents: AgentInfo[]
   rowViews: ReturnType<SidebarRows['views']>
-  isActiveRow: ReturnType<SidebarRows['views']>['isActive']
+  /** A code-channel worker that never folds under its conductor: the open one, or a pinned one. */
+  keepCrewWorkerShown: (worker: Slot) => boolean
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
+  /** Clearing them all is the Crew owner's, and this tab is not. */
+  clearSessionsHeld: boolean
   deleteColumnWithConfirm: (columnId: string) => void
   deleteFolderWithConfirm: (folder: ChatFolder) => void
   deleteHistorySessionWithConfirm: (key: string) => void
+  /** Whether this tab may delete that past session: the owner any, a teammate their own. */
+  mayDeleteHistorySession: (session: HistoryItem) => boolean
 
   // From `useAppDispatch`
   dispatch: ReturnType<typeof useAppDispatch>
@@ -273,6 +309,8 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
+  historyOlder: ReturnType<typeof useSessionSources>['historyOlder']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
@@ -295,6 +333,8 @@ export interface SidebarScope {
   activeFilters: ReturnType<typeof useSessionFilterState>['activeFilters']
   filtersPaused: ReturnType<typeof useSessionFilterState>['filtersPaused']
   setAllFiltersPaused: ReturnType<typeof useSessionFilterState>['setAllFiltersPaused']
+  pausedFilters: ReturnType<typeof useSessionFilterState>['pausedFilters']
+  toggleFilterPaused: ReturnType<typeof useSessionFilterState>['toggleFilterPaused']
   filterHiddenFolders: ReturnType<typeof useSessionFilterState>['filterHiddenFolders']
   toggleFolderFilter: ReturnType<typeof useSessionFilterState>['toggleFolderFilter']
   showAllFolders: ReturnType<typeof useSessionFilterState>['showAllFolders']
@@ -307,6 +347,8 @@ export interface SidebarScope {
   kindSections: KindSections | null
   setFoldersShelved: ReturnType<typeof useSessionFilterState>['setFoldersShelved']
   toggleFoldersShelved: ReturnType<typeof useSessionFilterState>['toggleFoldersShelved']
+  foldersUnreadFirst: ReturnType<typeof useSessionFilterState>['foldersUnreadFirst']
+  toggleFoldersUnreadFirst: ReturnType<typeof useSessionFilterState>['toggleFoldersUnreadFirst']
   toggleFilter: ReturnType<typeof useSessionFilterState>['toggleFilter']
   hiddenFilters: ReturnType<typeof useSessionFilterState>['hiddenFilters']
   toggleHideFilter: ReturnType<typeof useSessionFilterState>['toggleHideFilter']
@@ -325,9 +367,14 @@ export interface SidebarScope {
   selectRecentPreset: ReturnType<typeof useSessionStatusFilters>['selectRecentPreset']
   commitRecentAmount: ReturnType<typeof useSessionStatusFilters>['commitRecentAmount']
   changeRecentUnit: ReturnType<typeof useSessionStatusFilters>['changeRecentUnit']
+  /** The key of a tab here that reads an Older Sessions hit's transcript and that the
+   *  chat page can show, or null when there is none. */
+  openHitSlot: (hitKey: string) => string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
+  // From `useGatewayConnecting`: the first socket is still opening, not an outage
+  gatewayConnecting: ReturnType<typeof useGatewayConnecting>
 
   // From `useHistoryPane`
   historyOpen: ReturnType<typeof useHistoryPane>['historyOpen']
@@ -362,12 +409,20 @@ export interface SidebarScope {
   // From `useFolderSort`
   folderSortRead: ReturnType<typeof useFolderSort>['folderSortRead']
   folderSortMode: ReturnType<typeof useFolderSort>['folderSortMode']
+  /** The mode order without the unread-first view. */
+  folderModeCompare: ReturnType<typeof useFolderSort>['folderCompare']
   folderCompare: ReturnType<typeof useFolderSort>['folderCompare']
   folderReorderable: ReturnType<typeof useFolderSort>['folderReorderable']
   folderDragWithheld: ReturnType<typeof useFolderSort>['folderDragWithheld']
   folderReorderHint: ReturnType<typeof useFolderSort>['folderReorderHint']
   folderReorderHintRef: ReturnType<typeof useFolderSort>['folderReorderHintRef']
   folderSortMut: ReturnType<typeof useFolderSort>['folderSortMut']
+
+  // From `useUnfiledAboveFolders`
+  unfiledAboveFolders: ReturnType<typeof useUnfiledAboveFolders>['unfiledAboveFolders']
+  toggleUnfiledAboveFolders: ReturnType<typeof useUnfiledAboveFolders>['toggleUnfiledAboveFolders']
+  unfiledAboveFoldersError: ReturnType<typeof useUnfiledAboveFolders>['unfiledAboveFoldersError']
+  dismissUnfiledAboveFoldersError: ReturnType<typeof useUnfiledAboveFolders>['dismissUnfiledAboveFoldersError']
 
   // From `useFolderRename`
   folderEditInputRef: ReturnType<typeof useFolderRename>['folderEditInputRef']
@@ -396,11 +451,14 @@ export interface SidebarScope {
   // From `useBoardColumns`
   rawColumns: ReturnType<typeof useBoardColumns>['rawColumns']
   columnsFailed: ReturnType<typeof useBoardColumns>['columnsFailed']
+  columnsReady: ReturnType<typeof useBoardColumns>['columnsReady']
+  boardColumnsLoading: ReturnType<typeof useBoardColumns>['boardColumnsLoading']
   columnsError: ReturnType<typeof useBoardColumns>['columnsError']
   refetchColumns: ReturnType<typeof useBoardColumns>['refetchColumns']
   tagColumnsEnabled: ReturnType<typeof useBoardColumns>['tagColumnsEnabled']
   hideEmptyFolderBody: ReturnType<typeof useBoardColumns>['hideEmptyFolderBody']
   countSubfolderContents: ReturnType<typeof useBoardColumns>['countSubfolderContents']
+  hideEmptyFolders: ReturnType<typeof useBoardColumns>['hideEmptyFolders']
   orderedColumns: ReturnType<typeof useBoardColumns>['orderedColumns']
 
   // From `useSidebarResize`
@@ -429,6 +487,10 @@ export interface SidebarScope {
 
   // From `useColumnMatches`
   columnMatches: ReturnType<typeof useColumnMatches>['columnMatches']
+
+  /** Every folder that a live session of the full slot store is filed in,
+   *  including the sessions this list leaves out (`selectFoldersHoldingSessions`). */
+  foldersHoldingSessions: ReadonlySet<string>
 
   // From `useFolderVisibility`
   slotFolders: ReturnType<typeof useFolderVisibility>['slotFolders']
@@ -494,6 +556,7 @@ export interface SidebarScope {
   createFolderMutation: ReturnType<typeof useFolderMutations>['createFolderMutation']
   updateFolderMutation: ReturnType<typeof useFolderMutations>['updateFolderMutation']
   toggleCollapse: ReturnType<typeof useFolderMutations>['toggleCollapse']
+  collapseAllFolders: ReturnType<typeof useFolderMutations>['collapseAllFolders']
 
   // From `useHoldPinnedHeaderOnCollapse`
   armHold: ReturnType<typeof useHoldPinnedHeaderOnCollapse>['armHold']
@@ -540,6 +603,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`
   navigate: ReturnType<typeof useNavigate>

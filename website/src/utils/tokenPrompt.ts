@@ -1,6 +1,8 @@
 const MAX_PROMPT_LENGTH = 4000
 const MAX_CLAIM_LENGTH = 256
 
+/** Reads the payload WITHOUT checking the signature. Act on what it returns
+ *  only for a token the gateway accepted: one from takeUrlToken() (lib/urlToken.ts). */
 function decodePayload(token: string): Record<string, unknown> | null {
   try {
     const parts = token.split('.')
@@ -28,6 +30,8 @@ export interface TokenSlackContext {
   channel: string | null
   /** Originating Slack thread_ts (root message ts). */
   threadTs: string | null
+  /** ts of the Slack message that sent the user here; differs from threadTs for a thread reply. */
+  msgTs: string | null
 }
 
 /**
@@ -45,5 +49,6 @@ export function extractSlackContextFromToken(token: string): TokenSlackContext {
     sessionKey: pick('session_key'),
     channel: pick('channel'),
     threadTs: pick('thread_ts'),
+    msgTs: pick('msg_ts'),
   }
 }

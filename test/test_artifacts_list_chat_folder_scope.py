@@ -35,6 +35,8 @@ class _Log:
     def list_sessions(self) -> list[dict[str, Any]]:
         return [dict(s) for s in self._sessions]
 
+    list_sessions_indexed = list_sessions
+
 
 def _state(
     *,
@@ -228,3 +230,54 @@ class TestStoreTouchedByAny:
     def test_matches_any_session_in_either_spelling(self, store) -> None:
         got = {a.slug for a in store.list(touched_by_any=["dashboard:chat-1", "chat-2"])}
         assert got == {"made-live", "read-arch"}
+
+
+class TestScheduledJobTabs:
+    """A scheduled job's tab is named ``cron-<id>`` but runs on the session ``cron:<id>``.
+
+    What the job's agent saves records that session key (a per-run tab's is
+    ``cron:<id>:<run>``), and a closed tab is listed by its transcript stem
+    (``cron_<id>``), so the folder scope must meet both spellings.
+    """
+
+    @pytest.fixture
+    def cron_store(self, tmp_path: Path, monkeypatch) -> ArtifactStore:
+        s = ArtifactStore(root=tmp_path / "artifacts")
+        monkeypatch.setattr(art_mod, "_default_store", s)
+        s.create(name="chat-made", slug="chat-made", content="x", session_key="chat-1")
+        s.create(name="open-tab", slug="open-tab", content="x", session_key="cron:ab12cd34")
+        s.create(name="closed-tab", slug="closed-tab", content="x", session_key="cron:ef56ab78")
+        s.create(name="run-tab-read", slug="run-tab-read", content="x")
+        s.record_impression("run-tab-read", by="agent", session_id="cron:ab12cd34:0a1b2c3d")
+        s.create(name="other-job", slug="other-job", content="x", session_key="cron:99999999")
+        return s
+
+    @pytest.fixture
+    def cron_state(self) -> SimpleNamespace:
+        st = _state(
+            folders=["reports", "other"],
+            live={"chat-1": "reports"},
+            archived=[
+                {"key": "cron_ef56ab78", "folder_id": "reports"},
+                {"key": "cron_ab12cd34_0a1b2c3d", "folder_id": "reports"},
+            ],
+        )
+        st._slots["cron-ab12cd34"] = SimpleNamespace(
+            folder_id="reports", linked_session_key="cron:ab12cd34"
+        )
+        st._slots["cron-99999999"] = SimpleNamespace(
+            folder_id="other", linked_session_key="cron:99999999"
+        )
+        return st
+
+    @pytest.mark.asyncio
+    async def test_folder_lists_what_its_job_tabs_saved_or_read(
+        self, cron_store, cron_state
+    ) -> None:
+        resp = await api_artifacts_list(_request(cron_state, {"chat_folder": "reports"}))
+        assert _slugs(resp) == {"chat-made", "open-tab", "closed-tab", "run-tab-read"}
+
+    @pytest.mark.asyncio
+    async def test_other_folder_lists_only_its_own_job(self, cron_store, cron_state) -> None:
+        resp = await api_artifacts_list(_request(cron_state, {"chat_folder": "other"}))
+        assert _slugs(resp) == {"other-job"}

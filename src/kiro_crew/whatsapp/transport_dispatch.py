@@ -16,12 +16,15 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_switch_command import LiveDefaultAgent
 from kiro_crew.config import live
 from kiro_crew.config.loader import config_local_path, config_path, read_merged_config_files
 from kiro_crew.config.sections import _normalize_threshold_pair
-from kiro_crew.history import mint_row_mid
+from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.messaging.approval import (
     TextReplyApprovalDecider,
+    answers_prompt,
     deliver_verdict,
     parse_approval_reply,
     pending_for,
@@ -32,6 +35,7 @@ from kiro_crew.messaging.commands import (
     context_recycle_warning,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import (
     ConversationState,
@@ -48,6 +52,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.renderer import display_safe
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session_lifecycle import (
@@ -59,6 +64,7 @@ from kiro_crew.session_lifecycle import (
 from kiro_crew.start_priority import person_priority
 from kiro_crew.voice_reply import PROVIDER_POLLY, synthesis_settings, synthesize_and_deliver
 from kiro_crew.whatsapp.commands import (
+    COMPACT_ACCOUNT_CHANGED_TEXT,
     COMPACT_AUTO_TEXT,
     COMPACT_BUSY_TEXT,
     COMPACT_FAILED_TEXT,
@@ -80,12 +86,13 @@ from kiro_crew.whatsapp.transport import WHATSAPP_CAPABILITIES, WhatsAppTranspor
 from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.whatsapp.client import WhatsAppClient
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_AGENT = "kirocrew"
 #: Scope segment appended to a group JID for a non-operator's own session bucket
 #: in that group. Colon-free by construction, so it is one more scope segment in
 #: the ``{channel}:{agent}:{chat_type}:{scope}`` key shape.
@@ -93,6 +100,11 @@ GUEST_SCOPE_SEGMENT = "guest"
 
 #: The receipt a sender gets while a reply is still streaming into their chat.
 BUSY_NOTE = "Still working on the last message; please resend shortly."
+
+#: The receipt for a follow-up folded into the running reply. It posts below the
+#: bubble the fold sealed, and any answer opens below it. It promises no answer
+#: below, because the running answer may already cover the follow-up.
+FOLD_NOTE = "Got it, adding that to this reply."
 
 #: Phase reactions placed on the OPERATOR'S OWN inbound message, like Slack's
 #: status reactions. Not on ours: whether a linked device may react to a message
@@ -126,18 +138,27 @@ class WhatsAppDispatcher:
         self.client: "WhatsAppClient | None" = None
         self.transport: WhatsAppTransport | None = None
         self.conv_log: Any = None
+        self._default_agent = LiveDefaultAgent()
         # Seeded from the persisted session map, as every sibling channel is: the
         # counter is in-memory, so without a seed it restarts at 0 after a gateway
         # restart and the next ``/new`` advances 0 -> 1 straight back onto the
         # ``:gen1`` still on disk, resuming the conversation the operator
         # explicitly discarded.
-        self._conv: ConversationState[str] = ConversationState(seed_fn=self._seed_gen)
+        self._conv: ConversationState[str] = ConversationState(
+            seed_fn=self._seed_gen, bucket_fn=self._resolve_agent
+        )
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
         self._config_sub = live.watch_section(
             self, "whatsapp", "messaging", target="transport", name="WhatsAppDispatcher"
         )
+        # The renderer of the turn holding each session, so a follow-up folded into
+        # it can tell it the answer must now go below. Bounded: one per session.
+        self._running_renderers: dict[str, WhatsAppRenderer] = {}
+        # Session keys whose compaction prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
 
     # ── Live config ────────────────────────────────────────────────────────
 
@@ -178,6 +199,8 @@ class WhatsAppDispatcher:
             route=inbound_route,
         ):
             return
+        if group:  # a group message has no route, so admission did not start the model load
+            warm_embedder_for_person_soon()
 
         # Recheck governance only after this accepted callback is census-visible;
         # otherwise the off-loop policy read opens an uncounted restart window.
@@ -234,9 +257,12 @@ class WhatsAppDispatcher:
         session_key = self._session_key(
             inbound.conversation_id, is_operator=transport.is_operator(inbound)
         )
-        if pending_for(session_key, inbound.conversation_id) is None:
+        entry = pending_for(session_key, inbound.conversation_id)
+        if entry is None or not answers_prompt(entry, inbound.text):
             return ""
-        return deliver_verdict(session_key, verdict, inbound.conversation_id)
+        return deliver_verdict(
+            session_key, verdict, inbound.conversation_id, sessions=self.sessions
+        )
 
     async def _handle_command(self, inbound: InboundMessage, command: str) -> None:
         """Run one command. Reply strings come from the command table's module,
@@ -324,6 +350,12 @@ class WhatsAppDispatcher:
             logger.warning("whatsapp: stop_turn failed", exc_info=True)
             outcome = None
         kind = str(getattr(outcome, "kind", outcome) or "")
+        # ``idle`` with the session still held is most often a turn still building
+        # its prompt, which the Stop ``stop_turn`` recorded ends unprompted. Read
+        # before the awaits below, which that turn's ending may outpace.
+        stopped = kind in ("soft", "hard") or (
+            kind == "idle" and self.sessions.is_busy(session_key)
+        )
         if kind == "compacting":
             # Sent before the marker is armed: an undelivered warning plus an
             # armed escalation is a retry that hard-resets the session with the
@@ -332,7 +364,17 @@ class WhatsAppDispatcher:
                 session_key, scope, lambda: self._say(scope, STOP_DECLINED_COMPACTING_TEXT)
             )
             return
-        stopped = kind in ("soft", "hard")
+        # A message still waiting for fair admission holds no session, so
+        # ``stop_turn`` cannot reach it; it ends here, unstarted. The operator's
+        # Stop addresses the conversation, so it reaches both of a group's
+        # buckets, under the conversation's token every wait here carries.
+        # Imported here: the gate module loads the admission service.
+        from kiro_crew.shared_crew.turn_gate import cancel_waiting_channel_turns
+
+        owner = owner_token("whatsapp", (scope,))
+        await cancel_waiting_channel_turns(self._session_key(scope, is_operator=True), owner)
+        if is_group_jid(scope):
+            await cancel_waiting_channel_turns(self._session_key(scope, is_operator=False), owner)
         await self._say(scope, STOPPED_TEXT if stopped else STOP_NOTHING_RUNNING_TEXT)
 
     async def _handle_compact(self, scope: str) -> None:
@@ -340,19 +382,24 @@ class WhatsAppDispatcher:
 
         Serialized against the turn semaphore with ``try_acquire``: compacting
         while a turn mutates the same session interleaves JSON-RPC on one provider
-        and races the transcript. A refused acquire is answered as either "busy,
-        ask again" or "nothing to compact", whichever is true. Whatever is
+        and races the transcript. A refused acquire is answered as "busy, ask
+        again", "the Kiro account changed, so the next message restarts the
+        conversation" or "nothing to compact", whichever is true. Whatever is
         acquired is always released.
         """
         session_key = self._live_session_key(scope)
         if not await self.sessions.try_acquire(session_key):
-            has_session = False
+            receipt = COMPACT_NOTHING_TEXT
             try:
-                has_session = bool(self.sessions.has_session(session_key))
+                if self.sessions.is_retiring(session_key):
+                    receipt = COMPACT_ACCOUNT_CHANGED_TEXT
+                elif self.sessions.has_session(session_key):
+                    receipt = COMPACT_BUSY_TEXT
             except Exception:  # noqa: BLE001: a lookup failure must not eat the receipt
                 logger.warning("whatsapp: session lookup failed", exc_info=True)
-            await self._say(scope, COMPACT_BUSY_TEXT if has_session else COMPACT_NOTHING_TEXT)
+            await self._say(scope, receipt)
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -366,7 +413,7 @@ class WhatsAppDispatcher:
                 logger.debug("whatsapp: manual /compact declined — %s compacts itself", unsupported)
                 await self._say(scope, compact_refusal_plain_text(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(
@@ -382,10 +429,11 @@ class WhatsAppDispatcher:
             logger.exception("whatsapp: /compact failed for %s", session_key)
             await self._say(scope, COMPACT_FAILED_TEXT)
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)
 
     def _inbound_route(self, inbound: InboundMessage) -> InboundRoute | None:
-        """The spool route for a DM: the user's own text and media count, or ``None``.
+        """The spool route for a DM: the user's own text and media names, or ``None``.
 
         Read from the transport's ``pending_original`` side table, which
         ``receive`` fills BEFORE ingestion rewrites ``inbound.text``. Same lifetime
@@ -403,7 +451,8 @@ class WhatsAppDispatcher:
             conversation_id=inbound.conversation_id,
             text=text,
             user_id=inbound.user_id,
-            attachments_dropped=media,
+            attachments_dropped=len(media),
+            attachment_names=media,
         )
 
     async def _drive(
@@ -423,6 +472,15 @@ class WhatsAppDispatcher:
         # sender, which is what the context decision below has to key on.
         group = is_group_jid(scope)
         session_key = self._session_key(scope, is_operator=is_operator)
+        unprompted = bool(verdict is not None and verdict.unprompted)
+        busy = self.sessions.is_busy(session_key) or (
+            group and self.sessions.is_busy(self._session_key(scope, is_operator=not is_operator))
+        )
+        if busy and unprompted and not is_operator:
+            # Nobody addressed the bot, so a busy receipt answers a question nobody
+            # asked: an unprompted turn is invisible until it speaks. The operator
+            # keeps the steer, which folds a follow-up into the running reply.
+            return
         if self.sessions.is_busy(session_key):
             await self._handle_busy(inbound, session_key)
             return
@@ -441,8 +499,8 @@ class WhatsAppDispatcher:
             daily_reset_hour=m.daily_reset_hour,
         )
         session_key = self._session_key(scope, is_operator=is_operator)
-        agent = self._resolve_agent()
-        unprompted = bool(verdict is not None and verdict.unprompted)
+        gen = self._conv.current_gen(scope)
+        agent = self._resolve_agent(scope)
         # Interactive approval by typed reply, only for a sender allowed to
         # approve and only for a turn someone is actually watching. An
         # unprompted group turn nobody asked for must not stop to request
@@ -464,6 +522,10 @@ class WhatsAppDispatcher:
         # the interactive ladder. So an untrusted sender's turn also carries the
         # explicit switch. They can talk to the agent; they cannot make it act.
         deny_all_tools = not is_operator
+        # The agent the turn runs on, for the transcript: the dashboard starts the
+        # chat's session on the agent its transcript names, and one started on
+        # another agent refuses the sender's next turn.
+        turn_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
         decider = (
             TextReplyApprovalDecider(session_key, sessions=self.sessions)
             if approval_mode == APPROVAL_INTERACTIVE and may_approve
@@ -485,79 +547,97 @@ class WhatsAppDispatcher:
         user_text = inbound.text
         if unprompted:
             user_text = build_silence_contract(verdict.rules) + "\n\n" + user_text
-        await self._react(inbound, REACTION_WORKING, session_key=session_key)
-        await drive_turn(
-            ChannelTurn(
-                start_priority=person_priority(inbound.person_origin),
-                channel_type="whatsapp",
-                session_key=session_key,
-                conversation_id=f"whatsapp:{scope}",
-                # Durable inbound spool: DMs ONLY. The replay is a
-                # restart notice gated on ``may_send_to``, and this transport's
-                # ``may_send_to`` answers from ``dm_policy`` alone -- it knows
-                # nothing of the group roster, so a group removed or set to ``off``
-                # while the gateway was down would still receive the notice.
-                # Rather than teach the egress gate a roster it was never asked to
-                # hold, group routes are not declared and a refused group message
-                # degrades as any un-spooled refusal does: lost, with no restart notice.
-                #
-                # The text is the PRE-INGESTION original the transport captured,
-                # not ``inbound.text`` (by now rewritten with attachment context
-                # and temp paths that are dead after a restart) and not
-                # ``user_text`` (which can carry ``build_silence_contract`` --
-                # private operating rules -- prepended to the model prompt). The
-                # notice quotes the spooled text back into the conversation, so
-                # only what the user actually sent may be spooled.
-                inbound_route=inbound_route,
-                agent=agent,
-                user_text=user_text,
-                renderer=renderer,
-                approval_mode=approval_mode,
-                decider=decider,
-                auto_approve_session=(decider.trusted if decider is not None else None),
-                deny_all_tools=deny_all_tools,
-                unprompted=unprompted,
-                # Private context is withheld whenever the SESSION is shared, not
-                # merely when the current sender is not the operator. Denying
-                # their tools does not reach this: the disclosure is in the
-                # assembled context, before any tool runs.
-                #
-                # A group's key is the group, so one session serves every member.
-                # Keying this on the sender alone leaked anyway, one turn later:
-                # the operator addressing the agent in a group injected their
-                # memory, lessons and skills into that shared session, and ACP
-                # replays native history, so a member's own minimal-context turn
-                # could still be answered out of it. The property that matters
-                # belongs to the conversation, so a group turn is minimal for
-                # everyone, INCLUDING the operator. The self-chat and DMs are
-                # where context-rich work belongs; anything the agent says in a
-                # group is visible to the group anyway.
-                minimal_context=group or not is_operator,
-                persist=(
-                    None if unprompted else lambda u, r, n: self._persist_turn(session_key, u, r, n)
-                ),
-                # The channel's ONLY reach into context accounting: this is what
-                # calls check_context_usage, which is in turn the sole trigger
-                # for the backend autocompactor. Omitting it leaves a
-                # shared-pipeline channel with no compaction of any kind.
-                notice=lambda sk, provider: self._maybe_notice(
-                    scope, sk, provider, unprompted=unprompted
-                ),
-                audit_caller=f"whatsapp:{inbound.user_id}",
+        images = transport.pending_images.get(id(inbound), ())
+
+        def _bind_provider(_provider: Any) -> None:
+            # Published once the turn HOLDS the session, so a message admitted
+            # mid-turn cannot take the slot from the running one.
+            self._running_renderers[session_key] = renderer
+
+        turn = ChannelTurn(
+            start_priority=person_priority(inbound.person_origin),
+            channel_type="whatsapp",
+            # The conversation's token, whoever sent it: only the operator
+            # reaches ``/stop``, and their Stop addresses the conversation.
+            owner=owner_token("whatsapp", (scope,)),
+            session_key=session_key,
+            conversation_id=f"whatsapp:{scope}",
+            # Durable inbound spool: DMs ONLY. The replay is a
+            # restart notice gated on ``may_send_to``, and this transport's
+            # ``may_send_to`` answers from ``dm_policy`` alone -- it knows
+            # nothing of the group roster, so a group removed or set to ``off``
+            # while the gateway was down would still receive the notice.
+            # Rather than teach the egress gate a roster it was never asked to
+            # hold, group routes are not declared and a refused group message
+            # degrades as any un-spooled refusal does: lost, with no restart notice.
+            #
+            # The text is the PRE-INGESTION original the transport captured,
+            # not ``inbound.text`` (by now rewritten with attachment context
+            # and temp paths that are dead after a restart) and not
+            # ``user_text`` (which can carry ``build_silence_contract`` --
+            # private operating rules -- prepended to the model prompt). The
+            # notice quotes the spooled text back into the conversation, so
+            # only what the user actually sent may be spooled.
+            inbound_route=inbound_route,
+            agent=agent,
+            user_text=user_text,
+            renderer=renderer,
+            approval_mode=approval_mode,
+            decider=decider,
+            auto_approve_session=(decider.trusted if decider is not None else None),
+            deny_all_tools=deny_all_tools,
+            unprompted=unprompted,
+            # Private context is withheld whenever the SESSION is shared, not
+            # merely when the current sender is not the operator. Denying
+            # their tools does not reach this: the disclosure is in the
+            # assembled context, before any tool runs.
+            #
+            # A group's key is the group, so one session serves every member.
+            # Keying this on the sender alone leaked anyway, one turn later:
+            # the operator addressing the agent in a group injected their
+            # memory, lessons and skills into that shared session, and ACP
+            # replays native history, so a member's own minimal-context turn
+            # could still be answered out of it. The property that matters
+            # belongs to the conversation, so a group turn is minimal for
+            # everyone, INCLUDING the operator. The self-chat and DMs are
+            # where context-rich work belongs; anything the agent says in a
+            # group is visible to the group anyway.
+            minimal_context=group or not is_operator,
+            persist=(
+                None
+                if unprompted
+                else lambda u, r, n: self._persist_turn(session_key, u, r, n, turn_agent, images)
             ),
-            sessions=self.sessions,
-            ctx_builder=self.ctx_builder,
+            # The channel's ONLY reach into context accounting: this is what
+            # calls check_context_usage, which is in turn the sole trigger
+            # for the backend autocompactor. Omitting it leaves a
+            # shared-pipeline channel with no compaction of any kind.
+            notice=lambda sk, provider: self._maybe_notice(
+                scope, sk, provider, unprompted=unprompted, gen=gen
+            ),
+            audit_caller=f"whatsapp:{inbound.user_id}",
+            bind_provider=_bind_provider,
         )
+        try:
+            await self._react(inbound, REACTION_WORKING, session_key=session_key)
+            await drive_turn(turn, sessions=self.sessions, ctx_builder=self.ctx_builder)
+        finally:
+            self._conv.record_turn_end(scope, time.time())
+            if self._running_renderers.get(session_key) is renderer:
+                del self._running_renderers[session_key]
+            # In a ``finally`` so a cancel (the client disconnecting on a stop or a
+            # reload), even one landing while the hourglass is still being drawn,
+            # cannot leave the hourglass on the message for good. The
+            # OUTCOME, not "something reached the chat": a failed turn delivers
+            # the apology notice, so ``delivered`` alone would mark it a success.
+            succeeded = renderer.delivered and not renderer.failed
+            await self._react(
+                inbound,
+                REACTION_DONE if succeeded else REACTION_FAILED,
+                session_key=session_key,
+            )
         if unprompted and renderer.delivered:
             transport.group_gate.record_unprompted_reply(scope)
-        # The OUTCOME, not "something reached the chat": a failed turn delivers
-        # the apology notice, so ``delivered`` alone would mark it a success.
-        succeeded = renderer.delivered and not renderer.failed
-        await self._react(
-            inbound,
-            REACTION_DONE if succeeded else REACTION_FAILED,
-            session_key=session_key,
-        )
         # A muted conversation never runs this renderer, so ``succeeded`` is False
         # there and nothing is spoken; an unprompted group turn was not asked.
         if (
@@ -666,23 +746,32 @@ class WhatsAppDispatcher:
         # waiting on. They still get the busy receipt below; they just cannot
         # change what is running.
         may_steer_session = self.transport is not None and self.transport.is_operator(inbound)
+        # A steer returns before the turn reads it, and the transport deletes this
+        # message's media as soon as this call returns: text naming one of those
+        # files gets the resend receipt instead. A voice transcript names none.
+        names_media = any(path in inbound.text for path in inbound.attachments)
         provider = self.sessions.get_provider(session_key)
         steer = getattr(provider, "steer", None)
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's or Crew's automatic one) runs a prompt
+        # that answers nothing, so a message steered into it is never answered.
         ok = bool(
             may_steer_session
+            and not names_media
             and live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(inbound.text)
         )
-        await self._say(
-            inbound.conversation_id, "Folded into the current reply." if ok else BUSY_NOTE
-        )
+        if ok and (running := self._running_renderers.get(session_key)) is not None:
+            running.note_message_below()  # before the receipt, so no edit lands above it
+        await self._say(inbound.conversation_id, FOLD_NOTE if ok else BUSY_NOTE)
 
     async def _maybe_notice(
-        self, scope: str, session_key: str, provider: Any, *, unprompted: bool
+        self, scope: str, session_key: str, provider: Any, *, unprompted: bool, gen: int
     ) -> None:
         """Context accounting for the turn that just ended.
 
@@ -699,14 +788,23 @@ class WhatsAppDispatcher:
         The reading and the compaction always run, because an overflowing window
         costs the conversation. Only the TEXT follows ``_react``'s two rules: no
         message on an unprompted group turn or a muted conversation.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
+        current = self._conv.current_gen(scope) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
-        may_speak = not unprompted and not delivery_is_muted(self.sessions, session_key, "whatsapp")
+        may_speak = (
+            current
+            and not unprompted
+            and not delivery_is_muted(self.sessions, session_key, "whatsapp")
+        )
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(
+            if current and recycle_warning_should_send(
                 self.sessions, self._conv, scope, session_key, pct, may_speak=may_speak
             ):
                 await self._say(scope, context_recycle_warning())
@@ -723,9 +821,11 @@ class WhatsAppDispatcher:
                 )
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(scope)
+            if current:
+                self._conv.clear_awaiting(scope)
             try:
-                await provider.compact()
+                self._compacting.add(session_key)
+                await start_compaction(provider)
                 result = await provider.wait_for_compaction(
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
@@ -733,12 +833,15 @@ class WhatsAppDispatcher:
             except Exception:  # noqa: BLE001: the reply already landed
                 logger.debug("whatsapp: hard-threshold compaction failed", exc_info=True)
                 return
+            finally:
+                self._compacting.discard(session_key)
             # A failed or timed-out compaction is a RETURNED result, not an
             # exception, so the notice is posted only for a completed one.
             if kind != "completed":
                 logger.warning("whatsapp: hard-threshold compaction reported %s", kind)
                 return
-            if may_speak:
+            # ``/new`` may have moved the chat on while the compaction ran.
+            if may_speak and self._conv.current_gen(scope) == gen:
                 await self._say(scope, COMPACT_AUTO_TEXT)
         elif pct >= soft and not self._conv.is_awaiting(scope):
             # The flag records that the nudge WAS SENT, so it is set only when
@@ -749,16 +852,34 @@ class WhatsAppDispatcher:
                 await self._say(scope, CONTEXT_LONG_TEXT)
 
     def _persist_turn(
-        self, session_key: str, user_text: str, reply_text: str, is_new: bool
+        self,
+        session_key: str,
+        user_text: str,
+        reply_text: str,
+        is_new: bool,
+        agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures the transport downloaded for the message: the log
+        keeps a copy with the session, because ``receive`` deletes their temp files
+        once the turn ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
-            self.conv_log.append(session_key, "assistant", reply_text, mid=mint_row_mid())
+            self.conv_log.append(
+                session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
+            )
         if is_new:
-            title = (user_text or "").strip().replace("\n", " ")[:40] or "WhatsApp"
+            title = (
+                _redact_at_write_boundary("user", user_text or "").strip().replace("\n", " ")[:40]
+            )
+            title = title or "WhatsApp"
             self.conv_log.set_title(session_key, title)
 
     async def _say(self, chat_jid: str, text: str) -> bool:
@@ -808,7 +929,7 @@ class WhatsAppDispatcher:
         gen = self._conv.current_gen(scope)
         dm_scope = str(self.cfg.messaging.dm_scope) if is_operator else DM_SCOPE_PER_CHANNEL_PEER
         if is_operator:
-            agent = self._resolve_agent()
+            agent = self._resolve_agent(scope)
             user = scope
         else:
             agent = TOOLLESS_TURN_AGENT
@@ -822,9 +943,11 @@ class WhatsAppDispatcher:
             chat_type=chat_type,
         )
 
-    def _resolve_agent(self) -> str:
+    def _resolve_agent(self, scope: str | None = None) -> str:
         """The agent every session key for this channel is built under."""
-        return self.agent or self.cfg.agent.default_agent or _DEFAULT_AGENT
+        return self.agent or self._default_agent.for_route(
+            self._conv, scope, self.cfg, self._live_cfg
+        )
 
     def _seed_gen(self, scope: str) -> int:
         """The highest generation already persisted for *scope*'s durable bucket.
@@ -853,7 +976,7 @@ class WhatsAppDispatcher:
         operator_gen = seed_generation(
             self.sessions,
             channel="whatsapp",
-            agent=self._resolve_agent(),
+            agent=self._resolve_agent(scope),
             user_id=scope,
             dm_scope=str(self.cfg.messaging.dm_scope),
             chat_type=chat_type,

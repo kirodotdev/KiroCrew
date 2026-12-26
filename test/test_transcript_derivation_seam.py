@@ -47,6 +47,7 @@ PLAIN_READS = frozenset(
         "read_messages",
         "read_messages_chained",
         "read_messages_chained_full",
+        "_read_messages_with_rotated_head",
         "recent",
         "recent_chained",
         "_read_messages",
@@ -55,6 +56,8 @@ PLAIN_READS = frozenset(
         "sliding_window",
         "read_file_change_messages",
         "get_unconsolidated",
+        "read_newest_first",
+        "read_oldest_first",
     }
 )
 
@@ -65,30 +68,30 @@ PLAIN_READS = frozenset(
 # goes through the derivation seam. Keep this sorted; a stale entry fails too.
 PLUMBING: frozenset[tuple[str, str]] = frozenset(
     {
-        # An app's test snapshotting a transcript it wrote, to assert it survives.
-        (
-            "kiro_crew/apps/builtins/auto_improvement/tests/test_auto_improvement_members.py",
-            "recent",
-        ),
-        # An app reading its own slot's conversation for the user.
-        ("kiro_crew/apps/builtins/spec_builder/backend/runtime.py", "read_messages"),
+        # A plain read through the App Kit seam: an app's own saved slot rows
+        # (ChatSlotSDK.transcript), only when the transcript records that app as owner.
+        ("kiro_crew/apps/chat_slot_sdk.py", "_read_messages_with_rotated_head"),
+        # An inbox delivery's receipt: a yes/no search for one delivery id, no row leaves it.
+        ("kiro_crew/channel_host/deliver.py", "read_newest_first"),
         # Channel file migration: moves rows between stems, derives nothing.
         ("kiro_crew/channel_transcript_migration.py", "read_messages"),
-        # SEL audit log `recent`, not a transcript.
-        ("kiro_crew/cli_commands_security.py", "recent"),
         # `kirocrew consolidate`: a yes/no sensitive-session check on a tail
         # consolidate_now left, to report the skip; no rows leave.
         ("kiro_crew/cli_knowledge.py", "_read_messages"),
         # The live session's OWN rows into its OWN prompt / compaction.
-        ("kiro_crew/context.py", "read_messages"),
-        ("kiro_crew/context.py", "read_messages_chained"),
+        ("kiro_crew/context.py", "read_newest_first"),
+        ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
-        ("kiro_crew/context_assembly/turn_message.py", "recent"),
-        ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
-        # The chat handlers' resume, resume-window and slot-detail owners, composed
-        # into chat_handlers: the same resume, reconcile and render reads it made.
-        ("kiro_crew/dashboard/chat_api/resume.py", "read_messages_chained"),
-        ("kiro_crew/dashboard/chat_api/resume_window.py", "read_messages_chained"),
+        ("kiro_crew/context_assembly/turn_message_skills.py", "recent"),
+        # Resume's cursor: counts slot detail's full-reader corpus, renders nothing;
+        # and the chat's own history search pages that corpus, as slot detail does.
+        ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),
+        # The conductor mode lock: a yes/no "has a user message" over the chat's
+        # own transcript, so a switch through any of its tabs is judged alike; no
+        # rows leave.
+        ("kiro_crew/dashboard/chat_api/agent_switch.py", "read_oldest_first"),
+        # The chat handlers' slot-detail owner, composed into chat_handlers: the
+        # same render reads it made.
         ("kiro_crew/dashboard/chat_api/slot_detail.py", "read_messages_chained"),
         ("kiro_crew/dashboard/chat_api/slot_detail.py", "read_messages_chained_full"),
         ("kiro_crew/dashboard/chat_backfill.py", "read_messages_chained"),
@@ -97,48 +100,89 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/dashboard/chat_fork.py", "read_messages_chained_full"),
         # ``selection.recent`` -- a mirror selection field, not a transcript read.
         ("kiro_crew/dashboard/chat_mirror.py", "recent"),
-        ("kiro_crew/dashboard/chat_persistence_parts/slot_builders.py", "read_messages_chained"),
         ("kiro_crew/dashboard/chat_rewind.py", "read_messages_chained"),
         ("kiro_crew/dashboard/chat_slack.py", "recent"),
         # The decisions hooks composed into chat_runner: the same read it made.
         ("kiro_crew/dashboard/chat_turn/decisions_hooks.py", "recent"),
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
-        ("kiro_crew/dashboard/cron_inject.py", "read_messages"),
+        # A thread's context rows before a parent near the start of the live rows.
+        ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained_full"),
+        # A retried send: a yes/no "does the owner's chat hold this message id"; no
+        # rows leave.
+        ("kiro_crew/dashboard/crew_api_chat_send.py", "read_newest_first"),
+        # A job tab's fresh reopen copying the rows it hides to their History chat,
+        # as a fork copies them, under the same memory mode.
+        ("kiro_crew/dashboard/cron_inject.py", "read_messages_chained_full"),
+        # Counting the rows a tab's display floor hides; no row leaves.
+        ("kiro_crew/dashboard/display_floor.py", "read_messages"),
+        # A closed worker's own lane, drawn for the owner of the crew view.
+        ("kiro_crew/dashboard/handlers/crew_workers.py", "read_newest_first"),
         # Rendering the transcript's own artifacts / rows to its user.
         ("kiro_crew/dashboard/handlers/artifacts_parts/session_documents.py", "read_messages"),
+        # Every load that rebuilds a slot (restore, resume, a channel or cron tab)
+        # reads its rows here, with the count of the archived rows before them.
+        ("kiro_crew/dashboard/restored_rows.py", "read_messages"),
+        ("kiro_crew/dashboard/restored_rows.py", "read_messages_chained"),
         # The Files tab listing the paths this session edited, to its user.
         ("kiro_crew/dashboard/session_files.py", "read_file_change_messages"),
         # The same tab showing one of those edits, as the transcript's own card does.
         ("kiro_crew/dashboard/session_files.py", "read_messages"),
+        # Merge-back: whether a note card's row is already on disk; no rows leave.
+        ("kiro_crew/dashboard/slot_buffers.py", "_read_messages_with_rotated_head"),
         # SEL audit log `recent`, not a transcript.
         ("kiro_crew/dashboard/handlers/core_security.py", "recent"),
-        ("kiro_crew/dashboard/handlers/cron_runs.py", "read_messages"),
         ("kiro_crew/dashboard/handlers/session_control.py", "read_messages"),
         # The History browser showing the user their own transcript. Its
         # list_sessions(summarize=true) leg goes through the seam (derive_recent).
-        ("kiro_crew/dashboard/handlers/sessions_parts/app_scope.py", "read_messages"),
-        ("kiro_crew/dashboard/handlers/sessions_parts/history_reads.py", "read_messages"),
+        # With the rows size rotation archived, so the session reads whole.
+        (
+            "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
+            "_read_messages_with_rotated_head",
+        ),
+        (
+            "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
+            "_read_messages_with_rotated_head",
+        ),
+        # Search all chats: excerpts of the owner's own transcripts on the same
+        # dashboard history surface, read in the paging corpus the jump addresses.
+        (
+            "kiro_crew/dashboard/handlers/sessions_parts/message_search.py",
+            "read_messages_chained_full",
+        ),
         ("kiro_crew/decisions/points/compaction_keep.py", "read_messages"),
         # Thread diagnostics probe `recent`, not a transcript.
         ("kiro_crew/diag/threads.py", "recent"),
         ("kiro_crew/discord/session_resume.py", "recent"),
         # SEL `recent`, not a transcript.
         ("kiro_crew/feature_videos.py", "recent"),
+        # SEL audit log `recent` (the recurring-failure scan), not a transcript.
+        ("kiro_crew/failure_recurrence.py", "recent"),
+        # SEL audit log `recent` (the security events field filters), not a transcript.
+        ("kiro_crew/sel_filter.py", "recent"),
         # The log and its read projection ARE the plain reads.
         ("kiro_crew/history.py", "_read_messages"),
         ("kiro_crew/history.py", "_read_messages_locked"),
+        ("kiro_crew/history.py", "_read_messages_with_rotated_head"),
         ("kiro_crew/history.py", "_recent_via_tail"),
         ("kiro_crew/history.py", "read_file_change_messages"),
         ("kiro_crew/history.py", "read_messages"),
         ("kiro_crew/history.py", "read_messages_chained"),
         ("kiro_crew/history.py", "read_messages_chained_full"),
+        ("kiro_crew/history.py", "read_newest_first"),
+        ("kiro_crew/history.py", "read_oldest_first"),
         ("kiro_crew/history.py", "recent"),
         ("kiro_crew/history.py", "recent_chained"),
         ("kiro_crew/history.py", "sliding_window"),
         # The log's own members, bound from its owners: the append dedup check, the
         # seam itself, the consolidation snapshot and counts, the thread parent probe.
         ("kiro_crew/history_append.py", "_read_messages"),
+        # The archived half of ``recent`` and ``read_newest_first``, and with it
+        # recent_with_provenance: a session's OWN cited rows into its OWN prompt.
+        ("kiro_crew/history_archive_tail.py", "_read_messages"),
+        ("kiro_crew/history_archive_tail.py", "read_newest_first"),
+        ("kiro_crew/history_archive_tail.py", "recent"),
         ("kiro_crew/history_derivation.py", "_read_messages"),
+        ("kiro_crew/history_derivation.py", "_read_messages_with_rotated_head"),
         ("kiro_crew/history_derivation.py", "read_messages"),
         ("kiro_crew/history_derivation.py", "recent"),
         ("kiro_crew/history_marker.py", "_read_messages"),
@@ -146,13 +190,14 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # Scheduling counts only (`len(...)`); the rows it consolidates come from
         # the gated snapshot and skill detection goes through derive_messages.
         ("kiro_crew/history_consolidation.py", "_read_messages"),
+        # The session-end sensitive check: a yes/no, no rows leave.
+        ("kiro_crew/history_consolidation.py", "read_newest_first"),
         ("kiro_crew/history_projection_reads.py", "_read_messages"),
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),
         ("kiro_crew/history_projection_reads.py", "read_messages_chained"),
         # SEL audit log `recent` (the class binds sel_reader's), not a transcript.
         ("kiro_crew/sel.py", "recent"),
-        ("kiro_crew/slack/gateway_runtime/cron_delivery.py", "read_messages"),
         ("kiro_crew/slack/gateway_runtime/nudge_wiring.py", "read_messages"),
         # A yes/no "does this session already have turns" check on its OWN
         # transcript, gating a write to that transcript; no rows leave.
@@ -244,12 +289,14 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_claim.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_routes.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/health.py",
         "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
         "kiro_crew/dashboard/handlers/sessions_parts/live_turn.py",
         "kiro_crew/dashboard/handlers/sessions_parts/restart.py",
         "kiro_crew/dashboard/handlers/sessions_parts/slot_teardown.py",
         "kiro_crew/dashboard/handlers/sessions_parts/summaries.py",
         "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/usage_refresh.py",
         "kiro_crew/dashboard/handlers/sessions_parts/usage_scrape.py",
         "kiro_crew/dashboard/session_export.py",
         "kiro_crew/dashboard/handlers_instances.py",
@@ -479,11 +526,15 @@ class TestThePublicationFence:
             "_try_embed",
         }
         offenders: list[tuple[str, int, str]] = []
-        # The log's facade and every owner it binds members from.
-        history_family = {"kiro_crew/history.py"} | {
-            f"kiro_crew/{owner.rsplit('.', 1)[-1]}.py" for owner in history_mod._OWNERS
-        }
-        for rel in sorted(_PUBLISH_MODULES | history_family):
+        # The log's facade and every owner it binds members from, plus the
+        # merge-back draft commit under the fork's hold and the note delivery
+        # holding a source transcript through its durable write.
+        holders = (
+            {"kiro_crew/history.py"}
+            | {f"kiro_crew/{owner.rsplit('.', 1)[-1]}.py" for owner in history_mod._OWNERS}
+            | {"kiro_crew/dashboard/chat_merge_back.py", "kiro_crew/dashboard/chat_handlers.py"}
+        )
+        for rel in sorted(_PUBLISH_MODULES | holders):
             tree = ast.parse((SRC / rel).read_text(encoding="utf-8"), filename=rel)
             for node in ast.walk(tree):
                 if not isinstance(node, (ast.With, ast.AsyncWith)):
@@ -619,6 +670,9 @@ class TestTheSeam:
         assert log.derive_messages(KEY) == log.read_messages(KEY)
         plain_chained = log.read_messages_chained(KEY)
         assert log.derive_messages_chained(KEY) is plain_chained
+        full_rows, full_keys = log.derive_messages_chained_full_with_keys(KEY)
+        assert full_rows == log.read_messages_chained_full(KEY)
+        assert full_keys == (KEY,)
         assert log.derive_recent(KEY, 1) == log.recent(KEY, 1)
         assert [m["content"] for m in log.derive_recent(KEY, 5, roles={"user"})] == ["PRIVATE-1"]
 
@@ -636,6 +690,7 @@ class TestTheSeam:
         for read in (
             lambda: log.derive_messages(KEY),
             lambda: log.derive_messages_chained(KEY),
+            lambda: log.derive_messages_chained_full_with_keys(KEY),
             lambda: log.derive_recent(KEY, 5),
             lambda: log.snapshot_for_consolidation(KEY, withhold_restricted=True),
         ):
@@ -643,6 +698,25 @@ class TestTheSeam:
                 read()
         # The plain reads still serve the transcript's own plumbing.
         assert [m["content"] for m in log.read_messages(KEY)] == ["PRIVATE-1", "PRIVATE-2"]
+
+    @pytest.mark.parametrize("mode", ["persistent", "incognito"])
+    def test_archived_rows_are_derived_only_beside_their_live_transcript(
+        self, tmp_path, monkeypatch, mode
+    ):
+        """The live file's line governs the archived rows; with that file gone, none are read."""
+        monkeypatch.setattr(history_mod, "_SESSION_MAX_BYTES", 400)
+        monkeypatch.setattr(history_mod, "_SESSION_KEEP_LINES", 3)
+        log = ConversationLog(base_dir=tmp_path / "sessions")
+        with history_mod.allow_on_loop_persist():
+            for i in range(20):
+                log.append(KEY, "user", f"PRIVATE-{i:02d} with enough text to exceed the limit")
+            assert len(log.derive_messages_full(KEY)) == 20
+            assert len(log.derive_messages_chained_full_with_keys(KEY)[0]) == 20
+            log.update_metadata(KEY, {"memory_mode": mode})
+            log.delete_session(KEY, keep_archive=True)
+        assert log.read_rotated_messages(KEY), "the archive stays"
+        assert log.derive_messages_full(KEY) == []
+        assert log.derive_messages_chained_full_with_keys(KEY)[0] == []
 
     def test_publication_hold_allows_one_persistent_write(self, tmp_path):
         log = _log(tmp_path)
@@ -719,6 +793,9 @@ class TestTheSeamCoversTheWholeChain:
         rows = log.derive_messages_chained("dashboard:chat-1")
         assert [m["content"] for m in rows] == ["OLDER-PRIVATE", "NEWER-PUBLIC"]
         assert rows == log.read_messages_chained("dashboard:chat-1")
+        full_rows, full_keys = log.derive_messages_chained_full_with_keys("dashboard:chat-1")
+        assert full_rows == log.read_messages_chained_full("dashboard:chat-1")
+        assert full_keys == ("dashboard:chat-0", "dashboard:chat-1")
 
     @pytest.mark.parametrize("mode", ["incognito", "temporary", "Temporary"])
     def test_a_restricted_sibling_withholds_the_whole_chain(self, tmp_path, mode):
@@ -730,6 +807,8 @@ class TestTheSeamCoversTheWholeChain:
         # ...and the seam still refuses, because the sibling's line governs its rows.
         with pytest.raises(TranscriptWithheld):
             log.derive_messages_chained("dashboard:chat-1")
+        with pytest.raises(TranscriptWithheld):
+            log.derive_messages_chained_full_with_keys("dashboard:chat-1")
         with pytest.raises(TranscriptWithheld):
             with log.publication_hold("dashboard:chat-1"):
                 raise AssertionError("the publication body ran")
@@ -748,6 +827,8 @@ class TestTheSeamCoversTheWholeChain:
         monkeypatch.setattr(type(log), "_read_metadata_status", _status)
         with pytest.raises(TranscriptWithheld):
             log.derive_messages_chained("dashboard:chat-1")
+        with pytest.raises(TranscriptWithheld):
+            log.derive_messages_chained_full_with_keys("dashboard:chat-1")
 
     def test_a_chain_that_grows_while_being_locked_is_refused_as_busy(self, tmp_path, monkeypatch):
         """A file joining the chain between the resolve and the hold is unlocked and
@@ -771,6 +852,9 @@ class TestTheSeamCoversTheWholeChain:
         calls["n"] = 0
         with pytest.raises(TranscriptBusy):
             log.derive_messages_chained_with_keys("dashboard:chat-1")
+        calls["n"] = 0
+        with pytest.raises(TranscriptBusy):
+            log.derive_messages_chained_full_with_keys("dashboard:chat-1")
 
     def test_a_member_joining_after_validation_is_not_read(self, tmp_path, monkeypatch):
         """The settled, validated keys are the complete read set.
@@ -797,6 +881,28 @@ class TestTheSeamCoversTheWholeChain:
 
         assert calls["n"] == 2, "the derivation read resolved its validated chain again"
         assert [row["content"] for row in rows] == ["OLDER-PRIVATE", "NEWER-PUBLIC"]
+
+    def test_a_member_joining_after_full_validation_is_not_read(self, tmp_path, monkeypatch):
+        log = self._chain(tmp_path)
+        late = "dashboard:chat-late"
+        with history_mod.allow_on_loop_persist():
+            log.append(late, "user", "LATE-PRIVATE", tab_id="tab-legacy")
+            log.update_metadata(late, {"memory_mode": "temporary"})
+        projection = log._read_projection
+        settled = ["dashboard:chat-0", "dashboard:chat-1"]
+        calls = {"n": 0}
+
+        def _join_on_third_resolve(self, key):
+            calls["n"] += 1
+            assert key == "dashboard:chat-1"
+            return settled + ([late] if calls["n"] >= 3 else [])
+
+        monkeypatch.setattr(type(projection), "chained_keys", _join_on_third_resolve)
+        rows, keys = log.derive_messages_chained_full_with_keys("dashboard:chat-1")
+
+        assert calls["n"] == 2, "the full derivation read resolved its validated chain again"
+        assert [row["content"] for row in rows] == ["OLDER-PRIVATE", "NEWER-PUBLIC"]
+        assert keys == tuple(settled)
 
 
 class TestABusyTranscriptIsARefusalNotAnError:
@@ -830,6 +936,7 @@ class TestABusyTranscriptIsARefusalNotAnError:
         for read in (
             lambda: log.derive_messages(KEY),
             lambda: log.derive_messages_chained(KEY),
+            lambda: log.derive_messages_chained_full_with_keys(KEY),
             lambda: log.derive_recent(KEY, 5),
             lambda: log.snapshot_for_consolidation(KEY, withhold_restricted=True),
             _publish,

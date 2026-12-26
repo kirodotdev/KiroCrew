@@ -52,6 +52,7 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_access,
     slot_not_found,
 )
+from kiro_crew.dashboard.slot_read_state import load_read_state_after_listen
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import (
     KNOWN_INTERNAL_CALLERS,
@@ -207,7 +208,7 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if (not_object := body_not_object_error(body)) is not None:
         return not_object
     folder_id = str(body.get("folder_id") or "")
@@ -283,7 +284,9 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
             # into the folder it already sits in changes nothing.
             claim_for_person=folder_id != previous and _audit_origin(request)[0] == "dashboard",
         ):
-            slot.folder_id = previous
+            # `previous` was captured before the await, and a delete of that folder
+            # can land inside it: put the slot back only into a folder that exists.
+            slot.folder_id = previous if any(f["id"] == previous for f in state._folders) else ""
             slot._folder_changed = previous_changed
             return web.json_response(
                 {"error": "folder not found", "code": "folder_not_found"}, status=400
@@ -297,7 +300,10 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
             # have committed a newer placement that an unconditional restore
             # would erase (the same guard _restore_unfiled applies).
             if slot.folder_id == folder_id:
-                slot.folder_id = previous
+                # Only into a folder that still exists, as the refusal above.
+                slot.folder_id = (
+                    previous if any(f["id"] == previous for f in state._folders) else ""
+                )
                 slot._folder_changed = previous_changed
             # The UNPINNED periodic flush may have persisted the provisional
             # value while this save awaited: mark dirty so the
@@ -369,7 +375,7 @@ async def api_chat_slot_pin(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if (not_object := body_not_object_error(body)) is not None:
         return not_object
     # Optional generation token, the same one api_chat_slot_folder reads: the
@@ -569,15 +575,35 @@ async def api_chat_slot_muted(request: web.Request) -> web.Response:
     menu, so it can name a session other than the active one.
 
     Same contract as :func:`api_chat_slot_mutes_opened`: user-only, the same
-    ownership fences, and persist-before-publish.
+    ownership fences, and persist-before-publish. The one other writer is a cron
+    job opening a new tab muted (``muted`` on ``POST /api/chat/slots``); this
+    toggle never lets one change a tab afterwards.
     """
 
     return await _toggle_slot_user_flag(request, "muted")
 
 
+async def api_chat_slot_source_links_off(request: web.Request) -> web.Response:
+    """PATCH /api/chat/slots/{slot}/source-links-off — turn THIS session's PR and
+    Issue chips off or back on.
+
+    While on, the session's card carries no chips, a link the session mentions
+    later gets none, and its chips feed no status refresh, as the global
+    ``dashboard.session_card_source_links`` switch does for every session.
+    Nothing is dismissed: turning the chips back on shows every chip the
+    transcript holds, minus the ones hidden one by one.
+
+    Same contract as :func:`api_chat_slot_muted`: user-only, the same ownership
+    fences, and persist-before-publish.
+    """
+
+    return await _toggle_slot_user_flag(request, "source_links_off")
+
+
 async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Response:
-    """The shared body of the two user-owned mute toggles (``mutes_opened`` and
-    ``muted``). Each comment below that names ``mutes_opened`` applies to both."""
+    """The shared body of the user-owned per-session toggles (``mutes_opened``,
+    ``muted`` and ``source_links_off``). Each comment below that names
+    ``mutes_opened`` applies to all three."""
 
     operation = f"chat.slot_{field}"
     state: DashboardState = request.app["state"]
@@ -602,7 +628,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
         )
         return slot_not_found()
     # User-only provenance. The feature contract (and docs/feature-map) say this
-    # flag is set by the dashboard USER alone -- no agent or MCP route reaches
+    # toggle is the USER's alone (a cron only mints tabs muted) -- no agent or MCP route reaches
     # it, because session_create's own contract forbids an agent opening
     # already-silenced sessions. The ownership fences above stop a FOREIGN
     # caller, but an app or internal-agent caller writing to a slot it owns would
@@ -611,7 +637,9 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
     # a dashboard human here -- the same (is_dashboard_user AND not internal_auth)
     # pair the autonudge user-input notifier uses -- so an app caller
     # (is_dashboard_user is False) and a loopback MCP/cron caller
-    # (internal_auth is True) are both refused before any mutation.
+    # (internal_auth is True) are both refused before any mutation. The chip
+    # switch is the person's choice for their own sidebar, so it is held to the
+    # same rule.
     if not (request.get("is_dashboard_user") is True and request.get("internal_auth") is not True):
         source, caller = _audit_origin(request)
         sel().log_api_access(
@@ -620,7 +648,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
             outcome="denied",
             source=source,
             resources=name,
-            error="mute toggle is a dashboard-user action; app and agent callers are refused",
+            error="this toggle is a dashboard-user action; app and agent callers are refused",
         )
         return web.json_response(
             {
@@ -708,6 +736,10 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                 nonlocal committed
                 committed = True
                 setattr(slot, field, new_value)
+                if field == "source_links_off":
+                    # The live value is now the one on disk, so a binder's
+                    # restore still reading an older line must not apply it.
+                    slot._source_links_off_hydrated = True
 
             try:
                 saved = await save_slot_off_loop(
@@ -718,6 +750,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                     expected_history_key=authorized_history_key,
                     mutes_opened_override=new_value if field == "mutes_opened" else None,
                     muted_override=new_value if field == "muted" else None,
+                    source_links_off_override=(new_value if field == "source_links_off" else None),
                     after_commit_under_lock=_commit_live_flag,
                 )
             except Exception:
@@ -734,7 +767,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                     outcome="denied",
                     source=source,
                     resources=name,
-                    error="could not persist mute setting",
+                    error="could not persist the setting",
                 )
                 logger.warning(
                     "%s: durable save of slot=%s failed; " "live flag untouched, nothing published",
@@ -744,7 +777,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                 )
                 return web.json_response(
                     {
-                        "error": "could not persist the mute setting; please retry",
+                        "error": "could not persist the setting; please retry",
                         "code": f"{field}_save_failed",
                     },
                     status=503,
@@ -787,7 +820,7 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                 )
                 logger.info(
                     "%s: slot=%s has no metadata line yet; "
-                    "mute not persisted, live flag untouched, nothing published",
+                    "flag not persisted, live flag untouched, nothing published",
                     operation,
                     slot.key,
                 )
@@ -798,7 +831,12 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
                     },
                     status=409,
                 )
-    state.push_slot_patch(slot.key, (field,))
+    if field == "source_links_off":
+        # The chips themselves change with this flag, and ``source_links`` is a
+        # per-audience field a one-row patch cannot carry (``_SLOT_PATCH_FIELDS``).
+        state.push_slots_update()
+    else:
+        state.push_slot_patch(slot.key, (field,))
     source, caller = _audit_origin(request)
     sel().log_api_access(
         caller=caller,
@@ -837,13 +875,18 @@ async def load_pinned_order_after_listen(state: DashboardState) -> None:
     Kept off the boot path (``no-new-work-on-gateway-boot-path``): until it
     lands, slot rows carry no ``pin_rank`` and pinned sessions show in the
     sidebar's own sort for a moment. The manual order, kept in the same store,
-    is read next, on its own terms (``chat_manual_order``).
+    is read next, on its own terms (``chat_manual_order``), then the read times
+    kept in the same directory (``slot_read_state``).
     """
     try:
         await ensure_pinned_order_loaded(state)
     except Exception:  # noqa: BLE001 -- a display preference must not crash startup
         logger.warning("could not load the pinned session order", exc_info=True)
     await load_manual_order_after_listen(state)
+    try:
+        await load_read_state_after_listen(state)
+    except Exception:  # noqa: BLE001 -- read times must not crash startup
+        logger.warning("could not load the session read times", exc_info=True)
 
 
 async def _write_pinned_order(
@@ -1115,6 +1158,22 @@ async def api_chat_pinned_order(request: web.Request) -> web.Response:
 
 
 _VALID_MODES = ("",)
+_REMOTE_MODE_UNSUPPORTED = (
+    "a crew-bound session runs plain chat only; mode-specific work runs on the crew, not here"
+)
+
+
+def _deny_slot_mode(name: str, app: str, error: str) -> None:
+    """Write the app-attributed ``chat.slot_mode`` denial row a refusal of *name* carries."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation="chat.slot_mode",
+        outcome="denied",
+        source="dashboard",
+        resources=name,
+        error=error,
+        app=app,
+    )
 
 
 async def api_chat_slot_mode(request: web.Request) -> web.Response:
@@ -1156,12 +1215,43 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if (not_object := body_not_object_error(body)) is not None:
         return not_object
-    mode = _coerce_requested_mode(body.get("mode", ""))
+    status, payload = await _switch_slot_mode(
+        state,
+        name,
+        slot,
+        _coerce_requested_mode(body.get("mode", "")),
+        app=request_app,
+        history_key=authorized_history_key,
+    )
+    if status == 200:
+        return web.json_response(payload)
+    return web.json_response({"error": payload["error"], "code": payload["code"]}, status=status)
+
+
+async def _switch_slot_mode(
+    state: DashboardState, name: str, slot: Any, mode: Any, *, app: str, history_key: str
+) -> tuple[int, dict[str, Any]]:
+    """Switch *slot*, live under *name*, to *mode* between turns: ``(status, body)``.
+
+    ``""`` (plain) for any caller. *app*'s own id for that app alone, while
+    ``hidden_sessions.may_hide_sessions`` holds for it and only from plain or that
+    same mode, so an app takes its own idle chat out of the session lists and never
+    another app's chat or a core mode's. The caller has checked that *app* (``""``
+    for the person) owns the slot and the transcript *history_key* names; both are
+    checked again under the lock. ``PATCH /api/chat/slots/{slot}/mode`` and
+    ``ctx.chat_slots.set_hidden`` run it. Every refusal writes one denial row under
+    *app*, for either caller, and its body is ``error`` and ``code`` alone, the two
+    keys the route answers.
+    """
     if mode not in _VALID_MODES:
-        return web.json_response({"error": "invalid mode"}, status=400)
+        from kiro_crew.apps.hidden_sessions import may_hide_sessions
+
+        if not (app and mode == app and await asyncio.to_thread(may_hide_sessions, app)):
+            _deny_slot_mode(name, app, "invalid mode")
+            return 400, {"error": "invalid mode", "code": "invalid_mode"}
     # Member DM threads (mode="member") are pinned to their crew, and every
     # pin guard is conditioned on this very field — so the mode writer is the
     # one door that would unlock all of them at once (PATCH mode -> "", then
@@ -1170,20 +1260,16 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
     # be UNSET either: member slots are born and retired only through the
     # member-thread endpoint.
     if slot.mode == "member":
-        return web.json_response(
-            {"error": "member thread mode is locked", "code": "member_mode_locked"},
-            status=409,
-        )
+        _deny_slot_mode(name, app, "member thread mode is locked")
+        return 409, {"error": "member thread mode is locked", "code": "member_mode_locked"}
     # A relay archive is read-only: a non-plain mode would run its tools and
     # filesystem work on THIS machine for a chat a peer crew ran.
     if slot.executor == "remote" and mode:
-        return web.json_response(
-            {
-                "error": "a crew-bound session runs plain chat only; mode-specific work runs on the crew, not here",
-                "code": "remote_mode_unsupported",
-            },
-            status=409,
-        )
+        _deny_slot_mode(name, app, _REMOTE_MODE_UNSUPPORTED)
+        return 409, {
+            "error": _REMOTE_MODE_UNSUPPORTED,
+            "code": "remote_mode_unsupported",
+        }
     # Serialize the busy-check/re-check/mutate/persist/rollback span under
     # the state-wide metadata txn lock — same rationale as
     # api_chat_slot_folder. The busy guard runs INSIDE the lock: waiting on a
@@ -1197,20 +1283,15 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
         # still owned by the caller's app.
         if (
             state._slots.get(name) is not slot
-            or slot_history_key(slot) != authorized_history_key
-            or not app_owns_transcript(state._slots, request_app, authorized_history_key)
+            or slot_history_key(slot) != history_key
+            or not app_owns_transcript(state._slots, app, history_key)
         ):
-            sel().log_api_access(
-                caller="dashboard",
-                operation="chat.slot_mode",
-                outcome="denied",
-                source="dashboard",
-                resources=name,
-                error="session was deleted or rebound",
-            )
-            return web.json_response(
-                {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-            )
+            _deny_slot_mode(name, app, "session was deleted or rebound")
+            return 409, {"error": "session was deleted or rebound", "code": "session_gone"}
+        # Read under the lock: the mode a request saw before its awaits may have moved.
+        if mode and slot.mode not in ("", mode):
+            _deny_slot_mode(name, app, "session holds another mode")
+            return 409, {"error": "session holds another mode", "code": "mode_locked"}
         # Work in SUBAGENTS keeps `slot.running` false the whole time, so that
         # flag alone lets the mode flip mid-flight and interleave two execution
         # models in one session: a plain-chat subagent may be running on this
@@ -1237,15 +1318,15 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
                 outcome="denied",
                 source="dashboard",
                 resources=name,
+                app=app,
             )
-            return web.json_response(
-                {"error": "cannot switch mode while session is running"}, status=409
-            )
+            return 409, {
+                "error": "cannot switch mode while session is running",
+                "code": "session_running",
+            }
         prior_mode = slot.mode
         slot.mode = mode
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=authorized_history_key
-        ):
+        if not await save_slot_off_loop(state, slot, force=True, expected_history_key=history_key):
             # Refused without writing: the session was permanently deleted or
             # rebound mid-persist. Roll back the live fields — but only while
             # the mode still holds THIS request's value, so a non-endpoint
@@ -1256,17 +1337,8 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
             # value while this save awaited: mark dirty so the
             # next flush reconverges the durable record to the live state.
             slot._dirty = True
-            sel().log_api_access(
-                caller="dashboard",
-                operation="chat.slot_mode",
-                outcome="denied",
-                source="dashboard",
-                resources=name,
-                error="session was deleted or rebound",
-            )
-            return web.json_response(
-                {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-            )
+            _deny_slot_mode(name, app, "session was deleted or rebound")
+            return 409, {"error": "session was deleted or rebound", "code": "session_gone"}
     state.push_slots_update()
     sel().log_api_access(
         caller="dashboard",
@@ -1274,8 +1346,9 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
         outcome="allowed",
         source="dashboard",
         resources=name,
+        app=app,
     )
-    return web.json_response({"ok": True, "mode": slot.mode})
+    return 200, {"ok": True, "mode": slot.mode}
 
 
 # This module is the facade of the chat folder routes: every name is reached through it as
@@ -1312,34 +1385,47 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CHAT_FOLDER_PENDING_ICON_TASKS,
         _FOLDER_COLOR_PALETTE,
         _FOLDER_ICON_MODEL,
+        _KEYCAP_BASES,
+        _NON_SYMBOL_EMOJI,
         MAX_ICON_PREVIEW_AVOID,
         _bump_icon_epoch,
         _folder_icon_lock,
         _is_single_emoji,
         _is_valid_folder_color,
+        _prune_icon_tasks_from_other_loops,
         _spawn_chat_folder_icon_task,
         generate_emoji_for_name,
         icon_preview_avoid,
     )
     from kiro_crew.dashboard.chat_folders_paths import (  # noqa: F401
+        _DRIVE,
+        _WSL_SHARE,
         MAX_FOLDER_STEERING_DIR_LEN,
         MAX_FOLDER_STEERING_DIRS,
+        _drive_spelling,
         _folder_declared_project,
         _folder_project_overlap_denied,
         _refuse_principal_steering_dirs,
         _resolve_folder_project_dir,
         _resolve_folder_steering_dirs,
+        _resolve_project_dir,
         _sensitive_refusal,
+        _share_as_drive,
         _validate_project_dir,
         _validate_steering_dirs,
+        _with_hint,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
+        wsl_spelling_hint,
     )
     from kiro_crew.dashboard.chat_folders_records import (  # noqa: F401
         _KNOWN_INTERNAL_CALLERS,
         CREATED_BY_SESSION,
+        FOLDER_MEMBER_KEYS_CHECKED_MARKER,
+        FOLDER_MEMBER_LABELS_MARKER,
         LAYOUT_ONLY_FIELDS,
         MAX_CHAT_FOLDERS,
+        MAX_FOLDER_CHAT_EXPIRY_HOURS,
         MAX_FOLDER_DEFAULT_PROMPT_CHARS,
         FolderCapError,
         FolderCreateError,
@@ -1348,18 +1434,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         FolderOwnershipError,
         _caller_reaches_a_channel,
         _folder_history_counts,
+        _folders_moved_onto_a_crewmate,
         _folders_with_history_counts,
         _refuse_unattributable_caller,
         _slot_home_folder_id,
         _validate_folder_tags,
         agent_creator_key,
+        archived_folder_counts,
         archived_session_names_in_folders,
         caller_home_slot,
+        channel_reachable_refusal,
         chat_folder_subtree_ids,
+        clean_folder_chat_expiry_hours,
         clean_folder_default_prompt,
         create_folder_record,
         folder_ids_filed_into,
+        folder_search_scope,
         live_slot_names_in_folders,
+        migrate_folder_member_labels,
     )
     from kiro_crew.dashboard.chat_folders_routes import (  # noqa: F401
         _ICON_PREVIEW_ATTEMPTS,
@@ -1372,4 +1464,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_chat_folder_reorder,
         api_chat_folder_update,
         api_chat_folders,
+        api_chat_folders_collapse_all,
     )

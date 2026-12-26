@@ -25,12 +25,13 @@ import json
 import logging
 import os
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from typing import List as _List
 
-from kiro_crew import hooks, pinned_fs, platform_compat
+from kiro_crew import atomic_write, hooks, pinned_fs, platform_compat
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store.model import (
     Artifact,
@@ -68,6 +69,15 @@ MAX_VERSIONS = 50
 #: (the MCP tool-arg cap) reads the same value without importing this module.
 MAX_CONTENT_BYTES = ARTIFACT_MAX_CONTENT_BYTES
 
+
+class ArtifactFileHeldError(ArtifactError, PermissionError):
+    """A store write whose rename another program's handle kept refusing.
+
+    Still a :class:`PermissionError`, so a caller that falls back on an ``OSError``
+    from a store write (serving an artifact without a content token) keeps doing so.
+    """
+
+
 #: Retention cap for auto-registered widget artifacts (see
 #: :mod:`kiro_crew.widget_artifacts`). Every chat-emitted ``<mcwidget>`` becomes an
 #: artifact, so without a cap they pile up and every listing scans them all. Past
@@ -85,7 +95,7 @@ MAX_COMMENTS_PER_ARTIFACT = 500
 #: keeps the events in meta.json to about 75KB.
 MAX_EVENTS_PER_ARTIFACT = 500
 
-_VERSION_FILE_RE = re.compile(r"^v(\d+)\.html$")
+_VERSION_FILE_RE = re.compile(r"v([0-9]+)\.html\Z")
 
 
 def _now_iso() -> str:
@@ -174,16 +184,20 @@ def _open_pinned_for_read(resolved: Path) -> int:
     )
 
 
-def _owner_only_tmp_opener(path: str, flags: int) -> int:
-    """:func:`_owner_only_opener` for a fixed-name ``.tmp`` that a crash can leave behind.
+def _owner_only_tmp_opener(path: str, flags: int, *, dir_fd: int | None = None) -> int:
+    """:func:`_owner_only_opener` for a write's staging ``.tmp``, narrowed to ``0600``.
 
-    ``os.open`` applies the mode only when it creates the file, so a ``.tmp`` an
-    earlier version left at ``0644`` would be truncated, reused and then
-    published at that mode by the rename. The descriptor belongs to this write
-    alone (no lock is ever taken on a ``.tmp``), so it is narrowed here before
-    any byte is written.
+    The staging name is fresh and created ``O_EXCL`` (:func:`_write_tmp_then_publish`),
+    so the mode applies at creation; the narrowing below still holds the
+    ``0600`` promise should an opener ever be handed an existing file. The
+    descriptor belongs to this write alone (no lock is ever taken on a ``.tmp``),
+    so it is narrowed before any byte is written. *dir_fd* anchors the open to
+    the writer's pinned parent.
     """
-    fd = _owner_only_opener(path, flags)
+    if dir_fd is None:
+        fd = _owner_only_opener(path, flags)
+    else:
+        fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
     if not platform_compat.IS_POSIX:
         return fd
     try:
@@ -232,33 +246,151 @@ def _sync_before_publish(fh: Any) -> None:
 
 
 def _write_tmp_then_publish(
-    tmp: Path,
     resolved: Path,
     write_body: Callable[[Any], None],
     mode: str,
     **open_kwargs: Any,
 ) -> None:
-    """Write *tmp*, sync it to the device, then rename it onto *resolved*.
+    """Write a fresh staging file, sync it to the device, then rename it onto *resolved*.
 
-    On any error before the rename (such as a full disk reported at ``fsync``) the
-    half-written temp file is unlinked, best-effort: a cleanup failure is
-    swallowed so the caller sees the original error.
+    The temp file is the write's alone; nothing publishes it until the rename, so
+    a failure before the rename must not leave it behind. A writeback error
+    reported at ``fsync`` (:func:`_sync_before_publish`) is exactly such a
+    failure: on a full disk the sync raises, the rename is skipped, and the
+    half-written temp file would otherwise sit on a disk that is already
+    out of room. Unlink it on any error before the rename, best-effort -- the
+    original error is what the caller must see, so a failure to clean up is
+    swallowed.
+
+    Where the platform can pin (:func:`pinned_fs.supports_pinned_walk`), the
+    parent the caller judged is pinned ONCE, and the temp file's creation and the
+    rename both run relative to that descriptor. Addressing them by name re-walked
+    every ancestor twice after the fence and the root check had answered, so an
+    agent that swapped a directory inside its artifact for a link to the scratch
+    root between the two published the write over the tree index. The kernel's
+    own path for the pinned parent is asked of :func:`_fence_refuses` whenever it
+    differs from the judged one, as the read side does.
+
+    The staging name is unpredictable (``atomic_write_at``'s ``.<name>.<random>.tmp``
+    shape) and created ``O_CREAT|O_EXCL`` on every platform. A fixed
+    ``<name>.tmp`` in an agent-writable directory let a link planted there be
+    followed and truncated -- onto the tree index -- and ``O_NOFOLLOW`` only
+    refused that where the platform has it, which Windows does not. An exclusive
+    create never opens an existing entry, link or reparse point included, so it
+    holds on every platform; a planted name fails the write instead.
+
+    The by-name rename goes through :func:`atomic_write.replace_with_retry`, so a
+    scanner, indexer or reader briefly holding the destination on Windows is waited
+    out rather than losing the save; a refusal that outlasts the retry is an
+    :class:`ArtifactFileHeldError`, both an ``ArtifactError`` and a ``PermissionError``.
+    """
+    opener = open_kwargs.pop("opener", None)
+    exclusive = os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_name = f".{resolved.name}.{os.urandom(8).hex()}.tmp"
+    legacy_tmp = f"{resolved.name}.tmp"
+    if not pinned_fs.supports_pinned_walk():
+        try:
+            parent_pin = platform_compat.pinned_directory(resolved.parent)
+        except OSError as exc:
+            if exc.errno not in (_errno.ELOOP, _errno.ENOTDIR):
+                raise
+            raise ArtifactError(
+                f"refusing to write the artifact store file: the directory {resolved.parent!s} "
+                "is a link or not a directory"
+            ) from exc
+        with parent_pin:
+            pinned_parent = resolved.parent.resolve(strict=True)
+            if os.path.normcase(str(pinned_parent)) != os.path.normcase(str(resolved.parent)):
+                if _fence_refuses(pinned_parent / resolved.name):
+                    raise ArtifactError(f"refusing to write sensitive path: {pinned_parent}")
+            tmp = resolved.parent / tmp_name
+            by_name = opener or (lambda path, flags: os.open(path, flags, 0o666))
+            try:
+                with open(
+                    tmp, mode, opener=lambda p, f: by_name(p, f | exclusive), **open_kwargs
+                ) as fh:
+                    write_body(fh)
+                    _sync_before_publish(fh)
+                try:
+                    atomic_write.replace_with_retry(tmp, resolved)
+                except PermissionError as exc:
+                    raise ArtifactFileHeldError(
+                        f"could not save {resolved.name}: the file is in use by another "
+                        "program or access was denied; close it and save again"
+                    ) from exc
+                legacy = resolved.parent / legacy_tmp
+                _drop_legacy_tmp(legacy.lstat, legacy.unlink)
+            except FileExistsError:
+                raise  # the name is not ours: never unlink what this write did not create
+            except BaseException:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+        return
+
+    dir_fd = pinned_fs.pin_parent(
+        str(resolved.parent), what="artifact store file", refusal=ArtifactError
+    )
+    try:
+        pinned_real = pinned_fs.fd_real_path(dir_fd)
+        if pinned_real is None:
+            raise ArtifactError(f"refusing to write an unverifiable directory: {resolved.parent}")
+        if os.path.normcase(pinned_real) != os.path.normcase(str(resolved.parent)):
+            if _fence_refuses(Path(pinned_real) / resolved.name):
+                raise ArtifactError(f"refusing to write sensitive path: {pinned_real}")
+
+        def at_parent(path: str, flags: int) -> int:
+            if opener is None:
+                return os.open(path, flags | exclusive, 0o666, dir_fd=dir_fd)
+            return opener(path, flags | exclusive, dir_fd=dir_fd)
+
+        try:
+            with open(tmp_name, mode, opener=at_parent, **open_kwargs) as fh:
+                write_body(fh)
+                _sync_before_publish(fh)
+            os.replace(tmp_name, resolved.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except FileExistsError:
+            raise  # the name is not ours: never unlink what this write did not create
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+        _drop_legacy_tmp(
+            lambda: os.stat(legacy_tmp, dir_fd=dir_fd, follow_symlinks=False),
+            lambda: os.unlink(legacy_tmp, dir_fd=dir_fd),
+        )
+    finally:
+        os.close(dir_fd)
+
+
+def _drop_legacy_tmp(lstat: Callable[[], os.stat_result], unlink: Callable[[], None]) -> None:
+    """Remove a regular ``<name>.tmp`` an earlier version staged through.
+
+    A crash there could leave earlier content at the umask's mode, and the
+    random staging name above never opens it again. Only a regular file is
+    that leftover; a link planted at the name is not this store's and is left
+    alone. Neither call follows a link, so a swap between them is harmless.
+    The leftover is normally absent, so a missing name is not logged.
     """
     try:
-        with open(tmp, mode, opener=open_kwargs.pop("opener", None), **open_kwargs) as fh:
-            write_body(fh)
-            _sync_before_publish(fh)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    tmp.replace(resolved)
+        if stat.S_ISREG(lstat().st_mode):
+            unlink()
+    except FileNotFoundError:
+        return
+    except OSError:
+        logger.debug("artifacts: could not remove a legacy staging file", exc_info=True)
 
 
-def _prepare_store_write(resolved: Path, *, owner_only: bool) -> Callable[[str, int], int] | None:
-    """Create *resolved*'s parent and return the opener for its tmp file."""
+def _prepare_store_write(resolved: Path, *, owner_only: bool) -> Callable[..., int] | None:
+    """Create *resolved*'s parent and return the opener for its tmp file.
+
+    The opener takes ``(path, flags, *, dir_fd=None)``: the pinned publish in
+    :func:`_write_tmp_then_publish` anchors it to the parent it pinned.
+    """
     if owner_only:
         _mkdirs_owner_only(resolved.parent)
         return _owner_only_tmp_opener
@@ -386,7 +518,9 @@ def _snapshot_version(self: ArtifactStore, slug: str, version: int, src: Path) -
     # Per security rule 1: a read either goes through hooks.py or, as
     # here, asks ``is_sensitive_canonical_path`` on the canonicalised
     # path and opens through ``pinned_fs.open_fenced_for_read``.
-    self._write_text(target, self._read_text(src))
+    # A byte copy: a text read folds each ``\r\n``, and a version must hold
+    # exactly what ``current.html`` holds.
+    self._write_bytes(target, self._read_bytes(src))
 
 
 def _write_meta(self: ArtifactStore, art: Artifact) -> None:
@@ -447,6 +581,7 @@ def _read_text(self: ArtifactStore, path: Path) -> str:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
+    self._refuse_outside_root(path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -464,14 +599,15 @@ def _write_text(self: ArtifactStore, path: Path, text: str) -> None:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "write"):
         raise ArtifactError(reason)
-    self._refuse_write_outside_root(path, resolved)
+    self._refuse_outside_root(path, resolved, "write")
     # Atomic write: tmp file + rename. Inside the data home the tmp is 0600
-    # before the first byte is written (created so, or narrowed when a crash
-    # left one behind), so the published file is never readable by others.
+    # before the first byte is written (created so, exclusively, under a fresh
+    # name), so the published file is never readable by others.
     opener = _prepare_store_write(resolved, owner_only=self._owner_only)
-    tmp = resolved.with_suffix(resolved.suffix + ".tmp")
+    # newline="" writes the text as given. Left unset, Windows writes each "\n"
+    # as "\r\n", and a CRLF document lands as CR CR LF.
     _write_tmp_then_publish(
-        tmp, resolved, lambda fh: fh.write(text), "w", encoding="utf-8", opener=opener
+        resolved, lambda fh: fh.write(text), "w", encoding="utf-8", newline="", opener=opener
     )
 
 
@@ -483,6 +619,7 @@ def _read_bytes(self: ArtifactStore, path: Path) -> bytes:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
+    self._refuse_outside_root(path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "rb") as fh:
         return fh.read()
@@ -521,36 +658,46 @@ def _read_image_asset_bytes(self: ArtifactStore, path: Path) -> bytes:
     return data
 
 
-def _refuse_write_outside_root(self: ArtifactStore, asked: Path, resolved: Path) -> None:
-    """Refuse a write whose RESOLVED path has left the store.
+def _refuse_outside_root(self: ArtifactStore, asked: Path, resolved: Path, verb: str) -> None:
+    """Refuse a read or write whose RESOLVED path has left the store.
 
-    Both writers resolve the path before opening it, which is what keeps the
-    sensitive-path fence honest -- but resolving is also what follows a link.
-    A symlink planted at a store file (``current.html``, a version, a
+    The four file helpers resolve the path before opening it, which is what
+    keeps the sensitive-path fence honest -- but resolving is also what follows
+    a link. A symlink planted at a store file (``current.html``, a version, a
     ``meta.json``) resolves to the link's target, and the fence only refuses a
     target it considers sensitive: anywhere else, the write lands outside the
-    store at a path the artifact's own name does not point to.
+    store at a path the artifact's own name does not point to, and the read
+    shows that file's text as the artifact's.
 
     The claim is scoped to what the CALLER asked for, which is what keeps
-    these two general-purpose helpers general: a path that never pointed into
+    these general-purpose helpers general: a path that never pointed into
     the store makes no containment promise and is left to the fence alone
-    (``test_artifacts_pathres`` exercises them exactly that way). A path that
-    DID point into the store must still be in it once resolved -- so the only
-    thing refused here is a link that moved a store file out of the store.
+    (``test_artifacts_pathres`` exercises them exactly that way). A path asked
+    under the store's root, as resolved or as configured, must still be in it
+    once resolved -- so the only thing refused here is a link that moved a store
+    file out of the store. Both spellings count because a per-artifact path is
+    built on the resolved root while a whole-store scan walks the configured one.
 
     The root's own realpath is the comparison, because a store rooted at a
-    symlinked data home is an ordinary setup and must keep working.
+    symlinked data home is an ordinary setup and must keep working. All four
+    spellings drop Windows' extended-length prefix first, so the comparison
+    never turns on that prefix alone: a file resolved while another thread
+    replaces it comes back prefixed (``platform_compat``'s
+    ``strip_extended_length_prefix``), an unlocked listing read races exactly
+    that, and a store whose data folder is set in that long form asks for
+    prefixed paths.
     """
-    root = Path(os.path.realpath(self._root))
-    asked_abs = Path(os.path.abspath(asked))
-    if root not in asked_abs.parents:
+    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(self._root)))
+    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(self._root)))
+    asked_abs = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(asked)))
+    if root not in asked_abs.parents and configured not in asked_abs.parents:
         return
     try:
-        resolved.relative_to(root)
+        Path(platform_compat.strip_extended_length_prefix(str(resolved))).relative_to(root)
     except ValueError:
         raise ArtifactError(
-            f"refusing to write {asked}: it resolves to {resolved}, outside the "
-            f"artifact store at {root}. A link at that name would send the write "
+            f"refusing to {verb} {asked}: it resolves to {resolved}, outside the "
+            f"artifact store at {root}. A link at that name would send the {verb} "
             f"somewhere the path does not name"
         ) from None
 
@@ -564,10 +711,9 @@ def _write_bytes(self: ArtifactStore, path: Path, data: bytes) -> None:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "write"):
         raise ArtifactError(reason)
-    self._refuse_write_outside_root(path, resolved)
+    self._refuse_outside_root(path, resolved, "write")
     opener = _prepare_store_write(resolved, owner_only=self._owner_only)
-    tmp = resolved.with_suffix(resolved.suffix + ".tmp")
-    _write_tmp_then_publish(tmp, resolved, lambda fh: fh.write(data), "wb", opener=opener)
+    _write_tmp_then_publish(resolved, lambda fh: fh.write(data), "wb", opener=opener)
 
 
 def _prune_versions(self: ArtifactStore, slug: str) -> None:

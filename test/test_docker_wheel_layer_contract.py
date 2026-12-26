@@ -42,7 +42,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_CREW_TREE = ROOT / "src" / "kiro_crew" / "apps" / "builtins" / "aws_control" / "crew"
+_CREW_TREE = ROOT / "src" / "kiro_crew" / "crew_image"
 _CREW_RUNTIME = _CREW_TREE / "runtime"
 #: The crew image lane's build-plan module, in the crew tree's ``scripts/``.
 _BUILD_PLAN = _CREW_TREE / "scripts" / "crew_image_build_plan.py"
@@ -94,7 +94,7 @@ def _instructions(dockerfile: Path) -> list[str]:
     """Logical Dockerfile instructions, continuations joined, comments dropped.
 
     A thin per-file wrapper over the single repository reader,
-    ``logical_instructions`` in ``crew/scripts/crew_image_build_plan.py``: it reads
+    ``logical_instructions`` in ``crew_image/scripts/crew_image_build_plan.py``: it reads
     the recipe's text and classifies it through that one reader, so this ratchet
     and the crew image lane cannot classify the same recipe differently.
     """
@@ -151,7 +151,7 @@ def test_wheel_never_enters_a_committed_layer(dockerfile: Path) -> None:
         f"{dockerfile.relative_to(ROOT)}: the wheel must reach pip via the bind "
         "mount, never COPY/ADD: a copied wheel is committed to its own layer and "
         "a later `rm` only adds a whiteout, shipping ~48MB of dead weight in "
-        f"every pull (#5778). Use RUN --mount=type=bind,source={wheel_dir},"
+        f"every pull. Use RUN --mount=type=bind,source={wheel_dir},"
         "target=/tmp/wheels instead:\n  " + "\n  ".join(offenders)
     )
 
@@ -166,8 +166,7 @@ def test_wheel_is_consumed_via_context_bind_mount(dockerfile: Path) -> None:
     assert len(install) == 1, (
         f"{rel}: expected exactly one wheel-installing RUN, found "
         f"{len(install)}: {install!r}. The wheel must be consumed from "
-        "/tmp/wheels via the context bind mount -- never COPYed into a layer "
-        "(#5778)"
+        "/tmp/wheels via the context bind mount -- never COPYed into a layer"
     )
     run = install[0]
     # Option order inside --mount is not significant to BuildKit, so assert
@@ -176,7 +175,7 @@ def test_wheel_is_consumed_via_context_bind_mount(dockerfile: Path) -> None:
         token in run for token in ("type=bind", f"source={wheel_dir}", "target=/tmp/wheels")
     ), (
         f"{rel}: the wheel-installing RUN must bind-mount {wheel_dir}/ from the "
-        "build context so the wheel never lands in a layer (#5778)"
+        "build context so the wheel never lands in a layer"
     )
     assert "-eq 1" in run and "WHEEL_COUNT" in run, (
         f"{rel}: the exactly-one-wheel guard must survive: the staging directory "
@@ -280,7 +279,6 @@ def test_the_named_script_guard_is_not_vacuous() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # The bundle directory has to stay traversable.
 #
 # ``--chmod`` takes ONE octal and BuildKit applies it to every path the COPY

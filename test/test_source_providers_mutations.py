@@ -16,6 +16,7 @@ from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F
 from source_providers_helpers import _app
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers.cache import _CacheEntry
 from kiro_crew.testing.wait import await_until
 
 
@@ -36,7 +37,7 @@ async def test_resolve_github_dispatches_graphql_mutation_and_busts_cache(monkey
     run = AsyncMock(side_effect=[membership, {}])
     monkeypatch.setattr(source, "_run_json", run)
     url = "https://github.com/acme/repo/pull/12"
-    source._CACHE[url] = (0.0, 21, {"provider": "github"})
+    source._CACHE[url] = _CacheEntry(0.0, 21, {"provider": "github"})
 
     await source.resolve_pull_request_thread(url, "PRRT_thread1")
 
@@ -59,7 +60,7 @@ async def test_resolve_cancellation_after_dispatch_keeps_cache_invalidated(monke
     run = AsyncMock(side_effect=[membership, source.asyncio.CancelledError()])
     monkeypatch.setattr(source, "_run_json", run)
     url = "https://github.com/acme/repo/pull/12"
-    source._CACHE[url] = (0.0, 21, {"provider": "github", "stale": True})
+    source._CACHE[url] = _CacheEntry(0.0, 21, {"provider": "github", "stale": True})
     release = source.asyncio.Event()
 
     async def stale_fetch():
@@ -147,7 +148,7 @@ async def test_auto_merge_github_picks_allowed_method_and_busts_cache(monkeypatc
     run = AsyncMock(side_effect=[node, {}])
     monkeypatch.setattr(source, "_run_json", run)
     url = "https://github.com/acme/repo/pull/12"
-    source._CACHE[url] = (0.0, 21, {"provider": "github"})
+    source._CACHE[url] = _CacheEntry(0.0, 21, {"provider": "github"})
 
     try:
         assert await source.enable_pull_request_auto_merge(url) == "merge"
@@ -294,7 +295,7 @@ async def test_auto_merge_github_merges_already_mergeable_only_when_confirmed(
     run = AsyncMock(side_effect=[node, {}])
     monkeypatch.setattr(source, "_run_json", run)
     url = "https://github.com/acme/repo/pull/12"
-    source._CACHE[url] = (0.0, 21, {"provider": "github"})
+    source._CACHE[url] = _CacheEntry(0.0, 21, {"provider": "github"})
 
     try:
         result = await source.enable_pull_request_auto_merge(url, confirm_immediate_merge=True)
@@ -518,7 +519,7 @@ async def test_ready_github_dispatches_mutation_and_busts_cache(monkeypatch) -> 
     run = AsyncMock(side_effect=[node, {}])
     monkeypatch.setattr(source, "_run_json", run)
     url = "https://github.com/acme/repo/pull/12"
-    source._CACHE[url] = (0.0, 21, {"provider": "github"})
+    source._CACHE[url] = _CacheEntry(0.0, 21, {"provider": "github"})
 
     try:
         await source.mark_pull_request_ready(url)

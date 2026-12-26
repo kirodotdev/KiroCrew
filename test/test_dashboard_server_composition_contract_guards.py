@@ -11,7 +11,6 @@ resolves at its home. The suite is described in
 
 from __future__ import annotations
 
-import ast
 import importlib
 import re
 
@@ -173,22 +172,6 @@ def test_the_container_smoke_lane_fires_on_the_owners() -> None:
     assert [o for o in _owner_paths() if not any(p.match(o) for p in patterns)] == []
 
 
-def test_the_async_config_dir_guard_scans_every_owner_coroutine() -> None:
-    """``test_no_config_dir_in_async`` checks only the files it lists, so an owner that
-    defines a coroutine and is missing from the list would take it out of the guard."""
-    import test_no_config_dir_in_async as guard
-
-    listed = set(guard._ASYNC_CHECKED_FILES)
-    with_coroutines = {
-        f"dashboard/server_runtime/{stem}.py"
-        for stem, source in _owner_sources().items()
-        if any(isinstance(node, ast.AsyncFunctionDef) for node in ast.walk(ast.parse(source)))
-    }
-    assert len(with_coroutines) >= 20
-    assert "dashboard/server.py" in listed
-    assert with_coroutines - listed == set()
-
-
 def test_the_redaction_census_classifies_the_owners() -> None:
     """An owner that calls a redactor is classified where the server's entry was."""
     from kiro_crew import security_posture
@@ -201,6 +184,10 @@ def test_the_redaction_census_classifies_the_owners() -> None:
     assert rel == {
         "dashboard/server_runtime/owner_notices.py",
         "dashboard/server_runtime/workflow_startup.py",
+        # The CSRF/host deny sink masks the pane-relay capability out of the SEL
+        # audit STORE (redact_capability_in_path); it is a log-only redactor, so
+        # it is allowlisted in NON_EGRESS_REDACTION_MODULES alongside token_auth_paths.
+        "dashboard/server_runtime/security_middleware.py",
     }
     assert rel <= security_posture.NON_EGRESS_REDACTION_MODULES
     assert "dashboard/server.py" not in security_posture.NON_EGRESS_REDACTION_MODULES

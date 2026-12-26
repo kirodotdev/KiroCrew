@@ -26,13 +26,21 @@ interface SearchResponse {
 
 const PREFIXES = ['@knowledge ', '@kb ', '/kb '] as const
 
+/** Split a message that starts with a knowledge fetch prefix into the query (the
+ *  rest of that first line) and the lines after it, which are the person's own
+ *  draft: a palette knowledge row puts its prefix in front of it. Null without a prefix. */
+export function splitKnowledgeQuery(text: string): { query: string; rest: string } | null {
+  const lower = text.toLowerCase()
+  const p = PREFIXES.find(prefix => lower.startsWith(prefix))
+  if (p === undefined) return null
+  const end = text.indexOf('\n')
+  if (end < 0) return { query: text.slice(p.length).trim(), rest: '' }
+  return { query: text.slice(p.length, end).trim(), rest: text.slice(end + 1).replace(/^\r?\n/, '') }
+}
+
 /** Detect if message starts with a knowledge fetch prefix. Returns stripped query or null. */
 export function extractKnowledgeQuery(text: string): string | null {
-  const lower = text.toLowerCase()
-  for (const p of PREFIXES) {
-    if (lower.startsWith(p)) return text.slice(p.length).trim()
-  }
-  return null
+  return splitKnowledgeQuery(text)?.query ?? null
 }
 
 const KNOWLEDGE_OPEN = '[KNOWLEDGE CONTEXT — injected by user from knowledge library]'
@@ -47,35 +55,6 @@ export function expandKnowledgeBlock(block: KnowledgeBlock): string {
     ),
     KNOWLEDGE_CLOSE + '\n',
   ].join('\n')
-}
-
-/** Split a wire text that OPENS with the knowledge envelope into the envelope
- *  (`head`, including the blank lines after its close marker) and what follows
- *  it (`rest`, the sender's own words). `null` when the text does not open with
- *  one. A close marker counts only when it sits on its own line, so a
- *  knowledge item that mentions the marker mid-line does not end the envelope.
- *
- *  The wire text records no boundary, and a knowledge item (or the typed text)
- *  can hold the close marker on a line of its own. With two such lines there
- *  is no way to tell which one ends the envelope, and picking the wrong one
- *  would show document text as the user's words and let an edit overwrite it.
- *  So the split happens only when there is exactly ONE close-marker line;
- *  otherwise this returns `null` and the caller keeps the text whole.
- *  `head + rest` is always the original text. */
-export function splitKnowledgeEnvelope(text: string): { head: string; rest: string } | null {
-  if (!text.startsWith(KNOWLEDGE_OPEN + '\n')) return null
-  const needle = '\n' + KNOWLEDGE_CLOSE
-  let close = -1
-  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
-    const afterClose = at + needle.length
-    if (afterClose < text.length && text[afterClose] !== '\n') continue
-    if (close >= 0) return null
-    close = afterClose
-  }
-  if (close < 0) return null
-  let end = close
-  while (text[end] === '\n') end++
-  return { head: text.slice(0, end), rest: text.slice(end) }
 }
 
 /**
@@ -105,9 +84,19 @@ export function useKnowledgeFetch(slotKey?: string | null) {
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
 
   const { data: searchData, isFetching: loading, error: searchError, refetch } = useQuery<SearchResponse>({
-    queryKey: ['knowledge-search', searchQuery],
-    queryFn: () => api.knowledgeSearch(searchQuery!) as Promise<SearchResponse>,
+    // Keyed by the chat too: the same query reads another bot's documents in another chat.
+    queryKey: ['knowledge-search', searchQuery, slotKey ?? null],
+    queryFn: () => api.knowledgeSearch(searchQuery!, slotKey ?? null) as Promise<SearchResponse>,
     enabled: !!searchQuery,
+    // The client default never goes stale and no server event invalidates this
+    // key, so sending the same `@kb` query again would show the first answer:
+    // an edited document's old text, a deleted one, or no hit for one added
+    // since. Stale at once, so each send asks the gateway. A stale open picker
+    // would also refetch on tab focus or reconnect and swap its list for the
+    // Searching state under the person's selection; it searches on send only.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   // A refused search used to fall through to the picker's "no knowledge found"
   // empty state, which is a claim the failed request cannot back. Exposed as the
@@ -139,6 +128,8 @@ export function useKnowledgeFetch(slotKey?: string | null) {
 
   const clearPending = useCallback(() => setPendingKnowledge(null), [])
   const clearResults = useCallback(() => { setSearchQuery(null); setQuery('') }, [])
+  // What `slot` has staged: the live selection while it is shown, else the one kept for it.
+  const pendingFor = useCallback((slot: string) => (slot === prevSlotRef.current ? pendingKnowledge : slotMapRef.current.get(slot) ?? null), [pendingKnowledge])
 
-  return { results, query, loading, error, retrySearch, pendingKnowledge, searchKnowledge, inject, clearPending, clearResults }
+  return { results, query, loading, error, retrySearch, pendingKnowledge, pendingFor, searchKnowledge, inject, clearPending, clearResults }
 }

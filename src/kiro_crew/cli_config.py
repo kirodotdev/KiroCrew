@@ -3,36 +3,63 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import errno
 import json
+import math
 import os
+import re
+import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon
-from kiro_crew.config import KiroCrewConfig
+from kiro_crew import beacon, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
+from kiro_crew.cli_config_settings_checks import settings_value_error
+from kiro_crew.cli_config_values import (
+    _decode_value_base64,
+    _escaped_control_error,
+    _is_list_key,
+    _parse_list_value,
+    _parse_value,
+    _wide_encoding_reason,
+)
+from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
+from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
-    config_local_path,
-    config_path,
+    ResourceLimitsConfig,
     read_config_text,
+    read_endorsed_config_text,
     update_config_locked,
     workspace_dir_from_entry,
 )
-from kiro_crew.config.resolution import _SECTION_KEYS_EMITTED_ELSEWHERE, drop_extra_section_keys
+from kiro_crew.config.paths import config_dir
+from kiro_crew.config.resolution import (
+    _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _deep_merge,
+    drop_extra_section_keys,
+    overlay_keys_not_in_effect,
+)
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections_dashboard import (
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
+)
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
-    ack_explicit_write,
+    ack_explicit_write_tree,
     acked_superseded,
     adopt_coerced_keys,
     adopted_superseded,
     adoption_summary,
     coerced_value_drift,
     coercion_summary,
+    drift_is_acked,
     drift_summary,
     drop_acks,
     drop_drifted_keys,
@@ -44,11 +71,29 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
+from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom
+from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
 
 _MISSING = object()
+
+
+def config_path() -> Path:
+    """The base ``config.json``, looked up on the loader at call time.
+
+    A name bound by ``from loader import config_path`` keeps whatever object the loader
+    held at this module's first import, so a substitute in force then (a test's
+    monkeypatch) would outlive its own undo and redirect every later save.
+    """
+    return loader.config_path()
+
+
+def config_local_path() -> Path:
+    """The ``config.local.json`` overlay, looked up on the loader at call time."""
+    return loader.config_local_path()
+
 
 #: How the OS sandbox refuses a write to a sealed config file: Seatbelt answers
 #: ``EPERM``, and a Linux read-only file bind answers ``EROFS`` for an in-place write
@@ -57,22 +102,65 @@ _SEALED_CONFIG_ERRNOS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS, errno
 
 
 def _names_sealed_config(exc: OSError) -> bool:
-    """Whether *exc* was raised against ``config.json``, ``config.local.json`` or its record.
+    """Whether *exc* was raised against ``config.json``, ``config.local.json`` or their provenance.
 
     The publishing ``os.replace(tmp, path)`` reports the temp as ``filename`` and the
     destination as ``filename2``; an in-place ``open(path, "w")`` reports only
     ``filename``. Either way the sealed file is one of the two. A failure that names
-    neither -- ``config edit``'s ``execvp`` of an editor, a temp the data home itself
+    neither -- ``config edit``'s launch of an editor, a temp the data home itself
     refused -- is the caller's to report as what it is.
     """
-    # The config writer records each save in the publication record first, and that
-    # record is sealed the same way, so a sandboxed save is refused there.
-    sealed = {os.path.realpath(p) for p in (config_path(), config_local_path(), record_path())}
+    # Before it publishes, the config writer stores the endorsed copy and the publication
+    # record inside the ``config-provenance`` directory, which is sealed the same way, so
+    # a sandboxed save is refused there first, against a temp file of its own.
+    sealed = {os.path.realpath(p) for p in (config_path(), config_local_path())}
+    provenance = Path(os.path.realpath(record_path().parent))
     for name in (exc.filename, exc.filename2):
         if isinstance(name, (str, bytes, os.PathLike)):
-            if os.path.realpath(os.fsdecode(name)) in sealed:
+            resolved = os.path.realpath(os.fsdecode(name))
+            if resolved in sealed or Path(resolved).is_relative_to(provenance):
                 return True
     return False
+
+
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
 
 
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
@@ -82,12 +170,22 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     (``sandbox._CREW_READONLY_LEAVES``) because they carry the switches that loosen
     confinement. Without this the refusal surfaces as a bare errno, which reads like a
     broken install. Decided from the failure itself -- a denial errno against one of
-    the two sealed files -- and not from ``KIROCREW_SANDBOX_ACTIVE``: ``cli.main()``
-    pops that marker before dispatch so an inherited value can never buy a sandbox
-    bypass, which means it is never set by the time this runs. ``None`` for any other
-    failure, so the caller's own error path still reports a genuinely read-only or
-    full data home, or an editor the sandbox would not exec.
+    the two sealed files or a path in their sealed ``config-provenance`` directory --
+    and not from ``KIROCREW_SANDBOX_ACTIVE``: ``cli.main()`` pops that marker before
+    dispatch so an inherited value can never buy a sandbox bypass, which means it is
+    never set by the time this runs. ``None`` for any other failure, so the caller's
+    own error path still reports a genuinely read-only or full data home, or an editor
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -126,16 +224,20 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
     return data
 
 
-def _ack_explicit_config_write(key: str, value: object) -> None:
-    """Ack only submitted keys, including children of a whole-section write.
+def _ack_edited_values(prefix: str, old: object, new: object) -> None:
+    """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
 
-    Called under the destination config lock, before publication. Let an ack
-    refusal abort the write rather than save a choice the next load would adopt.
+    Values the edit left as they were are not acked: they are not a choice made now.
     """
-    ack_explicit_write(key, value)
-    if isinstance(value, dict):
-        for child, child_value in value.items():
-            _ack_explicit_config_write(f"{key}.{child}", child_value)
+    if isinstance(old, dict) and isinstance(new, dict):
+        for child, child_value in new.items():
+            key = f"{prefix}.{child}" if prefix else child
+            if child in old:
+                _ack_edited_values(key, old[child], child_value)
+            else:
+                ack_explicit_write_tree(key, child_value)
+    elif not strict_json_equal(old, new):
+        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -169,6 +271,89 @@ def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
         )
 
 
+_ADDRESS_SPACE_KEY = "resource_limits.max_address_space_mb"
+
+
+def _non_finite_paths(key: str, parsed: object) -> list[str]:
+    """Each dotted path under *key* whose value is a NaN or infinite float."""
+    if isinstance(parsed, float) and not math.isfinite(parsed):
+        return [key]
+    if isinstance(parsed, dict):
+        return [p for k, v in parsed.items() for p in _non_finite_paths(f"{key}.{k}", v)]
+    if isinstance(parsed, list):
+        return [p for i, v in enumerate(parsed) for p in _non_finite_paths(f"{key}[{i}]", v)]
+    return []
+
+
+def _warn_if_not_finite(key: str, parsed: object) -> None:
+    """Warn when a write stores ``NaN`` or ``Infinity``, which the setting never uses.
+
+    ``nan``, ``inf`` and an overflowing ``1e999`` parse as floats, pass the declared
+    number type, and are written as the non-standard JSON tokens ``NaN`` and
+    ``Infinity``. The loader's number reader (``config.fields._safe_float`` / ``_safe_int``) then
+    replaces a non-finite value with the key's default, so the ``✅`` line names a
+    value that never takes effect. Advice only: the write itself already succeeded.
+    """
+    for path in _non_finite_paths(key, parsed):
+        print(
+            f"⚠️  {path} is not a finite number: it is saved, but a number setting "
+            "loads it as its default, so it will not take effect.",
+            file=sys.stderr,
+        )
+
+
+def _warn_if_address_space_capped(key: str, parsed: object) -> None:
+    """Warn when a write turns on the ``RLIMIT_AS`` cap, ``max_address_space_mb``.
+
+    The cap is on VIRTUAL memory, applied soft == hard to every spawned tool, so
+    a number that reads like a generous memory ceiling stops Node/V8 and GraalVM
+    native binaries from starting at all. The resident cap most writers mean is
+    ``max_memory_mb``. Covers the leaf write and a whole ``resource_limits``
+    object. Advice only: the write itself already succeeded.
+    """
+    if key == "resource_limits":
+        section = parsed
+    elif key == _ADDRESS_SPACE_KEY:
+        section = {"max_address_space_mb": parsed}
+    else:
+        return
+    if not ResourceLimitsConfig.from_raw(section).max_address_space_mb:
+        return
+    print(
+        f"⚠️  {_ADDRESS_SPACE_KEY} caps VIRTUAL address space (RLIMIT_AS) on every "
+        "spawned tool, not resident memory. Node/V8 (kiro-cli, npx MCP servers) and "
+        "GraalVM native binaries reserve far more than they use and can fail to "
+        "start below about 64 GiB (65536). To cap resident memory, set "
+        "resource_limits.max_memory_mb instead.",
+        file=sys.stderr,
+    )
+
+
+#: The dotted key whose names the gateway shares only once their launch is approved.
+_SHARE_LIST_KEY = "mcp_gateway.stub_servers"
+
+
+def _warn_unapproved_share_names(key: str, parsed: object) -> None:
+    """Name each server written to the share list whose launch nobody approved.
+
+    The share list names servers, but what a shared server runs is approved by
+    content in MCP Management. The next gateway start refuses a listed server
+    with no approved launch, and only the dashboard says so; the ``✅`` line
+    alone reads as if sharing were on. The write itself still succeeded, so
+    this is advice, not a refusal.
+    """
+    if key != _SHARE_LIST_KEY or not isinstance(parsed, list):
+        return
+    from kiro_crew.mcp_gateway.launch_approval import unapproved_share_names
+
+    for name in unapproved_share_names(parsed):
+        print(
+            f"⚠️  {name} has no approved launch, so the gateway will not share it until "
+            "you approve it in MCP Servers.",
+            file=sys.stderr,
+        )
+
+
 def _config_cmd(args: argparse.Namespace) -> None:
     """Get or set config values."""
     try:
@@ -181,13 +366,40 @@ def _config_cmd(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _show_policy_registry_mode(d: dict, key: str | None) -> None:
+    """Make *d* show ``agent.mcp_registry_mode`` on where the security policy turns it on.
+
+    Only what ``config get`` prints changes: the stored value is left as it is, so
+    taking the field out of the policy gives the machine its own value back. When the
+    printed value includes the key, stderr says where it comes from.
+    """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    agent = d.get("agent")
+    if not isinstance(agent, dict) or not registry_mode_set_by_policy():
+        return
+    agent["mcp_registry_mode"] = True
+    if not key or key in ("agent", "agent.mcp_registry_mode"):
+        print(
+            "ℹ️  agent.mcp_registry_mode is true: your administrator's security policy "
+            "sets it (mcp_registry_mode), and this machine's own value cannot turn it off.",
+            file=sys.stderr,
+        )
+
+
 def _run_config_cmd(args: argparse.Namespace) -> None:
     action = getattr(args, "config_action", None)
     if action == "get":
 
         cfg = KiroCrewConfig.load()
-        d = cfg.to_dict()
+        d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
+        _show_policy_registry_mode(d, key)
+        if isinstance(d.get("memory"), dict):
+            from kiro_crew import pinned_memory
+
+            # The runtime's reading, so a half-read config prints off here too.
+            d["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -215,16 +427,31 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         if encoded is not None and file_path:
             print("❌ --value-base64 cannot be combined with --file", file=sys.stderr)
             sys.exit(1)
+        if file_path and args.key is not None:
+            # ``--file`` replaces the whole document, so a positional key/value
+            # alongside it has nothing well-defined to apply to. Keep the
+            # ``--file`` write (the behaviour today) and say the key/value was
+            # ignored, rather than silently dropping it.
+            print(
+                f"⚠️  ignoring the key/value ({args.key}) given with --file: "
+                "--file replaces the whole document",
+                file=sys.stderr,
+            )
         if file_path:
+            use_local = getattr(args, "local", False)
             fp = Path(file_path).expanduser().resolve()
 
             try:
-                data = json.loads(safe_read_file(str(fp)))
+                data = loads_user_json(safe_read_file(str(fp)))
             except PermissionError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 sys.exit(1)
             except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-                print(f"❌ Invalid JSON: {e}", file=sys.stderr)
+                reason = _wide_encoding_reason(e)
+                print(
+                    f"❌ {fp}: {reason}" if reason else f"❌ Invalid JSON: {e}",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
             if not isinstance(data, dict):
                 # A JSON array or scalar parses fine but is not a config. Refusing
@@ -237,18 +464,69 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 )
                 sys.exit(1)
 
+            local_warnings: list[str] = []
+            file_before: list[dict] = []
+
             def _mutate_from_file(cur: dict) -> dict:
-                _refuse_missing_workspace_dirs(data, cur)
+                local_warnings.clear()
+                file_before[:] = [cur]
+                # Every new or changed workspace dir must exist, as on a base write.
+                # The overlay wins over config.json, so for ``--local`` an entry is
+                # "unchanged" against what is in force now: the base with this
+                # overlay over it. An overlay entry with no ``dir`` keeps the base dir.
+                if not use_local:
+                    # Before the choices below are recorded: a refused file makes none.
+                    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                    if refusal := bot_loss_refusal(holdings(cur), data):
+                        raise ConfigWriteRefused(refusal)
+                    _refuse_missing_workspace_dirs(data, cur)
+                else:
+                    try:
+                        base = json.loads(read_endorsed_config_text(config_path()))
+                    except (OSError, ValueError, RecursionError):
+                        base = {}
+                    if not isinstance(base, dict):
+                        base = {}
+                    base_ws = base.get("workspaces")
+                    over_ws = cur.get("workspaces")
+                    current = {
+                        "workspaces": {
+                            **(base_ws if isinstance(base_ws, dict) else {}),
+                            **(over_ws if isinstance(over_ws, dict) else {}),
+                        }
+                    }
+                    # Per workspace: an entry the base already binds to this dir
+                    # passes the base-only check, so save it and warn rather than refuse.
+                    workspaces = data.get("workspaces")
+                    entries = workspaces.items() if isinstance(workspaces, dict) else ()
+                    for name, entry in entries:
+                        one = {"workspaces": {name: entry}}
+                        try:
+                            _refuse_missing_workspace_dirs(one, current)
+                        except ConfigWriteRefused as e:
+                            _refuse_missing_workspace_dirs(one, base)
+                            local_warnings.append(str(e))
                 for key, value in data.items():
-                    _ack_explicit_config_write(key, value)
+                    ack_explicit_write_tree(key, value)
                 return data
 
+            # ``--local`` writes the overlay (config.local.json), whose values win
+            # over config.json, instead of replacing the base. The overlay is a
+            # partial document and is not meta-stamped, the same as the keyed
+            # ``config set --local`` path above.
+            target = config_local_path() if use_local else config_path()
             try:
                 update_config_locked(
-                    config_path(),
+                    target,
                     mutate=_mutate_from_file,
                     on_corrupt="reset",
+                    stamp_meta=not use_local,
                 )
+            except ConfigReadError as e:
+                # The file cannot be read, or its bytes cannot be kept aside, so it
+                # is not reset: nothing was written.
+                print(f"Error: {fp}: {e}", file=sys.stderr)
+                sys.exit(1)
             except ConfigWriteRefused as e:
                 # Third writer behind the publish floor, same report as the keyed
                 # paths: nothing was written. The message names an env-var key
@@ -258,12 +536,34 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 sys.exit(1)
             sel().log_api_access(
                 caller="cli",
-                operation="config_set_file",
+                operation="config_set_local_file" if use_local else "config_set_file",
                 outcome="allowed",
                 source="cli",
                 resources=str(fp),
             )
-            print(f"✅ Config loaded from {file_path}")
+            dest = "config.local.json" if use_local else file_path
+            if use_local:
+                print(f"✅ Overlay loaded from {file_path} (saved to {dest})")
+                for warning in local_warnings:
+                    print(f"⚠  {warning}", file=sys.stderr)
+            else:
+                print(f"✅ Config loaded from {file_path}")
+            # Per top-level key, as the keyed writes judge theirs: for ``--local``
+            # the value that loads, merged over config.json. A top-level key with a
+            # literal dot names no section the loader reads, so it moves nothing.
+            moves = [
+                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
+                for top in dict.fromkeys([*file_before[0], *data])
+                if "." not in top
+            ]
+            if use_local:
+                moves = [
+                    (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
+                ]
+            _print_restart_hint(moves, base=not use_local)
+            gateway_section = data.get("mcp_gateway")
+            if isinstance(gateway_section, dict):
+                _warn_unapproved_share_names(_SHARE_LIST_KEY, gateway_section.get("stub_servers"))
         else:
             key = args.key
             value = args.value
@@ -294,6 +594,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     parsed = _parse_list_value(key, value)
                 else:
                     parsed = _parse_value(value)
+                    escaped = _escaped_control_error(key, value, parsed)
+                    if escaped:
+                        raise ValueError(escaped)
             except ValueError as list_error:
                 print(f"❌ {key}: {list_error}", file=sys.stderr)
                 sys.exit(1)
@@ -302,31 +605,18 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179).
+            # trying to escape (kirodotdev/KiroCrew#13179). A bad `stt.threads` (an
+            # int that accepts `auto` as the spelling of 0) or failover block is
+            # refused here for the same reason. An object is checked leaf by leaf,
+            # each leaf also against its declared type, so `agent '{"sandbox":
+            # "zzz"}'` is refused as `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_value(key, parsed)
-            except ValueError as enum_error:
-                print(f"❌ {key}: {enum_error}", file=sys.stderr)
+                parsed = _checked_leaves(key, parsed)
+            except ValueError as check_error:
+                print(f"❌ {check_error}", file=sys.stderr)
                 sys.exit(1)
-            # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
-            # Refused here rather than written and degraded at load, for the same
-            # reason as the enum check above: the write is the last point where the
-            # mistake is still attributable to the command that made it.
-            if key == "stt.threads":
-                from kiro_crew.stt.limits import MAX_THREADS, parse_threads
-
-                threads = parse_threads(parsed)
-                if threads is None:
-                    print(
-                        f"❌ {key}: {parsed!r} is not 'auto', 0, or a thread count "
-                        f"from 1 to {MAX_THREADS}",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-                parsed = threads
-            # The failover block is refused here rather than logged and read as
-            # off at load, for the same reason. Written whole, so its parts are
-            # always checked together.
+            # The failover block is written whole, so its parts are always checked
+            # together.
             if key.startswith("agent.acp_failover."):
                 print(
                     "❌ agent.acp_failover is set as one object, e.g. "
@@ -334,14 +624,6 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if key == "agent.acp_failover":
-                from kiro_crew.config.sections_agent_fields import validate_acp_failover
-
-                try:
-                    parsed = validate_acp_failover(parsed)
-                except ValueError as failover_error:
-                    print(f"❌ {key}: {failover_error}", file=sys.stderr)
-                    sys.exit(1)
             # Fourth write path to telemetry.beacon_enabled, after the dashboard
             # PATCH and `telemetry enable`. Gated here too, and BEFORE the
             # local/base split so it covers both: `--local` writes the overlay,
@@ -349,8 +631,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # would make the generic setter the one way to store `true` on a
             # pinned host — the same false-promise-on-a-privacy-control failure
             # the 403 exists to prevent. Only the enable direction is refused
-            # (tightest-wins), matching the other two chokepoints.
-            if key == "telemetry.beacon_enabled" and parsed is True:
+            # (tightest-wins), matching the other two chokepoints. A `true` inside
+            # an object written at a key above it is the same write, and is refused
+            # the same way.
+            turned_on = _paths_set_true(key, parsed)
+            if "telemetry.beacon_enabled" in turned_on:
                 # Audited for the same reason as the other enforcement calls, with
                 # its own tool name so the trail says which control refused.
                 if beacon.is_governance_pinned_off(audit_tool="config_set_cli"):
@@ -369,7 +654,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # takes precedence over the base file) cannot become the one way to
             # store `true` on a pinned host. Only the enable direction is refused
             # (tightest-wins), matching the PATCH 403 and the startup gate.
-            if key in TAILNET_OPENING_PATHS and parsed is True:
+            if turned_on.intersection(TAILNET_OPENING_PATHS):
                 from kiro_crew.dashboard import tailnet
 
                 if tailnet.is_governance_pinned_off(audit_tool="config_set_cli_tailnet"):
@@ -387,8 +672,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # Both destinations take the key check, BEFORE the split: the
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
-            # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
-            _refuse_unknown_key(key, parsed, overlay=use_local)
+            # (e.g. `config set --local memory.enabled false`).
+            _refuse_unknown_key(key, parsed)
+            model_error = _model_pin_error(key, parsed) or settings_value_error(key, parsed)
+            if model_error:
+                print(f"❌ {key}: {model_error}", file=sys.stderr)
+                sys.exit(1)
             if use_local:
                 p = config_local_path()
 
@@ -402,19 +691,26 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # lock hold: the mutate callback receives {} and writes the
                 # single key from scratch. No second critical section needed.
                 dropped: list[str] = []
+                local_before: list[object] = []
 
                 def _mutate_local_overlay(_existing: dict) -> dict:
                     # Read under the same lock as the write, so the keys named
                     # are the ones this write really removed.
                     dropped[:] = _overlay_keys_dropped(_dict_get(_existing, key), parsed, key)
+                    local_before[:] = [_dict_get(_existing, key)]
                     _dict_set_create(_existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
+                    ack_explicit_write_tree(key, parsed)
                     return _existing
 
                 try:
                     update_config_locked(
                         p, mutate=_mutate_local_overlay, stamp_meta=False, on_corrupt="reset"
                     )
+                except ConfigReadError as e:
+                    # The overlay cannot be read, or its bytes cannot be kept aside,
+                    # so it is not reset: nothing was written.
+                    print(f"Error: {key}: {e}", file=sys.stderr)
+                    sys.exit(1)
                 except ConfigWriteRefused as e:
                     # The publish floor refused the document before writing it; the
                     # message names the offending env-var key and never its value.
@@ -429,10 +725,17 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
+                _print_restart_hint(
+                    [(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))]
+                )
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
+                _warn_if_address_space_capped(key, parsed)
+                _warn_unapproved_share_names(key, parsed)
+                _warn_if_not_finite(key, parsed)
             else:
+                base_before: list[object] = []
 
                 def _mutate_base(existing: dict) -> dict:
                     # Apply the set on the freshly-locked raw data.
@@ -441,15 +744,16 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # their intermediate keys created.
                     # *existing* is config.json as stored, which holds no overlay
                     # values to keep out, so every other key is left as it is.
+                    base_before[:] = [_dict_get(existing, key)]
                     _dict_set_create(existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
+                    ack_explicit_write_tree(key, parsed)
                     return existing
 
                 try:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -466,14 +770,28 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                _warn_if_bot_name_altered(key, parsed)
+                shadowed = _written_leaves_overlay_decides(key, parsed)
+                if shadowed:
+                    _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
+                _print_restart_hint([(key, base_before[0], parsed)], base=True)
+                bot_name = ("agent", "bot_name")
+                if not any(bot_name[: len(s)] == s for s in shadowed):
+                    # A shadowed name never loads, so its sanitized spelling
+                    # would name a value that does not apply either.
+                    _warn_if_bot_name_altered(key, parsed)
+                _warn_if_address_space_capped(key, parsed)
+                _warn_unapproved_share_names(key, parsed)
+                _warn_if_not_finite(key, parsed)
     elif action == "edit":
 
         p = config_path()
-        if not p.exists():
-            cfg = KiroCrewConfig()
-            cfg.save()
-            print(f"👻 Created default config: {p}")
+        # A dangling link is a config.json that cannot be read, not a fresh install.
+        if not p.exists() and not p.is_symlink():
+            try:
+                KiroCrewConfig().save()
+                print(f"👻 Created default config: {p}")
+            except ConfigWriteRefused:
+                pass  # another process wrote the file first: the editor opens that one
         sel().log_api_access(
             caller="cli",
             operation="config_edit",
@@ -481,13 +799,170 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             source="cli",
             resources=str(p),
         )
-        editor = os.environ.get("EDITOR", "vi")
-        os.execvp(editor, [editor, str(p)])
+        _edit_config_endorsed(os.environ.get("EDITOR", "vi"))
     elif action == "defaults":
         _defaults_cmd(args)
+    elif action == "pending":
+        from kiro_crew.cli_config_pending import pending_cmd
+
+        pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
+
+
+def _run_editor(editor: str, path: Path) -> int:
+    """Run *editor* on *path*, wait for it, and return its exit status.
+
+    Ctrl-C is the editor's to handle, but the terminal also sends it to this process
+    while the editor runs a shell command, so SIGINT is ignored here until it exits.
+
+    ``windows_programs.editor_launch`` chooses how it starts, and an editor that cannot
+    start, on any platform, prints one line here and exits 1.
+    """
+    try:
+        proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
+    except OSError as e:
+        example = "notepad" if platform_compat.IS_WINDOWS else "vi"
+        print(
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); no edit was "
+            f"saved. Set EDITOR to one program on PATH with no arguments, e.g. {example}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with proc:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            return proc.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
+
+    A sync client or a virus scanner can hold the file open for a moment without read
+    sharing, which fails the read with ``PermissionError``; the loader retries that
+    window, so the edit's reads do too.
+    """
+    path = config_path()
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
+
+
+def _edit_config_endorsed(editor: str) -> None:
+    """Edit a copy of ``config.json`` in *editor* and publish it as Kiro Crew's own write.
+
+    The copy is staged inside the sealed ``config-provenance`` directory, which no
+    sandboxed process can write, so what is published is what the editor saved.
+    Publishing goes through ``update_config_locked``, which endorses the bytes it
+    writes, so the edit takes effect at once instead of waiting as an outside change.
+    """
+    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+    try:
+        # As the loader reads it, so bytes swapped onto the file are never what is edited.
+        original_text = _read_config_for_edit()
+    except UnicodeDecodeError as e:
+        print(
+            f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except PermissionError as e:
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
+        )
+        sys.exit(1)
+    original = original_text.encode("utf-8")
+    # A corrupt original (the repair path) counts as empty: every edited value is new.
+    try:
+        original_raw: object = json.loads(strip_utf8_bom(original_text))
+    except (ValueError, RecursionError):
+        original_raw = {}
+    original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
+    parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
+    parent.mkdir(mode=0o700, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="edit-", dir=parent))
+    staged = staging / "config.json"
+    keep = False
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(staged, flags, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(original)
+        status = _run_editor(editor, staged)
+        edited = staged.read_bytes()
+        keep = edited != original
+        kept = f"; the edited copy is kept at {staged}" if keep else ""
+        if status != 0:
+            print(
+                f"❌ The editor exited with status {status}; nothing was written{kept}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not keep:
+            # A GUI launcher (EDITOR=code) returns at once, before anything is saved.
+            print(
+                "No changes to config.json, so nothing was written. If you did save a "
+                "change, the editor returned before you saved it: set EDITOR to an "
+                "editor that waits until the file is closed."
+            )
+            return
+        try:
+            data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
+        except (ValueError, RecursionError) as e:
+            print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(data, dict):
+            print(
+                f"❌ Not a config object: the edit holds a JSON "
+                f"{type(data).__name__}, expected an object{kept}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        def _mutate(_cur: dict) -> dict:
+            try:
+                current: str | None = _read_config_for_edit()
+            except (FileNotFoundError, UnicodeDecodeError):
+                current = None
+            except PermissionError as e:
+                raise ConfigWriteRefused(
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
+                ) from e
+            if current != original_text:
+                raise ConfigWriteRefused(
+                    "config.json changed while the editor was open, so this edit was not saved"
+                )
+            # Under the lock and before the write, so the next load keeps the choice.
+            _ack_edited_values("", original_doc, data)
+            return data
+
+        try:
+            update_config_locked(
+                config_path(), mutate=_mutate, on_corrupt="reset", allow_bot_loss=True
+            )
+        except (ConfigReadError, ConfigWriteRefused) as e:
+            print(f"❌ {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            # A write still refused past its retry names the kept copy too. On Windows
+            # a PermissionError that gets this far is another program's hold: the
+            # harness mask refuses the staging copy before the editor runs.
+            if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
+            else:
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
+            print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
+            sys.exit(1)
+        keep = False
+        print(f"✅ Saved {config_path()}")
+    finally:
+        if not keep:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _defaults_cmd(args: argparse.Namespace) -> None:
@@ -535,7 +1010,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -552,6 +1027,18 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     if wanted:
         known = {e.dotted_key for e in drifted} | {c.dotted_key for c, _ in coerced}
         unknown = [k for k in wanted if k not in known]
+        # ``--adopt`` is not held, so its own boot load may already have adopted a
+        # named auto-adopt row: that key is done, not unknown.
+        # Done means the ledger names it AND config.json does not store it: a key
+        # that still holds a value is drift (adopted below) or not drift (refused).
+        adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
+        done = [k for k in unknown if k in adopted_now and stored_value_or_none(raw, k) is None]
+        for key in done:
+            print(f"✅ {adoption_summary(key, adopted_now[key])}")
+        unknown = [k for k in unknown if k not in done]
+        wanted = [k for k in wanted if k not in done]
+        if not wanted and not unknown:
+            return
         if unknown:
             print(
                 "❌ Not holding a superseded default or a coerced value: " + ", ".join(unknown),
@@ -577,7 +1064,8 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         for centry, stored in coerced:
             print(
                 f"⚠️  {centry.dotted_key} ({stored!r}) cannot be kept — "
-                f"the loader replaces it. Use --adopt to drop it."
+                f"the loader replaces it. Use --adopt to drop it.",
+                file=sys.stderr if wanted else sys.stdout,
             )
         coerced = []
         if not drifted:
@@ -588,7 +1076,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         # one of them: the operator already answered for that key, so sweeping it
         # up here would silently undo their decision. Naming a key explicitly
         # still acts on it -- that is the operator saying so again.
-        drifted = [e for e in drifted if e.dotted_key not in acked]
+        drifted = [e for e in drifted if not drift_is_acked(e, acked)]
         if not drifted and not coerced:
             print("✅ Nothing left to act on — every remaining value is acknowledged.")
             print("   Name a key explicitly to change one of those.")
@@ -604,8 +1092,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         def _mutate(existing: dict) -> dict:
             # Re-detect inside the lock: the document read above is a snapshot, and
             # removing a key whose value changed since would discard a live choice.
+            # The row is what was selected, not its key: a key can have a row per old
+            # default, and a value moved from one of them to another is a new choice.
             fresh_entries = [
-                e for e in superseded_default_drift(existing, acked={}) if e.dotted_key in keys
+                e for e in superseded_default_drift(existing, acked={}) if e in drifted
             ]
             fresh = [e.dotted_key for e in fresh_entries]
             # An auto-adopt row is one-shot: record it as adopted BEFORE the removal,
@@ -638,7 +1128,13 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        except ConfigWriteRefused as e:
+            print(f"❌ {e}", file=sys.stderr)
             sys.exit(1)
         except OSError as e:
             # A read-only or full data home, or a refused link: report it and stop,
@@ -695,7 +1191,13 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        except ConfigWriteRefused as e:
+            print(f"❌ {e}", file=sys.stderr)
             sys.exit(1)
         except OSError as e:
             print(f"❌ Could not record acknowledgments: {e}", file=sys.stderr)
@@ -721,11 +1223,11 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         return
 
     for entry in drifted:
-        mark = "✅ acknowledged as intentional" if entry.dotted_key in acked else "ℹ️ "
+        mark = "✅ acknowledged as intentional" if drift_is_acked(entry, acked) else "ℹ️ "
         print(f"{mark} {drift_summary(entry)}\n")
     for centry, stored in coerced:
         print(f"ℹ️  {coercion_summary(centry, stored)}\n")
-    if coerced or any(e.dotted_key not in acked for e in drifted):
+    if coerced or any(not drift_is_acked(e, acked) for e in drifted):
         print("Take the current defaults:  kirocrew config defaults --adopt")
         print("Affirm your values:         kirocrew config defaults --keep")
         print("Either accepts specific keys, e.g. --keep session.autocompact_pct")
@@ -753,22 +1255,205 @@ def _overlay_keys(dotted_keys: list[str]) -> set[str]:
     carrying nothing: a wrong claim is worse than a missing note either way, and
     every other surface already tolerates a broken overlay.
     """
-    p = config_local_path()
-    if not p.is_file():
-        return set()
-    try:
-        raw = json.loads(read_config_text(p))
-    except (OSError, ValueError):
-        # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
-        # overlay is treated as carrying nothing.
-        return set()
-    if not isinstance(raw, dict):
-        return set()
+    raw = _read_overlay()
     found = set()
     for dotted in dotted_keys:
         if _dict_get(raw, dotted) is not _MISSING:
             found.add(dotted)
     return found
+
+
+def _read_overlay() -> dict:
+    """Return ``config.local.json`` as a dict, or ``{}`` when absent or unreadable."""
+    # Read as the loader reads it, so a pending hand edit the sandbox has not
+    # endorsed (or a deleted file with an endorsed copy) answers like the load.
+    try:
+        raw = json.loads(read_endorsed_config_text(config_local_path()))
+    except (OSError, ValueError, RecursionError):
+        # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
+        # overlay is treated as carrying nothing.
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _read_base() -> dict:
+    """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _overlay_shadowing_keys(
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+) -> set[tuple[str, ...]]:
+    """Return the overlay key paths that decide any of *leaf_paths* at load.
+
+    The loader deep-merges ``config.local.json`` over ``config.json``: objects
+    merge, any other overlay value replaces the base value whole. So a written
+    leaf is decided by the overlay when the overlay holds a value at that leaf,
+    or a non-object value at one of its ancestors (reported as that ancestor).
+    Paths are segment tuples, so a mapping key holding a literal dot (a model
+    id such as ``custom.v1``) stays one segment. Reads only; an unreadable
+    overlay carries nothing, as in ``_overlay_keys``. *overlay* is that document
+    when the caller has read it.
+    """
+    raw = _read_overlay() if overlay is None else overlay
+    found = set()
+    for parts in leaf_paths:
+        cur: object = raw
+        for i, part in enumerate(parts):
+            if not isinstance(cur, dict) or part not in cur:
+                break
+            cur = cur[part]
+            if i == len(parts) - 1 or not isinstance(cur, dict):
+                found.add(parts[: i + 1])
+                break
+    return found
+
+
+def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
+    """Return the leaf key paths a ``config set <key> <value>`` writes.
+
+    A scalar or list writes *key* itself; an object writes each of its leaves,
+    so an overlay key the object does not mention is not reported as shadowed.
+    """
+    out: list[tuple[str, ...]] = []
+
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
+            out.append(path)
+    return out
+
+
+def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+
+    :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
+    object written where the overlay holds an object: the deep merge keeps the
+    overlay's keys over it, so the write still clears every other key there. Less
+    also a path at or under an unmodelled overlay key no reader takes
+    (:func:`kiro_crew.config.resolution.overlay_keys_not_in_effect`); a modelled
+    field of a record the loader builds no record for stays listed. The overlay
+    is read once, so each judgement is of the same document.
+    """
+    overlay = _read_overlay()
+    depth = len(key.split("."))
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
+    return {
+        path
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
+        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+        and not any(path[: len(root)] == root for root in not_in_effect)
+    }
+
+
+def _addressable_key(path: tuple[str, ...]) -> str:
+    """Spell *path* as a dotted key ``config get``/``config set`` can address.
+
+    A segment holding a literal dot cannot be spelled in a dotted key, so the
+    key stops at the parent that holds it.
+    """
+    kept: list[str] = []
+    for part in path:
+        if "." in part:
+            break
+        kept.append(part)
+    return ".".join(kept)
+
+
+def _print_overlay_shadowed_keys(keys: list[str]) -> None:
+    """Say that ``config.local.json`` still decides keys a base write just stored.
+
+    The overlay deep-merges over ``config.json`` at load, so the value written
+    there does not apply while the overlay sets the key. Advice on stderr, not a
+    refusal: the write succeeded and takes effect once the overlay drops the key.
+    The overlay's value is not printed; ``config get`` shows what loads.
+    """
+    for key in keys:
+        print(
+            f"⚠️  {key} is also set in config.local.json, which overrides config.json, "
+            "so the value just saved does not apply until that key is removed there. "
+            f"`kirocrew config get {key}` shows the value that loads; "
+            f"`kirocrew config set --local {key} <value>` changes it.",
+            file=sys.stderr,
+        )
+
+
+def _print_restart_hint(
+    moves: list[tuple[str, object, object]],
+    base: bool = False,
+) -> None:
+    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+
+    *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
+    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    watcher reloads such a key but no applier adopts it, so each leaf the
+    write set or dropped whose value moved and that the overlay does not shadow (a
+    shadowed one never loads) is checked on its own, as ``config defaults --adopt``
+    does per key. A leaf dropped from the overlay counts too: the base value it
+    uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
+    overlay may shadow; each leaf, set or dropped, is checked against it on its own.
+    """
+    # Imported here: the schema builds the full registry at import time, which
+    # the other config actions never need.
+    from kiro_crew.config.schema import requires_restart
+
+    keys: list[str] = []
+    for key, before, after in moves:
+        depth = len(key.split("."))
+        # Both sides: replacing an object can drop a leaf the write never names.
+        leaves: list[tuple[str, ...]] = []
+        for side in (after, before):
+            if side is not _MISSING:
+                leaves += [leaf for leaf in _written_leaf_paths(key, side) if leaf not in leaves]
+        for leaf in leaves:
+            if base and _overlay_shadowing_keys([leaf]):
+                continue
+            if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+                continue
+            dotted = _addressable_key(leaf)
+            if requires_restart(dotted) and dotted not in keys:
+                keys.append(dotted)
+    if keys:
+        print(
+            "Restart the gateway for a running instance to pick up: "
+            + ", ".join(keys)
+            + " (kirocrew restart)"
+        )
+
+
+def _loaded_at(key: str, overlay_value: object) -> object:
+    """The value that loads at *key* when the overlay holds *overlay_value* there.
+
+    Merged over ``config.json`` as the loader merges, so a ``--local`` write that
+    leaves the loaded value as it was asks for no restart.
+    """
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError, RecursionError):
+        raw = {}
+    base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
+    if overlay_value is _MISSING:
+        return base_value
+    if isinstance(base_value, dict) and isinstance(overlay_value, dict):
+        return _deep_merge(base_value, overlay_value)
+    return overlay_value
+
+
+def _leaf_at(value: object, parts: tuple[str, ...]) -> object:
+    """The value at segment path *parts* under *value*, or ``_MISSING``."""
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return _MISSING
+        value = value[part]
+    return value
 
 
 def _dict_get(d: dict, key: str) -> object:
@@ -798,7 +1483,7 @@ def _dict_set(d: dict, key: str, value: object) -> bool:
     return True
 
 
-def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> None:
+def _refuse_unknown_key(key: str, parsed: object) -> None:
     """Exit with ``Unknown key`` unless *key* is one the loaded config can hold.
 
     Validated before any lock is taken. A declared leaf counts as existing even
@@ -806,20 +1491,36 @@ def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> N
     or not: the generic parser turns ``007`` into ``7`` and ``true`` into a bool,
     so a stored string leaf would otherwise save a non-string
     (kirodotdev/KiroCrew#24957). A ``null`` on a stored leaf keeps passing, as
-    it always has; the type check refuses it only on a first write.
+    it always has, except on the section keys below; the type check refuses it
+    only on a first write.
 
-    With *overlay* (``--local``) a ``<section>.<name>`` listed in
-    ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is also accepted: the loader reads it
-    in that section, but ``to_dict()`` writes it from outside the section, so
-    the loaded document may not show it. Its value is still checked.
+    A ``<section>.<name>`` listed in ``_SECTION_KEYS_EMITTED_ELSEWHERE`` is
+    accepted on both destinations: the loader reads it in that section, but
+    ``to_dict()`` writes it from outside the section, so the loaded document may
+    not show it. Its value is checked as on a first write, ``null`` included.
+    The top-level registry row of such a field exits 1 and names the key the
+    loader reads. A key under that row when it is an object
+    (``slack_channels.<id>.activation``) exits 1 too, saying nothing reads it
+    (:func:`_section_key_read_for`).
     """
-    if overlay:
-        parts = key.split(".")
-        if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(
-            parts[0], frozenset()
-        ):
-            _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
-            return
+    parts = key.split(".")
+    if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(parts[0], frozenset()):
+        elsewhere_error = _emitted_elsewhere_error(key, parts[0], parts[1], parsed)
+        if elsewhere_error:
+            print(f"❌ {key}: {elsewhere_error}", file=sys.stderr)
+            sys.exit(1)
+        return
+    unread = _section_key_read_for(key)
+    if unread is not None:
+        row, read_from = unread
+        if key == row:
+            print(f"❌ {key} is read from {read_from}. Set that key instead.", file=sys.stderr)
+        else:
+            print(
+                f"❌ {key}: {row} is read from {read_from}, so nothing reads a key under it.",
+                file=sys.stderr,
+            )
+        sys.exit(1)
     cfg = KiroCrewConfig.load()
     d = cfg.to_dict()
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a
@@ -855,8 +1556,8 @@ def _refuse_unknown_key(key: str, parsed: object, *, overlay: bool = False) -> N
         sys.exit(1)
 
 
-def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: object) -> None:
-    """Exit 1 when *parsed* does not fit the field ``to_dict()`` writes *key* from.
+def _emitted_elsewhere_error(key: str, section: str, name: str, parsed: object) -> str | None:
+    """Why *parsed* does not fit the field ``to_dict()`` writes *key* from, or None.
 
     The registry declares these fields by their dataclass spelling
     (``slack_dm_activation``, ``observe_max_messages``) or under the section
@@ -871,15 +1572,37 @@ def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: o
         if entry is not None:
             error = _declared_type_error(entry, parsed)
             if error:
-                print(f"❌ {key}: {error}", file=sys.stderr)
-                sys.exit(1)
+                return error
             break
     if key == "slack.dm_activation" and _validate_activation(str(parsed)) != parsed:
         allowed = ", ".join(sorted(_VALID_ACTIVATIONS))
-        print(
-            f"❌ {key}: {parsed!r} is not one of the selectable values: {allowed}", file=sys.stderr
-        )
-        sys.exit(1)
+        return f"{parsed!r} is not one of the selectable values: {allowed}"
+    return None
+
+
+def _section_key_read_for(key: str) -> tuple[str, str] | None:
+    """The top-level registry row *key* is or sits under, and the key the loader reads.
+
+    These rows are the dataclass spellings :func:`_emitted_elsewhere_error`
+    takes its types from (``slack_dm_activation``, ``slack_channels``,
+    ``observe_max_messages``, ``observe_ttl_hours``). The dataclass prefixes some
+    of these fields with the section and not others, so both spellings are
+    tried, and only a declared row counts: ``channels`` and
+    ``slack_trusted_bot_ids`` have none and stay unknown keys. The loader reads
+    each field only from its section, so nothing reads a value stored under the
+    row, or under it when the row is an object (``slack_channels.C1.activation``
+    gives ``("slack_channels", "slack.channels")``). A key under a scalar row
+    stays an unknown key. None for every other key.
+    """
+    head, dot, rest = key.partition(".")
+    for section, names in _SECTION_KEYS_EMITTED_ELSEWHERE.items():
+        for name in names:
+            if head not in (f"{section}_{name}", name):
+                continue
+            entry = _declared_entry(head)
+            if entry is not None and (not dot or (rest and entry.type == "object")):
+                return head, f"{section}.{name}"
+    return None
 
 
 def _overlay_keys_dropped(old: object, new: object, prefix: str) -> list[str]:
@@ -923,12 +1646,35 @@ def _print_dropped_overlay_keys(key: str, dropped: list[str]) -> None:
 def _dict_set_create(d: dict, key: str, value: object) -> None:
     """Set a value in a nested dict, creating intermediate dicts as needed."""
     parts = key.split(".")
+    before = {parts[0]: d[parts[0]]} if parts[0] in d else {}
     cur = d
-    for p in parts[:-1]:
+    for i, p in enumerate(parts[:-1]):
         if p not in cur or not isinstance(cur[p], dict):
-            cur[p] = {}
+            cur[p] = _replacement(parts[: i + 1], cur, {})
         cur = cur[p]
-    cur[parts[-1]] = value
+    cur[parts[-1]] = _replacement(parts, cur, value)
+    if len(parts) > 1:
+        # The whole section as written, over what it replaced: a key under a
+        # replaced ``dashboard`` can be the ``feature_previews`` map itself.
+        d[parts[0]] = _replacement(parts[:1], before, d[parts[0]])
+
+
+def _replacement(path: list[str], parent: dict, value: object) -> object:
+    """*value* as it is stored at *path* in *parent*, over what *parent* holds there.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` stored as a non-object reads as
+    every preview off, so a map that replaces it keeps the default-on previews it does
+    not name off.
+    """
+    if not (
+        path[-1] in parent and not isinstance(parent[path[-1]], dict) and isinstance(value, dict)
+    ):
+        return value
+    if path == ["dashboard"]:
+        return dashboard_replacing_non_object(value)
+    if path == ["dashboard", "feature_previews"]:
+        return previews_replacing_non_object(value)
+    return value
 
 
 def _declared_entry(key: str) -> ConfigEntry | None:
@@ -994,6 +1740,12 @@ def _declared_enum_value(key: str, value: object) -> object:
     entry = _declared_entry(key)
     if entry is None or not entry.enum_values:
         return value
+    if key == "memory.inject_lessons_per_turn" and isinstance(value, bool):
+        # Was a boolean before it had a shadow mode: `true` / `false` still
+        # write its mode, as a stored bool reads.
+        from kiro_crew.config.memory_sections import inject_lessons_per_turn_mode_from
+
+        return inject_lessons_per_turn_mode_from(value)
     if value in entry.enum_values:
         return value
     if key == "stt.provider" and isinstance(value, str):
@@ -1014,6 +1766,71 @@ def _declared_enum_value(key: str, value: object) -> object:
                 return candidate
     allowed = ", ".join(str(v) for v in entry.enum_values)
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
+
+
+def _checked_leaves(key: str, value: object, leaf: bool = False) -> object:
+    """The write checks of *key*, then of every leaf of an object *value*.
+
+    The declared enum, ``stt.threads`` and ``agent.acp_failover`` are checked where
+    they sit, and what comes back is what the dotted key stores: the enum's own
+    spelling, the thread count, the failover block. A leaf below *key* is also held
+    to its declared type, and a slack key ``to_dict()`` writes from outside the
+    section to the field it comes from; *key* itself gets both in the unknown-key
+    refusal. A ``null`` leaf is not checked: it is saved as before. A member whose
+    name holds a dot is one name, not a path (``{"terminal.shell": 7}`` under
+    ``dashboard`` does not set ``dashboard.terminal.shell``), so this walk returns
+    it and what it holds as they are; the checks that run after the walk are not
+    its concern. The ``ValueError`` names the dotted key it is about.
+    """
+    try:
+        value = _declared_enum_value(key, value)
+        if key == "stt.threads":
+            from kiro_crew.stt.limits import MAX_THREADS, parse_threads
+
+            threads = parse_threads(value)
+            if threads is None:
+                raise ValueError(
+                    f"{value!r} is not 'auto', 0, or a thread count from 1 to {MAX_THREADS}"
+                )
+            return threads
+        if key == "agent.acp_failover":
+            from kiro_crew.config.sections_agent_fields import validate_acp_failover
+
+            return validate_acp_failover(value)
+        if leaf:
+            section, _, name = key.partition(".")
+            if name in _SECTION_KEYS_EMITTED_ELSEWHERE.get(section, frozenset()):
+                type_error = _emitted_elsewhere_error(key, section, name, value)
+            else:
+                entry = _declared_entry(key)
+                type_error = _declared_type_error(entry, value) if entry is not None else None
+            if type_error:
+                raise ValueError(type_error)
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from None
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: item if item is None or "." in name else _checked_leaves(f"{key}.{name}", item, True)
+        for name, item in value.items()
+    }
+
+
+def _paths_set_true(key: str, value: object) -> set[str]:
+    """The dotted keys a write of *value* at *key* stores ``true`` at.
+
+    *key* itself, or the leaves of an object *value*: what a refusal of the enable
+    direction (an administrator's pin) asks of a write. A member whose name holds a
+    dot is one name, not a path, so nothing under it counts.
+    """
+    if not isinstance(value, dict):
+        return {key} if value is True else set()
+    return {
+        path
+        for name, item in value.items()
+        if "." not in name
+        for path in _paths_set_true(f"{key}.{name}", item)
+    }
 
 
 def _stt_model_canonical(value: str) -> str | None:
@@ -1062,111 +1879,42 @@ def _declared_type_error(entry: ConfigEntry, value: object) -> str | None:
     return None
 
 
-def _decode_value_base64(token: str) -> str:
-    """The UTF-8 text a ``--value-base64`` token carries, or raise ``ValueError``.
+#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
+#: bound and pattern, with the ids each takes. The installer copies
+#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
+#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
+#: outside the bare-id grammar from every judge decision. The other model pins keep
+#: taking any id: one no catalog claims, such as a regional Bedrock profile,
+#: reaches the wire unchanged.
+_CHECKED_MODEL_PINS = {
+    "knowledge.extraction_model": "a bare id, or provider/model",
+    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
+}
 
-    Strict standard Base64: an alphabet or padding error is refused rather than
-    skipped, so a token a shell mangled never decodes to a different value. The empty
-    token is valid and decodes to empty text.
+
+def _model_pin_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
+
+    The pin is checked whether it is set by its dotted key or inside an object
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Its type is
+    checked before this, in both forms (:func:`_checked_leaves` for a leaf); a
+    ``null`` inside an object passes, as it does on a stored leaf.
     """
-    try:
-        raw = base64.b64decode(token, validate=True)
-    except ValueError:  # binascii.Error is a ValueError
-        raise ValueError("not valid standard Base64 (check the padding and alphabet)") from None
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("the decoded bytes are not valid UTF-8 text") from None
+    for pin, takes in _CHECKED_MODEL_PINS.items():
+        if pin != key and not pin.startswith(key + "."):
+            continue
+        leaf = value
+        if pin != key:
+            for name in pin[len(key) + 1 :].split("."):
+                leaf = leaf.get(name) if isinstance(leaf, dict) else None
+        if not isinstance(leaf, str):
+            continue
+        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
-
-def _is_list_key(key: str) -> bool:
-    """True when *key* is declared ``array`` in the registry.
-
-    The declaration is the authority (a wildcard path such as
-    ``telegram.accounts.*.allowed_user_ids`` matches segment by segment). A key the
-    registry does not know returns False: the base write path refuses an unknown
-    key outright before this is consulted, so there is no reachable undeclared key
-    for the loader-reset harm to apply to.
-    """
-    from kiro_crew.config.schema import SCHEMA_REGISTRY
-
-    parts = key.split(".")
-    for entry in SCHEMA_REGISTRY:
-        e_parts = entry.path.split(".")
-        if len(e_parts) == len(parts) and all(
-            e == "*" or e == p for e, p in zip(e_parts, parts, strict=True)
-        ):
-            return entry.type == "array"
-    return False
-
-
-def _parse_list_value(key: str, raw: str) -> list:
-    """Parse *raw* as the value of the list-typed *key*, or raise ``ValueError``.
-
-    Only a JSON array is accepted. The case that matters is the array whose quotes
-    a shell removed (Windows PowerShell 5.1 delivers ``'["a","b"]'`` as ``[a,b]``):
-    it is not JSON, so the scalar parser stored it as a string and the loader then
-    dropped the whole field back to its default, un-trusting whatever the list
-    held. No other spelling is guessed at: a list field's item type (``list[int]``
-    for a Telegram user id, ``list[str]`` for a Slack one) is not known here, and a
-    wrongly typed list is dropped the same way.
-    """
-    text = raw.strip()
-    try:
-        loaded = json.loads(text)
-    except ValueError:
-        raise ValueError(f"expected a JSON array, got {raw!r}\n" + _list_hint(key)) from None
-    if isinstance(loaded, list):
-        return loaded
-    raise ValueError(
-        f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
-    )
-
-
-def _list_hint(key: str) -> str:
-    """The retry lines for a refused list value: the forms that survive PowerShell.
-
-    Both the example items (``["a","b"]``) and the key are rendered so that nothing
-    the caller typed can break out of the retry line: the hint is printed for a
-    human or an agent to paste into a shell, so a shell metacharacter in either
-    would let the pasted command run something else. The items are a STATIC
-    example; the key is shown verbatim only when it is a plain config dot-path
-    (the only shape a real key has) and is replaced by a ``<key>`` placeholder
-    otherwise, so a wildcard segment carrying ``;`` or a quote never reaches the
-    shell. The task is to demonstrate the quoting that survives each shell, which
-    a safe key and fixed items do.
-    """
-    as_json = '["a","b"]'
-    escaped = as_json.replace('"', '\\"')
-    safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
-    safe_key = key if key and set(key) <= safe_chars else "<key>"
-    prefix = f"kirocrew config set {safe_key}"
-    return "\n".join(
-        [
-            "   Nothing was written. A shell may have stripped the quotes of a JSON array",
-            "   (Windows PowerShell 5.1 does), leaving [a,b], which is not JSON. Retry with:",
-            f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
-            f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
-        ]
-    )
-
-
-def _parse_value(raw: str) -> object:
-    """Parse a CLI value string into the appropriate Python type."""
-    if raw.lower() == "true":
-        return True
-    if raw.lower() == "false":
-        return False
-    try:
-        return int(raw)
-    except ValueError:
-        pass
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    try:
-        return json.loads(raw)
-    except ValueError:
-        pass
-    return raw
+        spec = _EDITABLE_CONFIG[pin]
+        if len(leaf) > spec["max_len"]:
+            return f"must be at most {spec['max_len']} characters"
+        if not re.fullmatch(spec["pattern"], leaf):
+            return f"{leaf!r} is not a model id Settings accepts ({takes})"
+    return None

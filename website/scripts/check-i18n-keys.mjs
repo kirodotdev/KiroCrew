@@ -361,9 +361,10 @@ const current = {
     + 'statement for the key-reference gate: every site listed here is one the gate cannot '
     + 'check. Ratchet DOWN by rewriting the site as an `as const` map access (see '
     + '`UPDATE_ERROR_KEYS` in pages/settings/AboutPanel.tsx); never raise it.',
-  _total: dynamicCount,
-  // The static-reference count and coverage percentage are deliberately NOT committed.
-  // The gate compares `files` only, so a committed copy of either would drift on every
+  // The dynamic-site total, the static-reference count and the coverage percentage are
+  // deliberately NOT committed. A stored total is one line two branches changing
+  // different files both rewrite, and land identically more often than not.
+  // The gate compares `files` only, so a committed copy of any of them would drift on every
   // ordinary PR that adds a resolvable key — going stale without failing anything, which
   // is worse than absent because a reader trusts it. Both are printed on every run
   // instead, where they cannot rot.
@@ -376,122 +377,122 @@ if (UPDATE) {
     `wrote ${path.relative(ROOT, BASELINE)}: ${dynamicCount} dynamic site(s) across `
     + `${Object.keys(dynamicByFile).length} file(s); ${staticCount} static references (${coverage}% coverage)`,
   )
-  process.exit(0)
-}
-
-if (!fs.existsSync(BASELINE)) {
-  console.error(`missing ${path.relative(ROOT, BASELINE)} — run with --update`)
-  process.exit(2)
-}
-const base = JSON.parse(fs.readFileSync(BASELINE, 'utf-8'))
-
-const grew = []
-const shrank = []
-const seen = new Set()
-for (const [file, now] of Object.entries(dynamicByFile)) {
-  seen.add(file)
-  const then = base.files[file] ?? 0
-  if (now > then) grew.push(`  ${file}: ${then} → ${now}`)
-  else if (now < then) shrank.push(`  ${file}: ${then} → ${now}`)
-}
-for (const [file, then] of Object.entries(base.files)) {
-  if (!seen.has(file)) shrank.push(`  ${file}: ${then} → 0`)
-}
-
-// ---------------------------------------------------------------- report
-
-if (REPORT) {
-  console.log(`static key references: ${staticCount} across ${new Set(staticRefs.map((r) => r.rel)).size} file(s)`)
-  console.log(`distinct keys referenced: ${new Set(staticRefs.map((r) => r.key)).size} of ${english.size} English keys`)
-  console.log(`dynamic call sites:    ${dynamicCount}`)
-  console.log(`static coverage:       ${coverage}%`)
-  for (const site of dynamicSites.filter((s) => !isTestFile(s.rel))) {
-    console.log(`  dynamic  ${site.rel}:${site.line}  ${site.text}`)
+  // Not `process.exit()`: it can hang Node's exit while V8 still compiles in the background.
+} else {
+  if (!fs.existsSync(BASELINE)) {
+    console.error(`missing ${path.relative(ROOT, BASELINE)} — run with --update`)
+    process.exit(2)
   }
-  if (danglingInTests.length > 0) {
-    console.log(`\ntest-file references to absent keys (not gated — several are deliberate fixtures):`)
-    for (const ref of danglingInTests) console.log(`  ${ref.rel}:${ref.line}  ${ref.key}`)
+  const base = JSON.parse(fs.readFileSync(BASELINE, 'utf-8'))
+
+  const grew = []
+  const shrank = []
+  const seen = new Set()
+  for (const [file, now] of Object.entries(dynamicByFile)) {
+    seen.add(file)
+    const then = base.files[file] ?? 0
+    if (now > then) grew.push(`  ${file}: ${then} → ${now}`)
+    else if (now < then) shrank.push(`  ${file}: ${then} → ${now}`)
   }
-  // DIAGNOSTIC ONLY. `deadKeys.test.ts` owns this question with a wider reference scan
-  // (quoted strings anywhere in `src`, so it sees data tables, comments and tests).
-  // This narrower AST view is printed to make the difference measurable, never to gate:
-  // failing on it would contradict `deadKeys`, which is the source of truth.
-  const referenced = new Set(staticRefs.map((r) => r.key))
-  const unreferenced = [...english].filter((key) => {
-    if (referenced.has(key)) return false
-    const base = key.replace(/_(zero|one|two|few|many|other)$/, '')
-    return !referenced.has(base) && !pluralRegistry.has(base)
-  })
+  for (const [file, then] of Object.entries(base.files)) {
+    if (!seen.has(file)) shrank.push(`  ${file}: ${then} → 0`)
+  }
+
+  // ---------------------------------------------------------------- report
+
+  if (REPORT) {
+    console.log(`static key references: ${staticCount} across ${new Set(staticRefs.map((r) => r.rel)).size} file(s)`)
+    console.log(`distinct keys referenced: ${new Set(staticRefs.map((r) => r.key)).size} of ${english.size} English keys`)
+    console.log(`dynamic call sites:    ${dynamicCount}`)
+    console.log(`static coverage:       ${coverage}%`)
+    for (const site of dynamicSites.filter((s) => !isTestFile(s.rel))) {
+      console.log(`  dynamic  ${site.rel}:${site.line}  ${site.text}`)
+    }
+    if (danglingInTests.length > 0) {
+      console.log(`\ntest-file references to absent keys (not gated — several are deliberate fixtures):`)
+      for (const ref of danglingInTests) console.log(`  ${ref.rel}:${ref.line}  ${ref.key}`)
+    }
+    // DIAGNOSTIC ONLY. `deadKeys.test.ts` owns this question with a wider reference scan
+    // (quoted strings anywhere in `src`, so it sees data tables, comments and tests).
+    // This narrower AST view is printed to make the difference measurable, never to gate:
+    // failing on it would contradict `deadKeys`, which is the source of truth.
+    const referenced = new Set(staticRefs.map((r) => r.key))
+    const unreferenced = [...english].filter((key) => {
+      if (referenced.has(key)) return false
+      const base = key.replace(/_(zero|one|two|few|many|other)$/, '')
+      return !referenced.has(base) && !pluralRegistry.has(base)
+    })
+    console.log(
+      `\ndiagnostic: ${unreferenced.length} English key(s) have no STATIC reference. This is NOT a `
+      + 'failure and NOT comparable to deadKeys.test.ts (baseline 19), whose quoted-string scan '
+      + 'also sees data tables, doc comments and tests. The gap between the two numbers is the '
+      + 'indirection surface.',
+    )
+  }
+
+  // ---------------------------------------------------------------- verdict
+
+  let failed = false
+
+  if (dangling.length > 0) {
+    failed = true
+    console.error(
+      `${dangling.length} translation key reference(s) do not exist in the English catalogs:\n`
+      + `${dangling.map((r) => `  ${r.rel}:${r.line}  ${r.key}`).join('\n')}\n\n`
+      + 'Each one renders the raw dotted key into the UI, because i18next returns a missing key\n'
+      + 'as its own fallback instead of throwing. Either add the key to en.manual.json (and all 9\n'
+      + 'target catalogs, per catalogParity) or fix the reference. This is NOT ratcheted: there is\n'
+      + 'no acceptable number of call sites that render their own key name to a user.',
+    )
+  }
+
+  if (shadowed.length > 0) {
+    failed = true
+    console.error(
+      `\n${shadowed.length} key(s) exist in BOTH en.json and en.manual.json:\n`
+      + `${shadowed.slice(0, 20).map((k) => `  ${k}`).join('\n')}\n\n`
+      + '`src/i18n/enCatalog.ts` deep-merges with the manual catalog winning, so the generated value is\n'
+      + 'dead while the codemod keeps regenerating it — the two drift apart with nothing to say so.\n'
+      + 'Keep the key in exactly one file: en.manual.json if it has no source literal to extract,\n'
+      + 'otherwise let the codemod own it and delete the manual copy.',
+    )
+  }
+
+  // REPORT, not a gate — in EITHER direction. This was the repo's last bidirectional
+  // ratchet: it failed when the number went UP and also when it went DOWN, so improving a
+  // file broke CI until someone committed a new count to a file every branch shares. That
+  // made it a merge-conflict generator whose failures were, in both directions,
+  // unattributable to the diff in front of them. The dangling-reference check above stays
+  // a HARD ZERO, because a reference to a key that does not exist renders a raw dotted key
+  // to a user and there is no ceiling to inherit.
+  if (grew.length > 0) {
+    console.log(
+      `\n[dynamic-keys] REPORT: ${grew.length} file(s) gained call sites whose key cannot be\n`
+      + `resolved statically:\n${grew.join('\n')}\n\n`
+      + 'This does NOT fail the run. A key this gate cannot resolve is a key it cannot verify\n'
+      + 'exists, so the site is exempt from every check above — worth fixing, not worth\n'
+      + 'blocking an unrelated PR. Index an `as const` map of full literal keys instead — see\n'
+      + '`UPDATE_ERROR_KEYS` in pages/settings/AboutPanel.tsx or `STATUS_LABEL_KEY` in\n'
+      + 'pages/chat/McpToolsPanel.tsx, which resolve to 7 and 3 checked keys respectively.',
+    )
+  }
+
+  if (shrank.length > 0) {
+    console.log(
+      `\n[dynamic-keys] REPORT: ${shrank.length} file(s) improved. Nothing to do — re-snapshot\n`
+      + `with --update only if you want the record tightened:\n${shrank.join('\n')}`,
+    )
+  }
+
+  if (failed) process.exit(1)
+
+  // Unconditional, and it must stay that way: `[key-refs]` reads this line as its own
+  // success signal, so suppressing it when the dynamic-site count moves would make THAT
+  // row MISSING and fail the step. `[dynamic-keys]` shares the line, which is why
+  // `resolveRows` tries an `over` pattern BEFORE this one — see i18n-gate-table.mjs.
   console.log(
-    `\ndiagnostic: ${unreferenced.length} English key(s) have no STATIC reference. This is NOT a `
-    + 'failure and NOT comparable to deadKeys.test.ts (baseline 19), whose quoted-string scan '
-    + 'also sees data tables, doc comments and tests. The gap between the two numbers is the '
-    + 'indirection surface.',
+    `OK: ${staticCount} static key references all resolve, `
+    + `${dynamicCount} dynamic site(s) at baseline (${coverage}% static coverage), `
+    + 'no en.json/en.manual.json shadowing.',
   )
 }
-
-// ---------------------------------------------------------------- verdict
-
-let failed = false
-
-if (dangling.length > 0) {
-  failed = true
-  console.error(
-    `${dangling.length} translation key reference(s) do not exist in the English catalogs:\n`
-    + `${dangling.map((r) => `  ${r.rel}:${r.line}  ${r.key}`).join('\n')}\n\n`
-    + 'Each one renders the raw dotted key into the UI, because i18next returns a missing key\n'
-    + 'as its own fallback instead of throwing. Either add the key to en.manual.json (and all 9\n'
-    + 'target catalogs, per catalogParity) or fix the reference. This is NOT ratcheted: there is\n'
-    + 'no acceptable number of call sites that render their own key name to a user.',
-  )
-}
-
-if (shadowed.length > 0) {
-  failed = true
-  console.error(
-    `\n${shadowed.length} key(s) exist in BOTH en.json and en.manual.json:\n`
-    + `${shadowed.slice(0, 20).map((k) => `  ${k}`).join('\n')}\n\n`
-    + '`src/i18n/enCatalog.ts` deep-merges with the manual catalog winning, so the generated value is\n'
-    + 'dead while the codemod keeps regenerating it — the two drift apart with nothing to say so.\n'
-    + 'Keep the key in exactly one file: en.manual.json if it has no source literal to extract,\n'
-    + 'otherwise let the codemod own it and delete the manual copy.',
-  )
-}
-
-// REPORT, not a gate — in EITHER direction. This was the repo's last bidirectional
-// ratchet: it failed when the number went UP and also when it went DOWN, so improving a
-// file broke CI until someone committed a new count to a file every branch shares. That
-// made it a merge-conflict generator whose failures were, in both directions,
-// unattributable to the diff in front of them. The dangling-reference check above stays
-// a HARD ZERO, because a reference to a key that does not exist renders a raw dotted key
-// to a user and there is no ceiling to inherit.
-if (grew.length > 0) {
-  console.log(
-    `\n[dynamic-keys] REPORT: ${grew.length} file(s) gained call sites whose key cannot be\n`
-    + `resolved statically:\n${grew.join('\n')}\n\n`
-    + 'This does NOT fail the run. A key this gate cannot resolve is a key it cannot verify\n'
-    + 'exists, so the site is exempt from every check above — worth fixing, not worth\n'
-    + 'blocking an unrelated PR. Index an `as const` map of full literal keys instead — see\n'
-    + '`UPDATE_ERROR_KEYS` in pages/settings/AboutPanel.tsx or `STATUS_LABEL_KEY` in\n'
-    + 'pages/chat/McpToolsPanel.tsx, which resolve to 7 and 3 checked keys respectively.',
-  )
-}
-
-if (shrank.length > 0) {
-  console.log(
-    `\n[dynamic-keys] REPORT: ${shrank.length} file(s) improved. Nothing to do — re-snapshot\n`
-    + `with --update only if you want the record tightened:\n${shrank.join('\n')}`,
-  )
-}
-
-if (failed) process.exit(1)
-
-// Unconditional, and it must stay that way: `[key-refs]` reads this line as its own
-// success signal, so suppressing it when the dynamic-site count moves would make THAT
-// row MISSING and fail the step. `[dynamic-keys]` shares the line, which is why
-// `resolveRows` tries an `over` pattern BEFORE this one — see i18n-gate-table.mjs.
-console.log(
-  `OK: ${staticCount} static key references all resolve, `
-  + `${dynamicCount} dynamic site(s) at baseline (${coverage}% static coverage), `
-  + 'no en.json/en.manual.json shadowing.',
-)

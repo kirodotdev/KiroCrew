@@ -13,6 +13,86 @@ The frontend pack-author contract (the CSS-var surface and the
 [`website/docs/theming-contract.md`](../../../website/docs/theming-contract.md);
 where the two overlap, this spec governs.
 
+## Browser toolbar colour
+
+`useTheme` updates the existing `theme-color` meta tag from the resolved `--bg`
+token after theme changes, including installed-palette refreshes. It reads the
+target token rather than the body's in-progress colour transition. Before CSS
+supplies a token, the HTML boot colour remains in place. Browsers decide whether
+and where to use this hint; it does not change the page's colours.
+
+## A relay Crew in front
+
+A relay Crew's pane fills the desktop window under the local top bar, so the
+local dashboard around it (the top bar, the rail, anything docked, menus) takes
+that Crew's mode while it is in front, as an SSH Crew's header does by being the
+pane's own. The Windows caption buttons follow it too: the dashboard pushes its
+painted mode (`setTitleBarOverlayTheme`), and the shell stores it on that
+window only (`_mcCaptionMode`, `runtime/window/chrome.js`), so a zoom step or a
+focus re-sync repaints the stored mode, no other window takes it, and
+`nativeTheme.themeSource` keeps the person's own. The shell reads the pane page's `data-mode`
+when the pane shows and again on each theme colour change
+(`did-change-theme-color`; the colour itself, a palette's background, is not
+read as a mode), and tells the dashboard only whether it is dark;
+`RelayCrewPaneHost` sets `hooks/themeModeOverride.ts` once the pane's page has
+drawn (before that its colour is the boot page's), and `useTheme` paints that
+mode over the person's own, and publishes it as the context's `theme`, without
+saving it. Only the caption push carries that mode to the shell; the native
+theme and the splash accent keep the person's own: the splash accent is not
+reported meanwhile, and a Scheduled preference is handed to the shell as the
+own resolved mode (`data-mode-pref`), since the shell reads `data-mode` for that
+preference. Local, or a pane closing, clears
+it. Only the mode follows, not the palette.
+
+## Contrast setting
+
+Settings → Display → Appearance has a **Contrast** row, a browser-local choice like
+Translucent panels. It is one more input to the palette the shell paints, beside
+the color theme and the mode, and it never rewrites the stored theme pick.
+
+- **Key and event.** The choice lives in `localStorage` under `mc-contrast`
+  (`CONTRAST_STORAGE_KEY`, `website/src/utils/contrastPreference.ts`). `normal`
+  is the default and is stored as an absent key. Setting the choice also fires
+  the same-tab `mc-contrast-changed` event (`CONTRAST_CHANGED_EVENT`) with the new
+  value in `detail`, so a store that refuses the write cannot undo the flip.
+- **Three options.** `normal` paints the chosen theme. `auto` paints the built-in
+  High Contrast theme (`highcontrast`) while the OS reports `prefers-contrast:
+  more`, and the chosen theme otherwise. `more` paints it always. Mode still
+  picks the light or dark version of High Contrast.
+- **Where the swap happens.** Only `useTheme`'s `applyTheme` writes
+  `data-theme`, and it swaps the slug at that moment. `colorTheme`, the stored
+  `mc-color-theme` and the Theme dropdown's value are untouched, so turning
+  contrast off, or the OS dropping its request, brings the pick back. While the
+  swap is in effect the Appearance page shows a notice, and the picked theme's entry
+  reads "paused for High Contrast". On the settings page the notice's button
+  opens the Contrast row through the settings link (`settingsRoute`, brought
+  into view by `useSettingHighlight`); the embedded settings page has no such
+  route, so its notice has no button.
+- **Pack overrides, code theme and experience layer.** An installed pack has
+  three more colour sources than the root palette, and none may undo the
+  setting. Its `overrides.css` can set the color tokens below the root palette:
+  while High Contrast is wanted, `useTheme` keeps the pack's scoped `<style>`
+  element out of the document (`suspendThemeOverrides`) and puts the same element
+  back when contrast is no longer wanted, so switching needs no refetch. Its
+  `assets.codeTheme` (read by `usePierreThemes`) and the paint of its Level-2
+  experience layer (overlays, top-bar strip and sounds in `ThemeExperienceLayer`)
+  follow `paintedTheme` from the theme context, which is `highcontrast` while
+  contrast is wanted and `colorTheme` otherwise. Code and diff blocks then use the
+  built-in pair and the layer draws no overlay, strip or sound. The layer still
+  resolves the pack, its saved choice and the persona consent dialog from
+  `colorTheme`, so turning Persona on stays possible while contrast is wanted.
+  Readers that edit or send the pick (the settings rows, the consent record, the
+  chat `color_theme` field) keep `colorTheme`. When the pick already is
+  `highcontrast`, nothing is paused, and the Appearance page shows no paused label or
+  notice.
+- **Cross-tab repaint.** The hook (`useContrastPreference`) follows the
+  `mc-contrast-changed` event, the `storage` event for a change made in another
+  tab of the same origin, and the OS media query. A tab that receives a `storage`
+  event only reads the new value and writes nothing back. The `storage` event
+  counts only for the real `localStorage`; the onboarding look preview, which
+  swaps in its own storage facade, keeps the value it loaded with until it
+  reloads.
+
 ## Capability Tiers
 
 `theme.json` MUST declare `"formatVersion": 1` (required integer major,
@@ -29,13 +109,34 @@ and an appearance pack's `manifest.json`) are read with
 editor that writes one (Windows Notepad does) must not turn a valid hand-edited
 file into "not valid JSON" or drop the pack from the list.
 
+An appearance pack's other files (the art a slot names, a sound cue's base64
+text, a sprite source image) are read through `AppearanceStore._read_pack_file`,
+which decodes them as `utf-8-sig`: one leading UTF-8 byte-order mark is dropped,
+and a file without one reads exactly as `utf-8` reads it. Without that, the mark
+stays on the text as U+FEFF, base64 decoding refuses it, and a valid cue or
+sprite sheet saved by a tool that writes the mark (Windows PowerShell 5.1's
+`Out-File -Encoding utf8` does) is dropped as unreadable. Only the first mark is
+dropped, and a UTF-16 or UTF-32 pack file is still not decoded.
+
+A pack's text files (`persona.md`, `styles/overrides.css`, overlay and top-bar
+HTML) are read as bytes and checked with `user_json.wide_bom_reason` before they
+are decoded. A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes
+UTF-16LE with a mark), marked or, for UTF-16, unmarked, is refused at install with
+`<file>: it is saved as UTF-16; re-save it as UTF-8`. Re-reading a pack that is
+already installed (the theme-detail route) does not apply the refusal, so a pack
+that predates it keeps loading. Decoding it as UTF-8 would
+hand the validators a NUL after every character, so `persona.md` would be refused
+for wording it contains and `overrides.css` would install with no effect. UTF-8
+with or without a mark keeps installing. The asset descriptor does not surface
+`personaInfo` for such a file.
+
 `theme.json` also declares a `level` (0/1/2) that gates which asset categories
 a pack may ship. Validation is tier-scaled to payload trust.
 
 | Tier | `level` | Surface unlocked |
 |---|---|---|
-| **L0 Color** | 0 | the 60 theme CSS variables (dark + light) only |
-| **L1 Branded** | 1 | + `branding/` (logo, favicon, wordmark, welcome), `styles/fonts/`, scoped `overrides.css`, `loader/*.png\|webp\|gif\|svg` |
+| **L0 Color** | 0 | the 61 theme CSS variables (dark + light) only |
+| **L1 Branded** | 1 | + `branding/` (logo, favicon, wordmark, welcome, splash), `styles/fonts/`, scoped `overrides.css`, `loader/*.png\|webp\|gif\|svg` |
 | **L2 Experience** | 2 | + `overlays/` + `topbar/` sandboxed HTML, `audio/`, `persona.md` |
 
 Level-1 and Level-2 manifests may also declare `loaderIcons`: 4–8 distinct
@@ -58,6 +159,15 @@ or a name it does not bundle, keeps the stock `pierre-dark` / `pierre-light`
 scheme for that mode. The one highlighter pool every view shares starts on the
 active pack's pair and is re-themed when the pack changes, which re-renders the
 open views.
+
+A manifest at any level may declare `"settingsTiles": "palette"` to opt the
+Settings icon tiles into the pack's palette; the default, `"fixed"`, keeps the
+fixed system hues every theme paints. Install refuses any other value
+(`_validate_theme_dir(installing=True)`); a re-read keeps loading and treats an
+unknown value as `"fixed"`. `api_theme_detail` carries `settingsTiles: "palette"`
+only when the manifest says so, and `buildCustomThemeCss` then emits the
+tile-scoped role map (`website/docs/theming-contract.md`). Editor themes have no
+`theme.json` and keep the fixed hues.
 
 Installed packs may also supply the loader **art**, not just select symbols:
 `loader/*.png` `.webp` `.gif` `.svg` (1–8 images, Level 1) are the pack's own
@@ -82,7 +192,30 @@ and rendered like the loader art through `PackLoaderImage`, so an animated image
 plays in place and holds its first frame under `prefers-reduced-motion: reduce`).
 Precedence: compiled `registerThemeBranding()` `logo` → pack welcome image →
 pack `logo` → the stock ghost. So a pack that ships only a logo shows it there
-too, matching the left rail.
+too, matching the left rail. The left rail and the narrow-screen header draw the
+logo through `PackLoaderImage` as well, so an animated logo holds its first frame
+under reduced motion.
+
+The desktop app's boot splash (`website/electron/loading.html`, the "waiting for
+gateway" screen) paints before any gateway can serve a pack, so a Level-1 pack's
+`branding/splash.svg|png` (512 KB) reaches it through the shell. Each time the
+active theme's branding is applied, `reportThemeSplash`
+(`website/src/hooks/themeSplash.ts`) fetches the image and hands its bytes to the
+main process, or hands it `null` when the theme ships none; a custom selection
+whose detail has not loaded, or an image download that fails (an expired session
+mid-refresh, a network blip), hands over nothing, so a slow or failed load keeps
+the stored art, as it keeps the render cache.
+`website/electron/theme-splash.js` keeps the last one as `theme-splash.png|svg`
+in the shell's own userData directory and refuses any other type, an empty body
+or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
+`?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
+place of the ghosts and of the closing wordmark, over the theme accent the splash
+already follows; with no art, or art that fails to load, the stock ghosts play.
+Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
+decodes it, and one frame is painted onto a canvas, as the dashboard's
+`PackLoaderImage` does, so an animated SVG holds still.
+Like the accent, it is the last value any dashboard window reported, so it shows
+from the launch after the theme is picked.
 
 Constants (`dashboard/theme_validate.py`): `_THEME_MAX_LEVEL=2`,
 `_THEME_MAX_FONTS=6`, `_THEME_MAX_OVERLAYS=5`, `_THEME_PERSONA_MAX_CHARS=2000`,
@@ -130,6 +263,20 @@ rule. An installed pack cannot: `chat-drop-art` is not an `overrides.css` class
 hook, so `scopeOverridesCss` drops any rule that targets it, and palette tokens
 cannot reach the hardcoded shadow value.
 
+## Terminal text contrast
+
+The built-in terminal's 16 ANSI colours come from the active theme
+(`website/src/utils/terminalPalette.ts`), and ANSI white is the light end of
+that palette, so on a light theme it is the terminal background itself. Shells
+paint ordinary text in it (PowerShell's PSReadLine draws arguments as `\e[37m`).
+`CliPanel` therefore builds its one xterm with `minimumContrastRatio: 4.5`
+(`TERMINAL_MIN_CONTRAST_RATIO`, WCAG AA). xterm darkens or lightens a cell's
+foreground at render time only when it falls below that ratio against the cell's
+background, so the floor holds in both polarities and for every theme, an
+installed pack included. Backgrounds and colours that already pass the floor are
+unchanged. The option is set at construction and a theme change only swaps
+`options.theme`, so the floor stays in force across theme switches.
+
 ## Install Pipeline
 
 1. **Source** — a local directory (read in place, then copied into staging), an
@@ -146,7 +293,8 @@ cannot reach the hardcoded shadow value.
    `dashboard/theme_zip.py` unpacks it into a private temporary directory and
    refuses what only an archive can express — a name that leaves the directory
    (absolute, `:` in any component, `..`, backslash, or a target that does not
-   resolve under the directory), a symlink or other non-regular entry, a file
+   resolve under the directory), a component Windows rewrites on write (a
+   trailing dot or space, or a device stem such as `nul` or `com1.txt`), a symlink or other non-regular entry, a file
    and a folder sharing one name, a path over six parts (even metadata),
    an unreadable member, a member compressed
    with anything but stored or deflate (`zipfile` decompresses a whole BZIP2 or
@@ -170,7 +318,14 @@ cannot reach the hardcoded shadow value.
    allowlist, filename allowlist, per-file/total size caps, symlink rejection,
    path-traversal rejection (`_safe_theme_slug`), CSS/HTML denylists, audio
    magic-byte sniff, and persona bounds. Validating the snapshot (not the
-   source) closes the validate/copy TOCTOU class.
+   source) closes the validate/copy TOCTOU class. Layout and manifest-schema
+   problems (a missing or non-positive `formatVersion`, a bad `level`/`name`/`emoji`/
+   `loaderIcons`/font role, a refused or level-gated folder or file, a missing
+   `variables.json`) do not stop the walk, nor does a content error (only the
+   first is kept): the error lists every one, joined with `; `; each refused part
+   carries `_theme_entry_hint`'s note on where it belongs (`sounds/` → `audio/`,
+   `branding/loader.svg` → `loader/`; none when it is already there); the allowed
+   layout ends the error once. A refused folder's contents still count.
 4. **Promote** — the validated snapshot is atomically renamed into
    `~/.kiro/crew/themes/<slug>/`. Concurrent installs of the same slug are
    serialized so staging never clobbers a live pack. **Re-install overwrites**
@@ -189,7 +344,7 @@ Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
-| `GET` | `/api/themes` | List custom + installed themes (the frontend adds built-ins) |
+| `GET` | `/api/themes` | List official, custom and installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |
 | `GET` | `/api/theme/{slug}/assets/{path}` | Serve a pack asset (nosniff + content-type allowlist, validator + 304) |
 | `GET` | `/api/theme/{slug}/overlay/{id}` | Serve overlay HTML (locked CSP, validator + 304) |
@@ -235,6 +390,16 @@ dashboard load into header-only round trips.
   `pointer-events: none` on it. Routes without the shell (`/popout/`, `/embed/`)
   have no behind slot and skip `behind` overlays, since nothing there would
   cover them.
+- **The composer stays uncovered** — the decor slot carries a `clip-path`
+  with a hole for each box marked `data-guide-keep-clear` (the chat
+  composer and the notice rows each composer host draws beside it), so an `above` overlay, a pack's or a registered theme's, is cut
+  where it meets the composer at every width and looks tucked behind it
+  (`website/src/lib/themeDecorKeepClear.ts`). The clip is on the slot, so an
+  overlay cannot opt out of it. It is measured only while the slot holds a
+  decoration, and only on a window resize, a marked box or one of its
+  containers resizing (how a box that moves at the same size is seen), or a
+  marked box coming or going; a reply streaming into the transcript does not
+  re-measure.
 - **Locked CSP** — overlay/topbar responses carry a fixed
   `Content-Security-Policy` including a `sandbox` directive; asset responses
   carry `X-Content-Type-Options: nosniff` and a content-type allowlist.
@@ -302,6 +467,19 @@ dashboard load into header-only round trips.
   persona off and no grant; when it refuses the grant, the persona is saved as
   off, since chat sends only a stored grant.
 
+  A registered theme whose branding declares `overlays` (see *One theme, one
+  picker row* below) has one part, **Overlays**, on the same record keyed by
+  its slug, so light and dark share it, as does an installed pack of that slug,
+  which is never in the picker beside it. Like an overlays-only pack it shows
+  them without asking, and the Experience section lists Overlays alone for it;
+  turned off, the shell unmounts those overlays (`App.tsx`). Its top-bar
+  elements and its own CSS are not part of it. The overlays portal into the
+  shell's decor slot, as a pack's do (the slot is click-through, so a part
+  that must take clicks, such as a close button, sets `pointer-events: auto`
+  on itself), and they also unmount while a remote
+  Crew is shown: they follow this dashboard's theme, and the remote pane
+  draws its own theme's overlays.
+
   **Consent gate (what it actually guarantees — and what it does not).** The
   persona grant is a separate key, `mc-theme-consent-<slug>`, holding
   `sha256(persona_text)` of the text the user saw and checked. It is written only
@@ -311,6 +489,9 @@ dashboard load into header-only round trips.
   `theme_consent_sha`; `_maybe_inject_persona` (`chat_utils_slots.py`)
   injects the pack's persona **only when `theme_consent_sha` equals sha256 of
   the persona text it reads from disk at that moment** (constant-time compare).
+  That read folds CRLF and a lone CR to LF, and `personaInfo` folds them the
+  same way, so a `persona.md` saved with Windows line endings is granted and
+  injected like an LF one.
   A missing hash, or a stale one after a reinstall rewrote `persona.md`, **fails
   closed**: the new, never-consented text is not injected. The layer revokes the
   stale grant before the user answers and asks again about the persona only;
@@ -330,8 +511,8 @@ dashboard load into header-only round trips.
   **"Keep colors only" and changing the answer later.** On a first answer, Keep
   colors only stores every part off and revokes any grant, so nothing reaches `theme_consent_sha`,
   and no sounds, overlays, topbar or mute button run. No change to the pack clears
-  it. The parts of the active pack are changed in Settings > Display > Theme >
-  Experience (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
+  it. The parts of the active pack are changed in Settings > Display > Appearance >
+  Custom & Installed Themes (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
   ships. Sounds and Overlays apply when toggled. Turning Persona on stores the
   persona as wanted without a grant, which opens the consent dialog asking about
   the persona only, with its text; the grant is written when Save is pressed
@@ -376,8 +557,59 @@ dashboard load into header-only round trips.
 | Loader | `website/src/hooks/useTheme.tsx` | Applies CSS vars; `applyThemeOverrides` → `scopeOverridesCss` + `rewriteOverridesUrls` (`themeCss.ts`); `injectThemeFonts`; pre-apply self-repair; `themeSwitching` state |
 | Render cache | `website/src/hooks/themeRenderCache.ts` | Persists the active pack's detail under `localStorage["mc-theme-data"]` and reads it back synchronously at `ThemeProvider` mount so the first paint is themed |
 | Experience layer | `website/src/components/ThemeExperienceLayer.tsx` | Mounts sandboxed overlay/topbar iframes + audio; enforces the postMessage allowlist |
-| Settings UI | `website/src/pages/settings/DisplayPanel.tsx` | Single Theme dropdown + install-from-GitHub/local folder/uploaded `.zip` + remove + "Applying…" status indicator; the Experience section listing the active Level-2 pack's parts (Sounds, Overlays, Persona) as toggles (`ThemeExperienceSettings.tsx`); the catalog-failure and unstyled-theme notices with Retry (see *Catalog failure* below) |
+| Settings UI | `website/src/pages/settings/DisplayPanel.tsx` | Mode switch (Auto / Light / Dark / Scheduled, with Scheduled's two times) + single Theme dropdown + install-from-GitHub/local folder/uploaded `.zip` + remove + "Applying…" status indicator; the Experience section listing the active Level-2 pack's parts (Sounds, Overlays, Persona), or a registered theme's Overlays alone, as toggles (`ThemeExperienceSettings.tsx`); the catalog-failure and unstyled-theme notices with Retry (see *Catalog failure* below) |
 | Utility bridge | `website/src/tailwind-theme.css` | Tailwind v4 `@theme` mapping each utility (`bg-accent`, `text-muted/40`, `rounded-md`, `shadow-sm`, `font-mono`) onto the runtime CSS variable of the same stem, plus the `dark:` variant keyed on `[data-theme="dark"]`. A pack changes what a utility renders by writing the variable; it never touches this file. |
+| Adopted-app class safelist | `website/src/tailwind-adopted-app-classes.css` | Generated by `website/scripts/gen-adopted-app-classes.mjs` from every `adoption-pins.json` row (the pinned tree's `ui/src/` and the wheel copy under `website/src/apps/<name>/`): one `@source inline` candidate per Tailwind utility an adopted former built-in's bundle uses, imported by `index.css`'s Tailwind header so the sheet keeps those utilities after the wheel copy is deleted. Append-only, regenerated when the pin table changes, and pinned by `adoptedAppClassSafelist.test.ts`. Contract: theming-contract.md, *Adopted apps' utilities*. |
+
+### Mode preference
+
+`useTheme` holds one mode preference, workspace-backed as `dashboard.theme_mode`
+(config.md, *Dashboard theme persistence*): `system` (Auto) follows
+`prefers-color-scheme`, `light` and `dark` are fixed, and `schedule` (Scheduled)
+is light from `theme_schedule_light` until `theme_schedule_dark` on the device's
+own clock and time zone, wrapping past midnight, 07:00 and 19:00 when unset.
+Scheduled has two methods: Fixed times (the default, the two times above) and
+Sunrise and sunset, light from local sunrise until local sunset at a typed
+latitude and longitude (decimal degrees, north and east positive), computed on
+the device with no geolocation call or online lookup; a polar day is light, a
+polar night dark. The method and the location are kept in this browser's
+`mc-theme-schedule` copy only, never in the workspace, so another browser, the
+desktop app or another dashboard address uses the two times until a location is
+typed there, and so does this one while the location is missing or out of range.
+Changing them never writes the workspace; the boot adopt merges the served times
+into this copy, so it never clears them. Each tab adopts another tab's write of
+the copy (its `storage` event) before its own next write, and does not rewrite
+an unchanged copy, so an older tab never drops a method or location saved since
+and two tabs never echo each other. While the sun decides at a valid location,
+Settings labels the two times as the fallback where no location is set.
+A manual pick replaces the schedule and keeps its times. First run's look step
+offers Auto, Light and Dark only, because Scheduled needs the two times. A
+schedule save the workspace refuses shows an inline notice under the two times;
+this device keeps the new times, and leaving a time field saves them again.
+
+- **One resolver.** `website/src/utils/themeSchedule.ts` has no imports, so the
+  crew companion and Mochi windows, which paint from `localStorage["mc-theme"]`,
+  resolve `schedule` the same way from the `mc-theme-schedule` copy, which
+  carries the method and location as well as the two times.
+- **The desktop agent's panel follows the main window's pick.** An ordinary tab
+  reads the pick once, at mount, and keeps the workspace as its source of truth.
+  The desktop agent's panel window is a second document the desktop app keeps for
+  as long as it runs, so, like the look-preview frame, it follows each pick as it
+  is made (`hooks/themeFollowsStorage.ts`): the picking window writes `mc-theme`
+  and `mc-color-theme`, and their `storage` event repaints the panel. The panel
+  reads the new values and saves nothing to the workspace.
+- **A minute tick, not a timer to the next switch.** While Scheduled is active
+  the dashboard (`useThemeSchedule.ts`) re-reads the clock every minute, so the
+  switch lands within a minute of each time and of the device waking from sleep.
+- **The desktop shell.** `nativeTheme.themeSource` has no scheduled value, so
+  under Scheduled the shell is sent the resolved `light` or `dark`. That re-pin
+  fires `prefers-color-scheme` change events, which is how a switch reaches the
+  companion and Mochi windows; they hold no clock of their own. The shell takes
+  that push only while no other dashboard window has focus: `themeSource` is
+  process-wide and the focused window re-syncs it when it gains focus, so a
+  background window's switch cannot re-pin the focused one.
+- **Toggle Theme** from Scheduled picks the appearance not on screen, a manual
+  pick like any other, rather than stepping to Auto, which often looks the same.
 
 ### Boot sequence: themed first paint
 
@@ -458,10 +690,27 @@ Contribute a theme ONE way. A pack is the right vehicle when it needs a persona
 cannot carry one); registration is the right vehicle when the theme needs
 structural CSS beyond the variable set.
 
+## Official Packs
+
+Two packs ship in the code package, under `src/kiro_crew/official_themes/<slug>/`:
+**Kiro Christmas** (`kiro-christmas`) and **Kiro New Year** (`kiro-new-year`).
+`_OFFICIAL_THEME_SLUGS` names them, and a request can reach no other directory
+there. They use the same read routes, checks and CSP as an installed pack.
+
+- `GET /api/themes` lists them first, with `official: true`. The picker offers them,
+  and the list with **Edit** and **Delete** leaves them out.
+- They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
+  editor cannot create a theme under their slug (`409`).
+- A pack or theme the person already has under the same slug wins, and the official
+  one is not listed. Deleting theirs brings the official one back.
+- Their files may be hard links, because an installer such as uv makes them. The
+  asset read accepts one, for these packs only, when its bytes match the digest in the
+  installed package's RECORD (`skills_discovery._recorded_bytes_match`).
+- An official pack carries no persona and no sound.
+
 ## Sample / Test Packs
 
-No theme-bearing packs ship in the code package (wheel/sdist/frozen). Sample
-and test packs live **outside the repo**; the full-L2 install/validate/persona
+Sample and test packs never ship in the code package (wheel/sdist/frozen). They live **outside the repo**; the full-L2 install/validate/persona
 regression is exercised entirely from fixtures built in a temp directory (see
 `test/test_theme_install.py::TestFullL2Fixture`), so nothing shippable carries
 a persona or third-party-derived branding.

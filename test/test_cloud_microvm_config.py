@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
+import yaml
+from yaml_helpers import load_with
 
 from kiro_crew.cloud.config import CloudConfig
 from kiro_crew.cloud.microvm.api import MAX_LIFETIME_SECONDS
@@ -19,7 +22,7 @@ _COMPLETE = {
     "base_image_arn": "arn:aws:lambda:us-east-1:123456789012:microvm-image/al2023-base",
     "build_role_arn": "arn:aws:iam::123456789012:role/kirocrew-microvm-build",
     "recipe_bucket": "kirocrew-microvm-recipes-123456789012-us-east-1",
-    # The crew bundle ``packaging.build`` produced -- the same artifact the Fargate
+    # The crew bundle ``kirocrew crew-bundle`` produced -- the same artifact the Fargate
     # lane's crew layer is built from. Required on the build path, because a block
     # that can build and names no bundle would register a lane whose every launch
     # fails at preflight.
@@ -262,7 +265,10 @@ class TestProvisionerRegistration:
             defaults.DefaultRemoteProvisionerProvider, "_fargate_config", staticmethod(lambda: None)
         )
         provider = defaults.DefaultRemoteProvisionerProvider()
-        assert [row.id for row in provider.provisioners()] == [defaults.BUILTIN_PROVISIONER_ID]
+        assert [row.id for row in provider.provisioners()] == [
+            defaults.BUILTIN_PROVISIONER_ID,
+            defaults.LIGHTSAIL_PROVISIONER_ID,
+        ]
 
     def test_a_complete_block_offers_the_lane(self, monkeypatch):
         """Registration is what makes a lane reachable, and it is reachable now.
@@ -309,7 +315,7 @@ class TestProvisionerRegistration:
         )
         rows = {row.id: row for row in defaults.DefaultRemoteProvisionerProvider().provisioners()}
         assert defaults.MICROVM_PROVISIONER_ID not in rows
-        assert list(rows) == [defaults.BUILTIN_PROVISIONER_ID]
+        assert list(rows) == [defaults.BUILTIN_PROVISIONER_ID, defaults.LIGHTSAIL_PROVISIONER_ID]
 
     def test_the_descriptor_and_its_recipient_are_ready_for_that_commit(self):
         """What the row WILL carry, pinned so re-enabling it is one append.
@@ -439,6 +445,21 @@ class TestActivationRoleIsRequired:
         assert config.activation_role_arn != config.execution_role_arn
 
 
+class _CfnLoader(yaml.SafeLoader):
+    """SafeLoader that reads a CloudFormation short-form intrinsic as ``(tag, value)``."""
+
+
+def _intrinsic(loader: yaml.SafeLoader, tag: str, node: yaml.Node) -> tuple[str, Any]:
+    if isinstance(node, yaml.ScalarNode):
+        return (tag, loader.construct_scalar(node))
+    if isinstance(node, yaml.SequenceNode):
+        return (tag, loader.construct_sequence(node, deep=True))
+    return (tag, loader.construct_mapping(node, deep=True))
+
+
+_CfnLoader.add_multi_constructor("!", _intrinsic)
+
+
 class TestTheBaseTemplate:
     """Two properties of the base stack that CloudFormation Lint cannot judge.
 
@@ -518,6 +539,24 @@ class TestTheBaseTemplate:
         body = self._resource("ImageBuildRole")
         assert "log-group:/aws/lambda-microvms/*" in body
         assert 'Resource: "*"' not in body
+
+    @pytest.mark.parametrize("role", ["ImageBuildRole", "ExecutionRole"])
+    def test_the_lambda_trust_is_bound_to_this_account(self, role):
+        """Without these, the Lambda service acting for another account could be
+        asked to assume the role."""
+        template = load_with(_CfnLoader, self._template())
+        trust = template["Resources"][role]["Properties"]["AssumeRolePolicyDocument"]
+        (statement,) = trust["Statement"]
+        assert statement["Principal"] == {"Service": "lambda.amazonaws.com"}
+        assert statement.get("Condition") == {
+            "StringEquals": {"aws:SourceAccount": ("Ref", "AWS::AccountId")},
+            "ArnLike": {
+                "aws:SourceArn": (
+                    "Sub",
+                    "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:*",
+                )
+            },
+        }
 
     @pytest.mark.parametrize("role", ["HybridActivationRole", "ExecutionRole"])
     def test_both_guest_roles_may_decrypt_the_lane_key(self, role):

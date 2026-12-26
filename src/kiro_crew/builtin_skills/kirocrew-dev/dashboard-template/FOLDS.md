@@ -46,7 +46,6 @@ reaches a fold by its bus scope and a tree fold has none. A fold marked
 | `otel_usage` *(internal)* | session | Whether this session opened and which closed agent_kind value it opened under -- never the raw agent name, which the fold folds to that enum and does not keep -- and how many turns it has started per actor: the counts the OTel usage export reads to mint session and turn counters |
 | `otel_session_tree` *(internal)* | session | How many creators stood above this session in the session tree when it opened, and how many child sessions it has created -- the numbers the OTel export reads to count sessions by tree depth and children by ordinal |
 | `ledger` | slot | One workstream's goal, phase and next step, what was tried and rejected, and its artifacts |
-| `radar` | slot | An issue crew's items, counts, phase lines and recorded skips |
 | `work` | slot | A conductor's board: the header, every work item, and what the fold dropped |
 | `panel` | slot | The publisher's own record, in the shape the crew drawer consumes |
 | `agentic` | slot | Which dashboard fields this Bot filled itself, with what value, of what declared type and when |
@@ -55,6 +54,7 @@ reaches a fold by its bus scope and a tree fold has none. A fold marked
 | `goal` | slot | This Bot's goal record as the gateway last recorded it: its goals, each milestone's target and latest reading, whether it is met, and the counts |
 | `waiting` | slot | What this Bot waits on the person for: its open questions and the cards still waiting on a button, newest first, with the count |
 | `custom` | slot | The latest record per type a script cron bound to this Bot appended with ctx.crew_log_append: the record's data, when it landed, which job wrote it, when it goes stale and whether that job's run has failed since |
+| `objects` | slot | What gateway code last read about each object outside the session, such as a pull request: per producer, its facts and when they were read |
 | `workers` | slot | The worker sessions this Bot created: each one's task, whether it is running, between turns, done, blocked, failed or closed, and what it last said |
 | `worker` *(internal)* | slot | One worker session's own row, the part of `workers` read from that worker's own log; not bound by a page |
 | `worktree` *(package only)* | tree | The shape of a fleet: every work board the tree reaches, which board each one hangs under, and which boards are its roots |
@@ -68,6 +68,7 @@ Moved by **every** entry in the log.
 | Field | Type | Optional |
 |---|---|---|
 | `agent` | `string` | no |
+| `close_by_self` | `boolean` | no |
 | `close_reason` | `string` | yes |
 | `closed_at` | `number` | yes |
 | `cwd` | `string` | no |
@@ -224,6 +225,8 @@ Moved by: `session/opened`, `turn/started`.
 | `opened` | `boolean` | no |
 | `opened_agent_kind` | `string` | no |
 | `opened_ts` | `number` | no |
+| `resumed_ts` | `number` | no |
+| `resumed_turns` | `object` | no |
 | `turns` | `object` | no |
 
 ## `otel_session_tree`
@@ -257,24 +260,6 @@ Moved by: `ledger/recorded`.
 | `phase` | `string` | no |
 | `schema` | `number` | no |
 | `tried` | `array` | no |
-
-## `radar`
-
-An issue crew's items, counts, phase lines and recorded skips.
-
-Moved by: `radar/recorded`.
-
-| Field | Type | Optional |
-|---|---|---|
-| `counts` | `object` | no |
-| `crew_id` | `string` | no |
-| `events` | `array` | no |
-| `items` | `array` | no |
-| `owner` | `string` | no |
-| `phase_lines` | `object` | no |
-| `repo` | `string` | no |
-| `schema` | `number` | no |
-| `skips` | `object` | no |
 
 ## `work`
 
@@ -398,6 +383,17 @@ Moved by: `dashboard/custom_failed`, `dashboard/custom_value`.
 | `latest` | `object` | no |
 | `types_omitted` | `number` | no |
 | `wrote` | `number` | no |
+
+## `objects`
+
+What gateway code last read about each object outside the session, such as a pull request: per producer, its facts and when they were read.
+
+Moved by: `object/observed`.
+
+| Field | Type | Optional |
+|---|---|---|
+| `latest` | `object` | no |
+| `omitted` | `number` | no |
 
 ## `workers`
 

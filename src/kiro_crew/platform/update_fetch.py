@@ -15,9 +15,12 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Mapping
+import threading
+from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
 
 from kiro_crew import platform_compat
+from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.platform.update_governance import (
     _OID_RE,
     _git,
@@ -66,13 +69,123 @@ def _scratch_http_auth_pairs(proj: str) -> list[tuple[str, str]]:
     return pairs
 
 
+#: The scopes whose ``credential.*`` entries reach the scratch fetch: never the repository's own.
+_FORWARDED_CREDENTIAL_SCOPES = frozenset({"system", "global"})
+
+
+def _env_pins_credential_helper(env: Mapping[str, str]) -> bool:
+    """Whether *env*'s ``GIT_CONFIG_*`` entries set ``credential.helper``."""
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    return any(
+        env.get(f"GIT_CONFIG_KEY_{index}", "").lower() == "credential.helper"
+        for index in range(count)
+    )
+
+
+def _scratch_credential_pairs(proj: str, env: Mapping[str, str] | None) -> list[tuple[str, str]]:
+    """``(key, value)`` pairs giving the scratch fetch the checkout's credential view.
+
+    An *env* that leaves ``credential.helper`` unpinned reads the operator's own
+    global and system config, but the scratch git dir sits outside the checkout,
+    has a synthetic HEAD and names no remote, so no ``includeIf`` (``gitdir:``,
+    ``onbranch:``, ``hasconfig:remote.*.url:``) that selects a helper for this
+    checkout matches there. So the ``credential.*`` entries of those scopes are
+    resolved against *proj* itself, under the same *env*, and returned in git's
+    order behind an empty ``credential.helper`` reset, which clears the list the
+    scratch read on its own before the resolved one replaces it. ``git config``
+    only reads files, so resolving runs no helper. An *env* that pins
+    ``credential.helper`` (the isolated default) forwards nothing: its pin clears
+    every helper, and on Windows that env still reads the system config, whose
+    helper must stay off.
+    """
+    if env is None or _env_pins_credential_helper(env):
+        return []
+    listing = _git_probe(
+        proj, "config", "--show-scope", "-z", "--get-regexp", r"^credential\.", env=dict(env)
+    )
+    if not listing:
+        return []
+    fields = listing.split("\0")
+    pairs: list[tuple[str, str]] = []
+    # `-z` prints `<scope>\0<key>\n<value>\0` per entry; a key with no `=` has no value.
+    # A value keeps its own newlines (a multi-line helper snippet): GIT_CONFIG_VALUE_<n>
+    # is never re-split.
+    for scope, entry in zip(fields[0::2], fields[1::2]):
+        key, sep, value = entry.partition("\n")
+        if scope not in _FORWARDED_CREDENTIAL_SCOPES:
+            continue
+        pairs.append((key, value if sep else "true"))
+    return [("credential.helper", ""), *pairs] if pairs else []
+
+
+def _scratch_fetch_env(
+    env: Mapping[str, str], scratch: str, objects_dir: str, auth_pairs: list[tuple[str, str]]
+) -> dict[str, str]:
+    """The environment the fetch into *scratch* runs with; see :func:`fetch_and_pin_upstream`."""
+    fetch_env = dict(env)
+    fetch_env["GIT_DIR"] = scratch
+    fetch_env["GIT_OBJECT_DIRECTORY"] = objects_dir
+    # PATH is pinned for this fetch only (callers pass a trusted absolute
+    # git). git resolves a transport helper and `ssh` off PATH at exec time,
+    # and a gateway PATH can lead with an agent-writable directory. Not in
+    # git_command_env: callers there may spawn a bare `git` found on PATH.
+    trusted_path = platform_compat.trusted_system_path()
+    if trusted_path is not None:
+        fetch_env["PATH"] = trusted_path
+    # Forward the operator's credential config as resolved for the checkout and
+    # the checkout's http auth headers at `-c` precedence via the GIT_CONFIG_*
+    # env (git never re-splits these), appended after git_command_env's pins.
+    count = int(fetch_env.get("GIT_CONFIG_COUNT", "0"))
+    for key, value in auth_pairs:
+        fetch_env[f"GIT_CONFIG_KEY_{count}"] = key
+        fetch_env[f"GIT_CONFIG_VALUE_{count}"] = value
+        count += 1
+    fetch_env["GIT_CONFIG_COUNT"] = str(count)
+    return fetch_env
+
+
+class _ScratchHandoff:
+    """Who removes the throwaway git dir when the fetch is cancelled mid-prepare.
+
+    The prepare step runs on a worker thread that a cancel cannot stop, and the
+    dir carries no scratch owner record and no allocator's name, so the scratch
+    sweep never reclaims it.
+    Under :attr:`lock`, the worker either sees :attr:`abandoned` and removes the
+    dir itself, or records it in :attr:`scratch` for the cancelled caller to
+    remove. Neither side waits on the other, so a cancel returns at once.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.abandoned = False
+        self.scratch = ""
+
+
+def _abandon(handoff: _ScratchHandoff) -> None:
+    """Mark *handoff* abandoned; remove the dir off-loop if the worker already handed it over."""
+    with handoff.lock:
+        handoff.abandoned = True
+        built = handoff.scratch
+    if built:
+        # Submitted now and never awaited: it runs to the end however often the
+        # caller is cancelled after this.
+        asyncio.get_running_loop().run_in_executor(None, shutil.rmtree, built, True)
+
+
 def _prepare_isolated_fetch(
-    proj: str, remote: str, branch: str
+    proj: str,
+    remote: str,
+    branch: str,
+    handoff: _ScratchHandoff | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str, list[tuple[str, str]]] | None:
     """Resolve the URL and build the throwaway git dir, off the event loop.
 
-    Returns ``(url, objects_dir, scratch, http_auth_pairs)`` or ``None`` when the
-    remote has no usable URL or the object store cannot be located.
+    Returns ``(url, objects_dir, scratch, auth_pairs)`` or ``None`` when the
+    remote has no usable URL or the object store cannot be located, or when
+    *handoff* was abandoned while the dir was built (the dir is then removed).
+    *env* is the environment the fetch will run with; ``auth_pairs`` are the
+    ``GIT_CONFIG_*`` entries it adds (credential config, then http auth headers).
 
     The object store is asked of git (``rev-parse --git-path objects``), not
     hard-coded to ``proj/.git``, so a linked worktree or a submodule -- whose
@@ -88,6 +201,8 @@ def _prepare_isolated_fetch(
     """
     from kiro_crew import agent_scratch
 
+    # Isolated even for a fetch under the operator's config: that fetch applies its
+    # `insteadOf` rewrites to this URL itself, so a pre-rewritten URL would get two.
     url = resolve_remote_url(proj, fetch_env=git_command_env(), remote=remote)
     if not url:
         logger.warning("Update fetch: no usable URL for remote %s", remote)
@@ -102,6 +217,39 @@ def _prepare_isolated_fetch(
     root = agent_scratch.scratch_root()
     os.makedirs(root, exist_ok=True)
     scratch = tempfile.mkdtemp(prefix="kirocrew-update-fetch-", dir=str(root))
+    try:
+        prepared = _fill_isolated_fetch(
+            proj, remote, branch, url, objects_dir, object_format, scratch, env
+        )
+    except BaseException:
+        # The scratch sweep leaves a directory with no owner record and no
+        # allocator's name in place, and this one has neither, so a dir left
+        # here would stay for good.
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    if prepared is None or handoff is None:
+        return prepared
+    with handoff.lock:
+        abandoned = handoff.abandoned
+        if not abandoned:
+            handoff.scratch = scratch
+    if abandoned:
+        shutil.rmtree(scratch, ignore_errors=True)
+        return None
+    return prepared
+
+
+def _fill_isolated_fetch(
+    proj: str,
+    remote: str,
+    branch: str,
+    url: str,
+    objects_dir: str,
+    object_format: str,
+    scratch: str,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str, str, list[tuple[str, str]]] | None:
+    """Write the throwaway git dir's files into *scratch*; see :func:`_prepare_isolated_fetch`."""
     for sub in ("objects/info", "objects/pack", "refs/heads", "refs/tags", "refs/kirocrew-have"):
         os.makedirs(os.path.join(scratch, sub), exist_ok=True)
     with open(os.path.join(scratch, "HEAD"), "w", encoding="utf-8") as handle:
@@ -142,7 +290,8 @@ def _prepare_isolated_fetch(
         if _OID_RE.match(have):
             with open(os.path.join(scratch, "refs", "kirocrew-have", str(index)), "w") as handle:
                 handle.write(have + "\n")
-    return url, objects_dir, scratch, _scratch_http_auth_pairs(proj)
+    auth_pairs = _scratch_credential_pairs(proj, env) + _scratch_http_auth_pairs(proj)
+    return url, objects_dir, scratch, auth_pairs
 
 
 def _read_fetched_commit(proj: str, scratch: str) -> str | None:
@@ -167,6 +316,103 @@ def _read_fetched_commit(proj: str, scratch: str) -> str | None:
     return commit if _OID_RE.match(commit) else None
 
 
+def _partial_clone_filter(proj: str) -> str:
+    """The filter a fetch into *proj* must ask for: its own kind, ``""`` when complete.
+
+    Any remote's filter counts, not only the fetched one's: a clone of a fork that
+    follows ``upstream`` lacks files whichever remote a commit came from. The value is
+    one of two constants, never the text the checkout's config holds.
+    """
+    configured = _git(proj, "config", "--get-regexp", r"^remote\..*\.partialclonefilter$")
+    if not configured:
+        return ""
+    values = [line.rpartition(" ")[2] for line in configured.splitlines()]
+    return "tree:0" if any(value.startswith("tree:") for value in values) else "blob:none"
+
+
+def _missing_objects(proj: str, commit: str, paths: Sequence[str]) -> list[str]:
+    """Object ids *proj* must fetch next so that *paths* of *commit* can be read.
+
+    For each path, the first thing on the way to it that the object store lacks: a
+    folder in a treeless clone (``--filter=tree:<depth>``), which cannot name what is
+    below it, or the file itself. A path *commit* does not have adds nothing.
+    """
+    # Read off the commit: `<commit>^{tree}` does not resolve while the tree is missing.
+    root = _git(proj, "cat-file", "commit", commit).partition("\n")[0].removeprefix("tree ")
+    missing: list[str] = []
+    for path in paths:
+        # Outermost first; `parents` ends with the root folder, which *root* names.
+        folders = [str(folder) for folder in PurePosixPath(path).parents][-2::-1]
+        for name in ("", *folders, path):
+            oid = root
+            if name:
+                oid = _git(proj, "rev-parse", "--verify", "--quiet", f"{commit}:{name}")
+            if not _OID_RE.fullmatch(oid):
+                break
+            if not _git(proj, "cat-file", "-t", oid):
+                missing.append(oid)
+                break
+    return list(dict.fromkeys(missing))
+
+
+async def _run_fetch(
+    git: str,
+    proj: str,
+    url: str,
+    refspecs: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    timeout: float,
+    by_id: bool = False,
+    object_filter: str = "",
+) -> bool:
+    """One ``git fetch`` of *refspecs* from *url*; whether it succeeded, logged when not.
+
+    *env* names the scratch git dir (:func:`_scratch_fetch_env`). *by_id* says the
+    refspecs are object ids: none of the commits already here is then offered, since
+    the server leaves out every file it believes an offered commit came with.
+    *object_filter* leaves out what a partial clone does not hold. The child is killed
+    and reaped on a timeout and on a cancel.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        git,
+        *(("-c", "fetch.negotiationAlgorithm=noop") if by_id else ()),
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-auto-gc",
+        "--upload-pack=git-upload-pack",
+        *((f"--filter={object_filter}",) if object_filter else ()),
+        "--",
+        url,
+        *refspecs,
+        cwd=proj,
+        env=env,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+    )
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        await platform_compat.kill_and_reap(proc)
+        raise
+    except asyncio.TimeoutError:
+        await platform_compat.kill_and_reap(proc)
+        logger.warning("Update fetch timed out")
+        return False
+    if proc.returncode != 0:
+        logger.warning(
+            "Update fetch failed (rc=%s): %s",
+            proc.returncode,
+            (err or b"").decode(errors="replace").strip(),
+        )
+        return False
+    return True
+
+
 async def fetch_and_pin_upstream(
     proj: str,
     remote: str,
@@ -175,6 +421,7 @@ async def fetch_and_pin_upstream(
     git: str,
     env: Mapping[str, str],
     timeout: float = 30.0,
+    paths: Sequence[str] = (),
 ) -> str | None:
     """Fetch ``<remote>/<branch>`` for *proj* and return the fetched commit id.
 
@@ -186,7 +433,10 @@ async def fetch_and_pin_upstream(
     fetch opens a ref transaction).
 
     So the fetch runs against a THROWAWAY git dir this builds and owns, whose
-    config carries only our pins and names no hook, while its objects are
+    config carries only our pins and names no hook (an *env* built with
+    ``git_command_env(human_transport=True)`` also reads the operator's global
+    config, as ``kirocrew update``'s own fetch does; the hook pins still apply),
+    while its objects are
     deposited straight into *proj*'s own object store (``GIT_OBJECT_DIRECTORY``)
     so the caller reads and resets against *proj*. The fetched tip is returned as
     an OID the caller uses directly; no ref in *proj* is written, so there is no
@@ -204,79 +454,86 @@ async def fetch_and_pin_upstream(
     the checkout, while ``GIT_DIR`` keeps the fetch's own ref write in the
     scratch dir. A repo-local ``http.*.extraHeader`` is forwarded through
     ``GIT_CONFIG_*`` env (never a re-splittable ``-c``) so an authenticating
-    checkout still fetches.
+    checkout still fetches, and so, when *env* leaves ``credential.helper``
+    unpinned, are the global and system ``credential.*`` entries as resolved in
+    *proj* (:func:`_scratch_credential_pairs`), so a helper an ``includeIf``
+    selects for the checkout signs the fetch in.
+
+    A partial clone (``git clone --filter=blob:none``) holds commits without their
+    files, so the fetch asks for its filter: without it the server sends new files as
+    changes to files it believes the clone has, and git cannot rebuild them. *paths*
+    are files of the fetched commit the caller reads next. The caller's own reads run
+    with git's on-demand download off, so the ones missing are fetched by id from the
+    same URL, in the same scratch dir.
 
     The scratch dir is assembled in Python with no ``git`` subprocess, so the
     only child this spawns is the network fetch itself -- the process a timeout
-    or a shutdown cancellation must kill and reap.
+    or a shutdown cancellation must kill and reap. A killed fetch keeps none of
+    its download, so *timeout* must cover the whole transfer; after every fetch
+    the stale ``tmp_pack_*`` that earlier killed fetches left are reaped.
     """
-    prepared = await asyncio.to_thread(_prepare_isolated_fetch, proj, remote, branch)
+    handoff = _ScratchHandoff()
+    try:
+        prepared = await asyncio.to_thread(
+            _prepare_isolated_fetch, proj, remote, branch, handoff, env
+        )
+    except asyncio.CancelledError:
+        _abandon(handoff)
+        raise
     if prepared is None:
         return None
-    url, objects_dir, scratch, http_auth_pairs = prepared
+    url, objects_dir, scratch, auth_pairs = prepared
     try:
-        fetch_env = dict(env)
-        fetch_env["GIT_DIR"] = scratch
-        fetch_env["GIT_OBJECT_DIRECTORY"] = objects_dir
-        # PATH is pinned for this fetch only (callers pass a trusted absolute
-        # git). git resolves a transport helper and `ssh` off PATH at exec time,
-        # and a gateway PATH can lead with an agent-writable directory. Not in
-        # git_command_env: callers there may spawn a bare `git` found on PATH.
-        trusted_path = platform_compat.trusted_system_path()
-        if trusted_path is not None:
-            fetch_env["PATH"] = trusted_path
-        # Forward the checkout's http auth headers at `-c` precedence via the
-        # GIT_CONFIG_* env (git never re-splits these), appended after the pins
-        # git_command_env already set.
-        count = int(fetch_env.get("GIT_CONFIG_COUNT", "0"))
-        for key, value in http_auth_pairs:
-            fetch_env[f"GIT_CONFIG_KEY_{count}"] = key
-            fetch_env[f"GIT_CONFIG_VALUE_{count}"] = value
-            count += 1
-        fetch_env["GIT_CONFIG_COUNT"] = str(count)
-
-        proc = await asyncio.create_subprocess_exec(
+        fetch_env = _scratch_fetch_env(env, scratch, objects_dir, auth_pairs)
+        object_filter = await asyncio.to_thread(_partial_clone_filter, proj)
+        if not await _run_fetch(
             git,
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-auto-gc",
-            "--upload-pack=git-upload-pack",
-            "--",
+            proj,
             url,
-            f"refs/heads/{branch}",
-            cwd=proj,
+            [f"refs/heads/{branch}"],
             env=fetch_env,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-        )
-        try:
-            _, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.CancelledError:
-            await platform_compat.kill_and_reap(proc)
-            raise
-        except asyncio.TimeoutError:
-            await platform_compat.kill_and_reap(proc)
-            logger.warning("Update fetch timed out")
-            return None
-        if proc.returncode != 0:
-            logger.warning(
-                "Update fetch failed (rc=%s): %s",
-                proc.returncode,
-                (err or b"").decode(errors="replace").strip(),
-            )
+            timeout=timeout,
+            object_filter=object_filter,
+        ):
             return None
 
         commit = await asyncio.to_thread(_read_fetched_commit, proj, scratch)
         if commit is None:
             logger.warning("Update fetch: FETCH_HEAD is not a commit")
             return None
+        # Best effort: the commit is the answer, and a caller that cannot read one of
+        # these files reports that itself. Two rounds: a treeless clone needs the
+        # folders first, which come with everything below them but the files.
+        for _ in range(2 if object_filter and paths else 0):
+            missing = await asyncio.to_thread(_missing_objects, proj, commit, paths)
+            if not missing or not await _run_fetch(
+                git,
+                proj,
+                url,
+                missing,
+                env=fetch_env,
+                timeout=timeout,
+                by_id=True,
+                object_filter="blob:none",
+            ):
+                break
         return commit
     finally:
-        await asyncio.to_thread(shutil.rmtree, scratch, ignore_errors=True)
+        await asyncio.to_thread(_cleanup_after_fetch, proj, scratch)
+
+
+def _cleanup_after_fetch(proj: str, scratch: str) -> None:
+    """Drop the scratch git dir and reap stale ``tmp_pack_*`` in *proj*'s object store.
+
+    A fetch killed by its deadline leaves its partial pack behind, and the update
+    check runs periodically, so the orphans would pile up without bound. The reap
+    runs after EVERY fetch, the timed-out ones included; its mtime threshold
+    (``git_tmp_packs.TMP_PACK_MAX_AGE_S``) is what keeps it off a pack another
+    fetch is still writing, including the one just killed, which the next check
+    reaps once it is old enough.
+    """
+    shutil.rmtree(scratch, ignore_errors=True)
+    reap_stale_tmp_packs(proj)
 
 
 __all__ = ["fetch_and_pin_upstream"]

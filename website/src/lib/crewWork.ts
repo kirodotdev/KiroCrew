@@ -17,6 +17,9 @@ export interface CrewWorkCounts {
   person: number
   /** Open items still moving: not stalled and not on a person. */
   moving: number
+  /** Of `moving`, those whose worker's own loop will wake it (waiting on CI):
+   *  running, though no turn is in flight. */
+  looping: number
   /** Open items gone quiet with their next move unmade, and no live conductor
    *  loop (`conductor_looping`) to pick them up. */
   stalled: number
@@ -37,15 +40,19 @@ export function crewWorkCounts(
   if (!facts || typeof facts !== 'object' || !Array.isArray(facts.items)) return null
   const running = new Set(rows.filter(r => r.running).map(r => r.key))
   let moving = 0
+  let looping = 0
   let stalled = 0
   for (const item of facts.items) {
     if (!item || typeof item !== 'object') continue
     const at = typeof item.stale_at_ms === 'number' ? item.stale_at_ms : 0
     const stale = !facts.conductor_looping && !(item.worker && running.has(item.worker)) && at > 0 && now >= at
     if (stale) stalled += 1
-    else moving += 1
+    else {
+      moving += 1
+      if (item.looping === true) looping += 1
+    }
   }
-  return { person: Math.max(0, facts.person | 0), moving, stalled }
+  return { person: Math.max(0, facts.person | 0), moving, looping, stalled }
 }
 
 /** The stalled items (same rule as `crewWorkCounts`), each as its worker's slot
@@ -86,26 +93,41 @@ export function longestStalledWork(stalled: string, quietSince: (worker: string)
   return best
 }
 
+/** Whether a live slot row shows a model turn: running and naming its turn.
+ *  The row names a running turn only while the slot's own turn task runs
+ *  (`slot_projection.to_dict`), the same fact the Board's `awaits_person`
+ *  reads on the server (`_slot_turn_running`). A send that has reserved the
+ *  turn before its task exists, or a turn held only on a linked channel
+ *  session, is running with no turn number. A dashboard send waiting in fair
+ *  admission already has its task, so it counts, as on the Board. */
+export function hasModelTurn(row: { running?: boolean; turn?: number }): boolean {
+  return !!row.running && typeof row.turn === 'number'
+}
+
 /** How many things a crew holds for the person: each worker waiting on a tool
  *  approval, plus each ledger item waiting on a person, counting a worker that
  *  is in both once. `listed` is the worker list (its `approval` group),
  *  `liveApprovals` the keys of the live rows waiting on an approval (in before
  *  the list has answered), `person` and `personWorkers` the ledger's
  *  (`crew_work`). An item with no worker key, or a gateway that sends no keys,
- *  adds its own count. A ledger item whose worker is `working` again (its turn
- *  runs, no approval open) is not counted: the worker moved on, and the ledger
- *  fold is not re-sent when only a turn starts. */
+ *  adds its own count. A ledger item whose worker is in `turns` (the keys of
+ *  the live rows the caller found in a model turn with `hasModelTurn`) is not
+ *  counted: the worker moved on, and the ledger fold is not re-sent when only
+ *  a turn starts. The worker list's
+ *  `working` group does not decide it: that group also holds sub-agents,
+ *  workflows and a worker's own loop, none of which answer the ask. */
 export function crewNeedsYou(
   listed: readonly { key: string; group: string }[] | undefined,
   liveApprovals: readonly string[],
   person: number,
   personWorkers: readonly string[] | undefined,
+  turns: readonly string[],
 ): number {
   const approvals = new Set([...(listed ?? []).filter(w => w.group === 'approval').map(w => w.key), ...liveApprovals])
-  const working = new Set((listed ?? []).filter(w => w.group === 'working').map(w => w.key))
+  const inTurn = new Set(turns)
   const keyed = (personWorkers ?? []).filter(Boolean)
   const unkeyed = Math.max(0, person - keyed.length)
-  const extra = new Set(keyed.filter(k => !approvals.has(k) && !working.has(k))).size
+  const extra = new Set(keyed.filter(k => !approvals.has(k) && !inTurn.has(k))).size
   return approvals.size + extra + unkeyed
 }
 

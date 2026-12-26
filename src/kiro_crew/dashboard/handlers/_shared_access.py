@@ -3,7 +3,8 @@
 ``require_owner_dashboard_request`` refuses a dashboard request that does not come
 from the owner, with the audited denial body; ``admits_registry`` and
 ``admits_cloud_deployment`` ask the edition's capability manager whether a registry
-or a cloud deployment is admitted; ``_caller_bounds`` reads the bounds a credential
+or a cloud deployment is admitted (a registry must also pass the governance key
+``external_access.registry_hosts``); ``_caller_bounds`` reads the bounds a credential
 minted on the caller's authority inherits.
 
 Served through :mod:`kiro_crew.dashboard.handlers._shared`, which callers and tests
@@ -19,9 +20,11 @@ from typing import TYPE_CHECKING, Callable
 from aiohttp import web
 
 from kiro_crew.dashboard.token_auth import (
+    ANCESTORS_CLAIM,
     MAX_SESSION_TTL_SECS,
     _b64url_decode,
     required_peer_key_unverified,
+    token_lineage,
 )
 
 if TYPE_CHECKING:
@@ -117,14 +120,26 @@ def admits_registry(kind: str, name: str, api_base: str) -> bool:
     fail-closed idiom — the reason ``safe_context_call`` is centralized is that a
     hand-rolled ``except Exception`` at a call site silently swallows
     ``PlatformCompositionError``.
+
+    Two answers must both admit, so the stricter wins: the governance key
+    ``external_access.registry_hosts`` (judged on the host of *api_base*), then the
+    edition's ``external_access`` policy. The key is asked HERE rather than in
+    ``DefaultExternalAccessPolicy`` because an edition replaces that slot whole,
+    and an edition must not be able to loosen the operator's policy. Both catalogs
+    are built once per process, so a policy change binds at the next gateway start.
     """
+    from kiro_crew.extension_governance import registry_host_denied
     from kiro_crew.platform.context import current_context
 
-    return _admits(
-        f"registry:{kind}",
-        api_base,
-        lambda: current_context().external_access.admits_registry(kind, name, api_base),
-    )
+    def _probe() -> bool:
+        # The context first, so a composition failure still propagates rather than
+        # reading as the key's fail-closed denial.
+        external_access = current_context().external_access
+        if registry_host_denied(kind, api_base) is not None:
+            return False
+        return external_access.admits_registry(kind, name, api_base)
+
+    return _admits(f"registry:{kind}", api_base, _probe)
 
 
 def admits_cloud_deployment(target: str = "aws") -> bool:
@@ -235,6 +250,13 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
             carried["no_refresh"] = "1"
         if str(data.get("owner_mint", "")) == "1":
             carried["owner_mint"] = "1"
+        # The child keeps its own nonce as its family and descends from the caller's:
+        # revoking the link the caller came from (or any it descends from) also ends the
+        # device it lent a session to, while revoking the child ends only the child and
+        # what it opened.
+        lineage = token_lineage(data)
+        if lineage:
+            carried[ANCESTORS_CLAIM] = lineage
         if str(data.get("require_peer", "")) == "1":
             carried["require_peer"] = "1"
             # Middleware refuses a claimless require_peer cookie, so the
@@ -254,7 +276,7 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
 
 
 async def require_owner_dashboard_request(
-    request: web.Request, operation: str
+    request: web.Request, operation: str, *, host_only: bool = False
 ) -> web.Response | None:
     """Owner gate shared across dashboard handler modules.
 
@@ -269,29 +291,56 @@ async def require_owner_dashboard_request(
     imports chat-state helpers that reach back into sibling handler modules.
     """
     from kiro_crew.dashboard.handlers.source_providers import (
+        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
     )
 
-    if is_owner_dashboard_request(request):
+    # *host_only*: the machine owner alone, for a step that runs on the owner's host
+    # in the owner's name; a Shared Crew teammate is refused and audited the same way.
+    if (is_host_owner_dashboard_request if host_only else is_owner_dashboard_request)(request):
+        return None
+    # The owner's own credential for another machine, on a route of its list alone.
+    from kiro_crew.dashboard.crew_api_owner_remote import admitted
+
+    if admitted(request) is not None:
+        return None
+    from kiro_crew.shared_crew.teammate_access import teammate_owns_target
+
+    if await teammate_owns_target(request):
         return None
 
-    # SEL is warmed at gateway startup (sel.warm_sel_singleton), so this
-    # ``log_api_access`` only enqueues to the writer thread — no thread hop
-    # needed. Guarded because a FAILED warm leaves construction to
-    # retry here and possibly raise.
     caller = str(request.get("user") or "unknown")
-    try:
-        from kiro_crew.sel import sel as _sel
+    # The app claim token auth published, so an app token's refusal names the app
+    # (``metadata.app``) beside the user it acts for. A dashboard session's ``""``
+    # and an internal caller's absent claim add no key to the row.
+    claim = request.get("app")
 
-        _sel().log_api_access(
-            caller=caller,
-            operation=operation,
-            outcome="denied",
-            source="dashboard",
-            resources="non_owner_block",
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+    def _audit() -> None:
+        try:
+            from kiro_crew.sel import sel as _sel
+
+            _sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                source="dashboard",
+                resources="non_owner_block",
+                app=claim if isinstance(claim, str) else "",
+            )
+        except Exception:  # pragma: no cover - audit must never change the outcome
+            logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+
+    from kiro_crew.sel import sel_is_warm
+
+    # A warm log (sel.warm_sel_singleton at gateway startup) only enqueues to its
+    # writer thread. A log whose start failed retries it, with file reads, on the
+    # first write, so that write goes through a thread, off the event loop.
+    if sel_is_warm():
+        _audit()
+    else:
+        import asyncio
+
+        await asyncio.to_thread(_audit)
 
     # Deny decision made above; only the response label changes for a signed
     # pre-owner bootstrap subject (see stale_owner_session_response).

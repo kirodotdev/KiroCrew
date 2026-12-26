@@ -101,8 +101,8 @@ class TestHostsAliasPublicationWindow:
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
         monkeypatch.setattr(_argv_floor, "_own_host_names", lambda: frozenset({"127.0.0.1"}))
         # Post-publication the hosts table is authoritative again: a remote
-        # alias answers allowed same-call with no worker (the round-21
-        # ``ssh dev-dsk`` shape).
+        # alias answers allowed same-call with no worker (the ``ssh dev-dsk``
+        # shape).
         assert _denied_by("ssh farbox uptime") is None
         assert started == []
 
@@ -181,6 +181,8 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", False)
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", False)
         monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", netlink)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
 
     def _big_hosts(self, monkeypatch, text, name="hosts"):
         """A hosts file one byte over the in-call parse cap."""

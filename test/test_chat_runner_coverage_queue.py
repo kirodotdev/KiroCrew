@@ -206,6 +206,7 @@ class TestStartNextQueuedTurn:
         state, slot = _state(tmp_path), _slot()
         slot._pending_synthesis = True
         slot._synthesis_completion_turns = 2
+        slot._synthesis_final_turn_ran = True
         subs = _children(
             running=children.get("running", ()),
             in_memory=children.get("in_memory", False),
@@ -238,6 +239,7 @@ class TestStartNextQueuedTurn:
         assert spawn.call_count == 1, "the message drained as the next turn"
         assert slot._pending_synthesis is False, "the user takes over, as before"
         assert slot._synthesis_completion_turns == (0 if ends_batch else 2)
+        assert slot._synthesis_final_turn_ran is not ends_batch
 
     @pytest.mark.asyncio
     async def test_a_user_message_waits_while_a_completion_is_being_delivered(self, tmp_path):
@@ -421,6 +423,186 @@ def _children(*, running=(), queued: int | None = 0, in_memory: bool = False) ->
     )
 
 
+class TestPostTokenRecoveryPurge:
+    """The head-inserted post-token banner recovery is a synthetic continuation.
+
+    A Stop or a queued user correction arriving between its enqueue and the drain
+    must purge it under the same ownership/generation invariant as its promise-only
+    and compaction siblings, so it can never dispatch auto-approved file-changing
+    work after the intervention or consume the new turn's one-shot recovery budget.
+    The opposite mode is equally load bearing: with no intervention the recovery
+    must still dispatch.
+    """
+
+    @staticmethod
+    def _queue_posttoken(slot, *, provider_owned: bool = True):
+        # Mirror the production enqueue (`_provider_budget_banner` arm): head
+        # insert, spent one-shot marker, and the continuation record armed at
+        # enqueue. Independent transient-5xx retries can deliberately reuse the
+        # same text under their own ownership tag.
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+        from kiro_crew.dashboard.chat_utils import (
+            RECOVERY_PROVENANCE_META_KEY,
+            SYNTHETIC_RECOVERY_KIND,
+            RecoveryPayload,
+            RecoveryProvenance,
+        )
+        from kiro_crew.dashboard.recovery_replays import ReplayFamily
+
+        slot._posttoken_retry_used = True
+        slot.replays.arm(
+            ReplayFamily.CONTINUATION,
+            entry_id="",
+            session_key=chat_runner.effective_session_key(slot),
+            stop_gen=slot._stop_generation,
+            session_stop_gen=0,
+        )
+        provenance = (
+            RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT
+            if provider_owned
+            else RecoveryProvenance.TRANSIENT_RETRY
+        )
+        meta = {RECOVERY_PROVENANCE_META_KEY: provenance.value}
+        return slot.queue_insert(
+            0,
+            _POSTTOKEN_RECOVER_MSG,
+            kind=SYNTHETIC_RECOVERY_KIND,
+            payload=RecoveryPayload.CONTINUATION,
+            meta=meta,
+        )
+
+    @staticmethod
+    def _notices(slot) -> list[str]:
+        return [m.get("content", "") for m in slot.messages if m.get("role") == "notice"]
+
+    @pytest.mark.asyncio
+    async def test_purged_when_user_queues_a_correction(self, tmp_path):
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+
+        state, slot = _state(tmp_path), _slot()
+        state.subagents = None
+        self._queue_posttoken(slot)
+        # A user correction lands AFTER the recovery was head-inserted.
+        slot.queue_append("actually stop — do something else instead")
+
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+        # The recovery is purged; the user's correction is what dispatched.
+        assert all(q["content"] != _POSTTOKEN_RECOVER_MSG for q in slot._queue)
+        assert [m["content"] for m in slot.messages if m["role"] == "user"] == [
+            "actually stop — do something else instead"
+        ]
+        # The one-shot budget is reset so the user's own turn keeps its recovery.
+        assert slot._posttoken_retry_used is False
+        assert any("cancelled" in n for n in self._notices(slot))
+
+    @pytest.mark.asyncio
+    async def test_purged_when_a_stop_resolved_while_it_waited(self, tmp_path):
+        state, slot = _state(tmp_path), _slot()
+        state.subagents = None
+        self._queue_posttoken(slot)  # snapshot == current _stop_generation
+        # A Stop pressed AND resolved back to idle after enqueue: invisible to
+        # `_stopping` / `_should_suppress_requeue`, but the monotonic counter moved.
+        slot._stop_generation += 1
+
+        assert await chat_runner._start_next_queued_turn(state, slot) is False
+
+        assert slot._queue == []
+        assert slot._posttoken_retry_used is False
+        assert any("stopped" in n for n in self._notices(slot))
+
+    @pytest.mark.asyncio
+    async def test_same_content_transient_5xx_retry_survives_autoapprove(self, tmp_path):
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+        from kiro_crew.dashboard.chat_utils import (
+            RecoveryProvenance,
+            has_recovery_provenance,
+        )
+
+        state, slot = _state(tmp_path), _slot()
+        state.subagents = None
+        # The post-token transient-5xx ladder legitimately uses the same fixed
+        # continuation under its own ownership tag.
+        self._queue_posttoken(slot, provider_owned=False)
+        slot._trust = True
+
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+        injected = [m for m in slot.messages if m["role"] == "inject"]
+        assert [m["content"] for m in injected] == [_POSTTOKEN_RECOVER_MSG]
+        assert has_recovery_provenance(injected[0], RecoveryProvenance.TRANSIENT_RETRY)
+        assert slot._posttoken_retry_used is True
+
+    @pytest.mark.asyncio
+    async def test_provider_owner_and_same_text_transient_both_dispatch_under_autoapprove(
+        self, tmp_path
+    ):
+        """Neither owner of the shared continuation text is gated by the approval
+        mode: the head entry dispatches and the other keeps its queue place."""
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+        from kiro_crew.dashboard.chat_utils import (
+            RecoveryProvenance,
+            has_recovery_provenance,
+        )
+
+        state, slot = _state(tmp_path), _slot()
+        state.subagents = None
+        slot._stop_generation = 7
+        self._queue_posttoken(slot, provider_owned=False)
+        self._queue_posttoken(slot, provider_owned=True)
+        slot._trust = True
+
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+        injected = [m for m in slot.messages if m["role"] == "inject"]
+        assert [m["content"] for m in injected] == [_POSTTOKEN_RECOVER_MSG]
+        # The provider-owned entry was head-inserted last, so it dispatches first.
+        assert has_recovery_provenance(injected[0], RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+        assert not has_recovery_provenance(injected[0], RecoveryProvenance.TRANSIENT_RETRY)
+        assert len(slot._queue) == 1
+        assert has_recovery_provenance(slot._queue[0], RecoveryProvenance.TRANSIENT_RETRY)
+        assert slot._posttoken_retry_used is True
+
+    @pytest.mark.asyncio
+    async def test_survives_and_dispatches_without_intervention(self, tmp_path):
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+
+        state, slot = _state(tmp_path), _slot()
+        state.subagents = None
+        # A prior turn's Stop left the counter elevated; the recovery was enqueued
+        # AFTER it, snapshotting the SAME value, so there is no since-enqueue Stop
+        # and no user input. The recovery must NOT be purged.
+        slot._stop_generation = 3
+        self._queue_posttoken(slot)  # snapshot = 3
+
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+        # It dispatched (recovery rows render as "inject", never "user"); the
+        # one-shot marker is left intact for it to complete.
+        assert [m["content"] for m in slot.messages if m["role"] == "inject"] == [
+            _POSTTOKEN_RECOVER_MSG
+        ]
+        assert not any(m["role"] == "user" for m in slot.messages)
+        assert slot._posttoken_retry_used is True
+        assert not any("cancelled" in n for n in self._notices(slot))
+
+
 class TestRunPendingSynthesis:
     @pytest.mark.asyncio
     async def test_unarmed_synthesis_just_finishes_the_cycle(self, tmp_path):
@@ -480,6 +662,7 @@ class TestRunPendingSynthesis:
         state, slot = _state(tmp_path), _slot()
         slot._pending_synthesis = True
         slot._synthesis_completion_turns = 2
+        slot._synthesis_final_turn_ran = True
         state.subagents = _children()
 
         async def _ok():
@@ -496,6 +679,7 @@ class TestRunPendingSynthesis:
             await chat_runner._run_pending_synthesis(state, slot)
 
         assert slot._synthesis_completion_turns == 0
+        assert slot._synthesis_final_turn_ran is False
 
     @pytest.mark.asyncio
     async def test_a_queued_user_message_ends_the_batch_without_a_read(self, tmp_path):
@@ -808,6 +992,123 @@ class TestFinishQueueCycle:
         assert slot.messages[-1]["role"] == "done"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("final_turn_ran", [True, False], ids=["reported", "no-report"])
+    async def test_a_multi_turn_batch_drops_the_synthesis_only_after_a_final_report(
+        self, tmp_path, final_turn_ran
+    ):
+        """Results spread over two turns: the synthesis is dropped only when the
+        turn that took the last result ended on reply text after its last tool call."""
+        state, slot = _state(tmp_path), _slot()
+        state._slots[slot.key] = slot
+        slot._pending_synthesis = True
+        slot._synthesis_completion_turns = 2
+        slot._synthesis_final_turn_ran = final_turn_ran
+        state.subagents = _children()
+
+        with patch.object(chat_runner, "_launch_synthesis") as launch:
+            await chat_runner._finish_queue_cycle(state, slot)
+
+        assert launch.called is not final_turn_ran
+        assert slot._pending_synthesis is not final_turn_ran
+        assert slot._synthesis_completion_turns == (0 if final_turn_ran else 2)
+        assert slot._synthesis_final_turn_ran is False
+
+    @pytest.mark.asyncio
+    async def test_a_store_queued_sibling_holds_the_synthesis_after_a_final_report(self, tmp_path):
+        """The arm counts in-memory children only, so a sibling queued in the
+        store can follow the turn that took the note: the fire gate holds and
+        the arm survives for that sibling's own completion turn."""
+        state, slot = _state(tmp_path), _slot()
+        state._slots[slot.key] = slot
+        slot._pending_synthesis = True
+        slot._synthesis_completion_turns = 2
+        slot._synthesis_final_turn_ran = True
+        state.subagents = _children(queued=1)
+
+        with patch.object(chat_runner, "_launch_synthesis") as launch:
+            await chat_runner._finish_queue_cycle(state, slot)
+
+        launch.assert_not_called()
+        assert slot._pending_synthesis is True
+        assert slot._synthesis_completion_turns == 2
+
+    @pytest.mark.parametrize(
+        "tagged, landed, quiet, earlier, reply, stop_reason, expected",
+        [
+            (True, True, False, "", "Consolidated report.", "end_turn", True),
+            (True, True, True, "", "", "end_turn", False),
+            (True, True, False, "", "", "end_turn", False),
+            (True, False, False, "", "Partial text.", "end_turn", False),
+            (False, True, False, "", "One result.", "end_turn", False),
+            (True, True, False, "Let me read the results.", "", "end_turn", False),
+            (
+                True,
+                True,
+                False,
+                "Let me read the results.",
+                "Consolidated report.",
+                "end_turn",
+                True,
+            ),
+            (True, True, False, "Let me read the results.", "I cannot help.", "refusal", False),
+        ],
+        ids=[
+            "final-report",
+            "nothing-to-do",
+            "no-text",
+            "not-landed",
+            "not-the-last",
+            "narration-then-tool",
+            "report-after-tool",
+            "refusal-after-tool",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_turn_end_records_whether_the_last_result_was_reported(
+        self, tagged, landed, quiet, earlier, reply, stop_reason, expected
+    ):
+        """*earlier* is a reply row flushed at a tool boundary; *reply* is the
+        text after the turn's last tool call. It is a report only on a successful stop."""
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.types import classify_stop_reason
+        from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
+
+        slot = SimpleNamespace(_inflight_merge_contexts=[], _synthesis_final_turn_ran=not expected)
+        rows = [("m1", earlier), ("m2", reply)] if earlier else []
+        slot.messages = [
+            {"role": "assistant", "content": text, "meta": {"mid": mid}} for mid, text in rows
+        ]
+        message = "[Sub-agent completed] a1"
+        if tagged:
+            message += f"\n\n{SUBAGENT_FINAL_COMPLETION_NOTE}"
+        turn = SimpleNamespace(
+            slot=slot,
+            state=None,
+            turn_exit=chat_runner._TurnExit(),
+            _directive_self_wake=False,
+            _turn_flushed_visible_text=bool(reply),
+            _turn_priority=None,
+            _turn_tool_calls=0,
+            _turn_tool_identities=[],
+            _drained_merge_contexts=[],
+            _merge_contexts_completed=False,
+            _dispatch_lock_held=False,
+            _auth_required=False,
+            _memory_preparation_admitted=True,
+            _terminal_directive_applied=quiet,
+            _turn_landed=landed,
+            _stop_class=classify_stop_reason(stop_reason),
+            _incoming_message=message,
+            _reply_mids_snapshot=[mid for mid, _ in rows] or None,
+            assistant_text=reply,
+        )
+
+        await chat_runner._turn_record_outcome(turn)
+
+        assert slot._synthesis_final_turn_ran is expected
+
+    @pytest.mark.asyncio
     async def test_the_outage_re_check_launches_the_synthesis_whatever_the_count(self, tmp_path):
         """The re-check runs only after the turn-end gate could not read the
         store, so it keeps main's shape: a clear answer launches the synthesis
@@ -864,9 +1165,11 @@ class TestFinishQueueCycle:
     async def test_a_held_note_is_withheld_from_an_automatic_synthesis_turn(self, tmp_path):
         """A note is owed to the next USER turn, so synthesis must not drain it.
 
-        Synthesis is dispatched from this same function, so flushing here would
-        hand the held context to a turn the user never asked for. The user-turn
-        seams flush on their own, so withholding cannot lose the note.
+        Synthesis is dispatched from this same function, so flushing the NOTE here
+        would hand its held context to a turn the user never asked for. The
+        user-turn seams flush on their own, so withholding cannot lose the note.
+        The flush is still CALLED, in markers-only mode: a marker is a boundary
+        rather than a message, so it is the one row released at this seam.
         """
         state, slot = _state(tmp_path), _slot()
         state._slots[slot.key] = slot  # a live slot is registered
@@ -882,7 +1185,8 @@ class TestFinishQueueCycle:
             await asyncio.sleep(0)
 
         assert slot._synthesis_inflight is True
-        flush.assert_not_called()
+        # markers_only=True is what withholds the note: anything else would drain it.
+        flush.assert_called_once_with(markers_only=True, hold_markers=False)
         if slot.task is not None:
             slot.task.cancel()
 
@@ -956,3 +1260,78 @@ class TestFinishQueueCycle:
             },
         )
         assert slot._cycle_reached_provider is False, "the next cycle starts unserved"
+
+
+class TestFinishQueueCycleSynthesisSeam:
+    """``_finish_queue_cycle`` withholds the whole flush when it is about to
+    dispatch synthesis, because a ``/note`` is a MESSAGE owed to the next USER
+    turn and synthesis is not one. A marker is a BOUNDARY, so the same withhold
+    carries it past the synthesis rows and marks a seam over content it never
+    covered.
+    """
+
+    @staticmethod
+    def _armed(tmp_path):
+        """A slot with synthesis armed and eligible, plus the state it needs."""
+        state, slot = _state(tmp_path), _slot()
+        slot._pending_synthesis = True
+        slot._subagent_deliveries_inflight = 0
+        state.subagents = _no_children()
+        state._slots[slot.key] = slot
+        return state, slot
+
+    @staticmethod
+    async def _run(slot, state):
+        """Dispatch the cycle and let the synthesis successor write its row."""
+
+        async def _fake_synthesis(_state, s):
+            s.append(role="inject", content="synthesis row", cls="", meta={"k": "synthesis"})
+
+        with patch.object(chat_runner, "_run_pending_synthesis", _fake_synthesis):
+            await chat_runner._finish_queue_cycle(state, slot)
+            # flake-ok: zero-length yield that lets the task the call scheduled run,
+            # matching the dispatch the sibling tests in this file already use.
+            await asyncio.sleep(0)
+            task = slot.task
+            if task is not None and not task.done():
+                await task
+
+    @pytest.mark.asyncio
+    async def test_a_held_marker_lands_above_the_synthesis_rows(self, tmp_path):
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, slot = self._armed(tmp_path)
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+                "session": effective_session_key(slot),
+            }
+        )
+
+        await self._run(slot, state)
+
+        roles = [m["role"] for m in slot.messages]
+        assert SECTION_MARKER_ROLE in roles, "the marker was never written"
+        assert "inject" in roles, "fixture: the synthesis row is missing"
+        assert roles.index(SECTION_MARKER_ROLE) < roles.index(
+            "inject"
+        ), "the marker landed AFTER the synthesis rows, so it marks the wrong boundary"
+
+    @pytest.mark.asyncio
+    async def test_a_plain_note_is_still_withheld_from_synthesis(self, tmp_path):
+        """Negative control: releasing the marker must not release a ``/note``
+        sharing the same hold. A fix that flushed everything would pass the test
+        above while delivering a note to a turn it is not owed to.
+        """
+        state, slot = self._armed(tmp_path)
+        slot._deferred_notes.append({"content": "held-note", "cls": "reconcile-note"})
+
+        await self._run(slot, state)
+
+        assert "held-note" not in [m["content"] for m in slot.messages]
+        assert any(n["content"] == "held-note" for n in slot._deferred_notes)

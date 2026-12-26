@@ -23,6 +23,7 @@ import pytest
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_GOOSE,
@@ -57,6 +58,8 @@ REPORTS_TURN_USAGE = {
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_GOOSE,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_ANTIGRAVITY,
 }
 
 
@@ -102,13 +105,15 @@ class TestBackendPredicates:
             provider.is_kas_backend,
             provider.is_codex_backend,
             provider.is_opencode_backend,
+            provider.is_mimocode_backend,
             provider.is_pi_backend,
             provider.is_goose_backend,
             provider.is_deepseek_backend,
             provider.is_copilot_backend,
             provider.is_strands_backend,
         ]
-        assert sum(held) == 1
+        # Antigravity has no predicate: nothing reads one, so it holds none.
+        assert sum(held) == (0 if backend == ACP_BACKEND_ANTIGRAVITY else 1)
 
     @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN))
     def test_acp_runtime_backend_answers_positive_set_membership(self, backend):
@@ -281,8 +286,8 @@ class TestConfigRoundTrip:
         Asserted through a selectable value, since an unselectable one degrades
         and so cannot distinguish 'consumed' from 'dropped'.
         """
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED, "streaming": False}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
+        cfg = _load_agent_config({"acp_backend": "claude", "streaming": False}, tmp_path)
+        assert cfg.agent.acp_backend == "claude"
         assert cfg.agent.streaming is False
 
     def test_absent_key_loads_as_kas_and_every_reader_sees_it(self, tmp_path):
@@ -308,12 +313,16 @@ class TestConfigRoundTrip:
         provider = cfg.create_provider_factory()(session_key="test:rt", agent="")
         assert provider.is_kas_backend is True
 
-    def test_explicit_kiro_choice_survives_a_load_from_disk(self, tmp_path):
-        """A stored "kiro" is the Kiro CLI choice: the runtime id in memory,
-        and "kiro" again for every reader of ``to_dict()``."""
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
-        assert cfg.to_dict()["agent"]["acp_backend"] == KIRO_STORED
+    def test_a_stored_kiro_choice_loads_as_kas(self, tmp_path, caplog):
+        """A stored "kiro" names the removed Kiro CLI harness: KAS for every reader,
+        logged once per process."""
+        with caplog.at_level("INFO", logger="kiro_crew.agent_sdk.backends"):
+            cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
+            _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
+        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
+        assert cfg.to_dict()["agent"]["acp_backend"] == ACP_BACKEND_KAS
+        lines = [r.getMessage() for r in caplog.records if "'kiro'" in r.getMessage()]
+        assert len(lines) == 1 and "KAS" in lines[0]
 
     def test_a_stored_empty_string_is_no_choice_and_loads_kas_silently(self, tmp_path, caplog):
         """Every install before this change holds "", and it must follow the default."""
@@ -331,32 +340,20 @@ class TestConfigRoundTrip:
         assert cfg.to_dict()["agent"]["member_acp_backend"] == ACP_BACKEND_KAS
         assert _load_agent_config({}, tmp_path).agent.member_acp_backend == ACP_BACKEND_KAS
 
-    def test_the_member_remap_is_logged_once(self, tmp_path, monkeypatch, caplog):
-        """The remap is visible: one info line names the stored and the used value."""
-        from kiro_crew.config import loader_builders
-
-        monkeypatch.setattr(loader_builders, "_member_remap_logged", False)
-        with caplog.at_level("INFO", logger="kiro_crew.config.loader"):
-            _load_agent_config({"member_acp_backend": KIRO_STORED}, tmp_path)
-            _load_agent_config({"member_acp_backend": KIRO_STORED}, tmp_path)
-        lines = [r.getMessage() for r in caplog.records if "member_acp_backend" in r.getMessage()]
-        assert len(lines) == 1
-        assert repr(KIRO_STORED) in lines[0] and repr(ACP_BACKEND_KAS) in lines[0]
-
-    def test_a_kiro_member_backend_starts_the_member_dm_on_kas(self, tmp_path):
-        """The member DM gets KAS; a non-member session keeps the kiro-cli default."""
+    def test_a_kiro_choice_starts_every_session_on_kas(self, tmp_path):
+        """Both fields stored as "kiro": the member DM and a plain chat both run KAS."""
         cfg = _load_agent_config(
             {"acp_backend": KIRO_STORED, "member_acp_backend": KIRO_STORED}, tmp_path
         )
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
+        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
         factory = cfg.create_provider_factory()
         member = factory(session_key="dashboard:member-oncall", agent="")
         assert member.is_kas_backend is True
         plain = factory(session_key="dashboard:chat-1", agent="")
-        assert plain.is_kiro_backend is True
+        assert plain.is_kas_backend is True
 
     def test_the_runtime_kiro_id_never_reaches_a_config_reader(self, tmp_path):
-        """A Kiro CLI harness set in memory reads back as "kiro", never "" (no choice)."""
+        """A leftover Kiro CLI id in memory reads back as "kiro", never "" (no choice)."""
         cfg = _load_agent_config({}, tmp_path)
         cfg.agent.acp_backend = ACP_BACKEND_KIRO
         cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
@@ -365,26 +362,26 @@ class TestConfigRoundTrip:
         assert agent["member_acp_backend"] == KIRO_STORED
 
     @pytest.mark.parametrize("bad", [7, [], None])
-    def test_wrong_typed_explicit_values_take_the_kiro_floor(self, bad, tmp_path):
+    def test_wrong_typed_explicit_values_take_the_kas_floor(self, bad, tmp_path):
         """A malformed explicit value differs from an absent key.
 
         Validation keeps that distinction before its type pass, so a bad stored
         choice cannot silently become the KAS product default.
         """
         cfg = _load_agent_config({"acp_backend": bad}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
+        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
 
     @pytest.mark.parametrize("bad", ["kiro-cli", "KAS", "claude_code", "byo-harness"])
-    def test_unselectable_explicit_values_degrade_to_the_kiro_floor(self, bad, tmp_path):
-        """A typo must not take the gateway down, and must not pick KAS.
+    def test_unselectable_explicit_values_degrade_to_the_kas_floor(self, bad, tmp_path):
+        """A typo must not take the gateway down.
 
         ``AcpProvider`` raises on an unknown backend, so an unnormalized value
-        would turn a config typo into a startup crash. Only an ABSENT key earns
-        the KAS default; a bad explicit value takes the Kiro CLI floor
+        would turn a config typo into a startup crash. A bad explicit value takes
+        the floor, which is KAS now that the Kiro CLI harness is removed
         (harness-parity H3).
         """
         cfg = _load_agent_config({"acp_backend": bad}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
+        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
 
     def test_masked_config_response_reports_the_resolved_default(self, tmp_path):
         """GET /api/config/kirocrew must name the harness actually in use.
@@ -408,6 +405,10 @@ class TestSaveKeepsAnAbsentChoiceAbsent:
 
     @pytest.fixture
     def home(self, tmp_path: Path):
+        # Imported before the loader is patched: a first import inside the patch
+        # binds the loader's mock, which patch then restores as the original.
+        import kiro_crew.cli_config  # noqa: F401
+
         d = tmp_path / "crew"
         d.mkdir()
         with (
@@ -456,13 +457,14 @@ class TestSaveKeepsAnAbsentChoiceAbsent:
         assert "acp_backend" not in agent
         assert agent["streaming"] is False
 
-    def test_an_explicit_kiro_choice_survives_load_and_save(self, home):
+    def test_a_stored_kiro_choice_survives_load_and_save(self, home):
+        """Reading "kiro" as KAS never rewrites the stored value."""
         (home / "config.json").write_text(
             json.dumps({"agent": {"acp_backend": KIRO_STORED}}), encoding="utf-8"
         )
         KiroCrewConfig.load().save()
         assert self._agent_on_disk(home)["acp_backend"] == KIRO_STORED
-        assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KIRO
+        assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
 
     def test_a_kiro_member_backend_stays_kiro_on_disk(self, home):
         """Reading the member "kiro" as KAS never rewrites the stored value."""
@@ -510,7 +512,7 @@ class TestSaveKeepsAnAbsentChoiceAbsent:
             assert agent == base_agent
             assert ("agent" in saved) is (stored is not None)
 
-    def test_config_set_kiro_stores_kiro_and_get_prints_kiro(self, home, capsys):
+    def test_config_set_kas_stores_kas_and_get_prints_kas(self, home, capsys):
         import argparse
 
         from kiro_crew.cli_config import _run_config_cmd
@@ -518,14 +520,13 @@ class TestSaveKeepsAnAbsentChoiceAbsent:
         (home / "config.json").write_text(json.dumps({"agent": {}}), encoding="utf-8")
         _run_config_cmd(
             argparse.Namespace(
-                config_action="set", key="agent.acp_backend", value="kiro", file=None, local=False
+                config_action="set", key="agent.acp_backend", value="kas", file=None, local=False
             )
         )
-        assert self._agent_on_disk(home)["acp_backend"] == KIRO_STORED
-        assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KIRO
+        assert self._agent_on_disk(home)["acp_backend"] == ACP_BACKEND_KAS
         capsys.readouterr()
         _run_config_cmd(argparse.Namespace(config_action="get", key="agent.acp_backend"))
-        assert capsys.readouterr().out.strip() == KIRO_STORED
+        assert capsys.readouterr().out.strip() == ACP_BACKEND_KAS
 
     def test_an_overlay_only_choice_counts_as_declared(self, home):
         """A pick in ``config.local.json`` is a choice; save() must not strip it.
@@ -538,10 +539,10 @@ class TestSaveKeepsAnAbsentChoiceAbsent:
             json.dumps({"agent": {"acp_backend": KIRO_STORED}}), encoding="utf-8"
         )
         cfg = KiroCrewConfig.load()
-        assert cfg.to_dict()["agent"]["acp_backend"] == KIRO_STORED
+        assert cfg.to_dict()["agent"]["acp_backend"] == ACP_BACKEND_KAS
         cfg.save()
         assert "acp_backend" not in self._agent_on_disk(home)
-        assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KIRO
+        assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
 
 
 class TestBackendThreading:
@@ -630,243 +631,59 @@ class TestNoImportCycle:
             timeout=120,
         )
         assert proc.returncode == 0, proc.stderr
-        assert proc.stdout.strip().split("|") == ["", ""]
+        # "" is the removed Kiro CLI harness's runtime id: it resolves to KAS, and
+        # so does an unknown value, through the KAS floor.
+        assert proc.stdout.strip().split("|") == ["kas", "kas"]
 
 
-class TestAKiroCliPickRunsOnKasOnceV3IsConfirmed:
-    """A stored Kiro CLI pick runs on KAS only once this process confirmed v3.
+class TestAKiroCliPickRunsOnKas:
+    """A stored or runtime Kiro CLI id resolves to KAS, with no kiro-cli probe."""
 
-    kiro-cli serves a bare ``acp`` on its v3 (KAS) engine, and only the KAS path
-    drives it; the gateway's probe is the evidence (the a-kiro-cli-choice-runs-on-kas
-    entry in docs/decisions).
-    """
+    def test_the_runtime_id_and_the_stored_word_both_resolve_to_kas(self):
+        from kiro_crew.acp_backends import resolve_selected_backend
 
-    @pytest.fixture
-    def registry(self, monkeypatch):
+        assert resolve_selected_backend(ACP_BACKEND_KIRO) == ACP_BACKEND_KAS
+        assert resolve_selected_backend(KIRO_STORED) == ACP_BACKEND_KAS
+
+    def test_kiro_cli_is_not_selectable(self):
+        from kiro_crew.acp_backends import BASELINE_SELECTABLE_BACKENDS, selectable_backends
+
+        assert ACP_BACKEND_KIRO not in BASELINE_SELECTABLE_BACKENDS
+        assert ACP_BACKEND_KIRO not in selectable_backends()
+
+    def test_a_saved_kiro_pick_warns_once_and_the_file_keeps_it(self, tmp_path, caplog):
+        """The operator's gateway log shows the move once; the saved word is left alone."""
+        import logging
+
         from kiro_crew.agent_sdk import backends
 
-        monkeypatch.setattr(backends, "_selectable", set(backends._selectable))
-        monkeypatch.setattr(backends, "_host_unservable", {})
-        monkeypatch.setattr(backends, "_kiro_cli_offers_kas", False)
-        return backends
-
-    def test_without_evidence_the_pick_keeps_kiro_cli(self, tmp_path, registry):
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
-        assert cfg.to_dict()["agent"]["acp_backend"] == KIRO_STORED
-
-    def test_a_confirmed_v3_kiro_cli_runs_the_pick_on_kas(self, tmp_path, registry):
-        registry.confirm_kiro_cli_offers_kas()
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
-        provider = cfg.create_provider_factory()(session_key="test:kiro-pick", agent="")
-        assert provider.is_kas_backend is True
-
-    def test_the_bundle_route_keeps_the_pick_on_kiro_cli(self, tmp_path, registry):
-        """A v3 kiro-cli says nothing about the bundled engine, which may be absent."""
-        registry.confirm_kiro_cli_offers_kas()
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED, "kas_bundle": True}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
-        provider = cfg.create_provider_factory()(session_key="test:bundle-pick", agent="")
-        assert provider.is_kiro_backend is True
-
-    def test_a_policy_that_denies_kas_keeps_kiro_cli(self, tmp_path, registry):
-        registry.confirm_kiro_cli_offers_kas()
-        registry.apply_selectable_denials({ACP_BACKEND_KAS})
-        try:
-            cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
-        finally:
-            registry.apply_selectable_denials(set())
-        assert cfg.agent.acp_backend == ACP_BACKEND_KIRO
-
-    @pytest.mark.parametrize("bad", ["kiro-cli", "byo-harness", 7, True, [], None])
-    def test_a_degraded_value_takes_the_floor_not_kas(self, bad, tmp_path, registry):
-        """The floor a typo takes is not a pick (harness-parity H3)."""
-        registry.confirm_kiro_cli_offers_kas()
-        assert _load_agent_config({"acp_backend": bad}, tmp_path).agent.acp_backend == (
-            ACP_BACKEND_KIRO
+        with caplog.at_level(logging.WARNING, logger=backends.__name__):
+            first = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
+            second = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
+        assert first.agent.acp_backend == second.agent.acp_backend == ACP_BACKEND_KAS
+        notices = [r for r in caplog.records if r.getMessage() == backends.STORED_KIRO_NOTICE]
+        assert [r.levelno for r in notices] == [logging.WARNING]
+        assert json.loads((tmp_path / "config.json").read_text())["agent"]["acp_backend"] == (
+            KIRO_STORED
         )
 
-    def test_a_malformed_value_is_warned_about_once(self, tmp_path, registry, caplog):
-        caplog.set_level("WARNING")
-        _load_agent_config({"acp_backend": 7}, tmp_path)
-        assert caplog.text.count("Ignoring agent.acp_backend") == 1
-
-
-class TestAProcessOutsideTheGatewayReachesTheSameVerdict:
-    """A process that never runs the gateway floor still moves a Kiro CLI pick.
-
-    ``ensure_kiro_cli_kas_verdict`` runs one bounded ``acp --help`` probe and promotes to
-    KAS on positive evidence only (a-kiro-cli-choice-runs-on-kas in docs/decisions).
-    """
-
-    @pytest.fixture
-    def registry(self, monkeypatch):
-        from kiro_crew.agent_sdk import backends
-
-        monkeypatch.setattr(backends, "_selectable", set(backends._selectable))
-        monkeypatch.setattr(backends, "_host_unservable", {})
-        monkeypatch.setattr(backends, "_kiro_cli_offers_kas", False)
-        monkeypatch.setattr(backends, "_kiro_cli_kas_probed", False)
-        return backends
-
-    def _stored_is_kiro(self, monkeypatch, is_kiro=True, bundle=False):
-        """Stub the cheap stored-value reads the helper gates the probe on."""
-        monkeypatch.setattr(
-            "kiro_crew.config.loader_document.acp_backend_stored_as_kiro", lambda: is_kiro
-        )
-        monkeypatch.setattr(
-            "kiro_crew.config.loader_document.acp_backend_bundle_route", lambda: bundle
-        )
-
-    def _probe(self, monkeypatch, verdict):
-        """Make the one bounded probe answer *verdict* without a real spawn."""
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: verdict)
-
-    def test_a_confirmed_v3_probe_moves_the_pick_onto_kas(self, tmp_path, registry, monkeypatch):
-        """No floor ran, but the per-process probe confirms v3 and promotes."""
-        self._stored_is_kiro(monkeypatch)
-        self._probe(monkeypatch, (True, None))
-        # Before the probe the pick would load as the v2 Kiro CLI launch.
-        assert _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path).agent.acp_backend == (
-            ACP_BACKEND_KIRO
-        )
-        registry.ensure_kiro_cli_kas_verdict()
-        assert registry.kiro_cli_offers_kas() is True
-        cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
-        assert cfg.agent.acp_backend == ACP_BACKEND_KAS
-
-    @pytest.mark.parametrize("stored", ["", ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX])
-    def test_a_non_kiro_stored_backend_spends_no_probe(self, registry, monkeypatch, stored):
-        """A user who never picked Kiro CLI pays no spawn: the probe is not run.
-
-        This is the existing-experience guard -- every ``kirocrew chat`` on a
-        default / kas / claude / codex backend must start exactly as it did.
-        """
-        self._stored_is_kiro(monkeypatch, is_kiro=False)
-
-        def _boom():
-            raise AssertionError(f"must not probe for a non-kiro stored backend {stored!r}")
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _boom)
-        registry.ensure_kiro_cli_kas_verdict()
-        assert registry.kiro_cli_offers_kas() is False
-        # Not marked probed either, so a later load for a different config may re-check.
-        assert registry._kiro_cli_kas_probed is False
-
-    def test_the_bundle_route_spends_no_probe(self, registry, monkeypatch):
-        """A Kiro CLI pick on the bundle route stays on kiro-cli, like the floor.
-
-        KAS on the bundle route is Crew's own bundled engine, which kiro-cli's v3
-        support says nothing about, so the gateway floor declines to promote there
-        and this helper must too -- otherwise the CLI would launch the bundled
-        engine while the gateway runs kiro-cli on the same config.
-        """
-        self._stored_is_kiro(monkeypatch, is_kiro=True, bundle=True)
-
-        def _boom():
-            raise AssertionError("must not probe on the bundle route")
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _boom)
-        registry.ensure_kiro_cli_kas_verdict()
-        assert registry.kiro_cli_offers_kas() is False
-        assert registry._kiro_cli_kas_probed is False
-
-    @pytest.mark.parametrize(
-        "verdict",
-        [(None, None), (False, "this kiro-cli does not offer engine v3")],
-        ids=["unknown", "gap"],
-    )
-    def test_no_positive_evidence_keeps_the_pick_on_kiro_cli(
-        self, tmp_path, registry, monkeypatch, verdict
+    def test_a_kiro_pick_where_a_policy_denies_kas_lands_on_another_harness(
+        self, tmp_path, _floor_monkeypatch
     ):
-        """An unknown probe or a v3 gap leaves the pick on the v2 launch."""
-        self._stored_is_kiro(monkeypatch)
-        self._probe(monkeypatch, verdict)
-        registry.ensure_kiro_cli_kas_verdict()
-        assert registry.kiro_cli_offers_kas() is False
-        assert _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path).agent.acp_backend == (
-            ACP_BACKEND_KIRO
-        )
+        """A deny of KAS stays a deny: the pick does not run KAS, and no Kiro CLI runs."""
+        from kiro_crew.agent_sdk import backends
 
-    def test_the_probe_runs_at_most_once_per_process(self, registry, monkeypatch):
-        """A gap is remembered, so a later config load does not re-spawn the probe."""
-        self._stored_is_kiro(monkeypatch)
-        calls = {"n": 0}
+        _floor_monkeypatch.setattr(backends, "_selectable", {"claude", "codex"})
+        cfg = _load_agent_config({"acp_backend": KIRO_STORED}, tmp_path)
+        assert cfg.agent.acp_backend == "claude"
 
-        def _verdict():
-            calls["n"] += 1
-            return (None, None)
+    @pytest.mark.parametrize("malformed", [None, 7, ["kas"]])
+    def test_a_malformed_choice_where_a_policy_denies_kas_lands_on_another_harness(
+        self, tmp_path, _floor_monkeypatch, malformed
+    ):
+        """A value that is not a backend id lands where any unusable choice does."""
+        from kiro_crew.agent_sdk import backends
 
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _verdict)
-        registry.ensure_kiro_cli_kas_verdict()
-        registry.ensure_kiro_cli_kas_verdict()
-        assert calls["n"] == 1
-
-    def test_an_existing_floor_verdict_is_not_re_probed(self, registry, monkeypatch):
-        """The gateway already confirmed v3, so the helper spends no spawn."""
-        registry.confirm_kiro_cli_offers_kas()
-        self._stored_is_kiro(monkeypatch)
-
-        def _boom():
-            raise AssertionError("must not probe when evidence is already recorded")
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _boom)
-        registry.ensure_kiro_cli_kas_verdict()
-        assert registry.kiro_cli_offers_kas() is True
-
-    def test_kas_not_selectable_spends_no_spawn(self, registry, monkeypatch):
-        """A policy that denies KAS keeps the pick on v2 without probing."""
-        self._stored_is_kiro(monkeypatch)
-        registry.apply_selectable_denials({ACP_BACKEND_KAS})
-
-        def _boom():
-            raise AssertionError("must not probe when KAS is not selectable")
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _boom)
-        try:
-            registry.ensure_kiro_cli_kas_verdict()
-        finally:
-            registry.apply_selectable_denials(set())
-        assert registry.kiro_cli_offers_kas() is False
-
-    def test_concurrent_callers_probe_exactly_once(self, registry, monkeypatch):
-        """Two threads reaching the helper at once still run the one spawn once."""
-        import threading
-
-        self._stored_is_kiro(monkeypatch)
-        start = threading.Barrier(8, timeout=10)
-        calls = {"n": 0}
-        lock = threading.Lock()
-
-        def _verdict():
-            with lock:
-                calls["n"] += 1
-            return (True, None)
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _verdict)
-
-        def _run():
-            # A bounded barrier: if a sibling thread failed to start, this raises
-            # BrokenBarrierError on the timeout instead of waiting forever.
-            start.wait()
-            registry.ensure_kiro_cli_kas_verdict()
-
-        threads = [threading.Thread(target=_run) for _ in range(8)]
-        started: list[threading.Thread] = []
-        try:
-            for t in threads:
-                t.start()
-                started.append(t)
-        finally:
-            # A rejected Thread.start() must not strand the threads already parked
-            # at the barrier: abort it so their bounded wait returns, then join each
-            # with a timeout and assert none is left running.
-            if len(started) != len(threads):
-                start.abort()
-            for t in started:
-                t.join(timeout=15)
-            assert not any(t.is_alive() for t in started), "a probe thread did not finish"
-        assert len(started) == len(threads)
-        assert calls["n"] == 1
-        assert registry.kiro_cli_offers_kas() is True
+        _floor_monkeypatch.setattr(backends, "_selectable", {"claude", "codex"})
+        cfg = _load_agent_config({"acp_backend": malformed}, tmp_path)
+        assert cfg.agent.acp_backend == "claude"

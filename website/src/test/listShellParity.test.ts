@@ -101,23 +101,14 @@ describe('list shell parity — sessions sidebar and members roster share one re
     // structural pins above while moving both pages together off the sidebar's
     // documented look. These are the sidebar's own classes as of extraction.
     expect(shell.LIST_SHELL_CLS).toBe('sidebar sidebar-inner bg-bg-elevated border border-border rounded-xl shadow-sm')
-    expect(shell.LIST_HEADER_CLS).toBe('flex justify-between items-center px-2 mt-0.5 h-10')
+    expect(shell.LIST_HEADER_CLS).toBe('flex justify-between items-center pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10')
     expect(shell.LIST_TITLE_CLS).toBe('sessions-panel-title text-sm font-semibold text-text-strong tracking-[.04em] truncate')
-    expect(shell.LIST_BODY_CLS).toBe('flex-1 min-h-0 overflow-y-auto scrollbar-none p-2 pt-[var(--list-dock-h,0.5rem)] scroll-pt-[var(--list-dock-h,0.5rem)]')
+    expect(shell.LIST_BODY_CLS).toBe('flex-1 min-h-0 overflow-y-auto scrollbar-none isolate p-2 pt-[var(--list-dock-h,0.5rem)] scroll-pt-[var(--list-dock-h,0.5rem)]')
     expect(shell.ROW_BOX_CLS).toBe('pl-3.5 pr-3 py-2 rounded-md')
     expect(shell.ROW_IDLE_CLS).toBe('text-muted hover:text-text hover:bg-bg-hover')
     expect(shell.ROW_ACTIVE_CLS).toBe('text-text-strong bg-accent-subtle')
     expect(shell.ROW_TITLE_CLS).toBe('text-[13px] leading-[20px]')
     expect(shell.ROW_STATUS_CLS).toBe('text-[11px] leading-[16px]')
     expect(shell.ROW_META_CLS).toBe('text-[10px] leading-[12px]')
-  })
-
-  it('the Notes rail mirrors the row type scale by value (it is styled inline)', () => {
-    // apps/md-notebook cannot import class strings; its RAIL_TYPE copies the
-    // three sizes. Pin the copy so a change here is a change there too.
-    const rail = read('apps', 'md-notebook', 'constants.ts')
-    for (const [px, lh] of [['13px', '20px'], ['11px', '16px'], ['10px', '12px']]) {
-      expect(rail, `RAIL_TYPE must carry ${px}/${lh}`).toMatch(new RegExp(`fontSize: '${px}', lineHeight: '${lh}'`))
-    }
   })
 })

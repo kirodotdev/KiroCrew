@@ -3,6 +3,7 @@
  *  reorder. */
 import { type CollisionDetection, type Collision, type DroppableContainer, type ClientRect, closestCenter, pointerWithin } from '@dnd-kit/core'
 import { pointerWithinDeepest, closestEdge } from '../../../components/dnd'
+import { withPinPlace, withoutFarPinDrops } from './pinDrop'
 
 /**
  * Whether the pointer sits in the nest band of a collided folder's HEADER.
@@ -308,9 +309,11 @@ export const sidebarCollision: CollisionDetection = (input) => {
   // pane wins only when nothing in the sidebar contains the pointer.
   const sidebarContainers = args.droppableContainers.filter(c => {
     const d = c.data?.current as { type?: string; container?: string } | undefined
-    if (d?.type === CHAT_PANE_DROP_TYPE) return false
+    if (d?.type === CHAT_PANE_DROP_TYPE || d?.type === SPLIT_PANE_DROP_TYPE) return false
+    // A pinned row takes any session drag from its own container: a pinned one
+    // moves in the pinned order, an unpinned one joins it there (pinDrop.ts).
     if (d?.type === 'pinned-session') {
-      return activeData?.pinned === true && d.container === activeData.container
+      return !!activeData?.container && d.container === activeData.container
     }
     // An unpinned row is a manual-order target for unpinned drags in its own
     // container only: over another folder's rows the drag resolves to that
@@ -328,8 +331,46 @@ export const sidebarCollision: CollisionDetection = (input) => {
   const headerHit = folderDropHeaderHit(args, sidebarContainers)
   if (headerHit) return [headerHit]
   const within = pointerWithinDeepest({ ...args, droppableContainers: sidebarContainers })
-  if (within.length) return within
-  const paneWithin = pointerWithinDeepest(args)
+  if (within.length) return withPinPlace(within, activeData, args.pointerCoordinates, args.droppableRects)
+  // A pinned drag released on an unpinned row of its OWN container (the Flat
+  // lane, which has no folder target around its rows): that row takes no pinned
+  // drag, and the nearest-edge fallback below would hand the drop to a
+  // neighbouring pinned row and save a reorder. Resolve to the row itself, which
+  // the drop handler ignores, so the pinned order stays as it was. This runs
+  // before the pane step: in the narrow Sessions drawer the chat pane lies under
+  // the rows, and the pane would otherwise take the drop and add the session to
+  // the open chat's draft.
+  if (activeData?.pinned === true && args.pointerCoordinates) {
+    const ownRow = pointerWithinDeepest({
+      ...args,
+      droppableContainers: args.droppableContainers.filter(c => {
+        const d = c.data?.current as { type?: string; container?: string } | undefined
+        return d?.type === 'manual-session' && d.container === activeData.container
+      }),
+    })
+    if (ownRow.length) return ownRow
+  }
+  // Only the pane zones here (the chat pane and the Split View panes). The rows
+  // filtered out above are still in `args`, so reading every droppable let a row
+  // from ANOTHER container win this step: a session dragged out of a folder onto
+  // an unfiled row that no eligible target contained resolved to that row, the
+  // drop handler ignored it, and the session stayed in its folder. A pointer on
+  // such a row is still in the sidebar, so the pane does not win there either;
+  // the drop falls through to the nearest sidebar target below.
+  const isPane = (c: DroppableContainer) => {
+    const type = (c.data?.current as { type?: string } | undefined)?.type
+    return type === CHAT_PANE_DROP_TYPE || type === SPLIT_PANE_DROP_TYPE
+  }
+  const onSidebarRow = pointerWithin({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(c => {
+      const type = (c.data?.current as { type?: string } | undefined)?.type
+      return type === 'manual-session' || type === 'pinned-session'
+    }),
+  }).length > 0
+  const paneWithin = onSidebarRow
+    ? []
+    : pointerWithinDeepest({ ...args, droppableContainers: args.droppableContainers.filter(isPane) })
   if (paneWithin.length) return paneWithin
   // No pointer coordinates (keyboard / synthetic) and no sidebar droppable at
   // all: the pane is the only conceivable target, so degrade to closestCenter
@@ -343,8 +384,13 @@ export const sidebarCollision: CollisionDetection = (input) => {
   // measured to the rect's EDGE (closestEdge), not its center: a pointer a
   // fraction of a px outside a tall expanded folder is half that folder's
   // height from its center, so closestCenter would hand the drop to a small
-  // sibling instead.
-  return closestEdge({ ...args, droppableContainers: sidebarContainers })
+  // sibling instead. A pinned row the drop would pin onto stays a candidate only
+  // within one row height (withoutFarPinDrops), so a release far from the
+  // pinned rows does not pin the session.
+  return withPinPlace(
+    withoutFarPinDrops(closestEdge({ ...args, droppableContainers: sidebarContainers }), activeData, args.droppableRects),
+    activeData, args.pointerCoordinates, args.droppableRects,
+  )
 }
 
 /** True when the droppable's node sits under an `[inert]` ancestor, the
@@ -364,6 +410,11 @@ function insideHiddenSubtree(container: DroppableContainer): boolean {
 // group). Re-pointing chatDropTarget at a wrapper shared with the sidebar
 // would break it.
 export const CHAT_PANE_DROP_TYPE = 'chat-pane-ref'
+
+/** Droppable `type` for a Split View pane, which shows the dropped session in
+ *  that pane. Portaled into the pane's own leaf inside the same chat-pane host,
+ *  so the invariant above holds for it too. */
+export const SPLIT_PANE_DROP_TYPE = 'split-pane'
 
 /** Approximate height (px) of a folder header row. For root folder drags the
  *  MIDDLE 25%–75% of this band re-parents INTO the folder; the top/bottom

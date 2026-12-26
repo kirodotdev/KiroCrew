@@ -49,7 +49,7 @@ def _install_ceiling(policy_body, *, edition=None, monkeypatch=None):
     """Compose a context carrying the given policy and install it as active.
 
     ``edition`` is switched only after the base context is composed: an
-    enterprise build refuses to compose without its central policy, and the
+    LTS build refuses to compose without its central policy, and the
     policy under test is installed here directly rather than fetched.
     """
     from kiro_crew.config.loader import KiroCrewConfig
@@ -69,9 +69,7 @@ def _by_scope(snapshot):
     return {row["scope"]: row for row in snapshot["scopes"]}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Byte-identical standalone default
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoPolicyDefault:
     def test_no_policy_no_profile_all_ungoverned(self, profiles_dir):
         _install_ceiling(None)
@@ -87,10 +85,10 @@ class TestNoPolicyDefault:
         assert all(row["source"] == "ungoverned" for row in snap["scopes"])
         assert all(row["governed"] is False for row in snap["scopes"])
 
-    def test_enterprise_unnamed_scope_reports_the_baseline(self, profiles_dir, monkeypatch):
-        # An enterprise build answers an unnamed scope from the built-in baseline,
+    def test_lts_unnamed_scope_reports_the_baseline(self, profiles_dir, monkeypatch):
+        # An LTS build answers an unnamed scope from the built-in baseline,
         # so the viewer must not call it "ungoverned" (RFC D3).
-        _install_ceiling({"version": 1, "boot": {}}, edition="enterprise", monkeypatch=monkeypatch)
+        _install_ceiling({"version": 1, "boot": {}}, edition="lts", monkeypatch=monkeypatch)
         rows = _by_scope(build_governance_policy_snapshot())
 
         assert rows["capabilities.browse"]["governed"] is True
@@ -110,9 +108,7 @@ class TestNoPolicyDefault:
         assert not any(row["scope"].startswith("folders.") for row in snap["scopes"])
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A governing policy — per-archetype source + detail
-# ──────────────────────────────────────────────────────────────────────────
 class TestGoverningPolicy:
     @pytest.fixture
     def snapshot(self, profiles_dir):
@@ -164,7 +160,7 @@ class TestGoverningPolicy:
         assert "deny" not in row["detail"]
 
     def test_detail_never_leaks_rule_contents(self, snapshot):
-        # Security invariant (GPT HIGH): no serialized detail — at any nesting
+        # Security invariant: no serialized detail — at any nesting
         # depth — may carry the raw allow/deny entry LISTS. Walk every scope's
         # detail recursively and assert the string patterns never appear.
         SECRET = {"git push*", "*rm -rf /*", "read", "grep", "researcher", "slack", "E0123"}
@@ -220,9 +216,7 @@ class TestGoverningPolicy:
             assert by[scope]["source"] == "ungoverned"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Host-surface profile resolution + intersection
-# ──────────────────────────────────────────────────────────────────────────
 class TestHostProfileIntersection:
     def test_host_bound_profile_intersects_policy(self, profiles_dir):
         _install_ceiling(
@@ -280,9 +274,7 @@ class TestHostProfileIntersection:
         assert "allow" not in apps["detail"]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Whose ceiling a row describes (host-surface vs install-wide)
-# ──────────────────────────────────────────────────────────────────────────
 class TestScopeAttribution:
     """A host-profile pin is ONE surface's posture, and must say so.
 
@@ -467,14 +459,13 @@ class TestScopeAttribution:
         assert snap["other_bound_surfaces"] == []
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Endpoint behavior (GET-only, fail-safe for display)
-# ──────────────────────────────────────────────────────────────────────────
 class TestEndpoint:
     async def _call(self):
-        # aiohttp request is unused by the handler (no body / match_info), so a
-        # bare sentinel suffices — the handler only offloads the snapshot build.
-        return await api_governance_policy(object())  # type: ignore[arg-type]
+        # The handler reads no body or match_info; it asks the owner gate, which a
+        # caller with no app claim (an internal caller) passes, then offloads the
+        # snapshot build. A mapping is enough for that claim lookup.
+        return await api_governance_policy({})  # type: ignore[arg-type]
 
     @pytest.mark.asyncio
     async def test_get_returns_json_snapshot(self, profiles_dir):

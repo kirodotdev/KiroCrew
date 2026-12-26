@@ -66,6 +66,12 @@ CANONICAL: dict[str, dict] = {
     },
     "session/class": {"memory": "persistent", "app": "secretary", "channel": True},
     "session/closed": {"reason": "reset"},
+    "session/carried": {
+        "fold": "ledger",
+        "slot": "dashboard:3",
+        "version": 4,
+        "state": '{"goal":"land the projection change","phase":"implementation"}',
+    },
     "session/adopted": {
         "parent": {"slot": "chat-9", "sid": "acp-sess-adopter"},
         "previous_parent": {"slot": "chat-3", "sid": "acp-sess-former"},
@@ -159,6 +165,14 @@ CANONICAL: dict[str, dict] = {
         "by": "host",
         "cause": "no_budget",
     },
+    "approval/bridged": {
+        "turn": 3,
+        "approval_id": "a-1",
+        "transport": "slack",
+        "outcome": "approved",
+        "channel": "system.agent",
+        "actor": "U-OWNER",
+    },
     "model/selected": {"model": "claude-fallback", "source": "fallback", "turn": 3},
     "compaction/applied": {"pct_before": 82.0, "pct_after": 41.0, "freed_pct": 41.0},
     "plan/updated": {
@@ -226,20 +240,6 @@ CANONICAL: dict[str, dict] = {
         },
         "facts_omitted": [],
         "observed_at": 1789000002.5,
-    },
-    "radar/recorded": {
-        "crew_id": "c_0a1b2c3d",
-        "owner": "kirodotdev",
-        "repo": "KiroCrew",  # brand-ok: the repository name
-        "number": 2251,
-        "phase": "implementing",
-        "next": "add the Windows branch to _safe_chmod",
-        "tried": {"approach": "hasattr guard", "rejected_because": "loses the ACL"},
-        "branch": "fix/safe-chmod-2251",
-        "pr_number": 2271,
-        "ci_state": {"state": "running", "round": 3},
-        "event": "entered implementing: the test already fails",
-        "event_kind": "implement",
     },
     "work/recorded": {
         "slot": "dashboard:3",
@@ -351,6 +351,11 @@ CANONICAL: dict[str, dict] = {
         "member": "trader",
         "crew_key": "9f2c" + "0" * 60,
     },
+    "dashboard/stale_wake": {
+        "actor": "gateway",
+        "reason": "stale_fields",
+        "fields": ["headline", "open_risks"],
+    },
     "guide/finished": {"guide_id": "g_0a1b2c3d4e5f", "status": "completed"},
     # A whole working set lost at once: of sixteen listed tabs none comes back, and
     # all sixteen stay in the reopen seed. ``kept`` counts the SET rather than this
@@ -385,8 +390,9 @@ def test_every_type_written_today_is_declared_and_nothing_else_is():
     # would declare a shape no site produces, and the first emitter to land would
     # have to satisfy a contract written without it. Each type that joins does so
     # because KNOWN_TYPES is derived from this registry: an undeclared type in a
-    # log stops every later fold of it. Bump the count when a new writer lands.
-    assert len(SESSION_ENTRY_TYPES) == 51
+    # log stops every later fold of it. The set equality below pins the membership;
+    # a stored total beside it would only be a line every new writer edits.
+    assert SESSION_ENTRY_TYPES
     # Nine types the vocabulary owns that nothing writes. Declaring one would state
     # a shape no writer produces, and the first emitter to land would have to
     # satisfy a contract written without it. They pass through undeclared instead.
@@ -420,6 +426,19 @@ def test_the_canonical_examples_cover_exactly_the_declared_types():
     assert set(CANONICAL) == set(SESSION_ENTRY_TYPES)
 
 
+def test_a_retired_type_stays_known_to_the_folds_and_is_refused_to_writers():
+    # A log an earlier build wrote holds the retired types, so a folding reader must pass
+    # them by; nothing may append one, so each is undeclared and its domain unowned.
+    from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES
+    from kiro_crew.crew_log.schema import KIND_SESSION, TYPE_OWNERSHIP
+
+    assert reg.RETIRED_SESSION_ENTRY_TYPES == {"radar/recorded"}
+    for entry_type in reg.RETIRED_SESSION_ENTRY_TYPES:
+        assert entry_type in KNOWN_TYPES
+        assert entry_type not in SESSION_ENTRY_TYPES
+        assert entry_type.split("/", 1)[0] not in TYPE_OWNERSHIP[KIND_SESSION]
+
+
 def test_the_actor_enum_is_the_emitters_own_set():
     # Enforced BECAUSE the emitter clamps to this set: declaring a different one
     # would refuse a value the emitter is willing to write.
@@ -431,12 +450,10 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
     # vocabulary that arrives from a provider, the gateway's teardown reasons or a
     # subagent runtime would turn "the upstream set grew" into a lost entry.
     #
-    # The two actor sets, the ledger's event_kind, the observation's producer, a plan
-    # row's state and the radar ledger's three vocabularies are the only ones a producing
-    # site clamps: a plan row's state is computed as done-or-open from one boolean, so a
-    # third value has no path to the entry, and the crew store refuses an unknown phase
-    # or event kind before anything is appended, and coerces an unknown skip scope to
-    # ``other``, so no value outside these sets ever reaches an entry. A type with no
+    # The two actor sets, the ledger's event_kind, the observation's producer and a plan
+    # row's state are among the ones a producing site clamps: a plan row's state is
+    # computed as done-or-open from one boolean, so a third value has no path to the
+    # entry, and no value outside these sets ever reaches an entry. A type with no
     # producing site cannot qualify, however small its spec vocabulary looks: there
     # is no code enforcing the set, so the first resolver to report a value outside
     # it would have the entry refused rather than recorded.
@@ -452,9 +469,6 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
         ("ledger/recorded", "event_kind"),
         ("object/observed", "producer"),
         ("plan/updated", "state"),
-        ("radar/recorded", "phase"),
-        ("radar/recorded", "scope"),
-        ("radar/recorded", "event_kind"),
         # The relay sets ``source`` from its own closer-type table, so no other value
         # can reach the entry.
         ("work/charged", "source"),
@@ -506,6 +520,11 @@ _EMIT_PRIMITIVES: dict[str, int] = {
     # and the dashboard disagreeing. Its two callers pass the type as a LITERAL so
     # this extractor can still read the vocabulary off the syntax.
     "_append_dashboard": 1,
+    # The pending-open append: replays entries held for the unit, then appends this one.
+    "write_when_opened": 1,
+    # The work ledger's slot-lane append (``ledger/recorded``): one job decides the unit,
+    # appends and publishes the order. Its caller passes a LITERAL type.
+    "_record_on_slot_lane": 1,
 }
 
 

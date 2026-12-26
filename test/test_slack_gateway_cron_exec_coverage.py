@@ -31,6 +31,7 @@ from kiro_crew.cron import CronStoreBusy
 from kiro_crew.dashboard import chat_persistence
 from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND
 from kiro_crew.slack import gateway as gw
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
@@ -461,16 +462,26 @@ class TestVettingHoldsAtClaimTime:
     def test_the_message_arm_has_no_pool_queue_between_vet_and_dispatch(self):
         """Disposition for the third gate site, by measurement not assertion.
 
-        The gateway has four fire-time gate sites and two pool dispatches, both in the
-        command/script blocks, so neither LLM arm queues between vet and dispatch. A
-        dispatch added after the message gate fails this test.
+        The gateway has five fire-time gate sites and two pool dispatches, both in the
+        command/script blocks, so neither LLM arm queues between vet and dispatch. The
+        Crew API schedule arm in cron_fire.py gates as a message and runs its turn on the
+        loop (``crew_api_schedule_runs.fire``), with no pool dispatch. A dispatch added
+        after a message gate fails this test.
         """
         slack_dir = Path(gw.__file__).resolve().parent
         runtime = slack_dir / "gateway_runtime"
-        # The message arm runs on from its gate in cron_fire.py through cron_turn.py,
-        # cron_delivery.py and cron_failure.py, so those, then the facade, come last.
+        # The message arm runs on from its gate in cron_fire.py through cron_turn.py or
+        # cron_turn_sequence.py, cron_delivery.py and cron_failure.py, so those, then the
+        # facade, come last.
         message_path = [
-            runtime / f"{n}.py" for n in ("cron_fire", "cron_turn", "cron_delivery", "cron_failure")
+            runtime / f"{n}.py"
+            for n in (
+                "cron_fire",
+                "cron_turn",
+                "cron_turn_sequence",
+                "cron_delivery",
+                "cron_failure",
+            )
         ]
         source = "\n".join(
             path.read_text(encoding="utf-8")
@@ -482,7 +493,7 @@ class TestVettingHoldsAtClaimTime:
         )
         gate_sites = source.count("await _await_cron_fire_time_gate(")
         pool_sites = source.count("await run_in_cron_pool(")
-        assert gate_sites == 4, f"gate-site count changed ({gate_sites}); re-audit the sweep"
+        assert gate_sites == 5, f"gate-site count changed ({gate_sites}); re-audit the sweep"
         assert pool_sites == 2, f"pool-dispatch count changed ({pool_sites}); re-audit the sweep"
         message_gate = source.index('tool_name="cron_message_dispatch"')
         assert (
@@ -702,13 +713,20 @@ class TestTheVetIsAnAccountedBudgetTerm:
         "kind,runner",
         [("command", "run_command_sandboxed"), ("script", "run_script_sandboxed")],
     )
-    async def test_the_guard_outlives_a_payload_started_after_a_slow_vet(self, kind, runner):
+    async def test_the_guard_outlives_a_payload_started_after_a_slow_vet(
+        self, kind, runner, manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+    ):
         """The guard must still be held when the payload finishes.
 
         Otherwise the next fire can run the same command concurrently. Both call sites
         are covered; the script site's default timeout is 30s against 300s and its vet
         also reads the body, so it is the tighter one.
+
+        The vet's bound is read off the gateway's clock, which the vet advances by
+        exactly ``vet_secs``: a runner stall inside the real sleep cannot carry the
+        measured vet past its bound and refuse the payload.
         """
+        manual_clock.install(monkeypatch, gw)
         orch = _make_orchestrator()
         job = _job(
             **{kind: "probes.py:check" if kind == "script" else "curl example.com"},
@@ -733,6 +751,7 @@ class TestTheVetIsAnAccountedBudgetTerm:
             calls.append(1)
             if len(calls) > 1:  # the CLAIM-time call; fire-time stays instant
                 time.sleep(vet_secs)
+                manual_clock.advance(vet_secs)
             return ""
 
         def _payload(*_args: Any, **_kwargs: Any) -> dict[str, str]:
@@ -972,6 +991,12 @@ class TestDeliverScriptResult:
                 assert await cb(job) == "orphaned"
         orch.dashboard_state.notify.assert_called_once()
         assert orch.dashboard_state.notify.call_args[0][2] == "orphaned"
+        # The note names the stored result it carries.
+        assert job.last_result_ts > 0
+        assert orch.dashboard_state.notify.call_args.kwargs["meta"] == {
+            "job_id": job.id,
+            "result_ts": job.last_result_ts,
+        }
 
     @pytest.mark.asyncio
     async def test_rehydration_reads_the_transcript_off_the_loop(self):
@@ -1000,7 +1025,7 @@ class TestDeliverScriptResult:
                 assert await cb(job) == "cold session"
         assert threads, (
             "the off-loop prefetch never ran: either the read is happening inline "
-            "on the loop again (the #7408 defect) or this seam moved"
+            "on the loop again or this seam moved"
         )
         assert threads == [False], f"transcript read ran on the event loop: {threads}"
 
@@ -1058,6 +1083,63 @@ class TestDeliverScriptResult:
             assert await cb(job) == "finished"
         svc.defer_removal.assert_called_once_with(job.id)
 
+    @pytest.fixture
+    def governed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+        """Install a ceiling and one profile in a temp profiles dir; return the audit double."""
+        import json
+
+        from governance_chokepoints_helpers import _install
+
+        from kiro_crew.platform import governance_profiles as gp
+
+        profiles = tmp_path / "profiles"
+        profiles.mkdir()
+        monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+        audit = MagicMock(name="sel")
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+
+        def _apply(profile: dict[str, Any]) -> MagicMock:
+            (profiles / f"{profile['name']}.json").write_text(json.dumps(profile), encoding="utf-8")
+            gp.reset_store()
+            _install({"version": 1, "boot": {"fail_closed": True}})
+            return audit
+
+        yield _apply
+        gp.reset_store()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["allow", "deny"])
+    async def test_a_report_reaches_the_jobs_channel_only_while_its_profile_permits(
+        self, governed: Any, mode: str
+    ) -> None:
+        """A ``--channel`` job's Report is posted there under its cron profile's ``channels``."""
+        audit = governed(
+            {
+                "name": "cron",
+                "bind": {"type": "surface", "id": "cron"},
+                "channels": {"members": {"mode": mode, mode: ["slack"]}},
+            },
+        )
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        orch.slack = MagicMock()
+        orch.slack.post_message = AsyncMock(return_value="111.9")
+        job = _job(script="probes.py:check", session_key="", channel="C1")
+        result = {"status": "report", "message": "still red"}
+        async with _cron_cb(orch, script_result=result) as cb:
+            assert await cb(job) == "still red"
+        orch.dashboard_state.notify.assert_called_once()
+        [row] = [c.kwargs for c in audit.log_governance_decision.call_args_list]
+        assert (row["session_key"], row["scope"]) == (f"cron:{job.id}", "channels")
+        if mode == "allow":
+            assert row["outcome"] == "allowed"
+            [call] = orch.slack.post_message.await_args_list
+            assert call.args[0] == "C1"
+            assert "still red" in call.args[1]
+        else:
+            assert row["outcome"] == "denied"
+            orch.slack.post_message.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_silent_job_delivers_nothing(self):
         """A silent job's Report reaches neither a slot nor the bell."""
@@ -1069,3 +1151,31 @@ class TestDeliverScriptResult:
             assert await cb(job) == "quiet"
         orch.dashboard_state.notify.assert_not_called()
         orch.dashboard_state.get_slot.assert_not_called()
+
+
+class TestJobEnvReachesTheRunner:
+    """A script or command job hands its own ``env`` block to the sandboxed runner."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kind,runner",
+        [("command", "run_command_sandboxed"), ("script", "run_script_sandboxed")],
+    )
+    async def test_the_runner_is_handed_the_job_env(self, kind, runner):
+        orch = _make_orchestrator()
+        job = _job(
+            **{kind: "probes.py:check" if kind == "script" else "echo hi"},
+            env={"K6_ENV": "1"},
+        )
+        seen: list[Any] = []
+
+        def _runner(*args: Any, **_kwargs: Any) -> dict[str, str]:
+            seen.append(args)
+            return {"status": "ok", "output": "hi"}
+
+        async with _cron_cb(orch) as cb:
+            with patch.object(gw, runner, _runner):
+                await cb(job)
+
+        assert len(seen) == 1
+        assert {"K6_ENV": "1"} in seen[0]

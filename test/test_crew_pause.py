@@ -1,4 +1,4 @@
-"""Ultra Mode "Pause all" / "Resume all": the pause record and the rules it drives.
+"""Conductor mode "Pause all" / "Resume all": the pause record and the rules it drives.
 
 Pause stops every running crew member at every depth and leaves one that waits on
 the person alone; while it stands the root and the stopped members start no turn,
@@ -18,10 +18,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from skill_script_helpers import skill_text
+from windows_sim import read_sharing_violation, read_text_sharing_violation
 
-from kiro_crew import crew_mode, crew_pause, platform_compat
+from kiro_crew import atomic_write, crew_mode, crew_pause, platform_compat
+from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.turn_dispatch import mark_turn_unstarted
 from kiro_crew.testing.wait import until_parked
+
+
+def _yielding(serialize):
+    """The state's ``serialize_slots_yielding`` over a stub's synchronous rows."""
+
+    async def serialize_slots_yielding(**kwargs):
+        return serialize(**kwargs)
+
+    return serialize_slots_yielding
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +42,12 @@ def _pause_store(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(crew_pause, "_path", lambda: path)
     _floor_monkeypatch.setattr(crew_pause, "_loaded_from", None)
     _floor_monkeypatch.setattr(crew_pause, "_records", {})
-    _floor_monkeypatch.setattr(crew_pause, "_RESUMING", set())
+    # raising=False: prove.py runs these tests on the base module, which lacks them.
+    _floor_monkeypatch.setattr(crew_pause, "_stored", {}, raising=False)
+    _floor_monkeypatch.setattr(crew_pause, "_memory_only", {}, raising=False)
+    _floor_monkeypatch.setattr(crew_pause, "_continuing", set(), raising=False)
+    _floor_monkeypatch.setattr(crew_pause, "_resuming", {})
+    _floor_monkeypatch.setattr(crew_pause, "_unsaved", False)
     _floor_monkeypatch.setattr(crew_mode, "_known_roots", set())
     _floor_monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {})
     return path
@@ -38,7 +55,10 @@ def _pause_store(tmp_path, _floor_monkeypatch):
 
 def _forget_memory() -> None:
     """What a gateway restart does to the in-memory copy, before the preload has run."""
-    crew_pause._records.clear()
+    crew_pause._records = {}
+    crew_pause._stored = {}
+    crew_pause._memory_only = {}
+    crew_pause._resuming = {}
     crew_pause._loaded_from = None
 
 
@@ -111,6 +131,30 @@ def test_a_pause_file_too_big_to_read_back_is_never_written(_pause_store, monkey
     assert crew_pause.record("root")["stopped"] == ["w1"]
 
 
+@pytest.mark.parametrize("cause", ["disk_full", "size_cap"])
+def test_a_turn_owed_when_its_write_is_refused_is_still_continued(_pause_store, monkeypatch, cause):
+    crew_pause.pause("root", ["w1", "w2"], ["w1"])
+
+    def _fail(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as mp:
+        if cause == "disk_full":
+            mp.setattr(crew_pause, "atomic_write", _fail)
+        else:  # the file is at the cap, so adding w2 would pass it
+            mp.setattr(crew_pause, "MAX_FILE_BYTES", _pause_store.stat().st_size)
+        # The dispatch gate ends w2's held turn, and the write of that obligation fails.
+        assert crew_pause.owe_turn("w2") is True
+    # Resume all still finds it owed, so it continues w2.
+    assert crew_pause.record("root")["stopped"] == ["w1", "w2"]
+    if cause == "disk_full":
+        # Once the disk recovers, the gate's next refusal stores it for a restart.
+        assert crew_pause.owe_turn("w2") is True
+        _restart()
+        assert crew_pause.record("root")["owed"] == ["w2"]
+    assert crew_pause.resume("root")["stopped"] == ["w1", "w2"]
+
+
 @pytest.mark.parametrize(
     "body", ["{not json", '{"paused": {"root": {"tree": 1, "held": "w1", "stopped": null}}}']
 )
@@ -122,6 +166,31 @@ def test_a_damaged_file_pauses_nothing(_pause_store, body):
     rec = crew_pause.record("root")
     assert rec is None or rec["held"] == rec["tree"] == rec["stopped"] == []
     assert not crew_pause.holds_turn("w1")
+
+
+def test_a_pause_file_that_cannot_be_read_is_read_again_and_never_written_over(
+    _pause_store, monkeypatch
+):
+    crew_pause.pause("rootA", ["w1"], ["w1"])
+    before = _pause_store.read_bytes()
+    _forget_memory()
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    # Held open by another program for longer than the read retry waits.
+    name = _pause_store.name
+    with (
+        read_sharing_violation(match=name, times=10_000),
+        read_text_sharing_violation(match=name, times=10_000),
+    ):
+        crew_pause.load()  # the startup preload: logged, never raised
+        with pytest.raises(OSError):
+            crew_pause.pause("rootB", ["w2"], ["w2"])
+    assert _pause_store.read_bytes() == before
+    # Once the hold ends, the next read finds rootA paused without a restart.
+    crew_pause.load()
+    assert crew_pause.root_paused("rootA") and crew_pause.holds_turn("w1")
+    crew_pause.pause("rootB", ["w2"], ["w2"])
+    _restart()
+    assert crew_pause.root_paused("rootA") and crew_pause.root_paused("rootB")
 
 
 # ── the routes ─────────────────────────────────────────────────────────────────
@@ -169,7 +238,10 @@ def _state(rows: list[dict[str, Any]], slots: dict[str, Any] | None = None) -> A
 
     slots = slots if slots is not None else {r["key"]: _fake_slot(r["key"]) for r in rows}
     return SimpleNamespace(
-        serialize_slots=serialize_slots, get_slot=slots.get, push_slots_update=lambda: None
+        serialize_slots=serialize_slots,
+        serialize_slots_yielding=_yielding(serialize_slots),
+        get_slot=slots.get,
+        push_slots_update=lambda: None,
     )
 
 
@@ -213,6 +285,22 @@ def routes(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pause_and_resume_all_run_on_the_default_conductor(routes):
+    """Pause all / Resume all on a crew whose root runs conductor mode's default agent."""
+    assert crew_mode.DEFAULT_CREW_MODE_AGENT == "kirocrew-conductor"
+    tree = [dict(r) for r in _TREE]
+    tree[0]["agent"] = crew_mode.DEFAULT_CREW_MODE_AGENT
+    resp = await routes.handler.api_crew_pause(_req(_state(tree)))
+    assert resp.status == 200, resp.text
+    assert json.loads(resp.text)["stopped"] == ["w1", "w3"]
+    assert crew_pause.record("root")["stopped"] == ["root", "w1", "w3"]
+    resp = await routes.handler.api_crew_resume(_req(_state(tree)))
+    assert resp.status == 200, resp.text
+    assert sorted(routes.calls["continue"]) == ["root", "w1", "w3"]
+    assert crew_pause.record("root") is None
+
+
+@pytest.mark.asyncio
 async def test_pause_stops_every_running_member_at_every_depth_and_leaves_needs_you(routes):
     resp = await routes.handler.api_crew_pause(_req(_state(_TREE)))
     assert resp.status == 200, resp.text
@@ -244,6 +332,40 @@ async def test_a_stop_the_compaction_declined_is_not_counted_as_stopped(routes, 
     assert crew_pause.record("root")["stopped"] == ["root", "w1"]
     # Still held, so its turn's end starts nothing.
     assert crew_pause.holds_turn("w3")
+
+
+@pytest.mark.asyncio
+async def test_a_root_turn_the_compaction_kept_running_is_named_not_stopped(routes, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    async def _stop(state: Any, slot: Any, **kw: Any) -> dict[str, Any]:
+        return {"ok": True, "info": "compacting"} if slot.key == "root" else {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop)
+    resp = await routes.handler.api_crew_pause(_req(_state(_TREE)))
+    body = json.loads(resp.text)
+    assert body["stopped"] == ["w1", "w3"] and body["not_stopped"] == ["root"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_stop_is_not_counted_as_stopped(routes, monkeypatch):
+    """A stop refused with ``ok: False`` and no ``info`` (a cron run the pause may
+    not cancel) stopped nothing, so Resume all owes it no Continue."""
+    from kiro_crew.dashboard import chat_handlers
+
+    async def _stop(state: Any, slot: Any, **kw: Any) -> dict[str, Any]:
+        if slot.key == "w3":
+            return {"ok": False, "code": "owner_only", "error": "refused"}
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop)
+    resp = await routes.handler.api_crew_pause(_req(_state(_TREE)))
+    body = json.loads(resp.text)
+    assert body["stopped"] == ["w1"] and body["not_stopped"] == ["w3"]
+    assert crew_pause.record("root")["stopped"] == ["root", "w1"]
+
+    await routes.handler.api_crew_resume(_req(_state(_TREE)))
+    assert "w3" not in routes.calls["continue"]
 
 
 @pytest.mark.asyncio
@@ -352,7 +474,7 @@ async def test_a_restored_card_that_does_not_start_is_not_lost(routes, monkeypat
         if dropped:  # judged stale: the card is gone
             slot._queue.clear()
             slot.queue_depth = 0
-        return False  # otherwise parked (memory still preparing)
+        return False  # otherwise held back (sub-agents still running)
 
     monkeypatch.setattr(chat_handlers, "_start_next_queued_turn", _not_started)
     slots = {r["key"]: _fake_slot(r["key"]) for r in _TREE}
@@ -368,6 +490,81 @@ async def test_a_restored_card_that_does_not_start_is_not_lost(routes, monkeypat
         assert body["resumed"]["w1"] == "held" and "w1" not in routes.calls["continue"]
         assert slots["w1"]._queue[0][RESTORED_SEND_CHOSEN_KEY] is True
     assert not crew_pause.holds_turn("w1")
+
+
+@pytest.mark.parametrize("memory", ["not_ready", "ready", "task_unpublished"])
+@pytest.mark.asyncio
+async def test_resume_while_memory_prepares_never_parks_a_stopped_workers_card(
+    routes, monkeypatch, memory
+):
+    from kiro_crew import memory_startup
+    from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+    await routes.handler.api_crew_pause(_req(_state(_TREE)))
+    _restart()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in _TREE}
+    slots["w1"] = _fake_slot("w1", queued=1)
+    slots["w1"]._queue = [{"id": "q-restored", "content": "next step", RESTORED_QUEUE_KEY: True}]
+    state = _state(_TREE, slots)
+    # Memory is still preparing after the restart.
+    ready = memory == "ready"
+    if memory == "task_unpublished":  # the listener is up, the task not yet on the state
+        monkeypatch.setattr(memory_startup, "memory_startup_preparing", lambda: True)
+    else:
+        state.memory_startup_task = asyncio.get_running_loop().create_future()
+    if ready:  # it finishes within a turn's grace
+        asyncio.get_running_loop().call_soon(state.memory_startup_task.set_result, None)
+    elif memory == "not_ready":  # it does not
+        monkeypatch.setattr(memory_startup, "MEMORY_ADMISSION_WAIT_SECONDS", 0)
+    before = crew_pause.record("root")
+    resp = await routes.handler.api_crew_resume(_req(state))
+    if ready:
+        body = json.loads(resp.text)
+        assert body["resumed"]["w1"] == "drained" and "w1" in routes.calls["drain"]
+        assert not crew_pause.holds_turn("w1")
+    else:
+        # Its card would only park, and the drain after the park owes no
+        # Continue: the pause stays exactly as it was, stored, for a later Resume.
+        assert resp.status == 503 and json.loads(resp.text)["code"] == "memory_preparing"
+        assert routes.calls["drain"] == [] and routes.calls["continue"] == []
+        assert crew_pause.record("root") == before
+        _restart()
+        assert crew_pause.record("root") == before
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.asyncio
+async def test_a_members_continue_while_memory_prepares_keeps_it_paused(
+    tmp_path, monkeypatch, queued
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew import memory_startup
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_api import continue_turn
+    from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-w1")
+    if queued:  # a restored card; otherwise Continue would queue its own recovery entry
+        slot._queue = [{"id": "q-restored", "content": "next step", RESTORED_QUEUE_KEY: True}]
+    crew_pause.pause("chat-root", ["chat-w1"], ["chat-w1"])
+    state.memory_startup_task = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(memory_startup, "MEMORY_ADMISSION_WAIT_SECONDS", 0)
+    started = AsyncMock(return_value=False)
+    monkeypatch.setattr(chat_handlers, "_start_next_queued_turn", started)
+    continued = AsyncMock()
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", continued)
+    app = web.Application()
+    app["state"] = state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": "chat-w1"})
+    resp = await continue_turn.api_chat_slot_continue(req)
+    assert resp.status == 409 and json.loads(resp.text)["code"] == "crew_paused"
+    # Nothing parked and nothing continued: the pause still owes it its hand-back.
+    started.assert_not_awaited()
+    continued.assert_not_awaited()
+    assert crew_pause.record("chat-root")["stopped"] == ["chat-w1"]
+    assert crew_pause.holds_turn("chat-w1")
 
 
 @pytest.mark.asyncio
@@ -417,6 +614,73 @@ def test_a_turn_ended_while_resume_hands_back_is_left_to_that_resume():
     assert crew_pause.owe_turn("w2") is False
     crew_pause.forget_resuming(["w1"])
     assert crew_pause.owe_turn("w1") is False
+
+
+def test_a_restart_before_resume_hands_back_keeps_the_stopped_members_paused():
+    # Resume all dropped the record, then the gateway restarted before its
+    # hand-backs finished: the members still owed stay paused.
+    crew_pause.pause("root", ["w1", "w2", "w3"], ["root", "w1", "w2"])
+    crew_pause.resume("root")
+    crew_pause.forget_resuming(["w1"])  # w1 was handed back before the restart
+    _restart()
+    rec = crew_pause.record("root")
+    assert rec is not None and rec["stopped"] == ["root", "w2"] and rec["held"] == ["w2"]
+    assert crew_pause.holds_turn("w2") and not crew_pause.holds_turn("w1")
+    assert crew_pause.root_paused("root") and crew_pause.owe_turn("w2") is True
+    # The next Resume all continues them, and a later restart brings nothing back.
+    assert crew_pause.resume("root")["stopped"] == ["root", "w2"]
+    crew_pause.forget_resuming(["root", "w2"])
+    _restart()
+    assert crew_pause.record("root") is None
+
+
+def test_members_resume_could_not_hand_back_are_held_in_the_same_write(_pause_store):
+    crew_pause.pause("root", ["w1", "w2"], ["w1", "w2"])
+    crew_pause.resume("root")
+    crew_pause.forget_resuming(["w1", "w2"], root="root", pending=["w2"], root_pending=False)
+    stored = json.loads(_pause_store.read_text(encoding="utf-8"))
+    assert "resuming" not in stored and stored["paused"]["root"]["stopped"] == ["w2"]
+    _restart()
+    assert crew_pause.holds_turn("w2") and not crew_pause.holds_turn("w1")
+
+
+def test_a_refused_hand_back_write_still_frees_memory_and_keeps_the_file_owing(
+    _pause_store, monkeypatch
+):
+    crew_pause.pause("root", ["w1"], ["w1"])
+    crew_pause.resume("root")
+
+    def _fail(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(crew_pause, "atomic_write", _fail)
+        assert crew_pause.forget_resuming(["w1"]) is False
+        # The gate runs w1's turns again, though the write is still refused.
+        assert crew_pause.owe_turn("w1") is False
+    # The file still names it, so a restart before the next write holds it
+    # again rather than losing it.
+    assert json.loads(_pause_store.read_text(encoding="utf-8"))["resuming"] == {"root": ["w1"]}
+    _restart()
+    assert crew_pause.holds_turn("w1")
+
+
+@pytest.mark.asyncio
+async def test_resume_all_reports_a_pause_file_it_could_not_save(routes, monkeypatch):
+    await routes.handler.api_crew_pause(_req(_state(_TREE)))
+    real = crew_pause.resume
+
+    def _fail(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    def _resume_then_the_disk_fills(root: str) -> Any:
+        rec = real(root)
+        monkeypatch.setattr(crew_pause, "atomic_write", _fail)
+        return rec
+
+    monkeypatch.setattr(crew_pause, "resume", _resume_then_the_disk_fills)
+    resp = await routes.handler.api_crew_resume(_req(_state(_TREE)))
+    assert resp.status == 500 and json.loads(resp.text)["code"] == "pause_file_unsaved"
 
 
 @pytest.mark.asyncio
@@ -568,6 +832,45 @@ async def test_a_turn_started_during_the_pause_write_is_stopped_too(routes, monk
     assert crew_pause.record("root")["stopped"] == ["root", "w1", "w3", "w4"]
 
 
+@pytest.mark.parametrize("cause", ["size_cap", "replace_refused"])
+@pytest.mark.asyncio
+async def test_a_refused_second_pause_write_still_stops_what_the_first_one_holds(
+    routes, monkeypatch, _pause_store, cause
+):
+    rows = [dict(r) for r in _TREE]
+    real = crew_pause.pause
+    calls: list[list[str]] = []
+
+    def _refused(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("[WinError 5] Access is denied")
+
+    def _pause_while_w4_wakes(root: str, tree: list[str], stopped: list[str]) -> Any:
+        calls.append(list(stopped))
+        out = real(root, tree, stopped)
+        if len(calls) == 1:
+            rows[4]["running"] = True  # w4's patrol wake starts during the write
+            if cause == "size_cap":  # the file is at the cap, so adding w4 would pass it
+                monkeypatch.setattr(crew_pause, "MAX_FILE_BYTES", _pause_store.stat().st_size)
+            else:  # a holder without sharing makes the replace fail
+                monkeypatch.setattr(crew_pause, "atomic_write", _refused)
+        return out
+
+    monkeypatch.setattr(crew_pause, "pause", _pause_while_w4_wakes)
+    try:
+        resp = await routes.handler.api_crew_pause(_req(_state(rows)))
+    except OSError as exc:
+        pytest.fail(f"the refused second write left the route before any stop: {exc!r}")
+    assert len(calls) == 2
+    assert resp.status == 500
+    body = json.loads(resp.text)
+    assert body["code"] == "pause_file_unsaved"
+    assert body["stopped"] == ["w1", "w3"] and body["not_stopped"] == ["w4"]
+    # Every key the stored record names as stopped was stopped; w4's turn runs on.
+    assert sorted(key for key, _ in routes.calls["stop"]) == ["root", "w1", "w3"]
+    assert crew_pause.record("root")["stopped"] == ["root", "w1", "w3"]
+    assert routes.calls["notice"] == [{"kind": "crew_paused_notice", "stopped": 2}]
+
+
 @pytest.mark.asyncio
 async def test_a_refused_hand_back_stays_paused_and_is_reported(routes, monkeypatch):
     from kiro_crew.dashboard import chat_handlers
@@ -582,7 +885,18 @@ async def test_a_refused_hand_back_stays_paused_and_is_reported(routes, monkeypa
         return "resumed"
 
     monkeypatch.setattr(chat_handlers, "continue_slot_turn", _refuse_w1)
+    resume, forget = crew_pause.resume, crew_pause.forget_resuming
+    # w1's stop is one the file had refused: the hand-back write is told so.
+    monkeypatch.setattr(crew_pause, "resume", lambda root: {**resume(root), "memory_only": ["w1"]})
+    told: list[Any] = []
+
+    def _forget(keys: list[str], **kw: Any) -> bool:
+        told.append(kw.get("memory_only"))
+        return forget(keys, **kw)
+
+    monkeypatch.setattr(crew_pause, "forget_resuming", _forget)
     body = json.loads((await routes.handler.api_crew_resume(_req(_state(_TREE)))).text)
+    assert told[-1] == ["w1"]
     assert body["failed"] == ["w1"] and body["paused"] is True
     assert body["resumed"]["w1"] == "slot_subagents_running"
     assert crew_pause.record("root")["stopped"] == ["w1"]
@@ -851,6 +1165,8 @@ async def test_a_refused_member_continue_keeps_it_paused(tmp_path, monkeypatch):
     crew_pause.pause("chat-root", ["chat-w1"], ["chat-w1"])
 
     async def _still_tearing_down(*_a: Any, **_k: Any) -> None:
+        # Until it is decided, no other write takes the room its release freed.
+        assert crew_pause._continuing == {"chat-w1"}
         raise chat_handlers.SlotContinueRefusal("still stopping", "slot_running", 409)
 
     monkeypatch.setattr(continue_turn, "continue_slot_turn", _still_tearing_down)
@@ -861,7 +1177,7 @@ async def test_a_refused_member_continue_keeps_it_paused(tmp_path, monkeypatch):
     assert resp.status == 409
     # Still owed its hand-back: Resume all continues it later.
     assert crew_pause.record("chat-root")["stopped"] == ["chat-w1"]
-    assert crew_pause.holds_turn("chat-w1")
+    assert crew_pause.holds_turn("chat-w1") and not crew_pause._continuing
 
 
 @pytest.mark.asyncio
@@ -872,7 +1188,7 @@ async def test_a_resume_all_during_a_members_refused_continue_still_hands_it_bac
 
     from kiro_crew.dashboard import chat_handlers
 
-    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", {})
+    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", _KeyedLocks())
     state = _make_state(tmp_path)
     state.get_or_create_slot("chat-w1")
     crew_pause.pause("chat-root", ["chat-w1"], ["chat-w1"])
@@ -887,7 +1203,9 @@ async def test_a_resume_all_during_a_members_refused_continue_still_hands_it_bac
         resume.append(
             asyncio.ensure_future(routes.handler.api_crew_resume(_req(state, "chat-root")))
         )
-        await until_parked(routes.handler._root_lock("chat-root"))
+        # The member's Continue holds the root lock, so the live entry is this
+        # lock object and Resume all parks on it.
+        await until_parked(routes.handler._ROOT_LOCKS._locks["chat-root"][0])
         raise chat_handlers.SlotContinueRefusal("still stopping", "slot_running", 409)
 
     monkeypatch.setattr(chat_handlers, "continue_slot_turn", _continue)
@@ -908,15 +1226,15 @@ async def test_a_members_continue_that_waited_behind_resume_all_starts_no_second
 
     from kiro_crew.dashboard import chat_handlers
 
-    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", {})
+    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", _KeyedLocks())
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-w1")
     crew_pause.pause("chat-root", ["chat-w1"], ["chat-w1"])
-    lock = routes.handler._root_lock("chat-root")
     app = web.Application()
     app["state"] = state
     req = make_mocked_request("POST", "/x", app=app, match_info={"slot": "chat-w1"})
-    async with lock:
+    async with routes.handler._ROOT_LOCKS.hold("chat-root"):
+        lock = routes.handler._ROOT_LOCKS._locks["chat-root"][0]
         # Resume all holds the lock when the member's own Continue arrives.
         pressed = asyncio.ensure_future(chat_handlers.api_chat_slot_continue(req))
         await until_parked(lock)
@@ -935,15 +1253,15 @@ async def test_a_members_continue_after_resume_and_a_new_pause_still_continues_i
 
     from kiro_crew.dashboard import chat_handlers
 
-    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", {})
+    monkeypatch.setattr(routes.handler, "_ROOT_LOCKS", _KeyedLocks())
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-w1")
     crew_pause.pause("chat-root", ["chat-w1"], ["chat-w1"])
-    lock = routes.handler._root_lock("chat-root")
     app = web.Application()
     app["state"] = state
     req = make_mocked_request("POST", "/x", app=app, match_info={"slot": "chat-w1"})
-    async with lock:
+    async with routes.handler._ROOT_LOCKS.hold("chat-root"):
+        lock = routes.handler._ROOT_LOCKS._locks["chat-root"][0]
         pressed = asyncio.ensure_future(chat_handlers.api_chat_slot_continue(req))
         await until_parked(lock)
         # Resume all hands the member back, then a newer Pause all stops it again.
@@ -955,21 +1273,23 @@ async def test_a_members_continue_after_resume_and_a_new_pause_still_continues_i
     assert not crew_pause.holds_turn("chat-w1")
 
 
-# ── Ultra Mode runs on the team lead ───────────────────────────────────────────
+# ── Conductor mode runs on the conductor ───────────────────────────────────────
 
 
-def test_ultra_mode_defaults_to_the_team_lead_and_a_set_key_keeps_its_value():
+def test_conductor_mode_defaults_to_the_conductor_and_a_set_key_keeps_its_value():
     from kiro_crew.config.loader_builders import _build_agent_config
     from kiro_crew.config.sections_agent import _CREW_MODE_AGENT_DEFAULT
 
-    assert crew_mode.DEFAULT_CREW_MODE_AGENT == "kirocrew-team-lead"
+    assert crew_mode.DEFAULT_CREW_MODE_AGENT == "kirocrew-conductor"
     assert _CREW_MODE_AGENT_DEFAULT == crew_mode.DEFAULT_CREW_MODE_AGENT
-    assert _build_agent_config({}).crew_mode_agent == "kirocrew-team-lead"
-    assert _build_agent_config({"crew_mode_agent": "kirocrew-conductor"}).crew_mode_agent == (
-        "kirocrew-conductor"
+    assert _build_agent_config({}).crew_mode_agent == "kirocrew-conductor"
+    assert _build_agent_config({"crew_mode_agent": "kirocrew-team-lead"}).crew_mode_agent == (
+        "kirocrew-team-lead"
     )
-    # The deprecated ledger alias still names the shipped conductor, not the default.
+    # The deprecated ledger alias still names the shipped conductor.
     assert crew_mode.CONDUCTOR_ALIASES["kirocrew-ledger-conductor"] == "kirocrew-conductor"
+    # The team lead stays a conductor template: a chat on it is still conductor mode.
+    assert "kirocrew-team-lead" in crew_mode.conductor_agents()
 
 
 # ── the goal stays current ─────────────────────────────────────────────────────
@@ -985,8 +1305,8 @@ def test_the_lead_prompt_and_both_skills_carry_the_goal_first_rule():
     skills = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "builtin_skills"
     texts = {
         "prompt": _TEAM_LEAD_SYSTEM_PROMPT,
-        "team-lead": (skills / "team-lead" / "SKILL.md").read_text(encoding="utf-8"),
-        "goal-conductor": (skills / "goal-conductor" / "SKILL.md").read_text(encoding="utf-8"),
+        "team-lead": skill_text((skills / "team-lead" / "SKILL.md")),
+        "goal-conductor": skill_text((skills / "goal-conductor" / "SKILL.md")),
     }
     for name, text in texts.items():
         flat = " ".join(text.split())
@@ -995,10 +1315,23 @@ def test_the_lead_prompt_and_both_skills_carry_the_goal_first_rule():
         assert '"Done when ..." sentence' in flat, name
 
 
-def test_an_ultra_mode_board_turn_tells_the_lead_to_write_the_goal(monkeypatch):
+def test_the_conductor_prompt_carries_the_goal_first_rule():
+    """Conductor mode's default agent writes the goal first, so the Board's Overview
+    keeps following it; the five-part goal text is its ``goal_plan`` rule."""
+    from kiro_crew.agent_parts.spec_prompts import _CONDUCTOR_SYSTEM_PROMPT
+
+    flat = " ".join(_CONDUCTOR_SYSTEM_PROMPT.split())
+    assert _GOAL_FIRST in flat
+    assert "`new_goal=true` for a new goal" in flat
+    assert "Done when:" in flat
+
+
+def test_a_conductor_mode_board_turn_tells_the_lead_to_write_the_goal(monkeypatch):
     from kiro_crew import dashboard_agentic
 
-    monkeypatch.setattr(dashboard_agentic, "turn_block", lambda key: "[DASHBOARD] goal-board")
+    monkeypatch.setattr(
+        dashboard_agentic, "turn_block", lambda key, **_kw: "[DASHBOARD] goal-board"
+    )
     monkeypatch.setattr(dashboard_agentic, "_shows_board", lambda key: True)
     from kiro_crew.dashboard_templates import instance as instance_store
 
@@ -1235,7 +1568,7 @@ def test_a_released_root_blocks_only_held_members_and_the_record_ends():
 
 
 def test_a_chat_that_is_not_a_root_is_not_held_as_one():
-    """A record left for a chat that is not an Ultra Mode root never holds it as a
+    """A record left for a chat that is not a conductor mode root never holds it as a
     root; its held crew members stay held."""
     crew_pause.pause("r", ["w1"], ["w1"])
     assert crew_pause.holds_turn("r", lambda: True)
@@ -1250,3 +1583,22 @@ async def test_a_slow_resume_never_overwrites_a_newer_pause(routes, monkeypatch)
     crew_pause.keep_pending("root", ["w9"], root_pending=False)
     rec = crew_pause.record("root")
     assert set(rec["held"]) >= {"w1", "w2", "w9"} and set(rec["stopped"]) >= {"w1", "w2", "w9"}
+
+
+@pytest.mark.asyncio
+async def test_a_bogus_slot_pause_leaves_no_lock_behind(routes, monkeypatch):
+    """A 404'd (or any one-off) slot must not leak an asyncio.Lock for the life
+    of the process: the per-root lock registry is self-pruning."""
+    handler = routes.handler
+    # A fresh registry so a sibling test that parked a holder on the shared one
+    # cannot make this assertion fail (or pass) for the wrong reason.
+    monkeypatch.setattr(handler, "_ROOT_LOCKS", _KeyedLocks())
+    # An empty tree: `_live_root` finds no crew root, so the request 404s.
+    resp = await handler.api_crew_pause(_req(_state([]), slot="not-a-real-root"))
+    assert resp.status == 404, resp.text
+    # The lock taken for that slot was released and its entry dropped, so the
+    # registry does not grow by one per distinct slot ever posted. Read the live
+    # entries generically so the leaking-dict regression fails this assertion
+    # rather than erroring before it.
+    live = getattr(handler._ROOT_LOCKS, "_locks", handler._ROOT_LOCKS)
+    assert dict(live) == {}

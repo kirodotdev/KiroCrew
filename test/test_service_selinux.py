@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from service_helpers import _posix_installer_path  # noqa: F401 -- an autouse fixture, found by name
 
 from kiro_crew.service import common as svc_common
 from kiro_crew.service import linux as svc_linux
@@ -42,6 +43,20 @@ def _fake_selinuxfs(tmp_path, *, enforce="1", execute_bit=EXECUTE_BIT, index=6):
     if execute_bit is not None:
         (root / "class" / "file" / "perms" / "execute").write_text(str(execute_bit))
     return root
+
+
+@pytest.fixture(autouse=True)
+def _booted_with_systemd(_floor_monkeypatch, tmp_path):
+    """Every ``install()`` here runs on a host that systemd booted.
+
+    ``install()`` refuses a host without ``/run/systemd/system`` before it asks
+    SELinux anything, so on a runner that systemd did not boot every test of the
+    pre-flight would stop at that refusal instead. Point the marker at a
+    directory that exists.
+    """
+    booted = tmp_path / "run-systemd-system"
+    booted.mkdir()
+    _floor_monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", booted)
 
 
 @pytest.fixture
@@ -272,14 +287,16 @@ class TestBlocksSystemUnit:
         "C:\\... so _interpreter_of correctly declines it and there is nothing "
         "to assert",
     )
-    def test_fires_on_a_denied_shebang_interpreter(self, selinuxfs, policy, monkeypatch, tmp_path):
+    def test_fires_on_a_denied_shebang_interpreter(
+        self, selinuxfs, policy, monkeypatch, tmp_path, interpreter_root
+    ):
         """The entry point is a script naming a venv interpreter under $HOME.
 
         Checking only the script would pass a case that still fails at the
         execve of the interpreter — a false negative that lets the doomed
         install proceed.
         """
-        interpreter = tmp_path / "venv" / "bin" / "python3"
+        interpreter = interpreter_root / "venv" / "bin" / "python3"
         interpreter.parent.mkdir(parents=True)
         interpreter.write_bytes(b"\x7fELF")
         script = self._binary(tmp_path, shebang=f"#!{interpreter}")

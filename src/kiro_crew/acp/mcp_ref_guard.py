@@ -15,7 +15,7 @@ finding differently.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
@@ -60,11 +60,9 @@ def _log_safe(text: str) -> str:
     the query reports at high severity even though the redaction is right there.
     Code scanning does not honour a per-line ``lgtm`` suppression, so the barrier
     has to be one the analysis can see, and this repository's own answer to exactly
-    this problem is to return characters the module itself owns: see ``_locus``
-    and ``_metric_slug``
-    in ``apps/builtins/auto_improvement/spine/keeper.py`` ("append the ALPHABET's
-    own character object, not the input's"), and the constant tables in
-    ``name_grant``. That severs the flow in a way the analysis can verify, where a
+    this problem is to return characters the module itself owns: append the
+    ALPHABET's own character object, not the input's, as the constant tables in
+    ``name_grant`` do. That severs the flow in a way the analysis can verify, where a
     check-then-pass-through cannot.
 
     Runs AFTER the redactors, never instead of them: a credential-shaped name can
@@ -122,6 +120,21 @@ def drop_gate_withheld(refs: list[str]) -> list[str]:
     return [ref for ref in refs if ref.lstrip("@") not in withheld]
 
 
+def drop_opted_out(spec: Any, refs: list[str]) -> list[str]:
+    """*refs* without the ones whose server *spec* itself withholds whole.
+
+    The author's own exclusion (``default_crew_servers.opted_out``): a session-array
+    host leaves that server out of the array and kiro-cli and KAS do not add it, so
+    its absence is what the spec asked for, not a ref naming nothing.
+    """
+    if not refs:
+        return refs
+    from kiro_crew.acp.default_crew_servers import withheld_whole
+
+    withheld = withheld_whole(spec, (ref.lstrip("@") for ref in refs))
+    return [ref for ref in refs if ref.lstrip("@") not in withheld]
+
+
 def warn_unresolved_server_refs(
     spec: Any,
     wire_servers: Any,
@@ -129,11 +142,13 @@ def warn_unresolved_server_refs(
     backend: str,
     agent: str,
     gateway_enabled: bool,
+    mcp_json: Iterable[str] = (),
 ) -> list[str]:
     """Evaluate the detector and log ONE structured line when it finds something.
 
     Returns the refs -- SANITIZED -- so a caller can also record them where a user
-    will see them.
+    will see them. *mcp_json* is handed to the resolver unchanged: the servers the
+    spec's opt-in mounts from the user's ``mcp.json``, read in the caller's hop.
 
     **A ref is untrusted text, and this is the boundary where it becomes a sink
     payload.** It is the substring of a ``tools`` entry after ``@``, so its content
@@ -155,7 +170,12 @@ def warn_unresolved_server_refs(
     channel is the projection. Reading the line without knowing which world it
     came from is what made this defect take three diagnoses.
     """
-    raw = drop_gate_withheld(unresolved_server_refs(spec, wire_servers, backend=backend))
+    raw = drop_opted_out(
+        spec,
+        drop_gate_withheld(
+            unresolved_server_refs(spec, wire_servers, backend=backend, mcp_json=mcp_json)
+        ),
+    )
     if not raw:
         return []
     unresolved = [safe for safe in (sanitize_sink_text(ref, NAME_CAP) for ref in raw) if safe]
@@ -327,14 +347,25 @@ def warn_unset_env_placeholders(
     kiro-cli starts itself, against *child_env*, the names the launch tail put in
     the kiro-cli child's environment (``agent.env`` and the scrub included); every
     other one against ``rewriter._placeholder_source_env``, which the routed and
-    session-array paths expand from. Names only, never a value: a
+    session-array paths expand from. Both look a name up by the one rule of
+    ``rewriter._placeholder_value``: exact, then in any letter case on Windows,
+    as that platform's environment does. Names only, never a value: a
     reference that is not a plain identifier, such as ``${NAME:-default}``, is
     skipped, because its text can carry one. Returns ``(entries, omitted)``
     exactly as :func:`warn_remote_header_secret_refs` does.
     """
-    from kiro_crew.mcp_gateway.rewriter import _ENV_VAR_PLACEHOLDER, _placeholder_source_env
+    from kiro_crew.mcp_gateway.rewriter import (
+        _ENV_VAR_PLACEHOLDER,
+        _placeholder_key,
+        _placeholder_source_env,
+        _placeholder_value,
+    )
 
     routed_view = _placeholder_source_env()
+    # The kiro-cli child's names, held the way the routed view holds them, so one
+    # lookup rule answers as the child's own environment does: on Windows kiro-cli
+    # resolves ``${SystemRoot}`` against ``SYSTEMROOT`` in any case.
+    child_view = {_placeholder_key(name): "" for name in child_env}
     found: list[str] = []
     logged: list[str] = []
     seen: set[str] = set()
@@ -346,13 +377,13 @@ def warn_unset_env_placeholders(
             values = [item.get("value") for item in env if isinstance(item, Mapping)]
         else:
             values = []
-        present = child_env if by_kiro_cli else routed_view
         unset = dict.fromkeys(
             ref
             for value in values
             if isinstance(value, str)
             for ref in _ENV_VAR_PLACEHOLDER.findall(value)
-            if ref.isidentifier() and ref not in present
+            if ref.isidentifier()
+            and _placeholder_value(child_view if by_kiro_cli else routed_view, ref) is None
         )
         server = sanitize_sink_text(name, NAME_CAP)
         names = [n for n in (sanitize_sink_text(ref, NAME_CAP) for ref in unset) if n]

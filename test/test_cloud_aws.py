@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -13,10 +14,12 @@ import threading
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew import sandbox as kc_sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.cloud import aws
 from kiro_crew.slack.gateway_runtime import service_boot
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 class TestBuildArgv:
@@ -187,7 +190,22 @@ class TestRunAws:
         rc, out, err = aws.run_aws(["sts", "get-caller-identity"])
         assert rc == 127
         assert "aws CLI not found" in err
+        # The install guide only: cloud-install.sh is Linux/macOS-only and install.ps1
+        # exists only in a source clone.
+        assert aws.AWS_CLI_INSTALL_URL in err and "install.ps1" not in err
         assert out == ""
+
+    @pytest.mark.parametrize("posix", [True, False])
+    def test_aws_cli_missing_names_a_restart_only_on_windows(self, monkeypatch, posix):
+        monkeypatch.setattr(aws, "IS_POSIX", posix)
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+
+        def raise_fnf(*a, **k):
+            raise FileNotFoundError("aws not found")
+
+        monkeypatch.setattr(aws, "popen_limited", raise_fnf)
+        _rc, _out, err = aws.run_aws(["sts", "get-caller-identity"])
+        assert ("restart Kiro Crew" in err) is not posix
 
     def test_env_credentials_hint_when_env_auth(self, monkeypatch):
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
@@ -228,6 +246,21 @@ class TestRunAws:
             aws.run_aws(["cloudformation", "deploy"])
         assert proc.terminated is True
         assert proc.killed is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "want"),
+    [((0, "eu-west-1\n", ""), "eu-west-1"), ((1, "", ""), ""), (aws.CloudActionDenied("x"), "")],
+)
+def test_configured_region_is_the_profiles_own_setting_or_empty(monkeypatch, answer, want):
+    def run_aws(args, profile="", region=""):
+        assert (args, profile, region) == (["configure", "get", "region"], "dev", "")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(aws, "run_aws", run_aws)
+    assert aws.configured_region("dev") == want
 
 
 class TestAccessDeniedParsing:
@@ -276,6 +309,53 @@ class TestChecked:
         assert ei.value.missing_action == "ec2:RunInstances"
         assert "grant `ec2:RunInstances`" in str(ei.value)
         assert ei.value.returncode == 255
+
+    @pytest.mark.parametrize(
+        ("denial", "remedy"),
+        [
+            (" is not authorized to perform: ec2:DescribeVpcs", "grant `ec2:DescribeVpcs`"),
+            (" UnauthorizedOperation", "add the missing permission"),
+        ],
+    )
+    def test_failure_leads_with_the_remedy(self, monkeypatch, denial, remedy):
+        # The dashboard keeps a launch error's first 400 characters; a long role
+        # ARN alone fills them, so a remedy after the raw text never shows there.
+        err = "User: arn:aws:sts::123456789012:assumed-role/" + "r" * 400 + denial
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(["ec2", "describe-vpcs"], "dev", action="ec2:DescribeVpcs")
+        assert str(ei.value).startswith(
+            f"ec2:DescribeVpcs failed: {remedy} (see `kirocrew cloud iam-policy`) and retry — "
+        )
+
+    def test_an_explicit_deny_names_the_deny_and_offers_no_grant(self, monkeypatch):
+        err = (
+            "An error occurred (AccessDeniedException) when calling the CreateInstances "
+            "operation: User: arn:aws:sts::000000000000:assumed-role/r/s is not authorized to "
+            "perform: lightsail:TagResource on resource: arn:aws:lightsail:us-east-1:"
+            "000000000000:Instance/5f0c with an explicit deny in an identity-based policy"
+        )
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(
+                ["lightsail", "create-instances"], "dev", action="lightsail:CreateInstances"
+            )
+        assert ei.value.summary == (
+            "lightsail:CreateInstances failed: a Deny statement refused `lightsail:TagResource` "
+            '(the service: "with an explicit deny in an identity-based policy"); a grant does '
+            "not lift it, so find that statement in the policies of this AWS profile's "
+            "principal and retry"
+        )
+        assert "grant `" not in str(ei.value)
+
+    @pytest.mark.parametrize("see_policy", [True, False])
+    def test_every_remedy_site_reads_a_deny_the_same_way(self, see_policy):
+        deny = "AccessDenied: not authorized to perform: x:Y with an explicit deny in a policy"
+        allow = "AccessDenied: not authorized to perform: x:Y because no policy allows it"
+        assert aws.grant_remedy("x:Y", deny, see_policy=see_policy).startswith(
+            "a Deny statement refused `x:Y`"
+        )
+        assert aws.grant_remedy("x:Y", allow, see_policy=see_policy).startswith("grant `x:Y`")
 
     def test_failure_non_auth_has_no_missing_action(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (2, "", "Parameter validation failed"))
@@ -475,12 +555,10 @@ class TestChokepointHumanActionGuard:
         assert rc == 0
 
 
-# --------------------------------------------------------------------------- #
 # A timed-out ``aws`` call returns promptly even while a child of the CLI holds the
 # pipes: ``proc.kill()`` stops only the CLI, so the drain is bounded. Real ``run_aws``
 # and ``popen_limited``; the stand-ins block on a pipe the test holds, so no sleep
 # decides how long anything runs.
-# --------------------------------------------------------------------------- #
 _JOIN_BOUND_SECS = 8
 
 
@@ -519,8 +597,14 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
         monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
         if pass_fds:
-            spawn = aws.popen_limited
-            monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, pass_fds=pass_fds))
+            spawn, held = aws.popen_limited, pass_fds
+
+            def _spawn(*a, pass_fds=(), **k):
+                # run_aws passes its own descriptors (the launch-refused pipe on Linux,
+                # none elsewhere); the stand-in's go with them.
+                return spawn(*a, pass_fds=(*pass_fds, *held), **k)
+
+            monkeypatch.setattr(aws, "popen_limited", _spawn)
         captured: dict = {}
         procs: list = []
 
@@ -612,3 +696,90 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         assert rc == 0
         ran_in = os.path.realpath(out)
         assert ran_in == os.path.realpath(tmp_path), f"the CLI ran in {out}, not in {tmp_path}"
+
+
+#: A stand-in ``credential_process`` helper: it writes its pid, then runs until the stop
+#: file appears, at most twice the test's wait for its end, so it outlives that wait.
+_HELPER_SRC = (
+    "import os,sys,time\n"
+    "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+    f"end = time.monotonic() + {2 * FALLBACK_TIMEOUT_SECS}\n"
+    "while not os.path.exists(sys.argv[2]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+#: A stand-in CLI: it starts the helper on its own piped stdout and stderr, as the CLI
+#: hands them to a ``credential_process``, then runs until the same stop file appears.
+_CLI_SRC = (
+    "import os,subprocess,sys,time\n"
+    "subprocess.Popen([sys.executable] + sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr)\n"
+    f"end = time.monotonic() + {2 * FALLBACK_TIMEOUT_SECS}\n"
+    "while not os.path.exists(sys.argv[3]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="Windows process tree")
+class TestATimedOutCallEndsTheHelperTheCliStarted:
+    def test_the_helper_holding_the_pipes_ends_with_the_cli(self, tmp_path, monkeypatch, request):
+        helper = tmp_path / "helper.py"
+        helper.write_text(_HELPER_SRC, encoding="utf-8")
+        pidfile = tmp_path / "helper.pid"
+        stop = tmp_path / "helper.stop"
+
+        def _cleanup() -> None:
+            # The stop file ends whatever the call left running; no pid is signalled.
+            stop.write_text("", encoding="utf-8")
+            with contextlib.suppress(OSError, ValueError, AssertionError):
+                left = int(pidfile.read_text(encoding="utf-8").strip())
+                wait_until(lambda: not platform_compat.pid_exists(left))
+
+        request.addfinalizer(_cleanup)
+        monkeypatch.setattr(aws, "assert_chokepoint_allowed", lambda a: None)
+        monkeypatch.setattr(aws, "_build_argv", lambda a, p, r: list(a))
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+        monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
+        spawn = aws.popen_limited
+        monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, cwd=tmp_path))
+        # The base interpreter, not the venv redirector's extra pid, so the spawned
+        # process is the stand-in CLI itself, as it is ``aws.exe``.
+        python = getattr(sys, "_base_executable", sys.executable)
+        args = [python, "-c", _CLI_SRC, str(helper), str(pidfile), str(stop)]
+        procs: list = []
+
+        def _sink(proc) -> None:
+            # ``run_aws`` hands over the live CLI before it waits on it, so the timeout
+            # under test starts only once the helper holds the pipes.
+            procs.append(proc)
+            wait_until(
+                lambda: pidfile.read_text(encoding="utf-8").strip(),
+                ignoring=(FileNotFoundError, PermissionError),
+                describe=lambda: f"{pidfile} was never written",
+            )
+
+        rc, out, err = aws.run_aws(
+            args, timeout=2, proc_sink=_sink  # flake-ok: the timeout under test
+        )
+
+        assert (rc, out) == (124, "")
+        assert "timed out after 2s" in err
+        assert len(procs) == 1
+        helper_pid = int(pidfile.read_text(encoding="utf-8").strip())
+        wait_until(
+            lambda: not platform_compat.pid_exists(helper_pid),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: "the helper the timed-out CLI started is still running",
+        )
+
+
+def test_a_lightsail_denial_points_to_the_lightsail_lanes_policy() -> None:
+    from kiro_crew.cloud import aws as aws_mod
+
+    lane = "kirocrew cloud iam-policy --lane aws_lightsail"
+    assert "--lane" not in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+    with aws_mod.lane_policy(lane):
+        # Any denied action of a Lightsail launch, its SSM activation included.
+        assert lane in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+        assert aws_mod.policy_command() == lane
+    assert aws_mod.policy_command() == "kirocrew cloud iam-policy"

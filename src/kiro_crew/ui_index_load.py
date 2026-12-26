@@ -14,6 +14,7 @@ here, and this module logs under that name. It imports only
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -58,6 +59,22 @@ IndexUnavailable.__module__ = "kiro_crew.ui_index"
 
 class AutoTierUnavailable(Exception):
     """The auto-tier artifact cannot be used; the committed index still answers."""
+
+
+def parse_index_text(text: str) -> Any:
+    """The committed index parsed from *text*, with its ``input_digest`` filled in.
+
+    The file does not carry its own digest (it changed on almost every UI
+    edit, so unrelated PRs conflicted on that line). It is sha256 of the text
+    as written, the same value ``website/scripts/gen-ui-index.mjs`` stamps on
+    the auto tier as ``base_input_digest``. ``read_text`` turns CRLF into LF,
+    so a Windows checkout reads the same digest. A file that still names one
+    (an older build, a test fixture) keeps it.
+    """
+    raw = json.loads(text)
+    if isinstance(raw, dict) and "input_digest" not in raw:
+        raw["input_digest"] = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return raw
 
 
 # Tracebacks and logs name it by the import path its callers use.
@@ -120,6 +137,9 @@ def _check_location(
             # only on a caution location, and only a key the catalog carries.
             raise IndexUnavailable("malformed caution text")
     if "setting_id" in loc and not isinstance(loc["setting_id"], str):
+        raise IndexUnavailable("malformed location")
+    if "app" in loc and not (isinstance(loc["app"], str) and loc["app"].strip()):
+        # The display name of the packaged app whose manifest gave this page.
         raise IndexUnavailable("malformed location")
     if "guide_ref" in loc and not isinstance(loc["guide_ref"], dict):
         raise IndexUnavailable("malformed guide binding")
@@ -237,27 +257,40 @@ def _parse(raw: Any) -> _Index:
         conditions=conditions,
         reveal_states=reveal_states,
     )
+    shared: dict[object, Any] = {}
     for loc_id, loc in by_id.items():
-        idx.texts[loc_id] = _forms(idx.labels, loc)
+        idx.texts[loc_id] = _forms(idx.labels, loc, shared)
     return idx
 
 
-def _forms(labels: dict[str, dict[str, str]], loc: dict[str, Any]) -> dict[str, list[_Text]]:
-    """A location's searchable forms per locale: label, aliases, then search terms."""
+def _forms(
+    labels: dict[str, dict[str, str]], loc: dict[str, Any], shared: dict[object, Any]
+) -> dict[str, tuple[_Text, ...]]:
+    """A location's searchable forms per locale: label, aliases, then search terms.
+
+    *shared* makes equal tokens, token tuples and content sets one object
+    (:meth:`_Text.of`); one map serves a whole parse."""
     keys = [loc["label_key"], *[k for k in loc.get("alias_keys") or [] if isinstance(k, str)]]
     terms = loc.get("terms") or {}
     if not isinstance(terms, dict) or not all(
         isinstance(v, list) and all(isinstance(x, str) for x in v) for v in terms.values()
     ):
         raise IndexUnavailable("malformed search terms")
-    per_locale: dict[str, list[_Text]] = {}
+    per_locale: dict[str, tuple[_Text, ...]] = {}
     for locale in labels:
         forms = [
-            _Text.of(t, locale, key=k) for k, t in ((k, labels[locale].get(k)) for k in keys) if t
+            _Text.of(t, locale, key=k, shared=shared)
+            for k, t in ((k, labels[locale].get(k)) for k in keys)
+            if t
         ]
-        forms += [_Text.of(t, locale, term=True) for t in terms.get(locale, []) if t.strip()]
+        forms += [
+            _Text.of(t, locale, term=True, shared=shared)
+            for t in terms.get(locale, [])
+            if t.strip()
+        ]
         if forms:
-            per_locale[locale] = forms
+            # Equal forms (an untranslated label, a term two locales share) are one object.
+            per_locale[locale] = tuple(shared.setdefault(f, f) for f in forms)
     return per_locale
 
 
@@ -320,7 +353,8 @@ def _attach_auto(idx: _Index, raw: Any) -> None:
                 described,
                 idx.conditions,
             )
-        texts = {loc_id: _forms(merged, loc) for loc_id, loc in new.items()}
+        shared: dict[object, Any] = {}
+        texts = {loc_id: _forms(merged, loc, shared) for loc_id, loc in new.items()}
     except IndexUnavailable as exc:
         raise AutoTierUnavailable(str(exc)) from exc
     idx.labels = merged
@@ -385,7 +419,7 @@ def load_index(path: Path | None = None, auto_path: Path | None = None) -> _Inde
     if key[2] > MAX_INDEX_BYTES:
         raise IndexUnavailable("index file is too large")
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw = parse_index_text(target.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise IndexUnavailable("index file is unreadable") from exc
     idx = _parse(raw)

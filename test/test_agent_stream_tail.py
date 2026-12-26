@@ -14,11 +14,14 @@ import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
+import security_helpers
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_handlers_core_coverage_helpers import fake_sel_fixture  # noqa: F401
+from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import session_workspace_tail
 from kiro_crew.dashboard.handlers import core as core_mod
@@ -154,8 +157,15 @@ _URL = (
     "&X-Amz-Security-Token=" + "T" * 600 + "&X-Amz-Signature=" + "b" * 64
 )
 _CUT = _URL.index("&X-Amz-Signature")
+# The link as the stream shows it: every part kept but the two credential values.
+_URL_SHOWN = _URL.replace("T" * 600, "[REDACTED: credential]").replace(
+    "b" * 64, "[REDACTED: credential]"
+)
 _TOKEN = "3f9a" + "c0ffee" * 4 + "e1d2"
 _LONG = "x" * (1 << 16)  # a line as long as the stream holds
+# An SD-JWT: a JWS, then a disclosure only the Bearer label redacts.
+_SD_JWT = security_helpers._JWT + "~WyJzYWx0IiwgImVtYWlsIiwgImFsaWNlIl0~"
+_SD_CUT = security_helpers._JWT.rindex(".") + 10  # inside the signature
 
 
 @pytest.mark.parametrize(
@@ -163,39 +173,50 @@ _LONG = "x" * (1 << 16)  # a line as long as the stream holds
     [
         pytest.param(
             ["Link: " + _URL[:_CUT], _URL[_CUT:] + " . done"],
-            [f"Link: [REDACTED: suspicious URL to {_HOST}] . done"],
-            ("X-Amz-", "TTTT", "bbbb"),
+            [f"Link: {_URL_SHOWN} . done"],
+            ("TTTT", "bbbb"),
             id="presigned-link-cut-inside-its-query",
         ),
         pytest.param(
             ["ready\nLink: " + _URL[:_CUT], _URL[_CUT:] + "\n"],
-            ["ready\n", f"Link: [REDACTED: suspicious URL to {_HOST}]\n"],
-            ("X-Amz-", "TTTT", "bbbb"),
+            ["ready\n", f"Link: {_URL_SHOWN}\n"],
+            ("TTTT", "bbbb"),
             id="a-finished-line-goes-out-while-the-cut-link-waits",
         ),
         pytest.param(
             ["Calling with Authorization: Bearer " + _TOKEN[:6], _TOKEN[6:] + " now\n"],
-            ["Calling with [REDACTED: credential] now\n"],
-            ("Bearer", "c0ffee", "e1d2"),
+            ["Calling with Authorization: Bearer [REDACTED: credential] now\n"],
+            ("3f9a", "c0ffee", "e1d2"),
             id="bearer-token-cut-after-its-label",
         ),
         pytest.param(
             ["Calling with Authorization: Bearer\n" + _TOKEN, " now\n"],
-            ["Calling with [REDACTED: credential] now\n"],
-            ("Bearer", "c0ffee", "e1d2"),
+            ["Calling with Authorization: Bearer\n[REDACTED: credential] now\n"],
+            ("3f9a", "c0ffee", "e1d2"),
             id="bearer-token-on-the-line-after-its-label",
         ),
         pytest.param(
             ["Calling with Authorization: Bearer\n  ", _TOKEN + " now\n"],
-            ["Calling with [REDACTED: credential] now\n"],
-            ("Bearer", "c0ffee", "e1d2"),
+            ["Calling with Authorization: Bearer\n  [REDACTED: credential] now\n"],
+            ("3f9a", "c0ffee", "e1d2"),
             id="bearer-token-read-after-its-label-line-ends",
         ),
         pytest.param(
-            [_LONG + " Authorization: Bearer " + _TOKEN[:6], _TOKEN[6:] + " now\n"],
-            [_LONG + " [REDACTED: credential]"],
-            ("Bearer", "ffee", "e1d2"),
+            # Cut 12 characters in, so the part sent is still a value the header
+            # reads (8 or more characters).
+            [_LONG + " Authorization: Bearer " + _TOKEN[:12], _TOKEN[12:] + " now\n"],
+            [_LONG + " Authorization: Bearer [REDACTED: credential]"],
+            ("3f9a", "ffee", "e1d2"),
             id="bearer-token-cut-in-a-line-too-long-to-hold",
+        ),
+        pytest.param(
+            [
+                "Calling with Authorization: Bearer\n" + _SD_JWT[:_SD_CUT],
+                _SD_JWT[_SD_CUT:] + " now\n",
+            ],
+            ["Calling with Authorization: Bearer\n[REDACTED: credential] now\n"],
+            ("eyJ", "SflKx", "WyJzYWx0"),
+            id="bearer-token-cut-from-its-kept-label-waits-whole",
         ),
     ],
 )
@@ -207,8 +228,8 @@ async def test_a_value_cut_between_two_reads_is_redacted_whole(
     shown: list[str],
     hidden: tuple[str, ...],
 ) -> None:
-    """A blocked link or a credential cut by a poll: the stream shows its
-    placeholder and none of the value, and a finished line still goes out."""
+    """A credential cut by a poll, in a link or after its label: the stream masks
+    the value whole and shows none of it, and a finished line still goes out."""
     reads = list(reads)
     monkeypatch.setattr(ResultTail, "read_new", lambda _self: reads.pop(0) if reads else "")
     app = _stream_app(Path("unused"), monkeypatch)
@@ -244,3 +265,36 @@ async def test_the_file_is_read_off_the_event_loop(
         assert "output" in await resp.text()
 
     assert readers and all(ident != loop_thread for ident in readers)
+
+
+@pytest.mark.asyncio
+async def test_the_stream_stops_polling_once_the_client_is_gone(
+    monkeypatch: pytest.MonkeyPatch, fake_sel
+) -> None:
+    """A quiet sub-agent writes nothing that could fail, so the poll itself checks
+    the connection and ends instead of polling on for the full 20 minutes."""
+    reads: list[int] = []
+    monkeypatch.setattr(ResultTail, "read_new", lambda _self: reads.append(1) or "")
+
+    async def _no_wait(_secs: float) -> None:
+        return None
+
+    # The poll's one-second wait is skipped, so a handler that never checks the
+    # connection runs all its polls at once and fails the assert, not the timeout.
+    monkeypatch.setattr(core_mod, "asyncio", asyncio_with_sleep(_no_wait))
+    app = _stream_app(Path("unused"), monkeypatch)
+    app["state"] = SimpleNamespace(
+        subagents=SimpleNamespace(get=lambda _a: SimpleNamespace(done=False))
+    )
+    transport = mock.Mock()
+    # Open for the first poll, then closed: the client left during the quiet read.
+    transport.is_closing.side_effect = lambda: bool(reads)
+    request = make_mocked_request(
+        "GET",
+        "/api/sessions/s1/agents/a1/stream",
+        match_info={"id": "s1", "agent_id": "a1"},
+        app=app,
+        transport=transport,
+    )
+    await core_mod.api_session_agent_stream(request)
+    assert reads == [1]

@@ -16,7 +16,10 @@ Two halves, split the way the guide and the change cards are:
   - ``POST /api/member/self/update`` writes the presentation fields a crewmate
     owns (:data:`kiro_crew.members.SELF_EDITABLE_FIELDS`) at once, records the
     change for undo (:mod:`member_self_changes`) and draws one row with an Undo
-    in the crewmate's chat (:mod:`chat_cards`, surface ``self``).
+    in the crewmate's chat (:mod:`chat_cards`, surface ``self``). A display name
+    that moved also renames the crewmate's home folder
+    (:func:`mate_folders.follow_display_name`), the way the crew editor's own
+    save does, and so does taking that change back.
   - ``POST /api/member/self/propose`` turns a named request (a model, an
     approval mode, a tools draft) into the existing change card for the
     caller's own member: the crewmate names what it wants, the card engine
@@ -41,6 +44,7 @@ from kiro_crew.dashboard import chat_cards, member_self_changes
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.guide import (
+    REQ_CHECKIN_TURN,
     REQ_OWN_GOAL_TURN,
     _audit,
     _deny,
@@ -74,6 +78,9 @@ SELF_PROPOSALS: dict[str, str] = {
     # The crewmate's one offer to write its own Dashboard page
     # (``offer_dashboard_page``): the yes wakes it to write the page.
     "dashboard_page": "crewmate.dashboard_page",
+    # Deletes and edits of the crewmate's own facts, experiences and lessons
+    # (``propose_memory_changes``), each row ticked or unticked by the user.
+    "memory": "crewmate.memory",
 }
 
 #: The requests a crewmate may make in its own thread from a turn the user did
@@ -201,6 +208,16 @@ async def api_member_self_update(request: web.Request) -> web.Response:
         chat_cards.record_self_change(state, rec)
         answer["change_id"] = rec["id"]
         answer["undoable"] = rec["undoable"]
+    if "display_name" in result["changed"]:
+        # The crewmate's home folder carries its display name, so a rename from
+        # its own chat renames the folder, exactly as the crew editor's save
+        # does (``agent_admin.crew_update``). Without this the sidebar keeps the
+        # old label until the next chat this crewmate opens renames the folder
+        # anyway (``mate_folders.ensure_mate_home``), and until then the folder
+        # disagrees with the Bots page and the thread title.
+        from kiro_crew.dashboard.mate_folders import follow_display_name
+
+        await follow_display_name(request.app.get("state"), member, thread_store, result["name"])
     _audit(sk, OP_UPDATE_SELF, "ok", ",".join(result["changed"]))
     return web.json_response(answer)
 
@@ -226,7 +243,7 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
     if who is None:
         _audit(sk, OP_PROPOSE_SELF, "denied", "not a Bot thread")
         return _deny(403, "not_a_crewmate", "only a Bot, in its own chat, can ask this")
-    member, _store = who
+    member, thread_store = who
     name = body.get("request")
     if not isinstance(name, str) or name not in SELF_PROPOSALS:
         _audit(sk, OP_PROPOSE_SELF, "denied", "unknown_request")
@@ -237,19 +254,6 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
     if not isinstance(raw, dict):
         _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
         return _deny(400, "invalid_params", "'params' must be an object")
-    from kiro_crew import crewmate_dynamic_capabilities
-
-    # ``request_capabilities`` stays mounted while this crewmate's Dynamic
-    # capabilities preview is off; its first call then raises the Preview
-    # opt-in card instead (:mod:`kiro_crew.mate_tool_access`), and a call
-    # after the user said Not now is refused.
-    opt_in = name == "capabilities" and await asyncio.to_thread(
-        crewmate_dynamic_capabilities.restricted_for, member
-    )
-    if opt_in:
-        refused = await _opt_in_refusal(request, sk, member)
-        if refused is not None:
-            return refused
     if (
         request.get(REQ_OWN_GOAL_TURN) is True
         and name not in OWN_GOAL_PROPOSALS
@@ -265,14 +269,18 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
         from kiro_crew.mate_capability_catalog import AdditionError
 
         try:
-            # Resolved even for the opt-in, so a request the card could not
-            # carry is refused now rather than after the user turns it on.
             params = await capability_params(request.app, member, raw)
         except AdditionError as exc:
             _audit(sk, OP_PROPOSE_SELF, "denied", exc.code)
-            return _deny(409 if exc.code == "no_crewmate_file" else 400, exc.code, exc.message)
-        if opt_in:
-            return await _raise_opt_in(request, slot_key, sk, member, raw, body.get("reason"))
+            status = 409 if exc.code == "no_crewmate_file" else 400
+            if exc.fix:
+                # ``remediation``: the key the tools' HTTP error decoder keeps
+                # (``mcp_core_parts.gateway._http_error_body``).
+                return web.json_response(
+                    {"error": exc.message, "code": exc.code, "remediation": exc.fix},
+                    status=status,
+                )
+            return _deny(status, exc.code, exc.message)
     elif name == "goal":
         if "long_term" not in raw or set(raw) - {"long_term", "goal_id"}:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
@@ -283,6 +291,12 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
             return _deny(400, "invalid_params", "'key_results' takes only items")
         params = {"member": member, "items": raw.get("items")}
+    elif name == "memory":
+        from kiro_crew.dashboard.handlers.member_memory_self import memory_params
+
+        refused, params = await memory_params(sk, member, thread_store, raw)
+        if refused is not None:
+            return refused
     elif name == "dashboard_page":
         if raw:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
@@ -314,6 +328,26 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
                 400, "invalid_params", f"'{name}' takes only " + ", ".join(sorted(allowed))
             )
         params = {"name": member, "fields": fields}
+    from kiro_crew.dashboard.handlers.member_self_apply import propose_and_apply
+
+    # The owner's ``agents.<name>.self_apply`` list: a listed goal or milestones
+    # request is applied for this Bot at once, audited, with the card's Undo, but
+    # only in one of its own check-in turns nobody, the owner included, steered into
+    # (``REQ_CHECKIN_TURN``).
+    # Any other turn or request, or none listed, is the card below, unchanged.
+    applied = await propose_and_apply(
+        request,
+        slot_key,
+        sk,
+        member=member,
+        request_name=name,
+        kind=kind,
+        params=params,
+        reason=body.get("reason"),
+        unattended=request.get(REQ_OWN_GOAL_TURN) is True and request.get(REQ_CHECKIN_TURN) is True,
+    )
+    if applied is not None:
+        return applied
     extra = {"claim": _page_offer_claim(member)} if name == "dashboard_page" else {}
     return await propose_for_caller(
         request, slot_key, sk, kind=kind, params=params, reason=body.get("reason"), **extra
@@ -334,191 +368,6 @@ async def capability_params(app: Any, member: str, raw: dict[str, Any]) -> dict[
         resolved, origins = await additions_to_draft(app, member, draft)
         return {"member": member, "draft": resolved, "origins": origins}
     return {"member": member, "draft": draft}
-
-
-#: What the crewmate is told when its request meets a Not now (or an expired opt-in).
-_OPT_IN_DECLINED = (
-    "the user chose not to turn on Dynamic capabilities (a Preview) for you, so "
-    "nothing was raised. Tell the user in one plain line what your worker needs and "
-    "that they can add it in your advanced settings, or turn the Preview on there."
-)
-
-
-_OPT_IN_PENDING = (
-    "the Preview opt-in card is still waiting for the user; once they turn it "
-    "on, your first request becomes its card on its own"
-)
-
-
-async def _opt_in_refusal(request: web.Request, sk: str, member: str) -> web.Response | None:
-    """Why *member*'s request with its preview off raises no opt-in card, or ``None`` to raise it.
-
-    Asked once per crewmate (:mod:`kiro_crew.mate_tool_access`): an opt-in card
-    still waiting is not raised twice, and one declined, expired, failed or
-    applied-then-switched-off is never raised again. The card's outcome is
-    recorded here, from the card store, the first time the crewmate asks after it
-    finished.
-    """
-    from kiro_crew import mate_tool_access
-
-    found = await asyncio.to_thread(mate_tool_access.entry, member)
-    if found is None:
-        return None
-    if mate_tool_access.awaiting_card(found):
-        status: str | None = None
-    else:
-        status = await _card_status(request, str(found.get("card_id") or ""))
-    if status == _CARD_GONE:
-        # The store does not hold the card (pruned once it finished): nothing
-        # is waiting for the user, so it counts as expired rather than pending
-        # for ever. An unreadable store (``None``) leaves the record as it is.
-        status = "expired"
-    found = await asyncio.to_thread(mate_tool_access.settle, member, status) or found
-    if found.get("state") == mate_tool_access.STATE_OFFERED:
-        _audit(sk, OP_PROPOSE_SELF, "denied", "opt_in_pending")
-        return _deny(409, "opt_in_pending", _OPT_IN_PENDING)
-    _audit(sk, OP_PROPOSE_SELF, "denied", "dynamic_capabilities_off")
-    return _deny(403, "dynamic_capabilities_off", _OPT_IN_DECLINED)
-
-
-async def _raise_opt_in(
-    request: web.Request,
-    slot_key: str,
-    sk: str,
-    member: str,
-    raw: dict[str, Any],
-    reason: Any,
-) -> web.Response:
-    """Raise *member*'s Preview opt-in card, holding the request that asked for it.
-
-    The offer and the held request are recorded first: a card the user could
-    answer with no record behind it would lose the request and be asked again.
-    A record that cannot be written raises no card; a card that is then not
-    raised takes the record back.
-    """
-    import json
-
-    from kiro_crew import mate_tool_access
-    from kiro_crew.change_card_catalog import KIND_CREWMATE_UPDATE
-    from kiro_crew.dashboard.handlers.change_cards import propose_for_caller
-
-    held = {"params": raw, "reason": reason if isinstance(reason, str) else None}
-    try:
-        claimed = await asyncio.to_thread(mate_tool_access.reserve_offer, member, held)
-    except Exception:  # noqa: BLE001 - no record, so no card
-        logger.warning("tool access: offer for %s not recorded", member, exc_info=True)
-        _audit(sk, OP_PROPOSE_SELF, "denied", "opt_in_unrecorded")
-        return _deny(
-            503,
-            "opt_in_unrecorded",
-            "the Preview opt-in could not be recorded, so no card was raised; tell the "
-            "user, and ask again later",
-        )
-    if not claimed:
-        # Another call raised it first: asked once.
-        _audit(sk, OP_PROPOSE_SELF, "denied", "opt_in_pending")
-        return _deny(409, "opt_in_pending", _OPT_IN_PENDING)
-    try:
-        response = await propose_for_caller(
-            request,
-            slot_key,
-            sk,
-            kind=KIND_CREWMATE_UPDATE,
-            params={"name": member, "fields": dict(mate_tool_access.CARD_FIELDS)},
-            reason=reason,
-        )
-    except BaseException:
-        await asyncio.to_thread(mate_tool_access.release_offer, member)
-        raise
-    if response.status != 200:
-        await asyncio.to_thread(mate_tool_access.release_offer, member)
-        return response
-    try:
-        card = json.loads(response.text or "{}")
-    except (TypeError, ValueError):
-        card = {}
-    await asyncio.to_thread(mate_tool_access.bind_card, member, str(card.get("id") or ""))
-    return web.json_response({**card, "opt_in": True}, status=200)
-
-
-async def continue_after_opt_in(app: Any, slot_key: str, sk: str, member: str) -> str:
-    """Raise the request *member*'s applied opt-in card held; ``""`` or why it was not.
-
-    The user turned the preview on, so the request that raised the card becomes
-    its own ``crewmate.capabilities`` card in the same thread, resolved again
-    against the gateway as it is now. Taken once (``mate_tool_access.take_held``).
-    """
-    from kiro_crew import crewmate_dynamic_capabilities, mate_tool_access
-    from kiro_crew.change_card_catalog import KIND_CREWMATE_CAPABILITIES
-    from kiro_crew.dashboard.handlers.change_cards import propose_for_caller
-    from kiro_crew.mate_capability_catalog import AdditionError
-
-    if not await asyncio.to_thread(crewmate_dynamic_capabilities.enabled_for, member):
-        # The raise below skips the caller's flag check, so it is made here:
-        # the held request waits for *member*'s own Turn on.
-        return "dynamic_capabilities_off"
-    held = await asyncio.to_thread(mate_tool_access.take_held, member)
-    if not held or not isinstance(held.get("params"), dict):
-        return "no_request_held"
-    try:
-        params = await capability_params(app, member, held["params"])
-    except AdditionError as exc:
-        return exc.code
-    response = await propose_for_caller(
-        _AppCaller(app),  # type: ignore[arg-type]
-        slot_key,
-        sk,
-        kind=KIND_CREWMATE_CAPABILITIES,
-        params=params,
-        reason=held.get("reason"),
-    )
-    if response.status == 200:
-        return ""
-    try:
-        import json
-
-        return str(json.loads(response.text or "{}").get("code") or "refused")
-    except (TypeError, ValueError):
-        return "refused"
-
-
-class _AppCaller:
-    """What :func:`propose_for_caller` reads off a request: its app, nothing else.
-
-    The held request is raised from the card's apply, not from a crewmate call,
-    so the caller it is proposed for is the opt-in card's own thread.
-    """
-
-    def __init__(self, app: Any) -> None:
-        self.app = app
-
-
-#: What :func:`_card_status` answers for a card id the store does not hold.
-_CARD_GONE = "gone"
-
-
-async def _card_status(request: web.Request, card_id: str) -> str | None:
-    """The status of card *card_id* in this gateway's store.
-
-    :data:`_CARD_GONE` when the store does not hold it (or the record names no
-    card), ``None`` when the store cannot be read.
-    """
-    from kiro_crew.dashboard.change_cards import CardError, card_store_for
-
-    if not card_id:
-        return _CARD_GONE
-    try:
-        store = card_store_for(request.app["state"])
-        await store.warm()
-        return str(store.get(card_id).get("status") or "") or None
-    except CardError as exc:
-        if exc.status in (400, 404):
-            return _CARD_GONE
-        logger.debug("tool access: card %s unreadable", card_id, exc_info=True)
-        return None
-    except Exception:  # noqa: BLE001 - an unreadable store leaves the record as it is
-        logger.debug("tool access: card %s unreadable", card_id, exc_info=True)
-        return None
 
 
 def _page_offer_claim(member: str) -> Callable[[], Awaitable[Callable[[], Awaitable[None]]]]:
@@ -629,6 +478,14 @@ async def api_member_self_undo(request: web.Request) -> web.Response:
     state = request.app["state"]
     await chat_cards.load_conversation_window(state, undone)
     chat_cards.record_self_change_status(state, undone)
+    if "display_name" in result["changed"]:
+        # Taking a rename back is a rename: the folder follows the restored
+        # name the same way it follows the new one.
+        from kiro_crew.dashboard.mate_folders import follow_display_name
+
+        await follow_display_name(
+            request.app.get("state"), rec["member"], rec["memory_store"], result["name"]
+        )
     return web.json_response(
         {"ok": True, "member": rec["member"], "changed": result["changed"], "status": "undone"}
     )

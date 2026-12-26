@@ -25,14 +25,15 @@ import SourceProviderMark from './SourceProviderMark'
 import { timeAgo } from '../utils/timeAgo'
 import MarkdownRenderer from './MarkdownRenderer'
 import { pullRequestErrorDetails } from '../utils/pullRequestErrors'
-import { SOURCE_DETAIL_GC_MS, SOURCE_REMOUNT_REVALIDATE_MS } from './PullRequestPanel'
+import { SOURCE_DETAIL_GC_MS, SOURCE_REMOUNT_REVALIDATE_MS, partialSectionsByCause } from './PullRequestPanel'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useRovingTabs } from './Tablist'
 
+import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 
-type IssueTab = 'description' | 'comments' | 'linked'
+type IssueTab = 'description' | 'comments' | 'linked' | 'fields'
 
 function age(value: string): string {
   const ms = Date.parse(value)
@@ -237,6 +238,22 @@ function IssueBody({
       ? <div className="px-4 py-4 text-[13px]"><MarkdownRenderer content={source.description} /></div>
       : <EmptyTab>{i18nT('components.issuePanel.no_description_was_provided')}</EmptyTab>
   }
+  if (tab === 'fields') {
+    return (
+      <dl className="px-4 py-4 flex flex-col gap-3 text-[13px]">
+        {(source.customFields ?? []).map(field => (
+          <div key={field.id}>
+            <dt className="text-[11px] font-medium text-muted">
+              {field.name}
+              {/* The id is what `dashboard.jira_auth[].custom_fields` takes, so it is shown to copy. */}
+              <span translate="no" className="ml-1.5 font-mono font-normal opacity-70">{field.id}</span>
+            </dt>
+            <dd className="ml-0 mt-1 text-text"><MarkdownRenderer content={field.value} /></dd>
+          </div>
+        ))}
+      </dl>
+    )
+  }
   if (tab === 'comments') {
     return source.comments.length ? (
       <div className="p-3 flex flex-col gap-3">
@@ -393,6 +410,7 @@ export default function IssuePanel({
   })
   const source = query.data
   const queryError = pullRequestErrorDetails(query.error)
+  const partial = partialSectionsByCause(source ?? {})
   // Extract the machine-readable error code from the JSON response body.
   const errorCode = (() => {
     const err = query.error as unknown as { body?: string } | null
@@ -401,6 +419,9 @@ export default function IssuePanel({
   })()
   const refreshFailure = i18nT('components.pullRequestPanel.could_not_refresh_showing_cached')
   const sourceUrl = safeExternalUrl(source?.url || '')
+  // A failed read still knows which issue it was asked for, so the failure
+  // card can open it on the provider's own site.
+  const requestedUrl = safeExternalUrl(selected?.url || '')
   const handleRefresh = () => {
     if (query.isFetching) return
     forceRefreshRef.current = true
@@ -415,18 +436,25 @@ export default function IssuePanel({
       .filter(entry => entry.count > 0)
   }, [source?.reactions])
 
-  // 'linked' appears only when the provider actually reported linked changes —
-  // an empty tab that can never fill is noise, not information.
+  // 'fields' and 'linked' appear only when the provider actually reported
+  // them — an empty tab that can never fill is noise, not information.
   const tabs: Array<{ id: IssueTab; label: string; count?: number }> = source ? [
     { id: 'description', label: i18nT('components.issuePanel.description') },
     { id: 'comments', label: i18nT('components.issuePanel.comments'), count: source.comments.length || source.commentCount },
     ...(source.linkedChanges.length
       ? [{ id: 'linked' as const, label: i18nT('components.issuePanel.linked'), count: source.linkedChanges.length }]
       : []),
+    // Last, so the tabs every issue has keep their places.
+    ...(source.customFields?.length
+      ? [{ id: 'fields' as const, label: i18nT('components.issuePanel.fields'), count: source.customFields.length }]
+      : []),
   ] : []
-  // The selected tab can vanish (a refresh that drops linkedChanges), so the
-  // rendered tab always falls back to one that exists.
-  const effectiveTab: IssueTab = tab === 'linked' && !source?.linkedChanges.length ? 'description' : tab
+  // The selected tab can vanish (a refresh that drops linkedChanges or the
+  // custom fields), so the rendered tab always falls back to one that exists.
+  const effectiveTab: IssueTab =
+    (tab === 'linked' && !source?.linkedChanges.length) || (tab === 'fields' && !source?.customFields?.length)
+      ? 'description'
+      : tab
   // Both rails are one tab stop with arrow keys, like the shared Tablist.
   const issueRoving = useRovingTabs(cappedIssues.map(item => ({ key: item.url })), selected?.url, onSelect)
   const sectionRoving = useRovingTabs(tabs.map(item => ({ key: item.id })), effectiveTab, setTab)
@@ -497,13 +525,25 @@ export default function IssuePanel({
                 testId="issue-panel-load-error"
               />
             )}
-            <Btn
-              type="button"
-              onClick={handleRefresh}
-              className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
-            >
-              <RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.retry')}
-            </Btn>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Btn
+                type="button"
+                onClick={handleRefresh}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+              >
+                <RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.retry')}
+              </Btn>
+              {requestedUrl && (
+                <a
+                  href={requestedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-[12px] text-muted no-underline hover:text-text hover:bg-bg-hover"
+                >
+                  <ExternalLink className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.open_issue')}
+                </a>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -614,7 +654,7 @@ export default function IssuePanel({
               {source.createdAt && <span>{i18nT('components.issuePanel.opened_time', { time: age(source.createdAt) })}</span>}
               {source.updatedAt && <span>{i18nT('components.issuePanel.updated_time', { time: age(source.updatedAt) })}</span>}
               {source.assignees.length > 0 && (
-                <span className="inline-flex items-center gap-1" title={i18nT('components.issuePanel.assigned_to', { name: source.assignees.join(', ') })}>
+                <span className="inline-flex items-center gap-1" title={i18nT('components.issuePanel.assigned_to', { name: fmtList(source.assignees, { style: 'narrow' }) })}>
                   <Users className="lucide-inline" aria-hidden="true" />
                   {source.assignees.join(', ')}
                 </span>
@@ -657,12 +697,27 @@ export default function IssuePanel({
             )}
           </div>
 
-          {source.partialSections && source.partialSections.length > 0 && (
+          {partial.failed.length > 0 && (
+            // askAgent on: the panel is read-only (no draft), and a secondary
+            // read the provider refused is the kind of failure the agent can
+            // diagnose.
+            <ErrorNotice
+              className="shrink-0 mx-4 my-2"
+              variant="inline"
+              message={i18nT('components.issuePanel.provider_results_failed_for_sections', {
+                sections: fmtList(partial.failed, { style: 'narrow' }),
+              })}
+              askAgent
+              testId="issue-panel-failed-sections"
+            />
+          )}
+
+          {partial.truncated.length > 0 && (
             <div role="status" className="shrink-0 flex items-start gap-2 px-4 py-2 border-b border-border bg-warn/10 text-[11px] text-muted">
               <AlertCircle className="lucide-inline shrink-0 mt-0.5 text-warn" aria-hidden="true" />
               <span>
                 {i18nT('components.issuePanel.provider_results_may_be_partial_for_sections_ope', {
-                  sections: source.partialSections.join(', '),
+                  sections: fmtList(partial.truncated, { style: 'narrow' }),
                 })}
               </span>
             </div>

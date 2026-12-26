@@ -1,10 +1,10 @@
-"""The user's standalone ``~/.kiro/hooks/*.json`` files run on KAS; project ones do not.
+"""The user's standalone ``~/.kiro/hooks/*.json`` files run on KAS.
 
 ``kiro-cli chat --agent-engine v3`` runs the user's standalone v1 hook files. Crew
 fires the USER files on KAS through the same turn-loop ``extra_hooks`` path the
-agent spec's hooks ride, so they meet the same gates. Project
-``<project>/.kiro/hooks/*.json`` stay off -- Crew cannot read a checkout's
-workspace-trust verdict -- and the session says so.
+agent spec's hooks ride, so they meet the same gates. A project's own
+``.kiro/hooks/*.json`` run only after the folder's Turn on
+(``test_kas_project_hook_files.py``).
 
 These are behaviour tests: they drive the real loader and the real
 ``ScriptHookStore.fire`` path and assert what runs, not that a symbol exists.
@@ -16,6 +16,8 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 import kiro_crew.hooks as hooks_mod
 from kiro_crew.agent_sdk import spec_hooks
@@ -97,9 +99,9 @@ def test_a_user_prompt_submit_user_file_hook_fires(tmp_path, monkeypatch):
     assert marker.exists(), "the user file's UserPromptSubmit hook did not fire"
 
 
-# (b) a project .kiro/hooks file does not fire and the notice is emitted.
-def test_b_project_hook_files_are_not_loaded_and_notice_is_emitted(tmp_path, monkeypatch):
-    # The loader reads only the USER directory; a project file is never returned.
+# (b) the user loader never returns a project .kiro/hooks file: those run only
+#     through the folder's Turn on (test_kas_project_hook_files.py).
+def test_b_the_user_loader_never_reads_project_hook_files(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".kiro" / "hooks").mkdir(parents=True)  # empty user dir
     project = tmp_path / "proj"
@@ -120,10 +122,8 @@ def test_b_project_hook_files_are_not_loaded_and_notice_is_emitted(tmp_path, mon
         encoding="utf-8",
     )
     _point_hooks_dir(monkeypatch, home)
+    monkeypatch.chdir(project)
     assert spec_hooks.user_hook_files() == []
-    # The detector that drives the session notice sees the project files.
-    assert spec_hooks.project_hook_files_present(str(project)) is True
-    assert spec_hooks.project_hook_files_present(None) is False
 
 
 # (c) an unknown action type or trigger is skipped, not guessed.
@@ -302,6 +302,55 @@ def test_g_kas_session_does_load_user_files(tmp_path, monkeypatch):
     assert [h.command for h in hooks if h.spec_origin == "user_file"] == ["echo hi"]
 
 
+@pytest.mark.parametrize("merges", [True, False])
+def test_g2_the_fold_and_its_notice_follow_the_capability_not_the_backend_name(
+    tmp_path, monkeypatch, merges
+):
+    """``crew_merges_user_hook_files``, not KAS's name, folds the user's files in,
+    and no session says the folder's hook files do not run."""
+    import dataclasses
+
+    home = tmp_path / "home"
+    _write_user_hook(
+        home,
+        "zz.json",
+        [
+            {
+                "name": "probe",
+                "trigger": "UserPromptSubmit",
+                "action": {"type": "command", "command": "echo hi"},
+            }
+        ],
+    )
+    project = tmp_path / "proj"
+    (project / ".kiro" / "hooks").mkdir(parents=True)
+    (project / ".kiro" / "hooks" / "p.json").write_text(
+        json.dumps({"version": "v1", "hooks": []}), encoding="utf-8"
+    )
+    _point_hooks_dir(monkeypatch, home)
+    _agents_dir(tmp_path, monkeypatch)
+    notices: list = []
+    monkeypatch.setattr(
+        chat_runner,
+        "append_and_surface",
+        lambda state, slot, role, text, cls, **kw: notices.append(text),
+    )
+    # goose's record with the field set, or KAS's with it cleared.
+    base = ACP_BACKEND_GOOSE if merges else ACP_BACKEND_KAS
+    caps = dataclasses.replace(capabilities_for(base), crew_merges_user_hook_files=merges)
+    client = _NS(capabilities=caps, cwd=str(project))
+
+    slot = _NS(_project_hook_files_notice_shown="")
+    hooks, unreadable, _ = _asyncio.run(
+        chat_runner._prepare_spec_hooks(_NS(), slot, client, "a1", is_new=True)
+    )
+
+    assert unreadable is False
+    user_file = [h.command for h in hooks if h.spec_origin == "user_file"]
+    assert user_file == (["echo hi"] if merges else [])
+    assert not any("hook files in .kiro/hooks" in n for n in notices)
+
+
 # (h) F-A: a KAS sub-agent / task-runner turn fires a user-file PreToolUse hook,
 #     and exit 2 blocks the tool. turn_spec_hooks is the seam both use.
 def test_h_subagent_turn_fires_user_file_pre_tool_hook_and_exit_2_blocks(tmp_path, monkeypatch):
@@ -366,6 +415,37 @@ def test_i_a_json_hook_whose_command_is_an_autoimported_script_fires_once(tmp_pa
     assert merged[0] is spec_hook  # the spec/autoimported hook wins
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows spec form of a spaced path")
+def test_i_a_json_hook_naming_a_spaced_autoimported_script_fires_once(tmp_path, monkeypatch):
+    """The spec writes a script whose path has a space as ``cmd.exe /d /c "<path>"``; a
+    JSON hook naming exactly that path is still that script, so it is not added again."""
+    from kiro_crew.agent_materialization import kiro_hooks
+    from kiro_crew.hooks import ScriptHook
+
+    script = str(tmp_path / "Jane Doe" / ".kiro" / "hooks" / "probe.sh")
+    Path(script).parent.mkdir(parents=True)
+    Path(script).write_text("echo probe\n", encoding="utf-8")
+    _write_user_hook(
+        tmp_path / "home",
+        "probe.json",
+        [
+            {
+                "name": "probe",
+                "trigger": "UserPromptSubmit",
+                "action": {"type": "command", "command": script},
+            }
+        ],
+    )
+    _point_hooks_dir(monkeypatch, tmp_path / "home")
+    provider = _NS(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd="")
+    assert [h.command for h in spec_hooks.merge_user_hook_files(provider, [])] == [script]
+    written = kiro_hooks._spec_hook_command(script)
+    assert written != script
+    spec_hook = ScriptHook(id="spec:a1:0", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=written)
+    merged = spec_hooks.merge_user_hook_files(provider, [spec_hook])
+    assert [h.id for h in merged] == ["spec:a1:0"]
+
+
 # (j) F-C: over-cap user files log + SEL-audit once per snapshot, not per turn.
 def test_j_over_cap_user_files_audit_once_per_snapshot(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk import spec_hooks
@@ -401,8 +481,9 @@ def test_j_over_cap_user_files_audit_once_per_snapshot(tmp_path, monkeypatch):
     assert len(audits) == 1, "over-cap drop should audit once per snapshot, not per call"
 
 
-# (k) R2: a rejected kiro_hooks_dir is NOT logged or SEL-audited on each turn.
-#     resolved_kiro_hooks_dir (the per-turn resolver) passes audit=False.
+# (k) R2: a rejected kiro_hooks_dir is NOT SEL-audited on each turn, and is logged
+#     once per change of rejected setting and reason, not once per turn. resolved_kiro_hooks_dir (the per-turn
+#     resolver) passes audit=False.
 def test_k_rejected_dir_is_not_audited_per_turn(tmp_path, monkeypatch):
     import kiro_crew.agent as agent_mod
     from kiro_crew.agent_materialization import kiro_hooks
@@ -420,18 +501,20 @@ def test_k_rejected_dir_is_not_audited_per_turn(tmp_path, monkeypatch):
     warnings: list = []
     monkeypatch.setattr(agent_mod, "_sel_hook_rejected", lambda *a, **k: audits.append(a))
     monkeypatch.setattr(agent_mod.logger, "warning", lambda *a, **k: warnings.append(a))
-    # Per-turn resolution (audit=False): no warning, no audit, even called twice.
+    # Per-turn resolution (audit=False): no audit, and one warning across two calls.
     agent_mod.resolved_kiro_hooks_dir()
     agent_mod.resolved_kiro_hooks_dir()
     assert audits == [], "per-turn resolution must not SEL-audit a rejected dir"
-    assert warnings == [], "per-turn resolution must not warn about a rejected dir"
+    assert (
+        len(warnings) == 1
+    ), "per-turn resolution warns once per rejected setting and reason, not per turn"
     # The install path (audit default True) still reports it.
     agent_cfg = {"kiro_hooks_dir": str(bad)}
     kiro_hooks.resolve_kiro_hooks_dir(agent_cfg)
     assert len(audits) == 1, "the install path still audits a rejected dir once"
 
 
-# (l) R3: a 30-command-hook file reports 10 dropped (cap is 20), counted before
+# (l) R3: a file 10 command hooks past the cap reports them dropped, counted before
 #     _from_documents truncates. The message names the cap, not an exact count --
 #     the loader stops at the cap and cannot know how many more there were.
 def test_l_over_cap_single_file_keeps_cap_and_warns_naming_the_cap(tmp_path, monkeypatch):
@@ -444,7 +527,7 @@ def test_l_over_cap_single_file_keeps_cap_and_warns_naming_the_cap(tmp_path, mon
             "trigger": "UserPromptSubmit",
             "action": {"type": "command", "command": f"echo {n}"},
         }
-        for n in range(30)
+        for n in range(spec_hooks._MAX_SPEC_HOOKS + 10)
     ]
     _write_user_hook(home, "many.json", docs)
     _point_hooks_dir(monkeypatch, home)
@@ -454,11 +537,11 @@ def test_l_over_cap_single_file_keeps_cap_and_warns_naming_the_cap(tmp_path, mon
 
     monkeypatch.setattr(agent_mod, "_sel_hook_rejected", lambda *a, **k: reasons.append(a[2]))
     out = spec_hooks.user_hook_files()
-    assert len(out) == spec_hooks._MAX_SPEC_HOOKS  # exactly 20 retained
+    assert len(out) == spec_hooks._MAX_SPEC_HOOKS  # exactly the cap retained
     assert len(reasons) == 1  # audited once
     # Honest message: names the cap, no exact dropped count.
     assert f"more than {spec_hooks._MAX_SPEC_HOOKS} hooks" in reasons[0]
-    assert f"only the first {spec_hooks._MAX_SPEC_HOOKS} run" in reasons[0]
+    assert f"only {spec_hooks._MAX_SPEC_HOOKS} run" in reasons[0]
 
 
 # (m) R3: adding a file past the file cap changes the snapshot and audits once more.
@@ -562,3 +645,47 @@ def test_n_under_cap_skipped_doc_does_not_audit_as_a_cap_drop(tmp_path, monkeypa
     assert not any(
         a and a[0] == "user_hook_files" for a in reasons
     ), "a disabled/confirm/unknown-trigger doc under the cap must not audit as a cap drop"
+
+
+# (p) User hook files saved with a UTF-8 BOM or encoded in UTF-16LE load successfully.
+def test_p_user_hook_file_with_utf8_bom_or_utf16le_loads(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    hooks_dir = home / ".kiro" / "hooks"
+    hooks_dir.mkdir(parents=True)
+
+    hook_doc = {
+        "version": "v1",
+        "hooks": [
+            {
+                "name": "guard",
+                "trigger": "PreToolUse",
+                "matcher": "execute_bash",
+                "action": {"type": "command", "command": "exit 2"},
+            }
+        ],
+    }
+    raw_json_str = json.dumps(hook_doc)
+
+    # 1. UTF-8 with BOM (PowerShell 5.1 Set-Content -Encoding UTF8 / Notepad default)
+    bom_file = hooks_dir / "01-bom.json"
+    bom_file.write_bytes(b"\xef\xbb\xbf" + raw_json_str.encode("utf-8"))
+
+    # 2. UTF-16LE with BOM (PowerShell 5.1 Out-File / > redirect)
+    utf16le_file = hooks_dir / "02-utf16le.json"
+    utf16le_file.write_bytes(b"\xff\xfe" + raw_json_str.encode("utf-16-le"))
+
+    # 3. Control: plain UTF-8 with CRLF
+    crlf_file = hooks_dir / "03-crlf.json"
+    crlf_file.write_bytes(raw_json_str.replace("\n", "\r\n").encode("utf-8"))
+
+    # 4. Control: genuinely malformed file should still skip cleanly
+    bad_file = hooks_dir / "04-bad.json"
+    bad_file.write_bytes(b"\xef\xbb\xbf{not valid json}")
+
+    _point_hooks_dir(monkeypatch, home)
+    hooks = spec_hooks.user_hook_files()
+
+    # The 3 valid hook files load their PreToolUse hooks; the malformed file is skipped.
+    assert len(hooks) == 3
+    assert all(h.event == HOOK_EVENT_PRE_TOOL_USE for h in hooks)
+    assert all(h.command == "exit 2" for h in hooks)

@@ -59,8 +59,9 @@ from kiro_crew.security import (
     is_sensitive_path,
     redact_with_findings,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.user_json import strip_json_comments as _strip_json5_comments
-from kiro_crew.user_json import strip_utf8_bom
+from kiro_crew.user_json import strip_utf8_bom, wide_text_codec
 from kiro_crew.yaml_safe import NoAliasSafeLoader
 
 
@@ -70,7 +71,9 @@ class _NoAliasSafeLoader(NoAliasSafeLoader):
     The downstream secret/leaf traversal re-walks whatever the parse returns, so
     an alias-expanded "billion-laughs" config would explode there; refusing the
     alias at compose time keeps that vector closed while preserving full
-    indentation support.
+    indentation support. The shared base also refuses a collection nested
+    deeper than ``MAX_DOCUMENT_NESTING``, so the parse stays far from the
+    recursion limit.
     """
 
 
@@ -189,13 +192,18 @@ class _Scan:
         reason: str,
         *,
         unsupported: bool = False,
+        failed: bool = False,
         count: int | None = None,
     ) -> None:
+        """Record one skipped row. ``failed`` marks a caught failure (a read, parse
+        or open that raised), not a deliberate skip, so the review shows an error."""
         key = (self.source_id, category, reason)
         if key in self._diagnostic_keys:
+            existing_diagnostic = self.skipped[self._diagnostic_keys[key]]
             if count is not None:
-                existing_diagnostic = self.skipped[self._diagnostic_keys[key]]
                 existing_diagnostic["count"] = max(int(existing_diagnostic.get("count", 0)), count)
+            if failed:
+                existing_diagnostic["failed"] = True
             return
         diagnostic: dict[str, Any] = {
             "source_id": self.source_id,
@@ -204,6 +212,8 @@ class _Scan:
         }
         if count is not None:
             diagnostic["count"] = count
+        if failed:
+            diagnostic["failed"] = True
         self._diagnostic_keys[key] = len(self.skipped)
         self.skipped.append(diagnostic)
         if unsupported:
@@ -455,7 +465,7 @@ def _read_bytes(path: Path, anchor: Path, scan: _Scan, category: str) -> bytes |
         scan.diagnostic(category, "file_too_large")
         return None
     if content is None:
-        scan.diagnostic(category, "read_failed")
+        scan.diagnostic(category, "read_failed", failed=True)
         return None
     if len(content) > _MAX_FILE_BYTES:
         scan.diagnostic(category, "file_too_large")
@@ -474,14 +484,53 @@ def _read_text(
     category: str,
     *,
     max_bytes: int = _MAX_FILE_BYTES,
+    wide: bool = False,
 ) -> str | None:
+    """*path*'s text, read as UTF-8; with *wide*, None for a file a wide reading refuses.
+
+    A memory or instruction file saved as UTF-16 (PowerShell 5.1's ``>``, Notepad's
+    "Unicode") read as UTF-8 keeps a NUL beside every character, so the credential
+    gates that read the text next match nothing in it. With *wide*, such a file's
+    readings without NULs and as wide text are checked the way the gates check text,
+    and a file one of them refuses is reported (``credential_bearing_*``) and skipped.
+    """
     content = _read_bytes(path, anchor, scan, category)
     if content is None:
         return None
     if len(content) > max_bytes:
         scan.diagnostic(category, "file_too_large")
         return None
-    return content.decode("utf-8", errors="replace")
+    text = content.decode("utf-8", errors="replace")
+    if not wide or "\x00" not in text:
+        return text
+    # UTF-16/UTF-32 text holds a NUL beside each character, so it is read twice more:
+    # with its NULs removed (a UTF-8 part another writer appended stays readable
+    # there) and decoded as the wide text it is. Each reading is checked over what the
+    # gates read plus room for a key across their cut; one that holds a key or a link
+    # they refuse skips the file here, so no gate has to find it again. Otherwise the
+    # file imports as read before: a whole-file wide decode would garble a UTF-8 part.
+    readings = [text.replace("\x00", "")]
+    codec = wide_text_codec(content)
+    if codec is not None:
+        readings.append(content.decode(codec, errors="replace"))
+    for reading in readings:
+        window = reading[: _MAX_TEXT_CHARS + _CUT_ROOM]
+        cleaned, credential_warnings, url_warnings = redact_with_findings(window)
+        if cleaned != window or _refuses_text(window):
+            # Counted as ``_sanitize_text`` counts a UTF-8 file's findings, once.
+            scan.secret_count += len(credential_warnings) + len(url_warnings)
+            scan.diagnostic(category, _WIDE_REFUSAL.get(category, "credential_bearing_file"))
+            return None
+    return text
+
+
+#: How far past the gates' cut a wide reading is checked, so a key across it is read whole.
+_CUT_ROOM = 4096
+#: The skip reason each wide-read category reports, as its own gates do.
+_WIDE_REFUSAL = {
+    "memories": "credential_bearing_memory",
+    "instructions": "credential_bearing_instruction",
+}
 
 
 def _sanitize_text(text: str, scan: _Scan) -> str:
@@ -491,11 +540,26 @@ def _sanitize_text(text: str, scan: _Scan) -> str:
     return cleaned.strip()
 
 
+def _refuses_text(text: str) -> bool:
+    """Whether an imported item holding *text* is dropped: the refusal every gate reads.
+
+    A credential read in full whatever the setting, or a URL the exfiltration scan
+    flags, over the same bounded text :func:`_sanitize_text` redacts.
+    """
+    from kiro_crew.security import redact
+    from kiro_crew.security.exfil import refuses
+
+    return refuses(text[:_MAX_TEXT_CHARS], redact)
+
+
 def _count_secret_fields(value: Any) -> int:
     if isinstance(value, dict):
         count = 0
         for key, child in value.items():
             if _SECRET_KEY_RE.search(str(key)):
+                # An empty map or list under a secret-named key (`"env": {}`) holds no value.
+                if isinstance(child, (dict, list)) and not child:
+                    continue
                 count += max(1, _leaf_count(child))
             else:
                 count += _count_secret_fields(child)
@@ -569,7 +633,7 @@ def _read_json(
         text = strip_utf8_bom(text)
         return _parse_json5(text) if json5 else json.loads(text)
     except (ValueError, RecursionError):
-        scan.diagnostic(category, "invalid_config")
+        scan.diagnostic(category, "invalid_config", failed=True)
         return None
 
 
@@ -581,9 +645,9 @@ def _read_toml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
         scan.diagnostic("settings", "toml_parser_unavailable", unsupported=True)
         return {}
     try:
-        result = _toml.loads(content.decode("utf-8", errors="strict"))
+        result = _toml.loads(strip_utf8_bom(content.decode("utf-8", errors="strict")))
     except ValueError:
-        scan.diagnostic("settings", "invalid_config")
+        scan.diagnostic("settings", "invalid_config", failed=True)
         return {}
     return result if isinstance(result, dict) else {}
 
@@ -596,15 +660,16 @@ def _read_simple_yaml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
     # foreign config cannot amplify into an exponential downstream traversal.
     # Bound the input with an explicit YAML cap and catch every parser failure
     # mode — a malformed, alias-bearing, or pathologically nested config must
-    # degrade to a diagnostic, never raise out of the off-loop scan (deeply nested
-    # flow input raises RecursionError, which is neither YAMLError nor ValueError).
+    # degrade to a diagnostic, never raise out of the off-loop scan. The loader's
+    # nesting cap keeps the composer far from the interpreter's recursion limit;
+    # RecursionError stays caught as the floor's last line.
     text = _read_text(path, anchor, scan, "settings", max_bytes=_MAX_YAML_BYTES)
     if text is None:
         return {}
     try:
         result = _load_no_alias_yaml(text)
     except (yaml.YAMLError, RecursionError, ValueError):
-        scan.diagnostic("settings", "invalid_config")
+        scan.diagnostic("settings", "invalid_config", failed=True)
         return {}
     return result if isinstance(result, dict) else {}
 
@@ -632,11 +697,12 @@ def _skill_package(
             return None
         screened, credential_warnings, url_warnings = redact_with_findings(text)
         scan.secret_count += len(credential_warnings) + len(url_warnings)
-        if credential_warnings or url_warnings or screened != text:
+        if credential_warnings or url_warnings or screened != text or _refuses_text(text):
             scan.diagnostic("skills", "credential_bearing_skill")
             return None
         if path.name == "SKILL.md":
-            metadata, _ = _frontmatter(text)
+            screened_manifest = strip_utf8_bom(text)
+            metadata, _ = _frontmatter(screened_manifest)
             # ``_frontmatter`` maps ANY ``key:`` line (indented prose included,
             # last write wins) and stops at an indented ``---``, while the
             # loader honors only column-0 keys and closes only at a column-0
@@ -645,7 +711,7 @@ def _skill_package(
             # key rules; the ``triggers`` presence check on the map is kept as
             # an extra conservative layer (an indented mention only ever makes
             # the gate stricter).
-            if _column0_activation_declared(text) or "triggers" in metadata:
+            if _column0_activation_declared(screened_manifest) or "triggers" in metadata:
                 scan.diagnostic(
                     "skills",
                     "automatic_activation_excluded",
@@ -748,9 +814,14 @@ def _column0_activation_declared(text: str) -> bool:
     the loader's last-wins on duplicate keys, which only ever diverges in the
     conservative direction.
     """
+    text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
-    for line in text.splitlines()[1:]:
+    # Lines as the loader reads them: its text-mode read folds CR and CRLF to LF,
+    # and its closer regex breaks at LF alone. ``str.splitlines`` also breaks at
+    # \v, \f, \x1c-\x1e, \x85 and U+2028/9, so a ``\v---`` line closed this
+    # screen early while the loader read the ``always`` key after it.
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")[1:]:
         if line.startswith("---"):
             break
         if ":" not in line or line[:1].isspace():
@@ -838,7 +909,7 @@ def _sqlite_database_is_safe(
         except FileNotFoundError:
             continue
         except OSError:
-            scan.diagnostic(category, "unsafe_database_sidecar")
+            scan.diagnostic(category, "unsafe_database_sidecar", failed=True)
             return False
         if not stat.S_ISREG(sidecar_stat.st_mode) or sidecar_stat.st_nlink != 1:
             scan.diagnostic(category, "unsafe_database_sidecar")
@@ -891,7 +962,7 @@ def _sqlite_snapshot(
                 max_bytes=_MAX_DB_BYTES,
             )
             if content is None:
-                scan.diagnostic(category, "database_read_failed")
+                scan.diagnostic(category, "database_read_failed", failed=True)
                 raise OSError(f"could not snapshot {source}")
             if scan.bytes_read.get(category, 0) + len(content) > _MAX_TOTAL_BYTES:
                 scan.diagnostic(category, "source_byte_limit")
@@ -930,9 +1001,9 @@ def _open_snapshot_db(
     connection: sqlite3.Connection | None = None
     try:
         try:
-            connection = sqlite3.connect(snapshot.absolute().as_uri() + "?mode=ro", uri=True)
+            connection = sqlite3.connect(read_only_uri(snapshot), uri=True)
         except (OSError, sqlite3.Error, ValueError):
-            scan.diagnostic(category, "database_open_failed")
+            scan.diagnostic(category, "database_open_failed", failed=True)
             yield None
             return
         yield connection
@@ -998,7 +1069,7 @@ def _decoded_value_is_unsafe(value: Any, scan: _Scan) -> str:
     except _TooDeepToScreen:
         return "unscreenable_memory_record"
     for text in texts:
-        if _sanitize_text(text, scan) != text[:_MAX_TEXT_CHARS].strip():
+        if _sanitize_text(text, scan) != text[:_MAX_TEXT_CHARS].strip() or _refuses_text(text):
             return "credential_bearing_memory"
         if contains_injection(text):
             return "injection_memory_excluded"

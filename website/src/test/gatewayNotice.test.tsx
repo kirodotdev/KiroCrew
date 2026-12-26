@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ReactElement } from 'react'
 
 import type { ChatMessage } from '../types'
-import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
+import { resolveGatewayNotice, toolLimitsHarnessIds, toolLimitsNamedText } from '../pages/chat/gatewayNotice'
 import { defaultMessageRenderers, mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import en from '../i18n/locales/en.json'
@@ -176,6 +176,36 @@ describe('resolveGatewayNotice', () => {
     // Transparent rows (tool output) in between do not close the window.
     const withTool = [retrying, msg('tool', { content: 'tool output' }), msg('assistant', { content: 'done' })]
     expect(resolveGatewayNotice(retrying, withTool, 0)?.text).toBe(COPY.restored)
+  })
+
+  it('words a throttle retry as throttling, never as the connection or the provider', () => {
+    // A throttle is an answer: the network was fine, so neither the pending card
+    // nor either settled card may speak of a connection. The same token covers
+    // Kiro's per-user request limit, so no card may blame the model provider.
+    const throttled = withNotice('transient_throttle_retrying', 'transient_retry')
+    expect(COPY.throttle_retrying).toBe('Requests are being throttled — retrying…')
+    expect(resolveGatewayNotice(throttled, [throttled], 0)).toEqual({ text: COPY.throttle_retrying, card: 'notice', tone: 'warn' })
+    const answered = [throttled, throttled, msg('assistant', { content: 'ok' })]
+    for (const i of [0, 1]) {
+      expect(resolveGatewayNotice(throttled, answered, i)).toEqual({ text: COPY.throttle_restored, card: 'notice', tone: 'info' })
+    }
+    expect(resolveGatewayNotice(throttled, [throttled, giveUp], 0)).toEqual({ text: COPY.throttle_interrupted, card: 'notice', tone: 'info' })
+    // The terminal row of a throttle ladder is its own error card.
+    const throttleGiveUp = withNotice('transient_throttle_give_up')
+    expect(resolveGatewayNotice(throttleGiveUp, [throttled, throttleGiveUp], 1)).toEqual({ text: COPY.throttle_give_up, card: 'error' })
+    expect(resolveGatewayNotice(throttled, [throttled, throttleGiveUp], 0)?.text).toBe(COPY.throttle_interrupted)
+    // A throttle that cut off a streamed answer finishes it under the same wording.
+    const throttleResuming = withNotice('transient_throttle_resuming', 'transient_retry')
+    expect(resolveGatewayNotice(throttleResuming, [throttleResuming], 0)).toEqual({ text: COPY.throttle_resuming, card: 'notice', tone: 'warn' })
+    expect(resolveGatewayNotice(throttleResuming, [throttleResuming, msg('assistant', { content: 'ok' })], 0)?.text).toBe(COPY.throttle_restored)
+    expect(resolveGatewayNotice(throttleResuming, [throttleResuming, throttleGiveUp], 0)?.text).toBe(COPY.throttle_interrupted)
+    for (const text of [COPY.throttle_retrying, COPY.throttle_restored, COPY.throttle_interrupted, COPY.throttle_give_up, COPY.throttle_resuming]) {
+      expect(text).not.toMatch(/connection|provider/i)
+    }
+    // A plain 5xx in the same ladder keeps its own connection wording.
+    const mixed = [throttled, retrying, msg('assistant', { content: 'ok' })]
+    expect(resolveGatewayNotice(retrying, mixed, 1)?.text).toBe(COPY.restored)
+    expect(resolveGatewayNotice(throttled, mixed, 0)?.text).toBe(COPY.throttle_restored)
   })
 
   it('never settles the terminal shape', () => {
@@ -364,9 +394,77 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     expect(resolveGatewayNotice(row('notice', 'agent_switch_blocked_pinned', { agent: 'a', member: 'm' }), [], 0)?.text).toBe(
       'Switching to a was blocked — this thread is pinned to m. The next turn restarts on the pinned crew.',
     )
+    expect(resolveGatewayNotice(row('notice', 'member_rebind_kept_agent', { bot: 'b', agent: 'n', recorded: 'r' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'b is now set to n, but this chat keeps running r, the agent it started with. Start a new chat with b to use n.',
+      tone: 'info',
+    })
+    expect(
+      resolveGatewayNotice(row('notice', 'member_harness_elsewhere', { bot: 'b', bot_harness: 'h', chat_harness: 'c' }), [], 0),
+    ).toEqual({
+      card: 'notice',
+      text: "b runs on h in its own chat, and this chat stays on c. Open b's own chat to use h.",
+      tone: 'info',
+    })
     expect(resolveGatewayNotice(row('notice', 'model_throttled_fallback', { primary: 'p', fallback: 'f' }), [], 0)).toEqual({
       card: 'notice',
       text: 'p is throttled — running on f until p recovers.',
+      tone: 'warn',
+    })
+    expect(resolveGatewayNotice(row('notice', 'model_server_error_fallback', { primary: 'p', fallback: 'f' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'p keeps returning server errors — running on f until p recovers.',
+      tone: 'warn',
+    })
+    // A prompt stream that sent nothing for its first minute, worded from its seconds.
+    expect(resolveGatewayNotice(row('notice', 'first_event_wait', { seconds: 60 }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'The model sent nothing back for 60 s after the message was sent.',
+      tone: 'info',
+    })
+    // Where a harness behind the Windows mask can write, said before its first card.
+    expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
+      card: 'notice',
+      text: "On Windows, OpenCode is set up to write in this chat's project folder. Approving can't make a protected folder, such as your user folder, writable. To put a file elsewhere, move it there yourself or pick another project folder.",
+      tone: 'warn',
+    })
+    // The mode a harness's session moved to, by the name the session advertised.
+    expect(resolveGatewayNotice(row('notice', 'harness_mode_changed', { mode: 'Plan' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'This session switched to Plan mode.',
+      tone: 'info',
+    })
+    // A harness's background task that ended, with its own summary when it sent one.
+    expect(
+      resolveGatewayNotice(row('notice', 'harness_task_completed', { task: 'Sleep then echo', detail: 'exit code 0' }), [], 0),
+    ).toEqual({ card: 'notice', text: 'Background task completed: Sleep then echo — exit code 0', tone: 'info' })
+    expect(resolveGatewayNotice(row('notice', 'harness_task_failed', { task: 'npm test', detail: '' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'Background task failed: npm test',
+      tone: 'warn',
+    })
+    expect(resolveGatewayNotice(row('notice', 'harness_task_stopped', { task: 'watch logs' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'Background task stopped: watch logs',
+      tone: 'info',
+    })
+    // Claude Code retrying a request: the category it named, worded by the catalog.
+    expect(
+      resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 2, max: 10, reason: 'overloaded', status: 529 }), [], 0),
+    ).toEqual({ card: 'notice', text: 'Claude is retrying a failed request (overloaded), attempt 2 of 10.', tone: 'warn' })
+    expect(resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 1, max: 3, reason: 'rate_limit' }), [], 0)?.text).toBe(
+      'Claude is retrying a failed request (rate limit), attempt 1 of 3.',
+    )
+    // A category this build does not word is its own token; no category, the HTTP status.
+    expect(resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 1, max: 3, reason: 'invalid_request' }), [], 0)?.text).toBe(
+      'Claude is retrying a failed request (invalid request), attempt 1 of 3.',
+    )
+    expect(resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 1, max: 3, reason: '', status: 503 }), [], 0)?.text).toBe(
+      'Claude is retrying a failed request (HTTP 503), attempt 1 of 3.',
+    )
+    expect(resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 1, max: 3, reason: '' }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'Claude is retrying a failed request, attempt 1 of 3.',
       tone: 'warn',
     })
   })
@@ -385,12 +483,22 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     ).toBe('The last tool call was refused because the gateway was at capacity — retrying it in 9s (attempt 3).')
     expect(
       resolveGatewayNotice(legacy('notice', '📌 Agent switch to x was blocked — this chat is in Crew Mode, which stays on its conductor. The next turn restarts on the conductor.'), [], 0)?.text,
-    ).toBe('Switching to x was blocked — this chat is in Ultra Mode, which stays on its own agent. The next turn restarts on that agent.')
+    ).toBe('Switching to x was blocked — this chat is in conductor mode, which stays on its own agent. The next turn restarts on that agent.')
     expect(
-      resolveGatewayNotice(legacy('notice', '📌 Agent switch to x was blocked — this chat is in Ultra Mode, which stays on its own agent. The next turn restarts on that agent.'), [], 0)?.text,
-    ).toBe('Switching to x was blocked — this chat is in Ultra Mode, which stays on its own agent. The next turn restarts on that agent.')
+      resolveGatewayNotice(legacy('notice', '📌 Agent switch to x was blocked — this chat is in conductor mode, which stays on its own agent. The next turn restarts on that agent.'), [], 0)?.text,
+    ).toBe('Switching to x was blocked — this chat is in conductor mode, which stays on its own agent. The next turn restarts on that agent.')
     // A notice wording on an error row is not ours.
     expect(resolveGatewayNotice(legacy('error', 'ℹ Auto-continue cancelled — your message takes over.'), [], 0)).toBeNull()
+  })
+
+  it('localizes the resource-subscription budget pause from its token or its pre-token wording', () => {
+    const args = { subscription: 'rsub_7', server: 'crux (fake)', limit: 48, day: '2026-11-01' }
+    const text =
+      'Resource subscription rsub_7 on crux (fake) reached its 48 wakes for 2026-11-01 (UTC) and is paused until the next UTC day. ' +
+      'Updates meanwhile are folded into one wake after the pause.'
+    expect(resolveGatewayNotice(row('notice', 'resource_wake_budget_paused', args), [], 0)).toEqual({ card: 'notice', text, tone: 'info' })
+    const legacy = msg('notice', { content: text })
+    expect(resolveGatewayNotice(legacy, [], 0)).toEqual({ card: 'notice', text, tone: 'info' })
   })
 })
 
@@ -481,8 +589,29 @@ describe('the status rows composed outside the dashboard', () => {
   it('keeps the error-family rows on the red ErrorCard, localized, with their args', () => {
     expect(resolveGatewayNotice(row('error', 'turn_interrupted_restart'), [], 0)).toEqual({ card: 'error', text: GN.turn_interrupted_restart })
     expect(resolveGatewayNotice(row('error', 'crew_turn_no_permit'), [], 0)).toEqual({ card: 'error', text: GN.crew_turn_no_permit })
+    // A turn the backend cut at its request cap: a red card, so the chat offers Continue.
+    expect(resolveGatewayNotice(row('error', 'turn_step_limit'), [], 0)).toEqual({ card: 'error', text: GN.turn_step_limit })
     expect(resolveGatewayNotice(row('error', 'eager_spawn_stopped', { failures: 3, detail: 'BootError' }), [], 0)?.text).toBe(
       GN.eager_spawn_stopped_other.replace('{{count}}', '3').replace('{{detail}}', 'BootError'),
+    )
+    // A message another session sent: its sender is told elsewhere, so this
+    // chat's line has no resend step; a message typed here keeps it.
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed', from_session: 1 }), [], 0)?.text).toBe(
+      GN.queued_message_dropped_other_session.replace('{{change}}', 'the mirror changed'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed' }), [], 0)?.text).toBe(
+      GN.queued_message_dropped.replace('{{change}}', 'the mirror changed'),
+    )
+    // The earlier-call count picks the plural form, so one call reads as one.
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 1 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_one.replace('{{count}}', '1'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 3 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_other.replace('{{count}}', '3'),
+    )
+    // A chat that picked its own harness is told to start on one that can.
+    expect(resolveGatewayNotice(row('error', 'capability_tool_limits_unsupported', { setting: 'Codex', picked: 1 }), [], 0)?.text).toBe(
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'Codex'),
     )
     expect(resolveGatewayNotice(row('error', 'turn_timeout', { limit: '10-minute', hint: ' Raise it in Settings.' }), [], 0)?.text).toBe(
       GN.turn_timeout.replace('{{limit}}', '10-minute').replace('{{hint}}', ' Raise it in Settings.'),
@@ -490,6 +619,33 @@ describe('the status rows composed outside the dashboard', () => {
     expect(resolveGatewayNotice(row('error', 'local_command_failed_before_start', { command: '/status' }), [], 0)?.text).toBe(
       GN.local_command_failed_before_start.replace('{{command}}', '/status'),
     )
+  })
+
+  it('names no harness in the row\'s own copy; the card names the ones it lists', () => {
+    const harnesses = JSON.stringify(['claude', 'kas'])
+    // The transcript copy names none, whatever ids the row carries.
+    const bot = msg('error', { content: 'x', meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', harnesses }, member: 'reviewer' } })
+    expect(resolveGatewayNotice(bot, [], 0)?.text).toBe(GN.capability_tool_limits_unsupported.replace('{{setting}}', 'Codex'))
+    // A row that names no bot, a main-era one included (no `picked`, no `member`), gets the Agent Harness step.
+    expect(resolveGatewayNotice(row('error', 'capability_tool_limits_unsupported', { setting: 'Codex' }), [], 0)?.text).toBe(
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'Codex'),
+    )
+    const meta = (args: Record<string, unknown>, member?: string) => ({ notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', ...args }, ...(member ? { member } : {}) }) as ChatMessage['meta']
+    expect(toolLimitsHarnessIds(meta({ harnesses }))).toEqual(['claude', 'kas'])
+    const three = ['Claude Code', 'Kiro Agent', 'Kiro CLI']
+    expect(toolLimitsNamedText(meta({ picked: 1, harnesses }), three)).toBe(
+      'Codex can\u2019t apply this bot\u2019s tool limits. Pick Claude Code, Kiro Agent, or Kiro CLI as the Agent Harness, then start a new chat.',
+    )
+    expect(toolLimitsNamedText(meta({ harnesses }, 'reviewer'), ['Claude Code', 'Kiro Agent'])).toBe(
+      GN.capability_tool_limits_unsupported_named.replace('{{setting}}', 'Codex').replace('{{harnesses}}', 'Claude Code or Kiro Agent'),
+    )
+    // No names left: the card keeps the row's copy.
+    expect(toolLimitsNamedText(meta({ harnesses }), [])).toBeUndefined()
+    // A row saved before the list, or with an empty or unreadable one, carries no ids.
+    for (const extra of [{}, { harnesses: '[]' }, { harnesses: 'not json' }]) {
+      expect(toolLimitsHarnessIds(meta(extra))).toEqual([])
+    }
+    expect(toolLimitsHarnessIds({ notice: 'turn_timeout', notice_args: { harnesses } } as ChatMessage['meta'])).toEqual([])
   })
 
   it('classifies pre-token history rows of these families by their wording', () => {
@@ -514,7 +670,7 @@ describe('the status rows composed outside the dashboard', () => {
       "capability_tool_limits_unsupported: This crew member's saved capabilities turn off single tools on an MCP server. The backend its chats run on (agent.member_acp_backend) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat."
     const resolved = resolveGatewayNotice(msg('error', { content: legacyCapability }), [], 0)
     expect(resolved?.text).toBe(
-      GN.capability_tool_limits_unsupported.replace('{{setting}}', 'agent.member_acp_backend'),
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'agent.member_acp_backend'),
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')
@@ -525,27 +681,55 @@ describe('the status rows composed outside the dashboard', () => {
       "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (agent.member_acp_backend) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat."
     const resolved = resolveGatewayNotice(msg('error', { content: legacyCapability }), [], 0)
     expect(resolved?.text).toBe(
-      GN.capability_tool_limits_unsupported.replace('{{setting}}', 'agent.member_acp_backend'),
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'agent.member_acp_backend'),
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')
   })
 })
 
+describe('the row for a program wake that is not run again', () => {
+  const FAILED = "This bot failed your program's request (ref: msg_1) and won't retry. Check what it already did, then have your program send it again."
+  const row = (role: string, notice: string) => msg(role, { content: `fallback prose for ${notice}`, meta: { notice, notice_args: { ref: 'msg_1' } } } as Partial<ChatMessage>)
+  const legacy = (role: string, content: string) => msg(role, { content })
+
+  it.each([
+    ['error', 'program_wake_failed', FAILED, { card: 'error', text: FAILED }],
+  ] as const)('draws %s %s from its token and from its words alone', (role, token, words, drawn) => {
+    expect(resolveGatewayNotice(row(role, token), [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(legacy(role, words), [], 0)).toEqual(drawn)
+  })
+
+  it('ends the wait of the retry row above a failed wake', () => {
+    const retrying = row('error', 'transient_retrying')
+    const rows = [retrying, row('error', 'program_wake_failed')]
+    expect(resolveGatewayNotice(retrying, rows, 0)?.tone).toBe('info')
+    expect(resolveGatewayNotice(retrying, [retrying], 0)?.tone).toBe('warn')
+  })
+})
+
 describe('wire parity with the gateway constants', () => {
   // `TRANSIENT_NOTICE_<NAME>` in chat_utils.py and `GATEWAY_NOTICE_<NAME>` in
-  // gateway_notice.py, at column 0 (the META_KEY / ARGS_KEY entries name meta
-  // fields, not tokens); every token must be known to the frontend on exactly
-  // one row role, or its row falls back to raw English on every locale.
+  // gateway_notice.py, at column 0, its value bare or in parentheses (the META_KEY
+  // / ARGS_KEY entries name meta fields, not tokens); every token must be known to
+  // the frontend on exactly one row role, or its row falls back to raw English on
+  // every locale.
   const read = (file: string) => readFileSync(join(__dirname, '../../../src/kiro_crew/dashboard', file), 'utf8')
   const sources = [read('chat_utils.py'), read('gateway_notice.py')]
   const backend = sources.flatMap((py) =>
-    [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+\s*=\s*"([^"]+)"/gm)].map((m) => m[1]),
+    [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+\s*=\s*\(?\s*"([^"]+)"/gm)].map((m) => m[1]),
   )
   const metaKeys = sources.flatMap((py) => [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_META_KEY\s*=\s*"([^"]+)"/gm)].map((m) => m[1]))
+  // Every column-0 assignment of a token name, whatever its right-hand side: the
+  // strict scan above must read each one, or a token written in another shape
+  // (an annotation, single quotes) drops out of the per-token check below. Compared
+  // with this scan rather than a stored total, which every PR adding a token edits.
+  const assigned = sources.flatMap((py) => [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+\b\s*[:=]/gm)])
 
   it('finds every backend token and the one meta field name the frontend reads', () => {
-    expect(backend).toHaveLength(79)
+    expect(backend.length).toBeGreaterThan(0)
+    expect(backend).toHaveLength(assigned.length)
+    expect(new Set(backend).size).toBe(backend.length)
     expect(new Set(metaKeys)).toEqual(new Set(['notice']))
   })
 
@@ -588,6 +772,13 @@ describe('the composed cards carry no English fragment in a non-English locale',
     expect(waited).toContain('\u5206\u949f')
     expect(waited).not.toMatch(/minutes?/)
   })
+
+  it('words a retry\'s error category in zh-CN', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const retry = resolveGatewayNotice(row('notice', 'harness_api_retry', { attempt: 2, max: 10, reason: 'rate_limit' }), [], 0)?.text ?? ''
+    expect(retry).toContain('\u901f\u7387\u9650\u5236')
+    expect(retry).not.toMatch(/rate|limit/)
+  })
 })
 
 describe('the KAS signed-out row', () => {
@@ -602,14 +793,14 @@ describe('the KAS signed-out row', () => {
       meta: { kind: 'auth_required', notice: 'kas_signed_out', ...(args ? { notice_args: args } : {}) },
     } as Partial<ChatMessage>)
 
-  it('names the route and points at the sign-in button when the card has one', () => {
-    renderWith(mergeRenderers(createTranscriptRenderers({ slot: 's1', onOpenSignIn: () => undefined })), row({ route: 'relay' }))
+  it('shows one line and a Sign in button when the card has one', () => {
+    renderWith(mergeRenderers(createTranscriptRenderers({ slot: 's1', onOpenSignIn: () => undefined })), row({ route: 'bundle' }))
     const card = screen.getByTestId('error-card')
     expect(card).toHaveAttribute('data-auth-required', 'true')
-    expect(card).toHaveTextContent(lead(RELAY, GN.kas_signed_out_sign_in_below))
-    // Plain words: no engine jargon reaches the reader.
-    expect(card).not.toHaveTextContent(/relay|KAS/)
-    expect(screen.getByTestId('error-card-sign-in')).toBeInTheDocument()
+    expect(card).toHaveTextContent('Sign in to Kiro to keep chatting')
+    // Plain words: no engine jargon or Settings path reaches the reader.
+    expect(card).not.toHaveTextContent(/relay|KAS|Settings/)
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     cleanup()
   })
 
@@ -618,7 +809,7 @@ describe('the KAS signed-out row', () => {
     expect(resolveGatewayNotice(r, [r], 0)).toEqual({ text: lead(BUNDLE, GN.kas_signed_out), card: 'error' })
     renderWith(defaultMessageRenderers, r)
     expect(screen.getByTestId('error-card')).toHaveTextContent(lead(BUNDLE, GN.kas_signed_out))
-    expect(screen.queryByTestId('error-card-sign-in')).toBeNull()
+    expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
     cleanup()
   })
 
@@ -641,13 +832,103 @@ describe('the KAS signed-out row', () => {
     expect(resolveGatewayNotice(launcher, [launcher], 0)).toBeNull()
   })
 
-  it('recognises the current "send your message again" ending on a token-less row, as the side panel writes it', () => {
-    const tail = 'Not signed in to Kiro. Sign in from Settings → Agent Harness → Kiro sign-in, then send your message again.'
+  it.each([
+    'Settings → Kiro account',
+    'Settings → Agent Harness → Kiro Agent → Kiro sign-in',
+    'Settings → Agent Harness → Kiro sign-in',
+  ])('recognises the current "send your message again" ending on a token-less row naming %s, as the side panel writes it', card => {
+    const tail = `Not signed in to Kiro. Sign in from ${card}, then send your message again.`
     const bare = msg('error', { content: tail })
     const relay = msg('error', { content: `KAS runs through kiro-cli's relay. ${tail}` })
     const bundle = msg('error', { content: `KAS runs on Kiro Crew's own engine because kiro-cli is not installed. ${tail}` })
     expect(resolveGatewayNotice(bare, [bare], 0)?.text).toBe(GN.kas_signed_out)
     expect(resolveGatewayNotice(relay, [relay], 0)?.text).toBe(lead(RELAY, GN.kas_signed_out))
     expect(resolveGatewayNotice(bundle, [bundle], 0)?.text).toBe(lead(BUNDLE, GN.kas_signed_out))
+  })
+})
+
+describe('the row for an agent whose built-in tools were not ready', () => {
+  // The wire content is the readiness timeout's own message, kept for the log.
+  const row = msg('error', {
+    content: 'KAS managed MCP readiness timed out after 90s: kirocrew-core: unreported',
+    meta: { notice: 'tools_not_ready' },
+  } as Partial<ChatMessage>)
+
+  it('reads plainly, and names Resume only on the card that offers it', () => {
+    renderWith(mainRegistry, row)
+    expect(screen.getByTestId('error-card')).toHaveTextContent(en.pages.chat.errorCard.retry_tools_not_ready)
+    expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent(/KAS|MCP|readiness/)
+    cleanup()
+    renderWith(defaultMessageRenderers, row)
+    expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    cleanup()
+  })
+})
+
+describe('the auto-rejected sub-agent permission row', () => {
+  // The ACP handle refuses a sub-agent's request on its own and says why. The
+  // dashboard words the reason in the reader's language; the tool title the
+  // gateway reported stays exactly as it was, symbols and line breaks and all.
+  const TOOL = 'Running: sha256sum x && echo "<ok>"\necho done'
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['permission_auto_rejected_stranded', 'stranded between turns'],
+    ['permission_auto_rejected_no_security_context', 'missing security context'],
+  ] as const)('draws %s localized, with the tool verbatim, from a token or from the English row on disk', async (token, phrase) => {
+    await i18next.changeLanguage('de')
+    expect(i18next.resolvedLanguage).toBe('de')
+    const english = `Blocked: permission auto-rejected (${phrase}): ${TOOL}`
+    const expected = {
+      card: 'notice',
+      tone: 'blocked',
+      text: i18next.t(`pages.chat.gatewayNotice.${token}`, { tool: TOOL }),
+    }
+    expect(expected.text).toContain(TOOL)
+    expect(expected.text).not.toContain('auto-rejected')
+    const tokenized = msg('notice', { content: english, meta: { notice: token, notice_args: { tool: TOOL } } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokenized, [tokenized], 0)).toEqual(expected)
+    // A row on disk carries the word lead current handles write, or the glyph older ones did.
+    for (const content of [english, `⛔ permission auto-rejected (${phrase}): ${TOOL}`]) {
+      const legacy = msg('notice', { content })
+      expect(resolveGatewayNotice(legacy, [legacy], 0)).toEqual(expected)
+    }
+  })
+})
+
+describe('the rows for refused or unloadable cloud credentials', () => {
+  // The provider's sentence is English and stays verbatim as the detail; the
+  // card around it is read in the dashboard's language.
+  const DETAIL =
+    'AWS authentication failed · refresh your AWS credentials (SSO sign-in, access keys, API key or proxy token) and retry · if credentials are current, check AWS permissions and model access · API Error: 403 The security token included in the request is expired'
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each(['credentials_refused', 'credentials_reload_failed'] as const)('draws %s in Japanese, with the provider text as its detail', async token => {
+    await i18next.changeLanguage('ja')
+    expect(i18next.resolvedLanguage).toBe('ja')
+    const row = msg('error', {
+      content: 'Error: the English fallback',
+      meta: { kind: 'sign_in_required', notice: token, notice_args: { detail: DETAIL } },
+    } as Partial<ChatMessage>)
+    const shown = resolveGatewayNotice(row, [row], 0)
+    expect(shown).toEqual({ card: 'error', text: i18next.t(`pages.chat.gatewayNotice.${token}`, { detail: DETAIL }) })
+    expect(shown?.text).toContain(DETAIL)
+    expect(shown?.text).toContain('認証情報')
+    expect(shown?.text).not.toContain('English fallback')
+  })
+
+  it('reads a give-up row stored before its token in the reader\'s language', async () => {
+    await i18next.changeLanguage('ja')
+    const provider =
+      'API Error: Could not load AWS credentials · Could not load credentials from any providers. Check or refresh your AWS credentials and try again.'
+    const legacy = msg('error', {
+      content: `Error: The agent still could not load its cloud credentials after a restart. Fix them first. The provider said: ${provider} Then send your message again.`,
+    })
+    expect(resolveGatewayNotice(legacy, [legacy], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.credentials_reload_failed', { detail: provider }),
+    })
   })
 })

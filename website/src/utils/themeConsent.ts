@@ -3,7 +3,9 @@
  *
  * An installed Level-2 pack has up to three parts, each on or off on its own:
  * sounds, overlays (overlays plus the topbar strip) and persona. Its colors
- * always apply while it is selected. Two values are stored per slug:
+ * always apply while it is selected. A registered theme whose branding declares
+ * overlays has one part, overlays (REGISTERED_OVERLAYS_PACK). Two values are
+ * stored per slug:
  *
  *  - the CHOICE, `mc-theme-experience-<slug>` = JSON `{sounds, overlays, persona}`.
  *    Its presence means the user has answered. A part the record does not list
@@ -27,6 +29,7 @@
  *    from an older build is NOT a grant.
  */
 import { safeGetItem, safeRemoveItem, safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** localStorage key prefix for the per-slug persona grant. */
 export const CONSENT_PREFIX = 'mc-theme-consent-'
@@ -93,6 +96,9 @@ export function experiencePack(assets: PackAssets | undefined): ExperiencePack {
   }
 }
 
+/** A registered theme's `branding.overlays`: overlays only, so they show until turned off. */
+export const REGISTERED_OVERLAYS_PACK: ExperiencePack = { sounds: false, overlays: true, persona: false, personaToken: null }
+
 /** The parts `pack` ships, in display order. */
 export function shippedParts(pack: ExperiencePack): ExperiencePart[] {
   return EXPERIENCE_PARTS.filter((p) => pack[p])
@@ -132,6 +138,7 @@ export function hasAnyConsent(slug: string): boolean {
  * tab. An entry is newer than whatever storage holds for that slug.
  */
 const fallbackChoices = new Map<string, ExperienceChoice>()
+registerModuleStateReset(() => fallbackChoices.clear())
 
 /**
  * The choice for `slug`, or null when the user has not answered. A choice kept

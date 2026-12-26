@@ -16,13 +16,12 @@ import functools
 import logging
 import os
 import subprocess
-import sys
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat, supervised_tree
 from kiro_crew.executors import kiro_spawn_executor
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
@@ -32,6 +31,7 @@ from kiro_crew.sandbox import (
     resource_limit_supervisor_argv,
     sandboxed_spawn_argv,
     shielded_prepare_off_loop,
+    wrapped_by_crew_sandbox,
 )
 
 logger = logging.getLogger("kiro_crew.kiro_prerequisite")
@@ -45,6 +45,8 @@ _WINDOWS_DESCENDANT_POLL_SECS = 0.05
 
 
 _UNVERIFIED_SANDBOX_MODE = "strict"
+
+_NOT_IN_CREW_SANDBOX_ERROR = "not run: the spawn would not be inside Kiro Crew's own sandbox"
 
 
 _PROCESS_GROUP_SUPERVISOR = str(Path(__file__).with_name("_process_group_supervisor.py"))
@@ -75,7 +77,11 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
     ``--reap-survivors`` mode, in its own session: the supervisor stays the
     group leader for the whole call and then ends what the command left in the
     group. Pass the already sandbox- and cgroup-wrapped *argv*; the supervisor
-    goes outermost. Keyword arguments go to ``create_subprocess_limited``.
+    goes outermost. Keyword arguments go to ``create_subprocess_limited``. Its
+    interpreter is ``supervised_tree.supervisor_interpreter_prefix()``, on Linux the program
+    the gateway runs: in a virtual environment ``sys.executable`` is its
+    ``bin/python``, which the sandbox leaves writable. ``-S`` keeps the ``.pth`` files
+    of that program's site folders out of it, as ``supervised_tree.supervisor_argv`` does.
 
     The supervisor execs its target without a PATH lookup, so a wrapper that is
     not already absolute is resolved to a trusted system binary first, off the
@@ -102,8 +108,9 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
         if target:
             supervised = True
             argv = [
-                sys.executable,
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
+                "-S",
                 "-c",
                 _PROCESS_GROUP_SUPERVISOR_CODE,
                 "--reap-survivors",
@@ -155,6 +162,10 @@ class ProcessResult:
     # state leaves this None, so an unrelated failure can never be misreported
     # as a sandbox problem, and a child cannot print its way into one.
     sandbox_failure: tuple[str, str, str] | None = None
+    # True when the Windows descendant tracker failed, so the run was ended before
+    # its tree could be certified. ``output`` and ``returncode`` are then what was
+    # seen up to that point, not the child's whole answer.
+    tree_unverified: bool = False
 
 
 ProcessRunner = Callable[..., Awaitable[ProcessResult]]
@@ -329,6 +340,16 @@ async def _track_windows_descendants(
                     if initial_snapshot is not None and not initial_snapshot.done():
                         initial_snapshot.set_result(None)
             await asyncio.sleep(_WINDOWS_DESCENDANT_POLL_SECS)
+    except Exception as exc:
+        # The tracker's own failure goes to the snapshot the run is waiting on (it
+        # awaits the first, then the terminal one), so the run fails with this error.
+        # Left to ``finally``, that waiter would be cancelled instead, and the run
+        # would read its tracker failing as a cancellation of the run itself.
+        for waiter in (initial_snapshot, primary_terminal_snapshot):
+            if waiter is not None and not waiter.done():
+                waiter.set_exception(exc)
+                break
+        raise
     finally:
         if initial_snapshot is not None and not initial_snapshot.done():
             initial_snapshot.cancel()
@@ -454,6 +475,7 @@ async def _run_process(
     extra_visible_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     reap_survivors: bool = False,
+    require_crew_sandbox: bool = False,
     _on_private_loop: bool = False,
 ) -> ProcessResult:
     """Run one fixed argv with bounded output, always inside the OS sandbox.
@@ -461,7 +483,14 @@ async def _run_process(
     There is no opt-out: every spawn this module makes is a probe or a Kiro auth
     call, and all of them go through the sandbox chokepoint. The one way a
     child runs unconfined is that chokepoint's own first-party carve-out, which
-    only the enterprise sign-in check claims (see *first_party_fixed_argv*).
+    only the LTS sign-in check claims (see *first_party_fixed_argv*).
+
+    *require_crew_sandbox* (default off) refuses the spawn, with no child started,
+    unless the chokepoint put it in Kiro Crew's OWN sandbox layer
+    (``wrapped_by_crew_sandbox``). The chokepoint can hand back an unconfined argv
+    (an operator's unsandboxed-exec opt-in, a caller already inside a sandbox, and
+    Windows, where this function skips the wrap), which a readiness probe accepts
+    and a caller that may run the file nowhere else does not.
 
     On Windows this re-enters itself once, on a private event loop owned by a
     pooled worker thread, because the spawn below reaches ``CreateProcess``
@@ -494,6 +523,7 @@ async def _run_process(
                 extra_visible_dirs=extra_visible_dirs,
                 first_party_fixed_argv=first_party_fixed_argv,
                 reap_survivors=reap_survivors,
+                require_crew_sandbox=require_crew_sandbox,
                 _on_private_loop=True,
             )
         )
@@ -535,12 +565,18 @@ async def _run_process(
                 if not resolved_wrapper:
                     raise OSError(f"sandbox wrapper is unavailable: {spawn_argv[0]}")
                 spawn_argv[0] = resolved_wrapper
+        if require_crew_sandbox and not wrapped_by_crew_sandbox(spawn_argv):
+            await _unlink_off_loop(cleanup_path)
+            return ProcessResult(ok=False, error=_NOT_IN_CREW_SANDBOX_ERROR)
         if platform_compat.IS_POSIX:
             # The immutable, gateway-captured supervisor is the outermost
             # process. Putting it inside the Linux namespace launcher makes the
             # two parent wait loops depend on each other; loading it from a
             # mutable package path would also let a same-UID agent replace code
-            # immediately before an owner-triggered install.
+            # immediately before an owner-triggered install. For the same reason
+            # its interpreter is the program the gateway runs, not the path it was
+            # started from (``supervised_tree.supervisor_interpreter_prefix``), and ``-S``
+            # runs no ``.pth`` file of its site folders.
             #
             # It also carries the resource limits (``--rlimits=``) rather than a
             # ``preexec_fn``. See resource_limit_supervisor_argv: a
@@ -550,8 +586,9 @@ async def _run_process(
             # applies the same setrlimits after exec, single-threaded, and the
             # exec'd child inherits them.
             spawn_argv = [
-                sys.executable,
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
+                "-S",
                 "-c",
                 _PROCESS_GROUP_SUPERVISOR_CODE,
                 *resource_limit_supervisor_argv(),
@@ -646,6 +683,19 @@ async def _run_process(
         else:
             await asyncio.gather(*completion_tasks)
 
+    def _tracker_failure() -> Exception | None:
+        """The descendant tracker's own error, once it has failed.
+
+        Never a cancellation: the tracker hands its error to the snapshot the run
+        awaits, so a ``CancelledError`` below came from outside this run.
+        """
+        for source in (initial_snapshot, primary_terminal_snapshot, descendant_task):
+            if source is not None and source.done() and not source.cancelled():
+                error = source.exception()
+                if isinstance(error, Exception):
+                    return error
+        return None
+
     try:
         await asyncio.wait_for(
             _wait_for_completion(),
@@ -682,11 +732,20 @@ async def _run_process(
             output=output,
             returncode=proc.returncode,
             error=str(exc),
+            tree_unverified=_tracker_failure() is not None,
         )
     finally:
         if descendant_task is not None:
             descendant_task.cancel()
             await asyncio.gather(descendant_task, return_exceptions=True)
+        tracker_error = _tracker_failure()
+        if tracker_error is not None:
+            logger.warning(
+                "The Windows descendant tracker failed during a kiro-cli run (%s: %s); "
+                "the run ended its retained process tree without certifying it",
+                type(tracker_error).__name__,
+                tracker_error,
+            )
         for handle in windows_descendants.values():
             platform_compat.close_process_handle(handle)
         if windows_root_handle is not None:

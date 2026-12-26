@@ -7,21 +7,25 @@ directory listing rather than a registry of name-to-executable mappings that a
 per-user hive can redirect. There is no equivalent of Windows'
 ``HKCU\\…\\App Paths``, and nothing here resolves through ``PATH``.
 
-The launcher is ``/usr/bin/open -a <bundle path>``, pinned by absolute path exactly as
+The launcher is ``/usr/bin/open -g -a <bundle path>``, pinned by absolute path exactly as
 ``platform_compat.reveal_in_file_manager`` pins it, and it is handed the PATH this
 module verified rather than a name or anything the caller supplied. The path matters:
 ``open -a`` given a NAME asks LaunchServices to resolve it again from its own database,
 which indexes bundles this module deliberately excludes — so the bundle that was checked
-and the bundle that runs need not be the same one. Two further consequences worth
+and the bundle that runs need not be the same one. Three further consequences worth
 stating:
 
-* ``open -a`` is idempotent by design — a second call activates the running copy
-  instead of starting another — so the "already running" refusal here is about
+* ``open -a`` is idempotent by design: a second call reaches the running copy
+  instead of starting another. So the "already running" refusal here is about
   telling the model something useful, not about preventing a duplicate process.
 * ``-a`` takes an application, never a document. The document form (``open <file>``)
   is deliberately not reachable: it would let this verb hand attacker-chosen input
   to whatever application claims that file type, which is a different capability
   from "open the drawing app".
+* ``-g`` asks LaunchServices not to bring the application forward, so it starts
+  behind the app the user is working in and their keyboard focus stays where it was.
+  It is a request about the launch only: an app can still activate itself once it has
+  started. Nothing here prevents that; the service watches for it and says so.
 
 **The resolved bundle is VERIFIED, not merely found**, which is what the ABC contract
 (:meth:`~kiro_crew.computer_use.backend.ComputerUseBackend.launch_app`) requires of
@@ -44,7 +48,7 @@ themselves cannot be launched by name. The refusal names the reason and tells th
 to open the application themselves, which is recoverable — where a launch verb that runs
 whatever the agent wrote is not.
 
-The no-arguments rule holds on top of both: ``open -a`` opens an application and can
+The no-arguments rule holds on top of both: ``open -g -a`` opens an application and can
 never be handed a document, so this stays "start an installed app" rather than "run one
 against attacker-chosen input".
 """
@@ -139,16 +143,21 @@ _WRITE_PROBE_NAME = ".kirocrew-launch-write-probe"
 #: the same caveat. It is a narrow guard against the one shape the no-arguments rule
 #: cannot bound: a terminal takes its work from a subsequent keystroke, so launching
 #: one and then typing into it with ``computer_type_text`` would reach a shell with
-#: none of the ``BUILTIN_DENIED_RULES`` a ``bash`` tool call passes. Matched on the
+#: none of the denied-command rules a ``bash`` tool call passes. Matched on the
 #: bundle name without its suffix, case-insensitively.
 _REFUSED_BUNDLES: frozenset[str] = frozenset(
     {"terminal", "iterm", "iterm2", "xterm", "alacritty", "kitty", "wezterm", "warp", "hyper"}
 )
 
 _ERR_WRITABLE_ROOT = (
-    "'{name}' is installed in a directory this user can write, so it was not launched: "
-    "a bundle anyone can drop there is indistinguishable from one the operator "
+    "'{name}' is installed in a directory ({path}) this user can write, so it was not "
+    "launched: a bundle anyone can drop there is indistinguishable from one the operator "
     "installed. Open the application yourself"
+)
+_ERR_WRITABLE_COMPONENT = (
+    "'{name}' has a component ({path}) this user can write or that could not be verified, "
+    "so it was not launched: what it runs, or the identity it is checked under, may have "
+    "changed since it was installed. Open the application yourself"
 )
 _ERR_SHELL_TARGET = (
     "'{name}' is a terminal, so it is not a launch target: a shell takes its "
@@ -290,8 +299,11 @@ def _is_stock_applications(directory: str) -> bool:
     return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, _ADMIN_GID, 0o775)
 
 
-def _writable_component(app: InstalledApp) -> bool:
-    """Whether this user could change what *app* runs — by CREATE or by REPLACE.
+def _writable_component(app: InstalledApp) -> "str | None":
+    """The first path through which this user could change what *app* runs, or ``None``.
+
+    By CREATE or by REPLACE. The path is a probed directory, a replaceable file under
+    ``Contents/MacOS``, or the ``Info.plist``; the refusal names it.
 
     The launch boundary. A bundle is a directory of ordinary files, so "the app lives
     under ``/Applications``" bounds only who could add a NEW app there — it says nothing
@@ -352,23 +364,28 @@ def _writable_component(app: InstalledApp) -> bool:
     parent = os.path.dirname(app.path)
     bundle_dirs = (app.path, os.path.join(app.path, _CONTENTS_RELDIR), macos_dir)
     if _is_stock_applications(parent):
-        if any(_directory_is_writable(d) or _file_is_replaceable(d) for d in bundle_dirs):
-            return True
-    elif any(_directory_is_writable(directory) for directory in (parent, *bundle_dirs)):
-        return True
-    if _any_executable_is_writable(macos_dir):
-        return True
+        for directory in bundle_dirs:
+            if _directory_is_writable(directory) or _file_is_replaceable(directory):
+                return directory
+    else:
+        for directory in (parent, *bundle_dirs):
+            if _directory_is_writable(directory):
+                return directory
+    executable = _any_executable_is_writable(macos_dir)
+    if executable is not None:
+        return executable
     # The ``Info.plist`` itself, by the same create-vs-replace argument one file over. An
     # unwritable ``Contents`` still holds a plist this user can REWRITE, and that file
     # supplies the ``CFBundleIdentifier`` :func:`target_identity` hands the policy — so a
     # forged id passes the pre-spawn deny under a name the operator never blocked, and the
     # post-launch check re-reads the same forged string. Its writability is exactly as
     # load-bearing as the executable's.
-    return _file_is_replaceable(os.path.join(app.path, _INFO_PLIST_RELPATH))
+    plist = os.path.join(app.path, _INFO_PLIST_RELPATH)
+    return plist if _file_is_replaceable(plist) else None
 
 
-def _any_executable_is_writable(macos_dir: str) -> bool:
-    """Whether any file under *macos_dir* is one this user could REPLACE.
+def _any_executable_is_writable(macos_dir: str) -> "str | None":
+    """The first file under *macos_dir* this user could REPLACE, or ``None``.
 
     The other half of :func:`_writable_component`, and the half a create-probe cannot see:
     a directory that denies creates still holds files this user can rewrite, and that is
@@ -394,22 +411,22 @@ def _any_executable_is_writable(macos_dir: str) -> bool:
     examined counts as replaceable, so an unverifiable bundle is refused, never admitted.
 
     Never raises: a missing ``Contents/MacOS`` is not a bundle ``open -a`` can run either,
-    and answering ``True`` there refuses a target that could not have launched anyway.
+    and answering *macos_dir* there refuses a target that could not have launched anyway.
     """
     try:
         entries = os.listdir(macos_dir)
     except OSError:
-        return True
+        return macos_dir
     for entry in entries:
         path = os.path.join(macos_dir, entry)
         try:
             if os.path.isdir(path):
                 continue
         except OSError:
-            return True
+            return path
         if _file_is_replaceable(path):
-            return True
-    return False
+            return path
+    return None
 
 
 def _file_is_replaceable(path: str) -> bool:
@@ -499,8 +516,11 @@ def resolve_target(query: str) -> "tuple[str, str]":
     #   can be REPLACED even when the parent denies creates. The bundle would then pass
     #   every check here while running agent-authored native code — the exact hole the
     #   root list exists to close, one level down.
-    if _writable_component(app):
-        raise ComputerUseError(_ERR_WRITABLE_ROOT.format(name=app.name))
+    writable = _writable_component(app)
+    if writable == os.path.dirname(app.path):
+        raise ComputerUseError(_ERR_WRITABLE_ROOT.format(name=app.name, path=writable))
+    if writable is not None:
+        raise ComputerUseError(_ERR_WRITABLE_COMPONENT.format(name=app.name, path=writable))
     # The verified PATH, not the name. Returning the name would throw the verification
     # away: ``open -a <name>`` asks LaunchServices to resolve it again, from its own
     # database, which indexes bundles this module deliberately excludes — so the bundle
@@ -537,7 +557,7 @@ def target_identity(bundle_path: str, display: str) -> LaunchIdentity:
 
 
 def spawn_detached(bundle_path: str) -> None:
-    """``/usr/bin/open -a <bundle_path>`` — no document, no arguments.
+    """``/usr/bin/open -g -a <bundle_path>``: no document, no arguments.
 
     Takes the PATH :func:`resolve_target` verified, never a bundle name. A name would
     ask LaunchServices to resolve it again from its own database, which indexes bundles
@@ -547,6 +567,14 @@ def spawn_detached(bundle_path: str) -> None:
     ``open`` returns as soon as it has asked LaunchServices to start the application,
     so its exit status says nothing about whether a window appeared. That is why the
     caller confirms by polling the window list, exactly as on Windows.
+
+    ``-g`` starts the application without bringing it forward. Without it LaunchServices
+    activates the new app, which moves the user's keyboard focus into it and puts its
+    window over their work, so their next keystrokes go to an app they did not pick.
+    The flag covers the launch request only. An app may still activate itself when it
+    finishes starting, and that is the app's own call. ``-j`` (launch hidden) is never
+    used: the window list reads on-screen windows only, so a hidden app's window is
+    never found, and unhiding it later would bring it forward anyway.
 
     Detached from the gateway's pipes for the same reasons as
     :func:`launch_windows.spawn_detached`: an application that writes to stdout must
@@ -566,8 +594,13 @@ def spawn_detached(bundle_path: str) -> None:
     """
     if not os.path.isfile(_OPEN_BIN):
         raise OSError(f"{_OPEN_BIN} is not available on this host")
+    # shortcut: the launch goes by PATH, so between resolve_target's checks and
+    # LaunchServices reading the bundle an admin user can rename the verified bundle out
+    # of a stock /Applications and put another at the same path; nothing re-checks it
+    # here. Upgrade when that window must close: launch by a file reference
+    # (LSOpenURLsWithRole on a file-reference URL) held from the check to the spawn.
     subprocess.Popen(  # noqa: S603 - fixed argv; bundle_name came from resolve_target
-        [_OPEN_BIN, "-a", bundle_path],
+        [_OPEN_BIN, "-g", "-a", bundle_path],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

@@ -12,8 +12,10 @@ warning a scan logs when every spec it read failed.
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -61,10 +63,28 @@ def _unc_refused(spelling: str) -> bool:
     readers ask this BEFORE ``Path.resolve`` on the spelling they were handed
     (so a UNC-shaped spec never reaches the probe) and again on the resolved
     spelling (so a local link into a share is refused before the open). Only
-    the shares ``unc_probe_allowed`` names are admitted; every other platform
-    answers ``False`` here, exactly as the hooks gate does.
+    the shares ``unc_probe_allowed`` names are admitted, and a share a drive
+    letter is linked to is read through that letter (:func:`_through_drive`);
+    every other platform answers ``False`` here, exactly as the hooks gate does.
     """
     return _WINDOWS and is_unc_shape(spelling) and not unc_probe_allowed(spelling)
+
+
+def _through_drive(path: Path) -> Path:
+    """*path* in its drive letter's spelling when it names a share the UNC gate refuses.
+
+    A drive letter mapped to a share resolves to that share, so a project picked on it
+    is stored, and its specs listed, in the share's spelling. The drive spelling names
+    the same file over the connection the letter already holds; any other path is
+    returned as given.
+    """
+    if not _unc_refused(str(path)):
+        return path
+    # Imported here: the dashboard layer, aiohttp included, sits above agent discovery.
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    drive = _drive_spelling(str(path))
+    return path if drive is None else Path(drive)
 
 
 class _SpecReadRefused(OSError):
@@ -76,7 +96,12 @@ class _SpecReadRefused(OSError):
 _SpecReadRefused.__module__ = "kiro_crew.agent_discovery"
 
 
-def _read_spec_bytes(real: Path, *, fence: Callable[[Path], bool] | None = None) -> bytes:
+def _read_spec_bytes(
+    real: Path,
+    *,
+    fence: Callable[[Path], bool] | None = None,
+    admit_hardlinked: Callable[[str, bytes], bool] | None = None,
+) -> bytes:
     """Read a resolved, fence-judged spec path pinned to the descriptor it opens.
 
     :func:`pinned_fs.open_fenced_for_read` refuses a link at the final
@@ -92,6 +117,12 @@ def _read_spec_bytes(real: Path, *, fence: Callable[[Path], bool] | None = None)
     A consumer *fence* judges *real* before the open and the opened inode's
     kernel path alongside :func:`_fence_refuses`; a refusal raises
     :class:`_SpecReadRefused`.
+
+    *admit_hardlinked* is the one exception to the hardlink refusal, decided on
+    content as :func:`kiro_crew.hooks.safe_read_file_bytes_nolink` decides it: a
+    multi-link inode passes every other check, is read whole under the cap, and
+    is returned only when the callback accepts *real* and the exact bytes read.
+    Without it, or when it answers False, the refusal is the plain one.
     """
     if fence is not None and fence(real):
         raise _SpecReadRefused(f"consumer fence refused {str(real)!r}")
@@ -102,19 +133,33 @@ def _read_spec_bytes(real: Path, *, fence: Callable[[Path], bool] | None = None)
 
     cap = hooks.MAX_FILE_BYTES
 
-    def read_once() -> bytes:
-        fd = open_fenced_for_read(real, fence=refused, refusal=_SpecReadRefused)
+    def read_once() -> tuple[bytes, bool]:
+        # Local import: a module-level name would be served by this module's facade.
+        from kiro_crew.bounded_read import bounded_read
+
+        # The keyword is passed only when set, so the plain read keeps the call
+        # shape every other caller of the fenced open makes.
+        extra = {"allow_hardlinked": True} if admit_hardlinked is not None else {}
+        fd = open_fenced_for_read(real, fence=refused, refusal=_SpecReadRefused, **extra)
         with os.fdopen(fd, "rb") as fh:
-            return fh.read(cap + 1)
+            # Observed on both sides of the read: a link added while the bytes
+            # are read still counts as a hardlinked read. ``> 1``, not ``!= 1``:
+            # a writer's os.replace leaves the open inode at 0 links, and that
+            # read is a valid one.
+            linked_before = os.fstat(fh.fileno()).st_nlink > 1
+            data = bounded_read(fh, cap + 1)
+            return data, linked_before or os.fstat(fh.fileno()).st_nlink > 1
 
     # On Windows a read that lands while a writer replaces the spec (the
     # dashboard's MCP enable, disable and remove paths rewrite kirocrew.json)
     # fails with a sharing violation. That spec is present and valid, so the
     # pinned open and read are retried with read_bytes_with_retry's budget,
     # off the event loop only; POSIX keeps the single attempt.
-    data = retry_read_sharing_window(read_once, real)
+    data, hardlinked = retry_read_sharing_window(read_once, real)
     if len(data) > cap:
         raise FileTooLargeError(f"File exceeds {cap // (1024 * 1024)} MB safety cap")
+    if hardlinked and not (admit_hardlinked is not None and admit_hardlinked(str(real), data)):
+        raise _SpecReadRefused(f"refusing to read a hardlinked file: {real}")
     return data
 
 
@@ -129,6 +174,35 @@ _KIRO_AGENTS_DIR: Path | None = None
 def _kiro_agents_dir() -> Path:
     """The kiro-cli agents directory, resolved against the live data home."""
     return _KIRO_AGENTS_DIR if _KIRO_AGENTS_DIR is not None else kiro_agents_dir()
+
+
+#: The prefix ``pinned_fs_primitives.open_fenced_for_read`` gives its link-count refusal.
+_HARDLINK_REFUSAL = "refusing to read a hardlinked file"
+
+# Digests of the resolved paths whose hardlink refusal this process has logged at
+# WARNING: a fixed 32 bytes each, at most _HARDLINK_WARNED_MAX of them. Past the cap
+# one WARNING says so and every later refusal logs at DEBUG.
+_HARDLINK_WARNED_MAX = 1024
+_HARDLINK_WARNED: set[bytes] = set()
+_HARDLINK_WARNED_LOCK = threading.Lock()
+
+
+def _first_hardlink_refusal(real: Path) -> bool:
+    """Whether this is the process's first hardlink refusal of *real*; records it."""
+    key = hashlib.sha256(os.fsencode(real)).digest()
+    with _HARDLINK_WARNED_LOCK:
+        if key in _HARDLINK_WARNED or len(_HARDLINK_WARNED) > _HARDLINK_WARNED_MAX:
+            return False
+        if len(_HARDLINK_WARNED) == _HARDLINK_WARNED_MAX:
+            # One sentinel entry past the cap marks the overflow as reported.
+            _HARDLINK_WARNED.add(b"")
+            logger.warning(
+                "More than %d hardlinked agent configs refused; later refusals log at DEBUG",
+                _HARDLINK_WARNED_MAX,
+            )
+            return False
+        _HARDLINK_WARNED.add(key)
+        return True
 
 
 def _audit_denied(*, operation: str, source: str, resources: str, error: str) -> None:
@@ -149,8 +223,7 @@ def _audit_denied(*, operation: str, source: str, resources: str, error: str) ->
     The REFUSAL always stands, so nothing unaudited is ever read or scanned;
     what is lost is the audit ROW. That is best-effort by the SEL API's own
     design: ``log_api_access`` reserves fail-closed behaviour for its explicit
-    ``critical=True`` callers (``apps/admission.py``, the auto-improvement
-    server) and no denial site in agent discovery is one -- the denial-side rule in
+    ``critical=True`` callers (such as ``apps/admission.py``) and no denial site in agent discovery is one -- the denial-side rule in
     ``docs/architecture/security-deep-dive.md`` says why a refusal must not be
     coupled to SEL health. WARNING, not debug, so an operator sees that the trail
     has a hole rather than finding out later.
@@ -186,6 +259,8 @@ def _read_agent_spec(
     operation: str = "list_agents",
     source: str = "list_agents",
     fence: Callable[[Path], bool] | None = None,
+    admit_hardlinked: Callable[[str, bytes], bool] | None = None,
+    held: list[Path] | None = None,
 ) -> dict[str, Any] | None:
     """Parse an agent config file, or ``None`` when it is not usable.
 
@@ -222,9 +297,21 @@ def _read_agent_spec(
     *fence* is an optional consumer policy judged on the resolved target and on
     the opened inode's kernel path. A refusal is audited as ``consumer fence
     rejected`` and the spec reads as unusable.
+
+    *admit_hardlinked* is passed to :func:`_read_spec_bytes`: the content check
+    that lets a hardlinked file through. Its callers are the app-owner lookup
+    and the command-agent containment, which pass
+    :func:`kiro_crew.skills_discovery._builtin_app_file_admission` for a shipped
+    built-in app's ``app.json`` and declared agent specs. Every other read
+    refuses a hardlink.
+
+    *held*, when given, gets *path* appended when the read lost to another
+    program's handle on Windows past the retry: a present spec whose content,
+    and so the name it declares, could not be seen this time.
     """
     if path.name.startswith("._"):
         return None
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         # Refused BEFORE resolve: on Windows the resolve of a UNC spelling is
         # itself the outbound SMB probe.
@@ -268,9 +355,10 @@ def _read_agent_spec(
         # uncaught loop here crashes whichever surface asked — e.g. Slack's
         # `!agent` handler exits without replying.
         return None
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         # A share the link screen admitted, or a resolve that still landed on
-        # one: the read must not load the remote document.
+        # one: the read must not load the remote document. A drive letter's own
+        # share, which its paths resolve to, is read over that letter's connection.
         _audit_denied(
             operation=operation,
             source=source,
@@ -300,9 +388,14 @@ def _read_agent_spec(
         return refused
 
     try:
-        raw = (
-            _read_spec_bytes(real) if fence is None else _read_spec_bytes(real, fence=audited_fence)
-        )
+        # Each keyword is passed only when set: tests stand in for the reader
+        # with the narrower call shape.
+        extra: dict[str, Any] = {}
+        if fence is not None:
+            extra["fence"] = audited_fence
+        if admit_hardlinked is not None:
+            extra["admit_hardlinked"] = admit_hardlinked
+        raw = _read_spec_bytes(real, **extra)
     except FileTooLargeError:
         logger.debug("Skipping oversized agent config: %r", path)
         return None
@@ -316,14 +409,24 @@ def _read_agent_spec(
         # Both values come from an untrusted filename (the refusal message
         # quotes the spelling), so they are rendered with ``%r``: a newline in
         # the name is escaped instead of starting a forged log record.
-        logger.warning("Skipping agent config %r: %r", path, exc)
+        level = logging.WARNING
+        if str(exc).startswith(_HARDLINK_REFUSAL) and not _first_hardlink_refusal(real):
+            # A hard-linked install tree is refused on every read; one WARNING
+            # per path says so, and the repeats would bury every other line.
+            level = logging.DEBUG
+        logger.log(level, "Skipping agent config %r: %r", path, exc)
         return None
-    except PermissionError:
+    except PermissionError as exc:
         if platform_compat.IS_WINDOWS:
             # The spec is present but stayed locked past the retry budget: a
             # reader of this None would show its MCP servers as never
             # configured, so the miss is logged where an operator sees it.
             logger.warning("Skipping agent config %r: still locked by another process", path)
+            # A share-mode hold fails the open (32 ERROR_SHARING_VIOLATION, 33
+            # ERROR_LOCK_VIOLATION), a byte-range lock the read (no winerror). An
+            # ACL denial (5) refuses every reader alike, so it is not a hold.
+            if held is not None and getattr(exc, "winerror", None) in (32, 33, None):
+                held.append(path)
         else:
             logger.debug("Skipping unreadable agent config: %r", path)
         return None
@@ -364,7 +467,9 @@ class SensitiveAgentSpecPathError(ValueError):
 SensitiveAgentSpecPathError.__module__ = "kiro_crew.agent_discovery"
 
 
-def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
+def read_agent_spec_strict(
+    path: Path, *, operation: str, source: str, as_written: bool = False
+) -> Any:
     """Read one spec through the same hardened gate, keeping the failure class.
 
     :func:`_read_agent_spec` folds every refusal into ``None`` because a
@@ -390,10 +495,12 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
       is a ``ValueError``), or a document that does not parse.
 
     Returns the parsed document; a non-object is the caller's to reject, as
-    the two forms' parsers leave it.
+    the two forms' parsers leave it. *as_written* is passed to the parser
+    (:func:`kiro_crew.agent_spec_format.parse_agent_spec_text`).
     """
     if path.name.startswith("._"):
         raise ValueError(f"{path} is an AppleDouble sidecar, not an agent spec")
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         _audit_denied(
             operation=operation,
@@ -406,7 +513,7 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
         real = path.resolve(strict=True)
     except RuntimeError as exc:
         raise OSError(errno.ELOOP, "symlink loop", str(path)) from exc
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         _audit_denied(
             operation=operation,
             source=source,
@@ -428,7 +535,7 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
         raise ValueError(f"{path}: {exc}") from exc
     except _SpecReadRefused as exc:
         raise OSError(errno.EACCES, "agent spec could not be read", str(path)) from exc
-    return parse_agent_spec_bytes(raw, path)
+    return parse_agent_spec_bytes(raw, path, as_written=as_written)
 
 
 # The fence probe's head: a UTF-8 BOM (3 bytes) plus the longest opening fence
@@ -526,6 +633,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
 
     The gates and the bound :func:`plain_markdown_document` documents.
     """
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         return None
     try:
@@ -534,7 +642,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
         # RuntimeError: pathlib's signal for a symlink loop on the Pythons
         # that raise it as such.
         return None
-    if _unc_refused(str(real)) or _fence_refuses(real):
+    if _unc_refused(str(_through_drive(real))) or _fence_refuses(real):
         return None
     try:
         fd = open_fenced_for_read(
@@ -572,6 +680,10 @@ class AmbiguousAgentSpecError(ValueError):
     crosses the wire into a model-visible refusal, and the message's full
     paths disclose the account name and on-disk layout there. Empty when the
     raiser did not supply them; the message is then the only record.
+
+    A session start also raises it with no ``paths`` (:func:`held_spec_refusal`)
+    when a file it could not read because something held it open may be a second
+    claimant.
 
     ``agent`` is the declared name the files share, and ``packages`` maps each
     path to the package that installed it (``agent_spec_pins.spec_package``), or
@@ -736,6 +848,7 @@ def declared_spec_claim(
     fence: Callable[[Path], bool] | None = None,
     pins: Mapping[str, str] | None = None,
     parsed_rows: Sequence[tuple[dict[str, Any], Path]] | None = None,
+    held: list[Path] | None = None,
 ) -> DeclaredSpecClaim | None:
     """The one declared-name resolver, with ``agent.spec_pins`` applied.
 
@@ -757,6 +870,8 @@ def declared_spec_claim(
     :func:`parsed_agent_specs` cache to select without reopening unchanged files.
     They retain the snapshot's freshness and attribution contract. A consumer
     *fence* requires a fresh read and cannot be combined with cached rows.
+    *held* collects the files the walk's reads lost to a hold (:func:`_read_agent_spec`);
+    a file there may declare *agent_id* too. Cached *parsed_rows* never fill it.
     """
     if parsed_rows is not None and fence is not None:
         raise TypeError("parsed_rows and fence cannot be combined")
@@ -772,11 +887,16 @@ def declared_spec_claim(
     packages: dict[Path, str | None] = {}
     summaries: dict[Path, dict[str, Any]] = {}
     divergent = False
+    # Passed only when set: tests stand in for the reader with the narrower call shape.
+    held_kw: dict[str, Any] = {} if held is None else {"held": held}
     rows = (
         parsed_rows
         if parsed_rows is not None
         else (
-            (_read_agent_spec(path, operation=operation, source=source, fence=fence), path)
+            (
+                _read_agent_spec(path, operation=operation, source=source, fence=fence, **held_kw),
+                path,
+            )
             for path in iter_agent_spec_files(agents_dir)
         )
     )
@@ -848,6 +968,34 @@ def declared_spec_claim(
     return DeclaredSpecClaim(match_paths[0], match, tuple(match_paths), divergent, False)
 
 
+def held_spec_refusal(
+    agent_id: str,
+    claim: DeclaredSpecClaim | None,
+    held: Sequence[Path],
+    pins: Mapping[str, str] | None = None,
+) -> AmbiguousAgentSpecError | None:
+    """The refusal for a session start whose claim lost a read to a hold, or ``None``.
+
+    *claim* and *held* are one :func:`declared_spec_claim` walk's answer and the files
+    it found held. With a claimant found, a file held and no pin for *agent_id*, the
+    start is refused: the held file may be a second, differing claimant that a later
+    read sees. The error names each held file and the pin command for each readable
+    claimant, and carries no ``paths``, so no chooser card replaces its text: which
+    agent a held file declares is unknown. Any pin waives the check, and a start
+    that found no claimant keeps its own outcome.
+    """
+    from kiro_crew import agent_spec_pins
+
+    if claim is None or not held or agent_spec_pins.spec_pin_for(agent_id, pins) is not None:
+        return None
+    return AmbiguousAgentSpecError(
+        agent_spec_pins.held_spec_message(
+            agent_id, [str(path) for path in held], [path.name for path in claim.claimants]
+        ),
+        agent=agent_id,
+    )
+
+
 def iter_declared_specs(
     agents_dir: Path, *, operation: str, source: str
 ) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -877,11 +1025,15 @@ def agent_spec_stems(agents_dir: Path, *, operation: str, source: str) -> list[s
     the stem of each ``*.md`` that PARSES as a spec. A markdown file is a spec
     only when it opens with a frontmatter fence, so a ``README.md`` dropped into
     the directory is not listed as an agent; deciding that takes a read, which
-    goes through :func:`_read_agent_spec` under its guards. Propagates
-    ``OSError`` from the directory walk like the glob it replaces.
+    goes through :func:`_read_agent_spec` under its guards. An AppleDouble
+    sidecar (:func:`apple_double_sidecar`, judged by its bytes) is no spec and
+    takes no name, in either form. Propagates ``OSError`` from the directory
+    walk like the glob it replaces.
     """
     stems: dict[str, None] = {}
     for path in iter_agent_spec_files(agents_dir):
+        if apple_double_sidecar(path):
+            continue
         if is_markdown_spec(path) and (
             _read_agent_spec(path, operation=operation, source=source) is None
         ):

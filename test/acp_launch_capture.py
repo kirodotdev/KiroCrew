@@ -24,10 +24,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp import runtime as runtime_mod
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp import runtime_process_tree
+from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
+from kiro_crew.acp.harness import antigravity as antigravity_mod
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness import codex as codex_harness_mod
 from kiro_crew.acp.harness import deepseek as deepseek_mod
+from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness import opencode as opencode_mod
 from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.harness import pi_node as pi_node_mod
@@ -38,6 +41,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_ACP_RUNTIME,
@@ -67,6 +71,7 @@ _PI_MCP_HANDOFF = "/opt/run/kirocrew_pi_gate_mcp_handoff.json"
 _DSH_EXTENSION = "/opt/run/kiro_crew_tool_gate.mjs"
 _DSH_PATCH = "/opt/run/kiro_crew_dsh_gate.patch.yml"
 _OPENCODE_BIN = "/opt/bin/opencode"
+_MIMOCODE_BIN = "/opt/bin/mimo"
 _GOOSE_BIN = "/opt/bin/goose"
 _DEEPSEEK_BIN = "/opt/bin/dsh"
 _COPILOT_BIN = "/opt/bin/copilot"
@@ -74,8 +79,13 @@ _STRANDS_BIN = "/opt/bin/strands"
 # The Strands gate module, sealed into its project directory in the gate leaf.
 _STRANDS_PROJECT = "/opt/run/strands"
 _STRANDS_GATE = "/opt/run/strands/agent.py"
+_ANTIGRAVITY_SERVER = "/opt/bin/agy_acp_server.par"
+_ANTIGRAVITY_HELPER = "/opt/bin/localharness_external"
 _SEARCH_PATH = "/opt/bin"
 _OPENCODE_CONFIG = '{"permission":"ask"}'
+#: The stubbed return of ``_mimocode_routing_config``. The golden pins this literal, not
+#: the harness's real seed text (which ``json.dumps`` spells with spaces).
+_MIMOCODE_CONFIG = '{"permission":"ask"}'
 
 #: Env keys whose VALUE is a property of the host or the run. The key still has to
 #: appear -- that a harness receives it at all is the fact being pinned.
@@ -107,6 +117,9 @@ VOLATILE_ENV = {
     # That the codex child RECEIVES it -- its SQLite home is its own -- is the fact
     # being pinned; the directory is not.
     "CODEX_SQLITE_HOME": "<scratch>",
+    # The goose home Crew builds for the spawn, inside its scratch window. That the
+    # goose child RECEIVES it is the fact being pinned; the directory is not.
+    "GOOSE_PATH_ROOT": "<goose-home>",
 }
 
 #: The parent environment every capture runs against, whatever the recording host's
@@ -263,7 +276,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
     async def _drain(_stream, *, label: str):
         rec.stderr_label = label
 
-    def _finish(_process, _pid, *, label: str) -> bool:
+    def _finish(_process, _pid, *, label: str, before_resume: Any = None) -> bool:
         rec.spawn_label = label
         return True
 
@@ -298,8 +311,18 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
         if module is client_mod or name in vars(module)
     )
 
+    from kiro_crew.acp.harness import goose as goose_mod
+
     stack.extend(
         [
+            # The goose home is built off the host's own goose config; the capture
+            # pins that the child is pointed at one, on every platform.
+            patch.object(goose_mod, "side_home_supported", return_value=True),
+            patch.object(
+                goose_mod,
+                "build_session_goose_root",
+                side_effect=lambda env, parent: Path(parent) / "goose-session-root",
+            ),
             patch.object(client_mod, "create_subprocess_limited", side_effect=_factory),
             patch.object(client_mod, "finish_suspended_spawn", side_effect=_finish),
             patch.object(AcpClient, "_drain_stderr", side_effect=_drain),
@@ -307,6 +330,17 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             patch.object(AcpClient, "_resolve_session_mcp_servers", return_value=[]),
             patch.object(client_mod, "inject_xdist_auto_cap", return_value=None),
             patch.object(client_mod, "_get_child_pids", return_value=[]),
+            # The stand-in child's pid is a number the HOST may hold: on macOS a
+            # low pid like 4242 is a live process, often one in the worker's own
+            # session. ``_spawn`` runs on past the factory with that number, so
+            # the descendant walk (``pgrep -P`` there) and a failed spawn's
+            # cleanup kill (``killpg`` of that process's group) would reach a
+            # real process -- the worker itself, when they share a group. Neither
+            # is a launch answer, so the walk is skipped and the kill is inert.
+            patch.object(
+                runtime_process_tree, "wait_for_descendants", new=AsyncMock(return_value=False)
+            ),
+            patch.object(AcpClient, "_kill_process", new=AsyncMock(return_value=None)),
             # A per-process temp root the sandbox masks, so every harness that does
             # not need one is captured without it. The DeepSeek arm DOES need one:
             # its gate's load marker is written by the child into this private
@@ -322,7 +356,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
                     client_mod.agent_scratch.allocate_scratch,
                     lambda call: (
                         _allocate_capture_scratch(tmp_path, call["label"])
-                        if backend in (ACP_BACKEND_DEEPSEEK, ACP_BACKEND_STRANDS)
+                        if backend in (ACP_BACKEND_DEEPSEEK, ACP_BACKEND_GOOSE, ACP_BACKEND_STRANDS)
                         else None
                     ),
                 ),
@@ -376,11 +410,24 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             patch.object(
                 client_mod, "_resolve_codex_acp_bin", return_value=(_CODEX_ACP_ARGV, _SEARCH_PATH)
             ),
+            patch.object(
+                antigravity_mod,
+                "resolve_antigravity_runtime",
+                return_value=antigravity_mod.AntigravityResolution(
+                    server=_ANTIGRAVITY_SERVER,
+                    helper=_ANTIGRAVITY_HELPER,
+                    search_path=_SEARCH_PATH,
+                ),
+            ),
+            # One golden for all platforms: the Linux argv, which adds ``--uid=``.
+            patch.object(antigravity_mod, "ANTIGRAVITY_LAUNCH_ARGS", ("--uid=",)),
             patch.object(pi_mod, "_resolve_pi_acp_bin", return_value=(_PI_ACP_ARGV, _SEARCH_PATH)),
             patch.object(pi_mod, "_resolve_pi_bin", return_value=(_PI_BIN, _SEARCH_PATH)),
             patch.object(pi_mod, "_pi_node_choice", return_value=pi_mod.PiNodeChoice()),
             patch.object(claude_mod, "_resolve_claude_code_executable", return_value=""),
-            patch.object(AcpClient, "_write_claude_local_settings", return_value=None),
+            # The thinking default reads the host's Claude Code settings files.
+            patch.object(claude_mod, "a_source_decides_thinking", return_value=False),
+            patch.object(ClaudeAcpClient, "_write_claude_local_settings", return_value=None),
             patch.object(pi_mod, "_seal_pi_gate_extension", return_value=_PI_EXTENSION),
             patch.object(pi_mod, "_ensure_pi_gate_launcher", return_value=_PI_LAUNCHER),
             patch.object(pi_mod, "_verify_pi_gate", return_value=("", "")),
@@ -400,6 +447,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             patch.object(strands_mod, "strands_project_dir", return_value=_STRANDS_PROJECT),
             patch.object(strands_mod, "_seal_strands_gate", return_value=_STRANDS_GATE),
             patch.object(strands_mod, "strands_python_env_issue", return_value=""),
+            patch.object(strands_mod, "_strands_provider_sdk_issue", return_value=""),
             patch.object(strands_mod, "_strands_version_issue", return_value=""),
             patch.object(pi_node_mod, "choose_pi_node", return_value=pi_node_mod.PiNodeChoice()),
             patch.object(strands_mod, "_strands_user_project", return_value=("", "")),
@@ -416,12 +464,18 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             patch.object(
                 opencode_mod, "_opencode_version_refusal", new=AsyncMock(return_value=("", ""))
             ),
+            patch.object(mimocode_mod, "_verify_mimocode_routing", return_value=("", "")),
+            patch.object(mimocode_mod, "_mimocode_routing_config", return_value=_MIMOCODE_CONFIG),
+            patch.object(
+                mimocode_mod, "_mimocode_version_refusal", new=AsyncMock(return_value=("", ""))
+            ),
             patch.object(launch_mod, "_unlink_readback_launcher", return_value=None),
             patch.object(
                 launch_mod,
                 "_resolve_self_served_bin",
                 side_effect=lambda backend: {
                     ACP_BACKEND_OPENCODE: (_OPENCODE_BIN, _SEARCH_PATH),
+                    ACP_BACKEND_MIMOCODE: (_MIMOCODE_BIN, _SEARCH_PATH),
                     ACP_BACKEND_GOOSE: (_GOOSE_BIN, _SEARCH_PATH),
                     ACP_BACKEND_DEEPSEEK: (_DEEPSEEK_BIN, _SEARCH_PATH),
                     ACP_BACKEND_COPILOT: (_COPILOT_BIN, _SEARCH_PATH),
@@ -445,7 +499,7 @@ _ADAPTER_CACHES: dict[str, Any] = {
 _ADAPTER_CACHE_NAMES = tuple(_ADAPTER_CACHES)
 
 #: The host adapters whose routing read-back binds its own sandbox wrap and scrub.
-_READBACK_MODULES = (pi_mod, opencode_mod, deepseek_mod, strands_mod)
+_READBACK_MODULES = (pi_mod, opencode_mod, mimocode_mod, deepseek_mod, strands_mod)
 
 
 def snapshot_bin_caches() -> dict[str, Any]:
@@ -527,6 +581,16 @@ def _default_home_pins(tmp_path: Path) -> list:
     ]
 
 
+def _stop_the_copilot_walk(tmp_path: Path) -> None:
+    """Make *tmp_path* a git root, so Copilot's project-config walk ends there.
+
+    The walk runs up to the git root, else the filesystem root, and refuses the spawn
+    when it meets a real ``.mcp.json``: a ``tmp_path`` inside the home of a host that
+    holds one (an agent session's scratch) would otherwise reach it.
+    """
+    (tmp_path / ".git").mkdir(parents=True, exist_ok=True)
+
+
 def _capture_runtime_served(
     backend: str, tmp_path: Path, parent_env: dict, extra_patches: Sequence[Any] = ()
 ) -> dict[str, Any]:
@@ -594,6 +658,16 @@ def _capture_runtime_served(
                 codex_harness_mod, "resolve_spawn_masks", new=AsyncMock(return_value=((), ()))
             ),
             patch.object(codex_harness_mod, "_sandbox_wrapper_generations", return_value=0),
+            # No bundled-Codex version and no host ``codex``, so the golden
+            # environment does not depend on what this machine has installed and
+            # no ``codex --version`` child runs.
+            patch.object(codex_harness_mod, "_bundled_codex_version", return_value=None),
+            patch.object(codex_harness_mod, "_resolve_host_codex", return_value=None),
+            patch.object(
+                codex_harness_mod,
+                "_host_codex_version",
+                new=AsyncMock(side_effect=AssertionError("no version child in a capture")),
+            ),
         ]
     )
     stack.extend(extra_patches)
@@ -608,6 +682,7 @@ def _capture_runtime_served(
         for ctx in stack:
             entered.append(ctx.__enter__())
         inherited_env = dict(os.environ)
+        _stop_the_copilot_walk(tmp_path)
         runtime = AcpRuntime(
             work_dir=tmp_path / "workspace",
             agent="kirocrew",
@@ -672,6 +747,7 @@ def capture(
         for ctx in stack:
             entered.append(ctx.__enter__())
         inherited_env = dict(os.environ)
+        _stop_the_copilot_walk(tmp_path)
         client = AcpClient(
             work_dir=tmp_path / "workspace",
             session_key="golden-session",

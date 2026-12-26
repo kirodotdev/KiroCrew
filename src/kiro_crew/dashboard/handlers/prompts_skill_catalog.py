@@ -31,7 +31,9 @@ from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _deny_non_owner_skill_operation,
     _named_slot,
     _sel,
+    logger,
 )
+from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.loop_lock import LoopBoundLock
@@ -234,7 +236,12 @@ async def api_skills(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     session_key = _read_session_key(request)
-    denied = _deny_foreign_app_skill_slot(request, state, session_key, "skills_list")
+    # Projectless owned slots pass: ``project_dir`` below is the strict
+    # per-slot resolver, so such a slot reads no project rows, never a
+    # neighbour's checkout.
+    denied = _deny_foreign_app_skill_slot(
+        request, state, session_key, "skills_list", allow_projectless=True
+    )
     if denied is not None:
         return denied
     skills = _get_skills(state)
@@ -311,6 +318,8 @@ async def api_skills(request: web.Request) -> web.Response:
         model_read = request.method == "POST"
 
         def search():
+            from kiro_crew.dashboard.handlers.worker_capabilities import loads_through_a_worker
+
             slot = _named_slot(state, session_key)
             agent = str(getattr(slot, "agent", "") or "kirocrew")
             sessions = getattr(state, "sessions", None)
@@ -324,18 +333,33 @@ async def api_skills(request: web.Request) -> web.Response:
                 agent,
                 project_dir=project_dir,
                 provider_type=served_provider_label(served),
+                skills=skills,
             )
             if action == "read":
+                from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+                from kiro_crew.skills_body_reads import kas_read_capacity, key_of_row_file
+
+                skill_key = key_of_row_file(skills, key, only=only, project_dir=project_dir)
+                read_capacity = (
+                    kas_read_capacity(key, capacity)
+                    if is_kas_provider_label(served_provider_label(served))
+                    else capacity
+                )
                 outcome = skills.read_scoped_skill_page(
-                    key,
+                    skill_key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
                     limit=page_limit,
-                    capacity=capacity,
+                    capacity=read_capacity,
                 )
                 if isinstance(outcome, SkillReadRefusal):
-                    return {"matches": [], "next_offset": None, "refusal": outcome._asdict()}
+                    return {
+                        "matches": [],
+                        "next_offset": None,
+                        "refusal": outcome._asdict(),
+                        "worker_scope": loads_through_a_worker(session_key, agent, served),
+                    }
                 if model_read and offset == 0:
                     # An exact read hands the model the body it asked for, the
                     # same delivery a `$name` token credits. A paged read is one
@@ -343,18 +367,18 @@ async def api_skills(request: web.Request) -> web.Response:
                     # line credits it. Search and list rows are candidates, not
                     # a chosen load, so they credit nothing, even a confined
                     # project row that carries its body.
-                    skills.credit_skill_reads([key])
+                    skills.credit_skill_reads([skill_key])
                 match: dict[str, Any] = {
-                    "key": key,
-                    "name": key,
-                    "description": "",
+                    "key": skill_key,
+                    "name": skill_key,
+                    "description": outcome.description,
                     "content": outcome.content,
                 }
                 if paging:
                     match["page"] = {
                         field: value
                         for field, value in outcome._asdict().items()
-                        if field != "content"
+                        if field not in ("content", "description")
                     }
                 return {"matches": [match], "next_offset": None}
             report = skills.search_skills_report(
@@ -372,8 +396,20 @@ async def api_skills(request: web.Request) -> web.Response:
             remaining = PROJECT_SKILL_BODY_CAP
             for row in matches:
                 item = {k: row[k] for k in ("key", "name", "description")}
+                if row.get("user_only"):
+                    item["user_only"] = True
                 if row.get("confine_root"):
-                    body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
+                    if row.get("user_only") and action == "list":
+                        # Browsing is not the user asking for it, so no body here.
+                        result.append(item)
+                        continue
+                    body = skills.load_selected_skill(
+                        row["key"],
+                        row["path"],
+                        row["confine_root"],
+                        project_dir=project_dir,
+                        max_bytes=remaining,
+                    )
                     item["content"] = (
                         body
                         or "Body unavailable or over budget; retry skill_search with this exact skill key."
@@ -390,6 +426,9 @@ async def api_skills(request: web.Request) -> web.Response:
                 # otherwise read as "not installed" when it means "not in scope".
                 # A bit, not a count: `only` holds fnmatch globs, not skills.
                 "scoped": only is not None,
+                # Its worker loads other skills than it does, so a miss here is
+                # not the last word: the tool names where to ask.
+                "worker_scope": loads_through_a_worker(session_key, agent, served),
             }
 
         try:
@@ -591,8 +630,10 @@ async def api_skills_trust_revoke(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     session_key = _read_session_key(request)
-    target = request.query.get("path", "").strip()
-    if not target:
+    # Kept as sent: a folder name can end in a space, and a trimmed path would
+    # revoke its sibling's grant instead.
+    target = request.query.get("path", "")
+    if not target.strip():
         project_dir = active_project_dir(state, session_key)
         if project_dir is None:
             return web.json_response(
@@ -621,6 +662,32 @@ async def api_skills_trust_revoke(request: web.Request) -> web.Response:
     return web.json_response(snapshot)
 
 
+def _skill_name_too_long(name: str, tool_name: str, **metadata: str) -> web.Response:
+    """Audit and answer a skill name the filesystem refused for its LENGTH.
+
+    ``_resolve_skill_root`` joins the unbounded URL name onto a skills root and
+    stats it. A POSIX host refuses a too-long component with ``ENAMETOOLONG``,
+    which ``Path.is_dir()`` re-raises, so the tree and file routes 500'd where
+    ``GET /api/skills/{name}`` already answers the same name with this coded 400
+    (``prompts_skill_edits.api_skill_detail``).
+    """
+    try:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name=tool_name,
+            tool_kind="skill",
+            outcome="rejected",
+            metadata={"name": name, **metadata, "reason": "name_too_long"},
+        )
+    except Exception:  # noqa: BLE001 — the refusal is decided; never 500 on an audit write
+        logger.debug("Could not audit skill name_too_long refusal", exc_info=True)
+    return web.json_response(
+        {"error": "skill name is too long", "code": "name_too_long"}, status=400
+    )
+
+
 async def api_skill_tree(request: web.Request) -> web.Response:
     """GET /api/skills/{name}/tree — list files within a skill folder.
 
@@ -642,9 +709,15 @@ async def api_skill_tree(request: web.Request) -> web.Response:
         r = _resolve_skill_root(name, state, session_key)
         return (r, list_skill_tree(r) if r is not None else [])
 
-    root, entries = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _resolve_and_list
-    )
+    try:
+        root, entries = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _resolve_and_list
+        )
+    except OSError as exc:
+        # Only the resolve can raise: ``list_skill_tree`` handles its own errors.
+        if not _is_path_too_long_error(exc):
+            raise
+        return _skill_name_too_long(name, "api_skill_tree")
     if root is None:
         _sel().log_tool_invocation(
             session_key="",
@@ -715,9 +788,16 @@ async def api_skill_file(request: web.Request) -> web.Response:
         c, e = read_skill_file(r, rel_path)
         return r, c, e
 
-    root, content, err = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _resolve_and_read
-    )
+    try:
+        root, content, err = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _resolve_and_read
+        )
+    except OSError as exc:
+        # Only the resolve can raise: ``read_skill_file`` maps every ``OSError`` of
+        # its own onto an error string, so a too-long ``path`` is still a 404.
+        if not _is_path_too_long_error(exc):
+            raise
+        return _skill_name_too_long(name, "api_skill_file", path=rel_path)
     if root is None:
         _audit("not_found")
         return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)

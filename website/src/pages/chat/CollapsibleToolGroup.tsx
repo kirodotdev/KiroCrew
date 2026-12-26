@@ -3,12 +3,14 @@ import { CheckCircle, ChevronRight, Handshake, Ban, Wrench, AlertTriangle } from
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { purposeFromToolArgs } from '../../utils/toolPurpose'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
 import { ApiError } from '../../api/client'
 import { isTerminalApprovalRefusal } from '../../api/apiError'
 import { useRowDisclosure } from './rowDisclosure'
-import { useToolCallsStartExpanded } from '../../hooks/useToolCallsStartExpanded'
+import { useReasoningStartsExpanded, useToolCallsStartExpanded } from '../../hooks/useToolCallsStartExpanded'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -57,8 +59,8 @@ interface CollapsibleToolGroupProps {
    * Offer the standing-trust tier. FAIL-CLOSED: leave unset unless this mount's
    * `onApprove` routes to an endpoint that actually RECORDS standing trust
    * (POST /api/chat/slots/{slot}/approve carries the decision verbatim).
-   * The common resolve path — ChatPage's `toApiDecision` into the one-shot
-   * `api.resolveApproval` — has no trust verb, so offering Trust there (or
+   * The common resolve path — ChatPage's `toApiDecision` into a one-shot
+   * `api.decideApproval` — has no trust verb, so offering Trust there (or
    * labelling a decision "Trusted") overstates the grant: the next identical
    * call prompts again (#5400 on the spawn card, #5434 on this row).
    */
@@ -117,20 +119,28 @@ function derivedHeading(meta?: Record<string, unknown>): string {
 }
 
 /** Collapsible row that wraps tool/thinking/permission messages — collapsed unless autoExpand or the
- *  "Tool calls start expanded" chat setting is on. */
+ *  "Tool calls start expanded" chat setting is on (for a reasoning-only group, or "Reasoning starts
+ *  expanded"). */
 const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoningOnly = false, autoExpand, disclosureKey, hasPermission, isRunning, children, permissionMeta, permissionMetas, pendingPermCount, onApprove, onApproveBatch, canTrust, askAgent = true, onViewActivity, activityOpen }: CollapsibleToolGroupProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // The chat setting (#18254) raises the resting state from collapsed to
   // expanded; liveness (autoExpand) can still open a row on top of it.
-  const startExpanded = useToolCallsStartExpanded()
+  const reasoningStartsExpanded = useReasoningStartsExpanded()
+  const startExpanded = useToolCallsStartExpanded() || (reasoningOnly && reasoningStartsExpanded)
   const restingExpanded = !!autoExpand || startExpanded
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, restingExpanded)
   const userToggled = useRef(false)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
+  // The approval on screen now; a press that settles for another one is stale.
+  const shownApprovalId = useRef(permissionMeta?.approval_id)
   const [submitting, setSubmitting] = useState(false)
   const [localResolved, setLocalResolved] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
   const needsAttention = !!hasPermission && !localResolved
+  // A press the server refused as gone leaves nothing to decide: the header
+  // drops its pending dot and "Approval needed" and reads as a plain tool
+  // group, while the notice below says what became of the request.
+  const headerPending = needsAttention && !failure?.terminal
 
   // Skip the first run: on mount the disclosure already starts from
   // `restingExpanded` (the fallback above), and writing it here would overwrite
@@ -141,12 +151,14 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
     if (!userToggled.current) setExpanded(restingExpanded)
   }, [restingExpanded, setExpanded])
 
-  // Reset approval state when permission props change (new approval arrives)
+  // Reset approval state when permission props change (new approval arrives),
+  // including a new approval at the same count: a gone one must not hide it.
   useEffect(() => {
+    shownApprovalId.current = permissionMeta?.approval_id
     setLocalResolved(null)
     setSubmitting(false)
     setFailure(null)
-  }, [hasPermission, pendingPermCount])
+  }, [hasPermission, pendingPermCount, permissionMeta?.approval_id])
 
   // Return to the resting state when tools finish running (unless user manually
   // toggled): collapsed by default, still open when the chat setting is on.
@@ -157,13 +169,13 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   }, [isRunning, setExpanded, startExpanded])
 
   // The 'trust' entries are reachable only from a `canTrust` mount (see the
-  // prop's contract above): a mount resolving through the one-shot
-  // `api.resolveApproval` endpoint never offers the Trust button, so it can
+  // prop's contract above): a mount resolving through a one-shot
+  // `api.decideApproval` never offers the Trust button, so it can
   // never wear a "Trusted" label it did not earn (#5400, #5434).
   const decisionLabel: Record<string, ReactNode> = { approved: <><CheckCircle className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.approved')}</>, trust: <><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trusted')}</>, rejected: <><Ban className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.rejected')}</> }
   const labelNode = localResolved
     ? (decisionLabel[localResolved] || <><CheckCircle className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.resolved')}</>)
-    : needsAttention
+    : headerPending
       ? (pendingPermCount && pendingPermCount > 1 ? <><AlertTriangle className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.approvals_pending_count', { count: pendingPermCount })}</> : <><AlertTriangle className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.approval_needed')}</>)
       : isRunning
         ? <><Wrench className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.running_tools')}</>
@@ -172,7 +184,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
           : <><Wrench className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.tool_call', { count: count })}</>
   const labelText = localResolved
     ? (localResolved === 'approved' ? i18nT('pages.chat.collapsibleToolGroup.approved') : localResolved === 'trust' ? i18nT('pages.chat.collapsibleToolGroup.trusted') : i18nT('pages.chat.collapsibleToolGroup.rejected'))
-    : needsAttention ? i18nT('pages.chat.collapsibleToolGroup.approval_needed') : isRunning ? i18nT('pages.chat.collapsibleToolGroup.running_tools') : reasoningOnly ? i18nT('pages.chat.turnBlock.worked_through_step', { count }) : i18nT('pages.chat.collapsibleToolGroup.tool_call', { count: count })
+    : headerPending ? i18nT('pages.chat.collapsibleToolGroup.approval_needed') : isRunning ? i18nT('pages.chat.collapsibleToolGroup.running_tools') : reasoningOnly ? i18nT('pages.chat.turnBlock.worked_through_step', { count }) : i18nT('pages.chat.collapsibleToolGroup.tool_call', { count: count })
 
   const preview = needsAttention ? sanitizeLlmOutput(extractPreview(permissionMeta)) : ''
   // Heading over the single-call preview; '' when the command is already the
@@ -200,8 +212,14 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
+    && !permissionMetas?.some(m => m.aws_first_use === '1')
+  // A security-rule override card takes only its own allow choices or a
+  // rejection, and this row offers no allow choice: it keeps Reject alone.
+  const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
   const submitDecision = (decision: string) => {
+    const askedFor = permissionMeta?.approval_id
     setFailure(null)
     setSubmitting(true)
     setLocalResolved(decision)
@@ -215,6 +233,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         // Intentional error diagnostic: surfaces a failed approval round-trip.
         // eslint-disable-next-line no-console
         console.error('Approval failed:', err)
+        // Another approval has taken this one's place: the refusal is about the
+        // first, and the reset above already cleared its press.
+        if (shownApprovalId.current !== askedFor) return
         setLocalResolved(null)
         setSubmitting(false)
         const refusal = err instanceof ApiError ? err : null
@@ -243,12 +264,12 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   return (
     <div className="my-1">
       <button
-        className={`flex items-center gap-2 px-3 py-2 rounded-md text-[13px] leading-5 font-mono text-muted bg-card ring-1 ring-inset forced-colors:border cursor-pointer transition-all w-full text-left ${needsAttention ? 'ring-warn hover:ring-warn/80' : localResolved ? 'ring-ok/60 hover:ring-ok/80' : 'ring-border hover:ring-border-strong'} hover:text-text`}
+        className={`flex items-center gap-2 px-3 py-2 rounded-md text-[13px] leading-5 font-mono text-muted bg-card ring-1 ring-inset forced-colors:border cursor-pointer transition-all w-full text-left ${headerPending ? 'ring-warn hover:ring-warn/80' : localResolved ? 'ring-ok/60 hover:ring-ok/80' : 'ring-border hover:ring-border-strong'} hover:text-text`}
         onClick={() => { userToggled.current = true; setExpanded(e => !e) }}
         aria-expanded={expanded}
-        aria-label={`${expanded ? i18nT('pages.chat.collapsibleToolGroup.collapse') : i18nT('pages.chat.collapsibleToolGroup.expand')} ${labelText}`}
+        aria-label={expanded ? i18nT('pages.chat.collapsibleToolGroup.collapse', { name: labelText }) : i18nT('pages.chat.collapsibleToolGroup.expand', { name: labelText })}
       >
-        {needsAttention ? (
+        {headerPending ? (
           <span className="relative w-2.5 h-2.5 flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')}>
             <span className="absolute inset-0 rounded-full bg-warn animate-ping opacity-60" />
             <span className="relative block w-2.5 h-2.5 rounded-full bg-warn" />
@@ -275,7 +296,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
           actionable buttons — a dead end exactly while the agent is parked
           waiting on the user (#5487). */}
       {needsAttention && (onApprove || onApproveBatch) && (isBatch ? batchPreviews.length > 0 : !!preview) && (
-        <div className="mt-1 ml-4 pl-3 shadow-[inset_2px_0_0_0_var(--color-amber-400)] forced-colors:border-l-2">
+        // The amber bar marks a request still waiting; after a refusal for one
+        // that is gone it takes the group's own neutral bar.
+        <div data-testid="tool-group-approval-preview" className={`mt-1 ml-4 pl-3 ${failure?.terminal ? 'shadow-[inset_2px_0_0_0_var(--border)]' : 'shadow-[inset_2px_0_0_0_var(--color-amber-400)]'} forced-colors:border-l-2`}>
           {isBatch ? (
             <>
               {/* Batch: preview EVERY pending call so "Approve all N" is not a
@@ -287,43 +310,43 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
               <div className="max-h-[15em] overflow-y-auto mb-2">
                 {batchPreviews.map((p, i) => (
                   p
-                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} /></pre>
+                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} escapeHidden /></pre>
                     : <div key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 italic text-muted mb-2 last:mb-0">{i18nT('pages.chat.collapsibleToolGroup.batch_preview_none')}</div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{heading}</div>}
+              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{showInvisible(heading)}</div>}
               {/* The FULL command, for the same reason the batch rows are full: a
                   cut preview can hide a destructive suffix behind a benign prefix
                   at the one point the human vets what will run. The box is
                   height-bounded and scrolls, so a long call cannot push the
                   buttons below the fold. */}
-              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} /></pre>
+              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} escapeHidden /></pre>
             </>
           )}
         </div>
       )}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
-          <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>
-          {canTrust && !isBatch && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('trust') }}><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trust')}</button>}
+          {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}
+          {canTrust && !isBatch && !overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('trust') }}><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trust')}</button>}
           <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('rejected') }}><Ban className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.reject_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.reject')}</button>
         </div>
       )}
 
-      {failure !== null && (
+      {/* A gone approval is status: nothing the user did failed. */}
+      <StatusNotice tone="info" className="mt-1 ml-4" message={failure?.terminal ? i18nT('components.approvalCard.approval_no_longer_pending') : null} />
+      {failure !== null && !failure.terminal && (
         // Hand-off on by default. The approval buttons hold no draft of their
         // own, and the main chat's composer draft is persisted per slot (ChatPage
         // saves it on slot switch) while the hand-off opens a FRESH slot.
         // No hand-off when the host passes `askAgent={false}`: ChatEmbed's
         // composer draft is unsaved local state the navigation would drop.
-        <ErrorNotice variant="inline" className="mt-1 ml-4 pl-3" askAgent={askAgent} message={failure.terminal
-          ? i18nT('components.approvalCard.approval_no_longer_pending')
-          : failure.message
-            ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
-            : i18nT('components.approvalCard.decision_failed')} />
+        <ErrorNotice variant="inline" className="mt-1 ml-4 pl-3" askAgent={askAgent} message={failure.message
+          ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
+          : i18nT('components.approvalCard.decision_failed')} />
       )}
 
       {expanded && <div className="mt-1 ml-4 pl-3 shadow-[inset_2px_0_0_0_var(--border)] forced-colors:border-l-2 flex flex-col gap-1">

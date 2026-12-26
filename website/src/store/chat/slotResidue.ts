@@ -11,10 +11,12 @@ import { MCP_APP_KEY_SEP, evictMcpApps } from './mcpApps'
 import { clearFiledFolderSuggestions } from './composerCards'
 import {
   recordEndedTurn,
+  rowEndsPendingTurn,
   settleEndedActiveTurn,
   settleEndedBackgroundTurn,
   turnAlreadyEnded,
   wireTurnIdentity,
+  withoutKey,
 } from './runState'
 
 /** Chat state keyed by a slot.
@@ -35,7 +37,7 @@ const slotKeyedMaps = (state: ChatState) => [
   state.slotContextPct, state.slotContextTokens, state.stopPressedAt,
   state.endedTurn,
   state.followups, state.folderSuggestions, state.restoredQuestionNotices,
-  state.pendingQuestions, state.subagentQueued, state.subagentQueuedReason,
+  state.pendingQuestions, state.displacedQuestions ?? {}, state.subagentQueued, state.subagentQueuedReason, state.subagentReplayCut ?? {}, state.drivenRuns ?? {},
   state.automations,
   // A surviving pane marker makes a recreated slot's hydrate early-return into
   // nothing, so these must die with the transcript they describe. The retained
@@ -101,7 +103,8 @@ export const evictSlotState = (state: ChatState, slotKey: string): void => {
     for (const spelling of spellings) delete m[spelling]
   }
   evictMcpApps(state, slotKey)
-  state.slotHistory = (state.slotHistory ?? []).filter(k => k !== slotKey)
+  if (state.slotHistory) state.slotHistory = withoutKey(state.slotHistory, slotKey)
+  else state.slotHistory = []
   // An evicted slot cannot serve as the failed-switch fallback either: an
   // authoritative snapshot said it is gone, and restoring it would re-create
   // exactly the dead-slot selection the origin exists to unwind (#6309).
@@ -146,10 +149,10 @@ export function addSlotListCases(builder: ActionReducerMapBuilder<ChatState>): v
       const seenSnapshot = state.slotsSnapshotSeen === true
       if (action.payload.length > 0) state.slotsSnapshotSeen = true
       // An empty frame before the first real snapshot is a reconnect artifact.
-      // The authoritative empty case is not lost by skipping it: every
-      // reconnect dispatches `fetchSlots` right after `sseConnected`
-      // (`runReconnectCatchUp` in `hooks/websocket/reconnectCatchUp.ts`), and
-      // the case below reconciles that reply even when it is empty.
+      // The authoritative empty case is not lost by skipping it: a reconnect
+      // whose connect snapshot is empty dispatches `fetchSlots`
+      // (`createReconnectSnapshotWait` in `hooks/websocket/reconnectCatchUp.ts`),
+      // and the case below reconciles that reply even when it is empty.
       if (action.payload.length === 0 && !seenSnapshot) return
       reconcileSlotResidue(state, action.payload)
       clearFiledFolderSuggestions(state, action.payload)
@@ -159,7 +162,10 @@ export function addSlotListCases(builder: ActionReducerMapBuilder<ChatState>): v
       for (const row of action.payload) {
         if (row.running === false) {
           const identity = wireTurnIdentity(row)
-          if (identity && !turnAlreadyEnded(state, row.key, identity)) {
+          // A parked send survives a row that does not end its turn, as the
+          // active slot's does in `settleEndedActiveTurn`.
+          const parked = !!state.slotRun?.[safeKey(row.key)]?.pendingTurn
+          if (identity && !turnAlreadyEnded(state, row.key, identity) && (!parked || rowEndsPendingTurn(state, row.key, identity))) {
             settleEndedBackgroundTurn(state, row.key)
           }
           recordEndedTurn(state, row.key, row)

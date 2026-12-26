@@ -13,6 +13,7 @@ from kiro_crew import memory_record_metadata as meta
 from kiro_crew import memory_stores, vector_memory
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.history_consolidation import HistoryConsolidator
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 
 
@@ -141,6 +142,7 @@ def test_store_opens_when_legacy_rows_have_no_id_or_key(tmp_path, caplog):
         "INSERT INTO semantic_memory (key, value_json, source, created_at, updated_at) "
         "VALUES (NULL, '1', 'user_explicit', '2026-01-01', '2026-01-01')"
     )
+    meta.invalidate_marker(tier.db)  # the skip warning is logged by a full pass
     tier.db.commit()
     tier.close()
 
@@ -242,6 +244,33 @@ def test_automated_value_and_metadata_conflicts_preserve_owner_and_deduplicate(s
     )
     assert store.propose_semantic_delete("user.work_email", "consolidation:dm")
     assert store.get_semantic("user.work_email") is not None
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_one_change_proposed_by_every_session_stays_one_proposal(store):
+    # Consolidation writes as consolidation:<session> with a per-span source_ref
+    # and its own confidence, so a dedup keyed on any provenance never matches.
+    fact(store)
+    reasons = {
+        store.set_semantic(
+            "user.work_email",
+            "other@example.com",
+            confidence,
+            f"consolidation:dashboard:{session}",
+            metadata={"source_ref": f"span {session}", "observed_at": observed},
+        )
+        for session, confidence, observed in (
+            ("a", 0.85, "2026-11-01T00:00:00+00:00"),
+            ("b", 0.95, "2026-11-02T00:00:00+00:00"),
+        )
+    }
+    assert len(reasons) == 1 and None not in reasons
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 1
+    )
 
 
 def correction(before, *, role="user", quote=None):
@@ -366,6 +395,117 @@ def test_legacy_escaped_row_reaffirmed_with_identical_value_is_a_no_op(
     assert store.get_semantic("user.work_email")["value_json"] == json.dumps(value)
 
 
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(store):
+    initial = fact(store, value="aurora")
+    initial_rev = initial["record_revision"]
+    initial_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert initial_meta is not None
+
+    # Create a real pending conflict proposal for a different value first.
+    pending_msg = store.set_semantic(
+        "user.work_email",
+        "borealis",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-1"},
+    )
+    assert pending_msg is not None
+
+    # Reaffirming the stored value with new provenance must be a no-op that
+    # preserves the owner's provenance and does not bump revision.
+    result = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-2", "observed_at": "2026-12-19T10:00:00Z"},
+    )
+    assert result is None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 1
+    )
+    after_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert after_meta == initial_meta
+    assert after_meta[2] == initial_rev
+    # The existing pending proposal's base_revision still matches current revision.
+    pending_base_rev = store.db.execute(
+        "SELECT base_revision FROM memory_revisions WHERE status='conflict'"
+    ).fetchone()[0]
+    assert pending_base_rev == after_meta[2]
+
+    # A non-provenance metadata change still creates a conflict proposal.
+    proposal = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-3", "scope": "work"},
+    )
+    assert proposal is not None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 2
+    )
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_consolidation_reaffirm_preserves_original_session_and_position(store):
+    first = store.apply_consolidation(
+        source_id="span-1",
+        session_key="chat:alice",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert first["semantic"] == 1
+    meta_before = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_before = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert pos_before is not None and pos_before[0] == "chat:alice"
+
+    second = store.apply_consolidation(
+        source_id="span-2",
+        session_key="chat:bob",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is still aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert second["semantic"] == 0
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 0
+    )
+    meta_after = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_after = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert tuple(meta_after) == tuple(meta_before)
+    assert pos_after is not None and pos_after[0] == "chat:alice"
+
+
 def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(store):
     before = fact(store)
     assert correction(before, role="assistant") is None
@@ -391,6 +531,7 @@ def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(stor
 def test_temporal_rows_do_not_crowd_current_fact_or_episode_context(store):
     # This fixture tests validity, independently of optional V1 cosine dedup.
     store._faiss_index = None
+    store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
     for index, metadata in enumerate(
         ({}, {"valid_until": "2000-01-01"}, {"valid_from": "2100-01-01"})
     ):
@@ -416,6 +557,68 @@ def test_temporal_rows_do_not_crowd_current_fact_or_episode_context(store):
     assert recall["total_chars"] <= 2000
     # Owner management retains future/past records; eligibility is retrieval-only.
     assert len(store.get_all_semantic()) == 3
+
+
+def test_a_new_value_does_not_inherit_a_window_that_already_closed(store):
+    window = {"valid_from": "2000-01-01", "valid_until": "2000-02-01"}
+    fact(store, "alice@example.com", metadata=window)
+    # Rewriting the expired value itself keeps its window, as before.
+    assert store.set_semantic("user.work_email", "alice@example.com", 0.5, "user_explicit") is None
+    kept = meta.get_record_metadata(store.db, "key:user.work_email")
+    assert kept["valid_until"].startswith("2000-02-01")
+
+    fact(store, "bob@example.com")
+    stored = meta.get_record_metadata(store.db, "key:user.work_email")
+    assert (stored["valid_from"], stored["valid_until"]) == ("", "")
+    assert meta.eligible(stored)
+    assert "bob@example.com" in store.get_semantic_context(query_text="bob", cap=2000)
+
+
+def test_an_escaped_copy_of_the_same_value_keeps_its_closed_window(store):
+    fact(store, "Zürich", metadata={"valid_from": "2000-01-01", "valid_until": "2000-02-01"})
+    # An older row holds the default escaped dump of the same value.
+    with store.db:
+        store.db.execute(
+            f"UPDATE {store._sem_rel} SET value_json=? WHERE key=?",
+            (json.dumps("Zürich"), "user.work_email"),
+        )
+    assert store.set_semantic("user.work_email", "Zürich", 0.5, "user_explicit") is None
+    stored = meta.get_record_metadata(store.db, "key:user.work_email")
+    assert stored["valid_until"].startswith("2000-02-01")
+
+
+def test_a_value_of_another_json_type_is_a_new_value(store):
+    window = {"valid_from": "2000-01-01", "valid_until": "2000-02-01"}
+    assert store.set_semantic("pref.flag", True, 1, "user_explicit", metadata=window) is None
+    assert store.set_semantic("pref.flag", 1, 1, "user_explicit") is None
+    stored = meta.get_record_metadata(store.db, "key:pref.flag")
+    assert json.loads(store.get_semantic("pref.flag")["value_json"]) == 1
+    assert (stored["valid_from"], stored["valid_until"]) == ("", "")
+
+
+def test_a_memory_editor_change_keeps_a_closed_window(store, request):
+    from kiro_crew import memory_edit
+
+    fact(store, "alice@example.com", metadata={"valid_until": "2000-02-01"})
+    name = "member-alice" if request.node.callspec.params["store"] == "v2" else ""
+    secret = b"test-preview-key"
+    row = memory_edit.list_records(store, {"kind": "fact"})["entries"][0]
+    body = {
+        "selection": {"items": [{key: row[key] for key in ("kind", "id", "revision")}]},
+        "operation": {"type": "replace_text", "find": "alice", "replacement": "redacted"},
+    }
+    preview = memory_edit.preview_edit(store, name, secret, body)
+    assert memory_edit.apply_edit(store, name, secret, preview["preview_id"])["changed_count"] == 1
+    assert json.loads(store.get_semantic("user.work_email")["value_json"]) == "redacted@example.com"
+    stored = meta.get_record_metadata(store.db, "key:user.work_email")
+    assert stored["valid_until"].startswith("2000-02-01")
+
+
+def test_a_new_value_keeps_a_window_that_is_still_open(store):
+    fact(store, "alice@example.com", metadata={"valid_until": "2100-01-01"})
+    fact(store, "bob@example.com")
+    stored = meta.get_record_metadata(store.db, "key:user.work_email")
+    assert stored["valid_until"].startswith("2100-01-01")
 
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
@@ -881,7 +1084,7 @@ def test_true_but_older_user_quote_cannot_override_a_newer_owner_fact(store):
 def test_outbound_redaction_discovers_both_extension_tables(store, tmp_path):
     from kiro_crew import snapshot_redact
 
-    secret = "ghp_" + "A" * 36
+    secret = github_classic(seed=29)
     fact(store)
     # Historical/proposed and metadata strings must be scanned even when current
     # live content is clean. The generic schema walker needs no table allowlist.

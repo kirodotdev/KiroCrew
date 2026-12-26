@@ -144,7 +144,7 @@ const slots: ChatSlot[] = [
 function renderSidebar(slotData: ChatSlot[] = slots, onSelectSlot?: (key: string) => void, folderData: ChatFolder[] = folders, over: { connected?: boolean } = {}) {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected: over.connected ?? true, slots: slotData, approvalMode: 'normal',
+      status: {}, connected: over.connected ?? true, slots: slotData, slotsLoaded: true, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
@@ -727,9 +727,10 @@ describe('a filter that hides the folder\'s root', () => {
     fireEvent.click(menuItem(LANE)!)
     expect(onSelectSlot).toHaveBeenCalledWith(LEAD)
     typeSearch(utils.container, 'fargate')
+    // Opened in the same tick as the query, before the search reply can switch
+    // lanes: the tree is still drawn, narrowed locally, so the folder menu exists
+    // and must offer no conductor item for a root the query hides.
     openFolderMenu(LANE)
-    // The three matching rows are on screen, the root is not, and no item is
-    // offered on any of them.
     expect(cardOf(utils.container, MID)).not.toBeNull()
     expect(cardOf(utils.container, LEAD)).toBeNull()
     expect(menuItem(LANE)).toBeNull()

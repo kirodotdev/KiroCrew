@@ -222,8 +222,9 @@ class TestKiroAgentsDirWriteProtection:
         # ``agents-backup`` shares a prefix but is a different directory.
         assert is_sensitive_write_path("~/.kiro/agents-backup/x.json") is False
         # A kiro-cli settings leaf this entry does not reason about stays writable;
-        # the registry leaf beside it has its own entry and its own test class.
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        # the registry and the internal-sandbox switch beside it have their own entries
+        # (test_kiro_internal_settings_hardening.py for the switch).
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         assert is_sensitive_write_path("~/notes.txt") is False
 
     def test_tool_gate_canonicalizes_relative_writes_into_agents_dir(self) -> None:
@@ -301,7 +302,7 @@ class TestKiroSettingsMcpJsonWriteProtection:
         # A LEAF, not the directory: ``settings`` holds other kiro-cli files whose
         # protection this entry has not reasoned about.
         assert is_sensitive_write_path("~/.kiro/settings") is False
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         # Suffix and prefix neighbours are different files.
         assert is_sensitive_write_path("~/.kiro/settings/mcp.json.bak") is False
         assert is_sensitive_write_path("~/.kiro/settings-backup/mcp.json") is False
@@ -443,6 +444,38 @@ class TestDeniedCommandsKeystone:
         assert is_sensitive_path("~/.kirocrew/denied_commands.json") is True
 
 
+class TestEndorsedCopiesOfReadFloorLeaves:
+    """An endorsed copy of a read+write leaf is fenced exactly like the leaf.
+
+    ``config.loosening_provenance`` keeps a verbatim copy of each sealed keystone file
+    under ``config-provenance/endorsed``. The copies of ``denied_commands.json`` and
+    ``computer_use.json`` would hand the agent's read tool the deny ceiling its
+    original is fenced to keep back; the ``config.json`` copy stays readable, as
+    ``config.json`` is.
+    """
+
+    @pytest.mark.parametrize("prefix", [".kiro/crew", ".kirocrew"])
+    @pytest.mark.parametrize("leaf", ["denied_commands.json", "computer_use.json"])
+    def test_the_copy_is_refused_like_its_original(self, prefix: str, leaf: str) -> None:
+        assert is_sensitive_path(f"~/{prefix}/{leaf}") is True
+        assert is_sensitive_path(f"~/{prefix}/config-provenance/endorsed/{leaf}") is True
+
+    @pytest.mark.parametrize("prefix", [".kiro/crew", ".kirocrew"])
+    @pytest.mark.parametrize("leaf", ["config.json", "config.local.json"])
+    def test_a_config_copy_stays_readable_like_its_original(self, prefix: str, leaf: str) -> None:
+        assert is_sensitive_path(f"~/{prefix}/{leaf}") is False
+        assert is_sensitive_path(f"~/{prefix}/config-provenance/endorsed/{leaf}") is False
+
+    def test_the_copies_the_writer_produces_are_covered(self, tmp_path, monkeypatch) -> None:
+        """The real copy paths, under a relocated data home."""
+        from kiro_crew.config import loosening_provenance as lp
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        for leaf in (lp.LEAF_DENIED_COMMANDS, lp.LEAF_COMPUTER_USE):
+            assert is_sensitive_path(str(lp._endorsed_path(leaf))) is True
+        assert is_sensitive_path(str(lp._endorsed_path(lp.LEAF_CONFIG))) is False
+
+
 class TestCronStoreProtection:
     """The cron store is a keystone leaf.
 
@@ -468,7 +501,7 @@ class TestCronStoreProtection:
         # un-fence them.
         from kiro_crew.security import _CREW_SECRET_LEAVES
 
-        assert "crons.json" in _CREW_SECRET_LEAVES
+        assert "cron-store" in _CREW_SECRET_LEAVES
         assert "cron-history" in _CREW_SECRET_LEAVES
         # The in-flight markers are the evidence the boot-time loop-stall breaker
         # pauses a job on, so they are fenced for a sharper reason than the store
@@ -480,13 +513,14 @@ class TestCronStoreProtection:
     def test_store_and_history_sensitive_under_every_home_prefix(self, prefix: str) -> None:
         from kiro_crew.security import is_sensitive_write_path
 
-        assert is_sensitive_path(f"~/{prefix}/crons.json") is True
+        assert is_sensitive_path(f"~/{prefix}/cron-store/crons.json") is True
+        assert is_sensitive_path(f"~/{prefix}/cron-store/tmpab12cd34.tmp") is True
         assert is_sensitive_path(f"~/{prefix}/cron-history/_index.jsonl") is True
         assert is_sensitive_path(f"~/{prefix}/cron-history/job123.jsonl") is True
         assert is_sensitive_path(f"~/{prefix}/cron-running/a1b2c3d4.json") is True
         # The write gate is a superset of the read gate; assert it directly so
         # the file-edit tool path is pinned too.
-        assert is_sensitive_write_path(f"~/{prefix}/crons.json") is True
+        assert is_sensitive_write_path(f"~/{prefix}/cron-store/crons.json") is True
         assert is_sensitive_write_path(f"~/{prefix}/cron-history/_index.jsonl") is True
         assert is_sensitive_write_path(f"~/{prefix}/cron-running/a1b2c3d4.json") is True
         assert (
@@ -624,3 +658,32 @@ class TestIdentityAuthStoreFence:
             "cat ~/.kiro/crew/memory.db",
         ):
             assert is_sensitive_bash_command(cmd) is None, cmd
+
+
+# A read-only sandbox leaf the file-edit gate may leave open, with the reason.
+# Empty: every leaf the sandbox seals read-only is also refused to the file-edit tool.
+_READONLY_LEAF_NOT_WRITE_GATED: dict[str, str] = {}
+
+
+class TestReadonlyLeavesAreWriteGated:
+    """The OS sandbox seals ``_CREW_READONLY_LEAVES``; the file-edit tool needs its own entry.
+
+    On a host with no OS sandbox the file-edit gate is the only fence, so a leaf sealed
+    in the sandbox but missing from the write gate is writable there.
+    """
+
+    def test_every_readonly_leaf_is_refused_to_the_file_edit_tool(self) -> None:
+        from kiro_crew.sandbox_leaves import _CREW_READONLY_LEAVES
+        from kiro_crew.security.paths import sensitive_write_path_refusal
+
+        open_leaves = [
+            leaf
+            for leaf in _CREW_READONLY_LEAVES
+            if leaf not in _READONLY_LEAF_NOT_WRITE_GATED
+            and sensitive_write_path_refusal(f"~/.kiro/crew/{leaf}/x") is None
+            and sensitive_write_path_refusal(f"~/.kiro/crew/{leaf}") is None
+        ]
+        assert open_leaves == [], (
+            "sandbox read-only leaves the file-edit gate does not refuse; add them to "
+            "_WRITE_PROTECTED_HOME_PATHS in security/paths_lists.py"
+        )

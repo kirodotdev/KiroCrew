@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -13,12 +14,17 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from redaction_structured_cases import github_classic
 
-from kiro_crew.dashboard.chat import restore_recent_sessions
+from kiro_crew.dashboard.chat import restore_recent_sessions, restore_recent_sessions_async
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 
 # ── Helpers ──
+
+
+# A GitHub token with a valid checksum, which the redactor masks.
+_TOKEN = github_classic(seed=46)
 
 
 def _make_state(tmp_path, **kwargs):
@@ -49,6 +55,20 @@ def _write_session(
     for m in messages:
         lines.append(json.dumps(m))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _race_on_tail_read_too(monkeypatch, log, hook) -> None:
+    """Fire a race *hook* on the tail read as well as the full transcript read.
+
+    The startup restore builds a person's own recent tab as a sidebar row, which
+    reads only the transcript's tail, so a race injected on the full read alone
+    would never fire there.
+    """
+
+    def _tail(key, limit):
+        return hook(key)[-limit:]
+
+    monkeypatch.setattr(log, "read_messages_chained_tail", _tail)
 
 
 def _make_config_app(tmp_path):
@@ -126,7 +146,7 @@ class TestRestoreRecentSessions:
         assert state._slots["nomode"].mode == ""
 
     def test_trust_flags_not_restored(self, tmp_path, monkeypatch):
-        """Trust flags in metadata are NOT restored — security boundary."""
+        """Agent-writable transcript metadata never restores trust; only ``kept-grants`` does."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         _write_session(
             tmp_path,
@@ -139,6 +159,49 @@ class TestRestoreRecentSessions:
         restore_recent_sessions(state, window_minutes=60)
         assert state._slots["trusted"]._trust is False
         assert state._slots["trusted"]._trust_reads is False
+
+    @pytest.mark.parametrize("driver", ["inline", "async"])
+    def test_a_session_that_fails_to_restore_does_not_stop_the_rest(
+        self, driver, tmp_path, monkeypatch
+    ):
+        """A malformed session (a non-string title, a malformed row) is rolled
+        back, slot and the restricted marker it added, and every other recent
+        session restores. A marker that was there before the build stays.
+
+        The async driver restores a tab as a sidebar row whose rows load on
+        first read, so a malformed row surfaces there instead: the row fails
+        closed, stays pending, and every read retries."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        hi = {"role": "user", "content": "hi", "ts": "2026-03-23T10:00:00"}
+        _write_session(tmp_path, "dashboard_badtitle", [hi], meta={"title": 42})
+        _write_session(
+            tmp_path,
+            "dashboard_badrow",
+            [{**hi, "variants": 5}],
+            meta={"title": "Bad row", "memory_mode": "temporary"},
+        )
+        _write_session(tmp_path, "dashboard_good", [hi], meta={"title": "Good"})
+        state = _make_state(tmp_path)
+        state._restricted_keys.add("dashboard:badtitle")
+        if driver == "inline":
+            restored = restore_recent_sessions(state, window_minutes=60)
+        else:
+            restored = asyncio.run(restore_recent_sessions_async(state, window_minutes=60))
+        assert state._slots["good"].title == "Good"
+        assert "badtitle" not in state._slots
+        assert "dashboard:badtitle" in state._restricted_keys
+        if driver == "inline":
+            assert restored == 1
+            assert "badrow" not in state._slots
+            assert "dashboard:badrow" not in state._restricted_keys
+            return
+        assert restored == 2
+        row = state._slots["badrow"]
+        assert row.window_pending is True
+        for _ in range(2):
+            with pytest.raises(Exception):
+                row.messages
+            assert row.window_pending is True
 
     def test_skips_old_sessions(self, tmp_path, monkeypatch):
         """Sessions older than the window are not restored."""
@@ -367,7 +430,7 @@ class TestRestoreRecentSessions:
                 {"role": "user", "content": "show me the key", "ts": "2026-03-23T10:00:00"},
                 {
                     "role": "assistant",
-                    "content": "Here: AKIAIOSFODNN7EXAMPLE",
+                    "content": f"Here: {_TOKEN}",
                     "ts": "2026-03-23T10:00:01",
                 },
             ],
@@ -386,14 +449,14 @@ class TestRestoreRecentSessions:
 
         emitted = _prepare_messages(slot.messages, False, live_child="")
         rendered = " ".join(m.get("content", "") for m in emitted)
-        assert "AKIAIOSFODNN7EXAMPLE" not in rendered
+        assert _TOKEN not in rendered
         assert "[REDACTED" in rendered
         # ...and from the prompt-building paths that leave the process.
         from kiro_crew.dashboard.chat_persistence import _build_history_prefix
         from kiro_crew.dashboard.side_context import _format_parent_snapshot
 
-        assert "AKIAIOSFODNN7EXAMPLE" not in _build_history_prefix(slot)
-        assert "AKIAIOSFODNN7EXAMPLE" not in _format_parent_snapshot(slot)
+        assert _TOKEN not in _build_history_prefix(slot)
+        assert _TOKEN not in _format_parent_snapshot(slot)
 
     def test_zero_window_restores_all_sessions(self, tmp_path, monkeypatch):
         """window_minutes=0 means infinite — restores sessions regardless of age."""
@@ -553,38 +616,25 @@ class TestDashboardConfigAPI:
                 assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_put_invalid_window_type(self, tmp_path, monkeypatch):
-        """PUT with non-integer restore_window_minutes returns 400."""
+    @pytest.mark.parametrize(
+        "key, value, want",
+        [
+            pytest.param("restore_window_minutes", "not a number", "integer", id="window"),
+            pytest.param("restore_sessions", "false", "boolean", id="restore_sessions"),
+        ],
+    )
+    async def test_put_invalid_type(self, tmp_path, monkeypatch, key, value, want):
+        """PUT with a value of the wrong type returns 400 naming the type."""
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         with patch("kiro_crew.sel.sel") as mock_sel:
             mock_sel.return_value = MagicMock()
             app = _make_config_app(tmp_path)
             async with TestClient(TestServer(app)) as client:
-                resp = await client.put(
-                    "/api/dashboard/config",
-                    json={"restore_window_minutes": "not a number"},
-                )
+                resp = await client.put("/api/dashboard/config", json={key: value})
                 assert resp.status == 400
                 data = await resp.json()
-                assert "integer" in data["error"]
-
-    @pytest.mark.asyncio
-    async def test_put_invalid_restore_sessions_type(self, tmp_path, monkeypatch):
-        """PUT with non-boolean restore_sessions returns 400."""
-        monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        with patch("kiro_crew.sel.sel") as mock_sel:
-            mock_sel.return_value = MagicMock()
-            app = _make_config_app(tmp_path)
-            async with TestClient(TestServer(app)) as client:
-                resp = await client.put(
-                    "/api/dashboard/config",
-                    json={"restore_sessions": "false"},
-                )
-                assert resp.status == 400
-                data = await resp.json()
-                assert "boolean" in data["error"]
+                assert want in data["error"]
 
     @pytest.mark.asyncio
     async def test_get_after_put_reflects_changes(self, tmp_path, monkeypatch):
@@ -1304,7 +1354,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
     async def test_every_read_runs_off_the_loop_and_the_build_runs_on_it(
         self, tmp_path, monkeypatch
     ):
-        """list_sessions, get_metadata and the transcript walk must all be offloaded."""
+        """The listing, get_metadata and the transcript walk must all be offloaded."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.dashboard import chat_persistence
         from kiro_crew.dashboard.chat_persistence import restore_recent_sessions_async
@@ -1324,7 +1374,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
         reads: list[str] = []
         builds: list[str] = []
 
-        real_list = log.list_sessions
+        real_list = log.list_sessions_indexed
         real_meta = log.get_metadata
         real_chained = log.read_messages_chained
         real_apply = chat_persistence._apply_recent_session
@@ -1345,7 +1395,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             builds.append(threading.current_thread().name)
             return real_apply(*a, **kw)
 
-        monkeypatch.setattr(log, "list_sessions", _list)
+        monkeypatch.setattr(log, "list_sessions_indexed", _list)
         monkeypatch.setattr(log, "get_metadata", _meta)
         monkeypatch.setattr(log, "read_messages_chained", _chained)
         monkeypatch.setattr(chat_persistence, "_apply_recent_session", _apply)
@@ -1415,7 +1465,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         with patch.object(
-            state.conversation_log, "list_sessions", side_effect=RuntimeError("boom")
+            state.conversation_log, "list_sessions_indexed", side_effect=RuntimeError("boom")
         ):
             with pytest.raises(RuntimeError):
                 await restore_recent_sessions_async(state, window_minutes=60)
@@ -1479,6 +1529,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             return real_chained(key)
 
         monkeypatch.setattr(log, "read_messages_chained", _publish_then_read)
+        _race_on_tail_read_too(monkeypatch, log, _publish_then_read)
 
         restored = await restore_recent_sessions_async(state, window_minutes=60)
 
@@ -1517,6 +1568,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             return real_chained(key)
 
         monkeypatch.setattr(log, "read_messages_chained", _close_then_read)
+        _race_on_tail_read_too(monkeypatch, log, _close_then_read)
 
         assert await restore_recent_sessions_async(state, window_minutes=60) == 0
         assert "dismissed" not in state._slots, "resurrected a tab the user closed"
@@ -1583,6 +1635,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             return msgs
 
         monkeypatch.setattr(log, "read_messages_chained", _delete_then_read)
+        _race_on_tail_read_too(monkeypatch, log, _delete_then_read)
 
         assert await restore_recent_sessions_async(state, window_minutes=60) == 0
         assert "doomed" not in state._slots, (
@@ -1619,7 +1672,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
     ):
         """An empty metadata line must skip, not build a phantom slot.
 
-        A session deleted after ``list_sessions()`` reads back ``{}``, which passes
+        A session deleted after the listing reads back ``{}``, which passes
         every filter. Reaching ``get_or_create_slot`` would register a phantom slot
         whose flush recreates the deleted transcript.
         """
@@ -1643,7 +1696,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         log = state.conversation_log
-        real_list = log.list_sessions
+        real_list = log.list_sessions_indexed
 
         def _list_then_delete():
             listed = real_list()
@@ -1651,7 +1704,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             log.delete_session("dashboard:vanished")
             return listed
 
-        monkeypatch.setattr(log, "list_sessions", _list_then_delete)
+        monkeypatch.setattr(log, "list_sessions_indexed", _list_then_delete)
 
         restored = await restore_recent_sessions_async(state, window_minutes=60)
 

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import threading
 import types
+import zoneinfo
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -24,6 +26,7 @@ import pytest
 import kiro_crew.cron as cron
 from kiro_crew import host_timezone, platform_compat
 from kiro_crew.cron import CronJob, CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import await_until
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -246,6 +249,20 @@ class TestTheHostZoneSnapshot:
         assert read_on and read_on[0] != loop_thread
         assert host_timezone.published_host_timezone() == "Europe/Paris"
 
+    @pytest.mark.parametrize(
+        ("named", "level"), [("", logging.INFO), ("Not/A_Zone", logging.WARNING)]
+    )
+    def test_an_undetected_zone_is_logged_once(self, named, level, monkeypatch, caplog) -> None:
+        """UTC is the normal default on a server or a container, so a host with no
+        configured zone gets an info line; a zone name that does not load still warns."""
+        monkeypatch.setattr(host_timezone, "detect_host_timezone", lambda: named)
+        host_timezone.freeze_host_timezone(None)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.host_timezone"):
+            host_timezone.refresh_host_timezone()
+            host_timezone.refresh_host_timezone()
+        hits = [r for r in caplog.records if "Could not detect" in r.getMessage()]
+        assert [r.levelno for r in hits] == [level]
+
     def test_windows_reloads_tzlocal_so_a_running_gateway_sees_a_new_zone(
         self, monkeypatch
     ) -> None:
@@ -261,10 +278,82 @@ class TestTheHostZoneSnapshot:
         assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
         assert calls == ["reload"]
 
+    def test_windows_zone_tzlocal_cannot_map_is_warned_once(self, monkeypatch, caplog) -> None:
+        """tzlocal raises for a half-hour zone with daylight saving adjustment off."""
+        reason = "tzlocal can't support disabling DST in the Australia/Adelaide zone."
+
+        def _raise() -> str:
+            raise zoneinfo.ZoneInfoNotFoundError(reason)
+
+        fake = types.SimpleNamespace(get_localzone_name=_raise)
+        monkeypatch.delenv("TZ", raising=False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.host_timezone"):
+            assert host_timezone.detect_host_timezone() == ""
+            assert host_timezone.detect_host_timezone() == ""
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == "kiro_crew.host_timezone"
+        ]
+        assert len(warnings) == 1
+        assert "Australia/Adelaide" in warnings[0]
+        assert "Adjust for daylight saving time automatically" in warnings[0]
+        assert f'"{reason}"' not in warnings[0]
+
+    @pytest.mark.parametrize("tz", ["CET-1CEST", "CET-1CEST,M3.5.0,M10.5.0/3"])
+    def test_an_unloadable_tz_falls_through_to_the_registry_zone(
+        self, tz, monkeypatch, caplog
+    ) -> None:
+        """A POSIX rule the C runtime accepts but zoneinfo cannot load is skipped
+        like an empty TZ, and the warning names TZ and its value once."""
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "America/New_York")
+        monkeypatch.setenv("TZ", tz)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        host_timezone.freeze_host_timezone(None)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.host_timezone"):
+            assert host_timezone.detect_host_timezone() == "America/New_York"
+            assert host_timezone.refresh_host_timezone() == "America/New_York"
+        from kiro_crew.cron_service.schedule import resolve_timezone_name
+
+        assert resolve_timezone_name("local") == "America/New_York"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings == [
+            f"TZ={tz!r} is not an IANA time zone name; "
+            "using the system time zone America/New_York instead"
+        ]
+        assert not [r for r in caplog.records if "Could not detect" in r.getMessage()]
+
+    @pytest.mark.parametrize("tz", ["UTC", "EST5EDT", "Europe/London", ":America/Chicago"])
+    def test_a_loadable_tz_still_wins(self, tz, monkeypatch) -> None:
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "America/New_York")
+        monkeypatch.setenv("TZ", tz)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        assert host_timezone.detect_host_timezone() == tz.lstrip(":")
+
+    def test_an_unloadable_tz_with_no_system_zone_detects_none(self, monkeypatch, caplog) -> None:
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "")
+        monkeypatch.setenv("TZ", "CET-1CEST")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        host_timezone.freeze_host_timezone(None)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.host_timezone"):
+            assert host_timezone.refresh_host_timezone() == ""
+        records = [r for r in caplog.records if r.name == "kiro_crew.host_timezone"]
+        assert [r.levelno for r in records] == [logging.INFO]
+        assert "Could not detect" in records[0].getMessage()
+
 
 def _write_store(path, version, jobs) -> None:
     document = {"jobs": jobs} if version is None else {"version": version, "jobs": jobs}
-    (path / "crons.json").write_text(json.dumps(document), encoding="utf-8")
+    (path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
 
 
 def _record(job_id: str, schedule: dict, **extra) -> dict:
@@ -285,7 +374,7 @@ def _config_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _saved(path) -> dict:
-    return json.loads((path / "crons.json").read_text(encoding="utf-8"))
+    return json.loads((path / _CRONS_FILE).read_text(encoding="utf-8"))
 
 
 class TestTheConfigZoneTheUpgradeReads:
@@ -337,10 +426,25 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
         _write_store(tmp_path, 2, [_record("cron", _CRON)])
         svc = CronService(base_dir=tmp_path)
         added = svc.add_job(name="new", message="m", cron_expr="0 9 * * *")
-        saved = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         assert saved["version"] == 3
         zones = {rec["id"]: rec.get("timezone", "") for rec in saved["jobs"]}
         assert zones == {"cron": "UTC", added.id: ""}
+
+    def test_a_skipped_record_the_save_keeps_is_stamped_too(self, tmp_path) -> None:
+        """It is written under the new version too, so without the stamp a record fixed
+        by hand later would fire in the host's zone instead of UTC."""
+        broken = {"id": "broken", "message": "m", "schedule": dict(_CRON)}  # no "name"
+        _write_store(tmp_path, 2, [_record("cron", _CRON), broken])
+        CronService(base_dir=tmp_path).add_job(name="new", message="m", cron_expr="0 9 * * *")
+        kept = [rec for rec in _saved(tmp_path)["jobs"] if rec["id"] == "broken"]
+        assert kept == [{**broken, "timezone": "UTC"}]
+
+    def test_a_kept_record_with_a_list_id_does_not_fail_the_load(self, tmp_path) -> None:
+        """The stamp's follows-default lookup takes any id a skipped record carries."""
+        broken = {"id": ["x"], "message": "m", "schedule": dict(_CRON)}  # no "name"
+        _write_store(tmp_path, 2, [_record("cron", _CRON), broken])
+        assert [j.id for j in CronService(base_dir=tmp_path).list_jobs(True)] == ["cron"]
 
     def test_a_current_store_is_not_stamped(self, tmp_path) -> None:
         _write_store(tmp_path, 3, [_record("cron", _CRON)])
@@ -376,7 +480,7 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
         assert cron.is_due(older, _at(ZoneInfo("UTC"), 2026, 11, 3, 9, 0) + 10)
         assert not cron.is_due(older, _at(SHANGHAI, 2026, 11, 3, 9, 0) + 10)
         svc.add_job(name="new", message="m", cron_expr="0 9 * * *")
-        saved = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        saved = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         assert saved["version"] == 2
         assert {rec["id"]: rec.get("timezone", "") for rec in saved["jobs"]}["cron"] == ""
 
@@ -408,6 +512,47 @@ class TestAStoreFromBeforeLocalKeepsItsJobsOnUtc:
         svc.add_job(name="later", message="m", cron_expr="0 10 * * *")
         assert _saved(tmp_path)["version"] == 3
         assert key not in _saved(tmp_path)
+
+    def test_a_skipped_record_listed_as_following_the_default_stays_listed(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A save while the upgrade waits keeps the listing of a record it could not
+        load, so once the record is fixed by hand the upgrade does not stamp it. An
+        unlisted one stays unlisted, and one with a list id does not fail the save."""
+        from kiro_crew.cron_service import zone_default_migration
+
+        key = zone_default_migration.FOLLOWS_DEFAULT_KEY
+        _config_unreadable(monkeypatch)
+        broken = [
+            {"id": job_id, "message": "m", "schedule": dict(_CRON)}  # no "name"
+            for job_id in ("listed", "older", ["x"])
+        ]
+        document = {"version": 2, "jobs": [_record("cron", _CRON), *broken], key: ["listed"]}
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
+        CronService(base_dir=tmp_path).enable_job("cron", enabled=False)
+        saved = _saved(tmp_path)
+        assert saved[key] == ["listed"]
+
+        saved["jobs"][1]["name"] = "listed"
+        saved["jobs"][2]["name"] = "older"
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(saved), encoding="utf-8")
+        monkeypatch.setattr(zone_default_migration, "configured_default_zone", lambda: "")
+        zones = {j.id: j.timezone for j in CronService(base_dir=tmp_path).list_jobs(True)}
+        assert zones == {"cron": "UTC", "listed": "", "older": "UTC"}
+
+    def test_a_kept_record_sharing_a_jobs_id_is_listed_once(self) -> None:
+        """A kept record with a loaded job's id must not double the listing."""
+        from kiro_crew.cron_service import zone_default_migration
+
+        key = zone_default_migration.FOLLOWS_DEFAULT_KEY
+        job = _daily_nine("")
+        job.id = "dup"
+        kept = zone_default_migration.store_extra_for_save(
+            {key: ["dup"]}, [job], deferred=True, skipped=({"id": "dup", "message": "m"},)
+        )
+        assert kept[key] == ["dup"]
 
     def test_an_update_that_sets_a_held_jobs_zone_releases_it(
         self, tmp_path, monkeypatch, no_configured_zone
@@ -797,7 +942,8 @@ class TestMergingABackupIntoTheLiveStore:
     def _merge(self, tmp_path, src_doc: dict, dst_doc: dict) -> dict:
         from kiro_crew import snapshot_merge
 
-        src, dst = tmp_path / "backup.json", tmp_path / "crons.json"
+        src, dst = tmp_path / "backup.json", tmp_path / _CRONS_FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(json.dumps(src_doc), encoding="utf-8")
         dst.write_text(json.dumps(dst_doc), encoding="utf-8")
         assert snapshot_merge._merge_crons(src, dst)
@@ -823,7 +969,8 @@ class TestMergingABackupIntoTheLiveStore:
             raise zone_default_migration.ConfigZoneUnknown("config.json did not parse")
 
         monkeypatch.setattr(zone_default_migration, "configured_default_zone", _unknown)
-        src, dst = tmp_path / "backup.json", tmp_path / "crons.json"
+        src, dst = tmp_path / "backup.json", tmp_path / _CRONS_FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(
             json.dumps({"version": 2, "jobs": [_record("old", _CRON)]}), encoding="utf-8"
         )

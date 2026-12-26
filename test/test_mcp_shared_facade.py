@@ -54,6 +54,7 @@ OWNERS = (
     "kiro_crew.mcp_shared_wire",
     "kiro_crew.mcp_shared_calls",
     "kiro_crew.mcp_shared_policy",
+    "kiro_crew.mcp_shared_listing",
     "kiro_crew.mcp_shared_dispatch",
 )
 
@@ -146,9 +147,7 @@ def patched_names(source: str) -> set[str]:
     return facade_mirror_scan.patched_names(source, {FACADE: FACADE}).get(FACADE, set())
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -208,9 +207,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -242,9 +239,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The owners, their layering and the globals they rebind
-# --------------------------------------------------------------------------- #
 
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
@@ -294,7 +289,7 @@ def test_the_layering_check_can_fail() -> None:
     trees[OWNERS[0]] = ast.parse("from kiro_crew.mcp_shared_dispatch import _WakePipe\n")
     trees[OWNERS[2]] = ast.parse("from kiro_crew import mcp_shared\n")
     assert _layering_gaps(trees) == {
-        OWNERS[0]: [OWNERS[3]],
+        OWNERS[0]: [OWNERS[-1]],
         OWNERS[2]: [FACADE],
     }
 
@@ -334,9 +329,7 @@ def test_a_facade_write_of_a_rebound_global_lands_with_its_writer() -> None:
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _home_imports() -> dict[str, tuple[str, str]]:
@@ -387,9 +380,7 @@ def test_every_served_name_type_checks_through_the_facade() -> None:
     assert sorted(set(_index().exports) - _statically_bound(_tree(mcp_shared))) == []
 
 
-# --------------------------------------------------------------------------- #
 # Seams particular to this facade
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_through_one_logger_named_for_the_facade() -> None:

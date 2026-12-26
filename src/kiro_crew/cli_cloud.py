@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from typing import Any
 
+from kiro_crew.cloud import aws
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam
 from kiro_crew.cloud import login as login_mod
@@ -27,8 +30,10 @@ from kiro_crew.cloud.login_target import (
     KiroLoginTarget,
     LoginTargetError,
     discover_local_identity,
+    lapsed_local_vault_sign_in,
     target_from_whoami,
 )
+from kiro_crew.deploy import engine
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.terminal_safe import safe_terminal_line
@@ -46,6 +51,28 @@ def _resolve(args: argparse.Namespace) -> tuple[str, str]:
     profile = getattr(args, "profile", "") or state.profile
     region = getattr(args, "region", "") or state.region or DEFAULT_REGION
     return profile, region
+
+
+def _region_is_unchosen_default(args: argparse.Namespace, region: str) -> bool:
+    """Whether *region* is the default only because nothing chose one.
+
+    ``--region`` chooses a Region, and so does a crew the last launch left on record.
+    """
+    return (
+        not getattr(args, "region", "")
+        and region == DEFAULT_REGION
+        and not LaunchState.load().last_tag
+    )
+
+
+def _note_unchosen_region(args: argparse.Namespace, region: str, verb: str) -> None:
+    """Say that an unchosen Region is the default, since no verb reads the dashboard's."""
+    if _region_is_unchosen_default(args, region):
+        ui.warn(f"No --region given: using Kiro Crew's default Region {region}.")
+        ui.detail(
+            "A Region set in the dashboard (Settings > Remote Crew) is not used here; "
+            f"run `kirocrew cloud {verb} --region <region>` to use it."
+        )
 
 
 def _resolve_tag(args: argparse.Namespace) -> str:
@@ -101,6 +128,8 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
                 "--identity-provider URL --idp-region REGION to name it, or "
                 "--no-inherit-identity to sign the crew in as Builder ID"
             )
+        if not ident and (lapsed := lapsed_local_vault_sign_in()):
+            ui.warn(lapsed)
         inherited_target = target_from_whoami(ident)
         if inherited_target is None:
             raise LoginTargetError(
@@ -121,9 +150,16 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
 
 def _cloud_launch(args: argparse.Namespace) -> int:
     profile, region = _resolve(args)
+    skip_login = bool(getattr(args, "no_login", False))
     try:
-        login_target = _resolve_login_target(
-            args, inherit=not getattr(args, "no_inherit_identity", False)
+        # No sign-in, no identity to resolve: --no-login must not fail on a
+        # local whoami it never needs.
+        login_target = (
+            None
+            if skip_login
+            else _resolve_login_target(
+                args, inherit=not getattr(args, "no_inherit_identity", False)
+            )
         )
     except LoginTargetError as exc:
         ui.fail(f"Kiro identity target rejected: {exc}")
@@ -139,6 +175,7 @@ def _cloud_launch(args: argparse.Namespace) -> int:
     except ValidationError as exc:
         ui.fail(f"Invalid launch option: {exc}")
         return 2
+    _note_unchosen_region(args, region, "launch")
     return wizard.launch(
         profile=profile,
         region=region,
@@ -152,15 +189,48 @@ def _cloud_launch(args: argparse.Namespace) -> int:
         ami_id=ami_id,
         extra_packages=extra_packages,
         ssm_kms_key_arn=ssm_kms_key_arn,
+        skip_login=skip_login,
     )
+
+
+# A failed call's own error that doctor's check can name the cause of: a security token the
+# Region rejects, or a program (the profile's credential helper) the CLI could not start.
+_DOCTOR_NAMES_CAUSE = (
+    "InvalidClientTokenId",
+    "UnrecognizedClientException",
+    "[Errno 2]",
+    "[WinError 2]",
+)
+
+
+def _aws_failure_line(exc: AWSError, args: argparse.Namespace) -> str:
+    """What a verb prints for a failed AWS call: the plain cause `cloud doctor` gives, if any.
+
+    Else the call's own error ("tag:GetResources failed: <stderr>"). Doctor's check runs only
+    after an error it can name the cause of, so a throttle, a permission error or a timeout
+    prints at once.
+    """
+    note = iam.plain_credential_failure(exc.returncode, exc.stderr)[1]
+    if not note and any(text in exc.stderr for text in _DOCTOR_NAMES_CAUSE):
+        try:
+            reach = iam.reachability_check(*_resolve(args))
+        except KeyboardInterrupt:
+            return str(exc)  # stopped during the check: the call's own error stands
+        helper = reach["credential_helper_missing"]
+        if reach["cause"]:
+            note = reach["note"]
+        elif helper:
+            note = iam.credential_helper_hint(helper)
+    return note or str(exc)
 
 
 def _cloud_list(args: argparse.Namespace) -> int:
     profile, region = _resolve(args)
+    _note_unchosen_region(args, region, "list")
     try:
         rows = ec2.list_instances(profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     if not rows:
         ui.info("No KiroCrew cloud instances found.")
@@ -182,7 +252,10 @@ def _cloud_status(args: argparse.Namespace) -> int:
         return 0
     ui.note(f"{ui.BOLD}{tag}{ui.RESET}")
     ui.detail(f"stack:    {st.get('stack_name', '')} ({st.get('stack_status', '')})")
-    ui.detail(f"instance: {st.get('instance_id', '')} [{st.get('instance_state', '?')}]")
+    instance_id = st.get("instance_id", "")
+    # No InstanceId output yet (still creating, or rolled back): the stack status says why.
+    state = (st.get("instance_state") or "gone") if instance_id else st.get("stack_status", "")
+    ui.detail(f"instance: {instance_id or '(id unknown)'} [{state}]")
     ui.detail(f"region:   {st.get('region', region)}")
     return 0
 
@@ -316,8 +389,16 @@ def _cloud_login(args: argparse.Namespace) -> int:
         ui.detail(f"Verification code: {prompt.code}")
     # Keep the login daemon polling on the box so approval completes, then wait.
     login_mod.resume_login_daemon(instance_id, profile, region, target=target)
-    with ui.Spinner("Waiting for sign-in approval…"):
-        signed = login_mod.wait_until_logged_in(instance_id, profile, region, target=target)
+    with ui.Spinner(
+        f"Waiting for sign-in approval (up to {login_mod.signin_wait_limit()})…"
+    ) as spinner:
+        signed = login_mod.wait_until_logged_in(
+            instance_id,
+            profile,
+            region,
+            target=target,
+            on_wait=lambda left: spinner.status(login_mod.signin_wait_status(left)),
+        )
     if signed:
         ui.ok(
             "Signed in. New chats will work now — restart the gateway if a chat "
@@ -363,7 +444,7 @@ def _cloud_stop(args: argparse.Namespace) -> int:
     try:
         ec2.stop(tag, profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     ui.ok(f"Stopped '{tag}'. Compute billing paused (EBS storage still bills).")
     ui.detail("Resume with: kirocrew cloud start")
@@ -376,11 +457,23 @@ def _cloud_start(args: argparse.Namespace) -> int:
     try:
         ec2.start(tag, profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     ui.ok(f"Starting '{tag}'. It'll be reachable again shortly.")
     ui.detail("Reopen the dashboard with: kirocrew cloud connect")
     return 0
+
+
+def _kept_after_destroy(st: dict[str, Any], *, no_bucket: bool = False) -> list[str]:
+    """One line for each shared resource the crew used that a destroy does not delete."""
+    kept = []
+    if st.get("boundary_policy"):
+        kept.append(f"IAM policy {st['boundary_policy']} (a permissions limit; never billed)")
+    if st.get("source_bucket") and not no_bucket:
+        kept.append(f"S3 bucket {st['source_bucket']} (S3 storage and request charges may apply)")
+    if kept:
+        kept.insert(0, "Not deleted, because the cloud crews in this AWS account share them:")
+    return kept
 
 
 def _cloud_destroy(args: argparse.Namespace) -> int:
@@ -388,27 +481,37 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
     profile, region = _resolve(args)
     tag = _resolve_tag(args)
 
+    # Before the dry run too, so it never offers to delete a stack the real run cannot find.
+    st = ec2.describe(tag, profile, region)
+    if not st.get("exists"):
+        ui.info(f"No instance found for tag '{tag}' — nothing to remove.")
+        return 0
+
     if getattr(args, "dry_run", False):
         res = ec2.destroy(tag, profile, region, dry_run=True)
         ui.info("Dry run — would run:")
         ui.detail("aws " + " ".join(res["argv"]))
         return 0
 
-    st = ec2.describe(tag, profile, region)
-    if not st.get("exists"):
-        ui.info(f"No instance found for tag '{tag}' — nothing to remove.")
-        return 0
-
     ui.warn(f"This will PERMANENTLY delete the '{tag}' stack and everything in it:")
     ui.detail(
-        f"instance {st.get('instance_id', '')}, its IAM role, security group, and EBS volume."
+        f"instance {st.get('instance_id') or '(id unknown)'}, its IAM role, security group, "
+        "and EBS volume."
     )
     ui.detail("Any data on the instance is lost. This cannot be undone.")
+    for line in _kept_after_destroy(st):
+        ui.detail(line)
     if not getattr(args, "yes", False):
         if not ui.confirm(f"Remove KiroCrew instance '{tag}' from AWS?", default=False):
             ui.info("Aborted — nothing was deleted.")
             return 0
 
+    ui.detail(
+        "Deleting usually takes a few minutes. AWS keeps going even if you close this terminal."
+    )
+    ui.detail(
+        "Wait here anyway: this command's own cleanup runs only after AWS confirms the delete."
+    )
     try:
         with ui.Spinner("Deleting the CloudFormation stack…"):
             res = ec2.destroy(tag, profile, region)
@@ -472,7 +575,15 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         ui.warn(f"Removed the stack, but could not clear the saved pointer to it: {exc}")
         ui.detail("The pointer is stale, not harmful: `kirocrew cloud list` shows what exists.")
 
-    ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    kept = _kept_after_destroy(st, no_bucket=bool(src.get("no_bucket")))
+    if not src.get("removed"):
+        ui.ok(f"Removed the '{tag}' stack. The source object above may remain.")
+    elif kept:
+        ui.ok(f"Removed '{tag}' and everything in its stack. You won't be billed for it.")
+    else:
+        ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    for line in kept:
+        ui.detail(line)
     return 0
 
 
@@ -481,8 +592,17 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
 
     stdout stays one JSON document either way, so it can be piped straight into
     ``aws iam create-policy``. When the edition adds host policies, the plain form
-    says on stderr that a second policy is needed and how to print it.
+    says on stderr that a second policy is needed and how to print it, and the
+    ``--host-policies`` form says there when the addendum had no room for the read
+    a launch uses to check that the account holds them.
     """
+    if getattr(args, "lane", "") == LIGHTSAIL_LANE:
+        return _lightsail_iam_document(args)
+    if getattr(args, "part", "") in ("node-trust", "node-policy"):
+        # A part names one of the Lightsail lane's documents: printing the EC2 policy in
+        # its place would put the launcher's grants on the node role.
+        ui.fail("--part names a Lightsail document: add --lane aws_lightsail.")
+        return 2
     want_addendum = getattr(args, "host_policies", False)
     if not want_addendum:
         # The main policy does not depend on the edition seam, so it is printed
@@ -499,6 +619,15 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
             ui.fail("This build adds no host policies, so there is no second policy to apply.")
             return 1
         print(json.dumps(addendum, indent=2))
+        if not iam.grants_host_policy_read(addendum):
+            print(
+                "This build's host policy ARNs are too long for this policy to also let "
+                "the launcher read them within IAM's policy size limit, so it grants only "
+                "the attach. A launch therefore cannot check first that the account holds "
+                "them, and CloudFormation's attach still fails if one is missing. To get "
+                "that check, grant iam:GetPolicy on exactly these ARNs in a separate policy.",
+                file=sys.stderr,
+            )
         return 0
     if addendum is not None:
         print(
@@ -506,6 +635,53 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
             "second policy from `kirocrew cloud iam-policy --host-policies` beside this one.",
             file=sys.stderr,
         )
+    return 0
+
+
+#: ``--lane`` value that prints the Lightsail lane's documents instead of the EC2 ones.
+LIGHTSAIL_LANE = "aws_lightsail"
+
+
+def _lightsail_iam_document(args: argparse.Namespace) -> int:
+    """Print one of the Lightsail lane's three documents (``cloud/iam_lightsail.py``).
+
+    ``launcher`` is the customer-managed policy for the launch profile's principal;
+    ``node-trust`` and ``node-policy`` make the role a host's agent registers under. Both
+    name this account, so they read the profile.
+    """
+    from kiro_crew.cloud import iam_lightsail
+
+    part = getattr(args, "part", "") or "launcher"
+    if part in ("node-trust", "node-policy"):
+        try:
+            ident = aws.checked_json(
+                ["sts", "get-caller-identity"],
+                *_resolve(args),
+                action="sts:GetCallerIdentity",
+            )
+        except AWSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        account = str(ident.get("Account", "")) if isinstance(ident, dict) else ""
+        if not account:
+            ui.fail("Could not read this profile's AWS account, which the node role names.")
+            return 1
+        if part == "node-policy":
+            print(json.dumps(iam_lightsail.node_policy_document(account), indent=2))
+        else:
+            print(json.dumps(iam_lightsail.node_trust_document(account), indent=2))
+        return 0
+    print(json.dumps(iam_lightsail.launcher_policy_document(), indent=2))
+    print(
+        f"A Lightsail host's agent also needs the role {iam_lightsail.NODE_ROLE_NAME}: "
+        "create it once with the trust policy from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-trust` and the inline "
+        f"policy {iam_lightsail.NODE_POLICY_NAME} from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-policy`, and attach "
+        "nothing else to it. If this principal also carries the EC2 launcher policy, "
+        "apply its current text too: an older copy refuses this lane's port forwards.",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -571,7 +747,9 @@ def _cloud_iam_boundary(args: argparse.Namespace) -> int:
     if failed:
         ui.detail(
             "Keep the iam:CreatePolicy action in the IamInstanceBoundaryCreateOnce "
-            "statement until every boundary above is ready, then re-run this step."
+            "statement in the applied launcher policy (the one `kirocrew cloud "
+            "iam-policy` prints) until every boundary above is ready, then re-run "
+            "this step."
         )
         return 1
     ui.detail(
@@ -623,23 +801,56 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
 
     profile, region = _resolve(args)
     ui.note(f"{ui.BOLD}KiroCrew cloud — diagnostics{ui.RESET}")
+    # Every ✗ line sets this, so a script can gate on the exit code. A service
+    # that is not reachable stays a ⚠: the launch still tries it.
+    failed = False
     # Client prerequisites. Probe the exact binary resolved spawn sites execute
     # (the shared deploy-engine resolver), so the doctor's verdict agrees with
     # what `kirocrew cloud` commands actually run under a GUI-launched
     # gateway's minimal PATH.
     cli_refusal = None
+    cli_not_found = False
     if shutil.which(resolve_aws_bin()):
         ui.ok("aws CLI found")
     elif (cli_refusal := ssm.aws_cli_refusal()) is not None:
         # Found but refused: the install link would put the same refused file back.
+        failed = True
         ui.fail(f"aws CLI found at {cli_refusal.path} but refused: {cli_refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(cli_refusal):
+            ui.detail(f"Refused: {path}: {reason}")
         ui.detail(ssm.REFUSAL_NEXT_STEP.get(cli_refusal.code, ssm.REFUSAL_NEXT_STEP[""]))
     else:
-        ui.fail("aws CLI not found — install it (https://aws.amazon.com/cli/)")
+        failed = True
+        cli_not_found = True
+        ui.fail(f"aws CLI not found — install it ({aws.AWS_CLI_INSTALL_URL})")
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            # Accepted, yet the children that run it by name do not find it. A warning:
+            # launch still goes ahead, as it does for an unreachable service below.
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        elif (elsewhere := _plugin_left_off_without_install_dirs()) is not None:
+            # Found here, yet a gateway started without the install dirs on its PATH
+            # (from the Dock, say) leaves the folder off its children's PATH.
+            ui.warn(
+                "session-manager-plugin found on this terminal's PATH, but a gateway started "
+                f"with a PATH that lacks {elsewhere.directory} does not find it, because it "
+                "leaves that folder off the PATH it gives its aws and ssh programs. What the "
+                f"folder check found: {elsewhere.reason}."
+            )
+            ui.detail(
+                "A gateway started from this terminal finds it. For one started without that "
+                "folder, ask the administrator of the computer that runs the gateway to "
+                + ssm.left_off_step(f"the folder {elsewhere.directory}")
+            )
+        else:
+            ui.ok("session-manager-plugin found")
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
-        ui.warn(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
+        failed = True
+        ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(refusal):
+            ui.detail(f"Refused: {path}: {reason}")
+        for path, reason in refusal.other_copies:
+            ui.detail(f"Also refused: {path}: {reason}")
         if refusal.remedy_command:
             # Making the tree root-owned turns whatever binary is in it into an
             # accepted credential receiver, so the user confirms it is AWS's first.
@@ -653,49 +864,88 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         else:
             ui.detail(ssm.REFUSAL_NEXT_STEP.get(refusal.code, ssm.REFUSAL_NEXT_STEP[""]))
     else:
-        ui.warn("session-manager-plugin not found — needed to connect over SSM")
-        ui.detail(ssm.session_manager_plugin_install_hint())
+        failed = True
+        ui.fail("session-manager-plugin not found — `kirocrew cloud launch` needs it")
+        if install := ssm.session_manager_plugin_install_command():
+            ui.detail(f"Install it with: {install}")
+            ui.detail("Then rerun `kirocrew cloud doctor`.")
+        else:
+            ui.detail(
+                ssm.session_manager_plugin_install_hint(retry="rerun `kirocrew cloud doctor`")
+            )
     # AWS reachability.
     reach = iam.reachability_check(profile, region)
     if reach["reachable"]:
         ui.ok(f"AWS reachable — account {reach['account']} · {region}")
+        if _region_is_unchosen_default(args, region):
+            configured = aws.configured_region(profile)
+            if configured and configured != region:
+                ui.warn(
+                    f"Your AWS profile sets Region {configured}; Kiro Crew uses its default "
+                    f"{region} unless you pass --region {configured}."
+                )
         for svc in ("ec2", "cloudformation", "ssm"):
             key = f"{svc}_reachable"
             (ui.ok if reach[key] else ui.warn)(
                 f"{svc}: {'reachable' if reach[key] else 'not reachable'}"
             )
     else:
+        failed = True
         ui.fail("AWS not reachable")
         # With the CLI refused, the profile was never checked: the note's
         # credential or helper advice would send the user to the wrong fix.
-        ui.detail(
-            "The aws CLI above was refused, so the profile was not checked."
-            if cli_refusal is not None
-            else reach.get("note", "")
-        )
-    return 0
+        if cli_refusal is not None:
+            ui.detail("The aws CLI above was refused, so the profile was not checked.")
+        elif not (cli_not_found and reach.get("cause") == "cli_missing"):
+            # A CLI the check above did not find was already named, with its install link.
+            ui.detail(reach.get("note", ""))
+    return 1 if failed else 0
+
+
+def _plugin_left_off_without_install_dirs() -> engine.AwsToolLeftOff | None:
+    """The plugin's left-off answer for a gateway whose PATH is this one minus the
+    install dirs, after the sweep a gateway runs before ssh. None when this PATH
+    holds none of them (the doctor's own answer is that gateway's then) or not the
+    folder it names (the warning's "found on this terminal's PATH" would be false)."""
+    here = os.environ.get("PATH", "")
+    path = engine.path_without_aws_bin_dirs()
+    if path == here:
+        return None
+    engine.refresh_aws_tool_trust()
+    left_off = engine.aws_tool_left_off("session-manager-plugin", path)
+    on_path = {os.path.normcase(os.path.normpath(e)) for e in here.split(os.pathsep) if e}
+    if left_off and os.path.normcase(os.path.normpath(left_off.directory)) in on_path:
+        return left_off
+    return None
 
 
 def _ensure_session_manager_plugin() -> bool:
     """Install the local Session Manager plugin when a cloud command needs SSM tunnels."""
     if ssm.session_manager_plugin_installed():
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
     ui.warn("session-manager-plugin is required for SSM dashboard tunnels.")
-    ui.detail("KiroCrew can install AWS's official Session Manager plugin locally.")
-    if not ui.confirm("Install session-manager-plugin now?", default=True):
-        ui.detail("Install it later with: kirocrew cloud doctor")
-        return False
-    ui.info("Installing session-manager-plugin locally. Sudo may ask for your password.")
-    result = ssm.install_session_manager_plugin()
-    if result.ok:
-        ui.ok(result.message or "session-manager-plugin installed")
-        return True
-    ui.fail("Could not install session-manager-plugin.")
-    ui.detail(result.message)
+    if not ssm.session_manager_plugin_can_install():
+        ui.detail("Kiro Crew has no built-in install for it on this system.")
+    else:
+        ui.detail("Kiro Crew can install AWS's official package. It needs admin rights.")
+        if ui.confirm("Install session-manager-plugin now?", default=True):
+            ui.info("Installing session-manager-plugin locally. Sudo may ask for your password.")
+            result = ssm.install_session_manager_plugin()
+            if result.ok:
+                ui.ok(result.message or "session-manager-plugin installed")
+                return True
+            ui.fail("Could not install session-manager-plugin.")
+            ui.detail(result.message)
+    ui.fail("Cannot connect: it needs session-manager-plugin.")
+    for line in ssm.session_manager_plugin_next_step("kirocrew cloud connect"):
+        ui.detail(line)
     return False
 
 
@@ -727,8 +977,7 @@ def handle_cloud(args: argparse.Namespace) -> int:
         ui.detail("launch      Provision + configure an instance (interactive)")
         ui.detail("list        List your KiroCrew cloud instances")
         ui.detail("status      Show one instance's state")
-        ui.detail("tunnel      Open the dashboard SSM tunnel (alias: connect)")
-        ui.detail("connect     Open the dashboard over an SSM tunnel")
+        ui.detail("connect     Open the dashboard over an SSM tunnel (alias: tunnel)")
         ui.detail("login       Sign Kiro in on the instance (fixes chat errors)")
         ui.detail("logout      Sign Kiro out on the instance (switch Kiro account)")
         ui.detail("stop|start  Pause / resume (save cost)")
@@ -784,7 +1033,7 @@ def handle_cloud(args: argparse.Namespace) -> int:
         # Safety net for AWS failures outside an action's own try/except
         # (e.g. the ec2.describe() lookups in status/connect/login) — expired
         # SSO or throttling must render the clean one-liner, not a traceback.
-        ui.fail(str(exc))
+        ui.fail(_aws_failure_line(exc, args))
         return 1
     except KeyboardInterrupt:
         print()

@@ -27,9 +27,11 @@ import io
 import json
 import pathlib
 import re
+import string
 import tokenize
 
 import pytest
+from redaction_structured_cases import ALNUM, session_token, synth
 from source_corpus import parsed_candidates
 
 from kiro_crew.messaging.display_safety import slack_mrkdwn_reading
@@ -45,6 +47,7 @@ from kiro_crew.slack.format import (
     render_for_slack,
     render_one_for_slack,
 )
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 # The conversion primitive nobody outside format.py may call.
 _BANNED_FUNC = "to_slack_mrkdwn"
@@ -53,9 +56,20 @@ _OWNER_MODULE = "kiro_crew/slack/format.py"
 # Trailing-comment marker that suppresses a single flagged call.
 _SUPPRESS = "render-ok"
 
-# A representative AWS access key ID: matched by the credential regex, and long
-# enough that a straddling cut leaves a recognisable prefix behind.
-_SECRET = "AKIAIOSFODNN7EXAMPLE"
+# A synthetic 40-character Slack bot token: matched by the credential redactor by its
+# published format, free of markup characters, and long enough that a straddling cut
+# leaves a recognisable prefix behind. (A bare 40-character run stays visible by
+# design, and a GitHub token's ``_`` is markup.)
+_SECRET = (
+    "xoxb-"
+    + synth(10, string.digits, 31)
+    + "-"
+    + synth(10, string.digits, 32)
+    + "-"
+    + synth(13, ALNUM, 33)
+)
+# A second secret that shares the first one's tail: the same token as a user token.
+_SECOND_SECRET = "xoxp" + _SECRET[4:]
 
 
 def _fake_redactor(text: str) -> str:
@@ -182,9 +196,7 @@ def test_no_module_converts_slack_markdown_directly() -> None:
     """
     violations = collect_repo_violations()
     if violations:
-        detail = "\n".join(
-            f"  {path}:{lineno}  {name}(...)" for path, lineno, name in violations
-        )
+        detail = "\n".join(f"  {path}:{lineno}  {name}(...)" for path, lineno, name in violations)
         raise AssertionError(
             "to_slack_mrkdwn called outside kiro_crew/slack/format.py.\n\n"
             "Neither redact-then-convert nor convert-then-redact is safe on its "
@@ -309,9 +321,9 @@ class TestRenderForSlackOrdering:
         cut = SLACK_MAX_TEXT // 2 - len(CONTINUATION)
         filler = "q" * (cut - 12)
         content = filler + obfuscated + ("z" * 200)
-        assert len(filler) < cut < len(filler) + len(obfuscated), (
-            "the credential must straddle the cut for this test to mean anything"
-        )
+        assert (
+            len(filler) < cut < len(filler) + len(obfuscated)
+        ), "the credential must straddle the cut for this test to mean anything"
         body = "".join(render_for_slack(content, redactor=_fake_redactor))
         assert _SECRET not in body
         assert _SECRET[:8] not in body
@@ -329,9 +341,7 @@ class TestRenderForSlackOrdering:
         Decorating a maximally-sized part after the split is what pushed the
         backfill's icon-prefixed messages past SLACK_MSG_LIMIT.
         """
-        parts = render_for_slack(
-            "z" * (SLACK_MSG_LIMIT * 3), prefix="🤖 ", redactor=_fake_redactor
-        )
+        parts = render_for_slack("z" * (SLACK_MSG_LIMIT * 3), prefix="🤖 ", redactor=_fake_redactor)
         assert len(parts) > 1
         assert all(p.startswith("🤖 ") for p in parts)
         assert all(len(p) <= SLACK_MSG_LIMIT for p in parts)
@@ -347,11 +357,19 @@ class TestRenderForSlackOrdering:
         link's closing ``>``. The last is the control: the part holding the whole
         link collapses to its label, and the key is never shown.
         """
-        marked_key = "AKIA*IOSFODNN7EXAMPLE*"
+        marked_key = f"{_SECRET[:4]}*{_SECRET[4:]}*"
         chunk_limit = SLACK_MSG_LIMIT - len(CONTINUATION)
         native_link_prefix = "<https://x/"
         filler_length = chunk_limit + key_offset - len(native_link_prefix)
-        payload = native_link_prefix + ("q" * filler_length) + marked_key + "|label>" + ("t" * 200)
+        # A ``/`` before the key: glued to a letter it is no token.
+        payload = (
+            native_link_prefix
+            + ("q" * (filler_length - 1))
+            + "/"
+            + marked_key
+            + "|label>"
+            + ("t" * 200)
+        )
 
         parts = render_for_slack(payload, redactor=self._credential_redactor)
 
@@ -372,9 +390,9 @@ class TestRenderForSlackOrdering:
             assert parts == slack_format.split_message(converted, limit=SLACK_MSG_LIMIT)
 
     def test_final_native_link_split_fenced_code_cannot_reveal_a_key(self) -> None:
-        marked_key = "AKIA```IOSFODNN7EXAMPLE````"
-        payload = "[doc](https://example.com/" + ("q" * 50) + marked_key + ")"
-        limit = 60
+        marked_key = f"{_SECRET[:4]}```{_SECRET[4:]}````"
+        payload = "[doc](https://example.com/" + ("q" * 49) + "/" + marked_key + ")"
+        limit = 70
         unsafe_parts = slack_format.split_message(slack_format.to_slack_mrkdwn(payload), limit)
         assert any(_SECRET in part.replace("```", "") for part in unsafe_parts)
 
@@ -405,7 +423,8 @@ class TestRenderForSlackOrdering:
         ``>``, so the kept text is no link and its ``*...*`` reads as bold.
         """
         limit = 400
-        payload = "<https://x/" + ("q" * 330) + "AKIA*IOSFODNN7EXAMPLE*|label>" + ("t" * 200)
+        marked_key = f"{_SECRET[:4]}*{_SECRET[4:]}*"
+        payload = "<https://x/" + ("q" * 309) + "/" + marked_key + "|label>" + ("t" * 200)
 
         rendered = render_one_for_slack(payload, limit=limit, redactor=self._credential_redactor)
 
@@ -438,7 +457,10 @@ class TestRenderForSlackOrdering:
 
         limit = 400
         payload = (
-            "<https://example.com/" + ("q" * 320) + "AKIA*IOSFODNN7EXAMPLE*|label>" + ("t" * 200)
+            "<https://example.com/"
+            + ("q" * 300)
+            + f"{_SECRET[:4]}*{_SECRET[4:]}*|label>"
+            + ("t" * 200)
         )
         converted = slack_format.to_slack_mrkdwn(payload)
         cut_once = slack_format._truncated(converted, limit)[0]
@@ -463,7 +485,7 @@ class TestRenderForSlackOrdering:
     def test_tables_convert_when_the_message_is_whole(self) -> None:
         table = "| a | b |\n| - | - |\n| 1 | 2 |"
         body = "\n".join(render_for_slack(table, redactor=_fake_redactor))
-        assert "*a:*" in body, "a single-block message should get the mobile rendering"
+        assert "• *1:* 2" in body, "a single-block message should get the mobile rendering"
 
     def test_tables_stay_raw_when_a_split_occurred(self) -> None:
         """A block starting mid-table would adopt a DATA row as its header."""
@@ -477,13 +499,14 @@ class TestRenderForSlackOrdering:
 class TestConvertedSlackDisplayRedaction:
     """The converted mrkdwn must be safe under Slack's display semantics."""
 
+    _HEAD = _SECRET[:4]
     _TAIL = _SECRET[4:]
     _REVEALING_SHAPES = [
-        ("bold-conversion", f"AKIA**{_TAIL}*"),
-        ("italic", f"AKIA_{_TAIL}_"),
-        ("strike-conversion", f"AKIA~~{_TAIL}~~"),
-        ("inline-code", f"AKIA`{_TAIL}`"),
-        ("native-link", f"AK<u|IA>{_TAIL}"),
+        ("bold-conversion", f"{_HEAD}**{_TAIL}*"),
+        ("italic", f"{_HEAD}_{_TAIL}_"),
+        ("strike-conversion", f"{_HEAD}~~{_TAIL}~~"),
+        ("inline-code", f"{_HEAD}`{_TAIL}`"),
+        ("native-link", f"{_HEAD[:2]}<u|{_HEAD[2:]}>{_TAIL}"),
     ]
     _CONTEXTS = [
         ("plain", "{}"),
@@ -530,8 +553,11 @@ class TestConvertedSlackDisplayRedaction:
         assert rendered.redacted is True
 
     def test_the_reported_input_is_safe_in_the_multipart_pipeline(self) -> None:
-        second_secret = "ASIA" + self._TAIL
-        payload = f"[l](https://x/AKIA**{self._TAIL}*/A``{second_secret[1:]}``|)"
+        second_secret = _SECOND_SECRET
+        payload = (
+            f"[l](https://x/{self._HEAD}**{self._TAIL}*"
+            f"/{second_secret[0]}``{second_secret[1:]}``|)"
+        )
         parts = render_for_slack(payload, redactor=self._credential_redactor)
         assert parts
         joined = "".join(parts)
@@ -551,19 +577,19 @@ class TestConvertedSlackDisplayRedaction:
     @pytest.mark.parametrize(
         ("conversion_name", "conversion_shape"),
         [
-            ("bold", "AKIA**{tail}*"),
-            ("underscore", "AKIA__{tail}__"),
-            ("strike", "AKIA~~{tail}~~"),
+            ("bold", "{head}**{tail}*"),
+            ("underscore", "{head}__{tail}__"),
+            ("strike", "{head}~~{tail}~~"),
         ],
     )
     @pytest.mark.parametrize(
         ("display_name", "display_shape"),
         [
-            ("inline-code", "ASIA`{tail}`"),
-            ("bold", "ASIA*{tail}*"),
-            ("italic", "ASIA_{tail}_"),
-            ("strike", "ASIA~{tail}~"),
-            ("native-link", "A<u|SIA{tail}>"),
+            ("inline-code", "{head2}`{tail}`"),
+            ("bold", "{head2}*{tail}*"),
+            ("italic", "{head2}_{tail}_"),
+            ("strike", "{head2}~{tail}~"),
+            ("native-link", "{head2_first}<u|{head2_rest}{tail}>"),
         ],
     )
     def test_every_converted_and_displayed_pair_settles(
@@ -574,8 +600,13 @@ class TestConvertedSlackDisplayRedaction:
         display_shape: str,
     ) -> None:
         payload = "[l](https://x/{}/{}|)".format(
-            conversion_shape.format(tail=self._TAIL),
-            display_shape.format(tail=self._TAIL),
+            conversion_shape.format(head=self._HEAD, tail=self._TAIL),
+            display_shape.format(
+                head2=_SECOND_SECRET[:4],
+                head2_first=_SECOND_SECRET[0],
+                head2_rest=_SECOND_SECRET[1:4],
+                tail=self._TAIL,
+            ),
         )
         rendered = render_one_for_slack(payload, redactor=self._credential_redactor)
         assert rendered.redacted is True, (conversion_name, display_name)
@@ -607,7 +638,7 @@ class TestConvertedSlackDisplayRedaction:
         monkeypatch.setattr(
             slack_format,
             "_render_blocks",
-            lambda *args, **kwargs: (["AKIA", self._TAIL], False),
+            lambda *args, **kwargs: ([self._HEAD, self._TAIL], False),
         )
         rendered = render_one_for_slack("ignored", redactor=self._credential_redactor)
         assert _SECRET not in slack_mrkdwn_reading(rendered.text)
@@ -617,8 +648,14 @@ class TestConvertedSlackDisplayRedaction:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._narrow_generic_screen(monkeypatch)
-        second_secret = "ASIA" + self._TAIL
-        payload = f"[l](https://x/AKIA**{self._TAIL}*/A``{second_secret[1:]}``|)"
+        second_secret = _SECOND_SECRET
+        # ``.`` between the secrets: ``-`` is in a Slack token's alphabet, so the first
+        # redaction would take the second secret's first character with it and the
+        # leak this test reopens would be hidden.
+        payload = (
+            f"[l](https://x/{self._HEAD}**{self._TAIL}*"
+            f".{second_secret[0]}``{second_secret[1:]}``|)"
+        )
         protected = render_for_slack(payload, redactor=self._credential_redactor)
         assert second_secret not in slack_mrkdwn_reading("".join(protected))
 
@@ -659,7 +696,7 @@ class TestConvertedSlackDisplayRedaction:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._narrow_generic_screen(monkeypatch)
-        payload = f"[l](https://x/AKIA**{self._TAIL}*|)"
+        payload = f"[l](https://x/{self._HEAD}**{self._TAIL}*|)"
         protected = render_one_for_slack(payload, redactor=self._credential_redactor)
         assert _SECRET not in slack_mrkdwn_reading(protected.text)
         assert protected.redacted is True
@@ -678,7 +715,7 @@ class TestLiteralOnlyRedactionKeepsTheBlockMarkup:
     the markup stays; only a key the Slack reading joins costs the block its markup.
     """
 
-    _SECRET_VALUE = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    _SECRET_VALUE = SAMPLE_AWS_SECRET
     _URL = "https://wiki.example.com/bin/view/Runbook"
     _PAYLOAD = (
         "Findings **so far**:\n\n"
@@ -695,7 +732,8 @@ class TestLiteralOnlyRedactionKeepsTheBlockMarkup:
     def _assert_key_gone_and_markup_kept(self, text: str) -> None:
         assert self._SECRET_VALUE not in text
         assert self._SECRET_VALUE not in slack_mrkdwn_reading(text)
-        assert "SecretAccessKey" not in text
+        # The structured detectors keep the header label and redact only its value.
+        assert "*SecretAccessKey:* [REDACTED: credential]" in text
         assert f"<{self._URL}|the wiki>" in text
         assert "*so far*" in text
         assert "*runbook*" in text
@@ -713,7 +751,7 @@ class TestLiteralOnlyRedactionKeepsTheBlockMarkup:
         self._assert_key_gone_and_markup_kept(rendered.text)
 
     def test_a_key_the_slack_reading_joins_still_costs_the_markup(self) -> None:
-        payload = f"AKIA**{_SECRET[4:]}* and [the wiki]({self._URL})"
+        payload = f"{_SECRET[:4]}**{_SECRET[4:]}* and [the wiki]({self._URL})"
         rendered = render_one_for_slack(payload, redactor=self._credential_redactor)
         assert _SECRET not in slack_mrkdwn_reading(rendered.text)
         assert rendered.redacted is True
@@ -727,6 +765,242 @@ class TestLiteralOnlyRedactionKeepsTheBlockMarkup:
             slack_format.to_slack_mrkdwn(payload),
             False,
         )
+
+
+class TestATableTheRedactorWouldChangeKeepsEveryCellLabelled:
+    """The header beside a cell is what a named-credential pattern matches on.
+
+    So only a table clean in that form gets the header-once form.
+    """
+
+    _KEY_TABLE = f"| Profile | SecretAccessKey |\n|---|---|\n| prod | {SAMPLE_AWS_SECRET} |"
+    _PLAIN_TABLE = "| Region | Zone |\n|---|---|\n| eu-west-1 | a |"
+
+    def test_the_choice_is_made_for_each_table(self) -> None:
+        rendered = render_one_for_slack(
+            f"{self._KEY_TABLE}\n\nand\n\n{self._PLAIN_TABLE}",
+            redactor=lambda text: redact_credentials(text)[0],
+        )
+        assert rendered.redacted is True
+        assert SAMPLE_AWS_SECRET not in rendered.text
+        assert rendered.text == (
+            "• *Profile:* prod | *SecretAccessKey:* [REDACTED: credential]\n\n"
+            "and\n\n"
+            "*Region | Zone*\n• *eu-west-1:* a"
+        )
+
+    def test_the_redactor_given_to_the_render_is_the_one_asked(self) -> None:
+        table = "| Name | Pin |\n|---|---|\n| door | 4321 |"
+
+        def _pin_redactor(text: str) -> str:
+            return text.replace("*Pin:* 4321", "*Pin:* [REDACTED]")
+
+        assert render_for_slack(table, redactor=_pin_redactor) == [
+            "• *Name:* door | *Pin:* [REDACTED]"
+        ]
+        assert render_for_slack(table, redactor=lambda text: text) == [
+            "*Name | Pin*\n• *door:* 4321"
+        ]
+
+    def test_a_caption_sits_above_the_header_line(self) -> None:
+        parts = render_for_slack(
+            self._PLAIN_TABLE, header="⏰ *Cron: nightly*\n\n", redactor=_fake_redactor
+        )
+        assert parts == ["⏰ *Cron: nightly*\n\n*Region | Zone*\n• *eu-west-1:* a"]
+
+
+class TestMarkdownTableParts:
+    """A reply with a table goes out as Markdown for a ``markdown`` block, or not at all.
+
+    ``[]`` means the caller posts the text ``render_for_slack`` gives, as before.
+    """
+
+    _PLAIN_TABLE = "| Region | Zone |\n|---|---|\n| eu-west-1 | a |"
+    _CELLS_TABLE = (
+        "| File | Call | Note |\n|---|---|---|\n"
+        "| `src/a.py` | `run()` | see [docs](https://example.com/docs) |\n"
+        '| `src/b.py` | `stop(now=True)` | **bold** and "quoted" |'
+    )
+    _KEY_TABLE = f"| Profile | SecretAccessKey |\n|---|---|\n| prod | {SAMPLE_AWS_SECRET} |"
+
+    @staticmethod
+    def _credential_redactor(text: str) -> str:
+        return redact_credentials(text)[0]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param(f"List:\n\n{_PLAIN_TABLE}\n\nDone.", id="one_table"),
+            pytest.param(f"{_PLAIN_TABLE}\n\nand\n\n{_CELLS_TABLE}", id="two_tables"),
+            pytest.param(f"Files:\n\n{_CELLS_TABLE}", id="code_link_and_bold_cells"),
+            pytest.param(f"Run:\n\n```\necho hi | cat\n```\n\n{_PLAIN_TABLE}", id="after_a_fence"),
+        ],
+    )
+    def test_a_reply_with_a_table_is_one_part_as_written(self, reply: str) -> None:
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == [reply]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param("Just a line.\n\n- one\n- two", id="no_table"),
+            pytest.param("Legend:\n| a | b |\nend", id="lone_pipe_line"),
+            pytest.param(f"```\n{_PLAIN_TABLE}\n```", id="table_inside_a_fence"),
+            pytest.param("", id="blank"),
+        ],
+    )
+    def test_a_reply_without_a_table_yields_no_parts(self, reply: str) -> None:
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == []
+
+    def test_a_secret_named_column_keeps_the_labelled_text(self) -> None:
+        # Raw, the value has no column name beside it and the redactor passes it.
+        assert SAMPLE_AWS_SECRET in self._credential_redactor(self._KEY_TABLE)
+        for reply in (self._KEY_TABLE, f"{self._KEY_TABLE}\n\nand\n\n{self._PLAIN_TABLE}"):
+            assert (
+                slack_format.markdown_table_parts(reply, redactor=self._credential_redactor) == []
+            )
+            posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+            assert SAMPLE_AWS_SECRET not in posted
+            assert "*SecretAccessKey:* [REDACTED: credential]" in posted
+
+    @pytest.mark.parametrize(
+        ("table", "secret"),
+        [
+            pytest.param(
+                "| Setting | Value |\n|---|---|\n| SecretAccessKey | {} |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret",
+            ),
+            pytest.param(
+                "| Setting | Value |\n|---|---|\n| SessionToken | {} |",
+                session_token(),
+                id="first_cell_names_a_session_token",
+            ),
+            pytest.param(
+                "| Setting | Value | Note |\n|---|---|---|\n| SecretAccessKey | {} | rotate |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret_in_three_columns",
+            ),
+            pytest.param(
+                "|  |  |\n|---|---|\n| SecretAccessKey | {} |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret_under_an_empty_header",
+            ),
+            pytest.param(
+                "| Profile | SecretAccessKey | Region |\n|---|---|---|\n| prod | {} | eu |",
+                SAMPLE_AWS_SECRET,
+                id="middle_column_names_the_secret",
+            ),
+        ],
+    )
+    def test_a_table_the_text_form_redacts_yields_no_parts(self, table: str, secret: str) -> None:
+        # The bullet text writes a name beside the value, as the header's label or
+        # as the row's leading cell; raw, the table has neither.
+        table = table.format(secret)
+        assert secret in self._credential_redactor(table)
+        for reply in (
+            table,
+            f"{table}\n\nand\n\n{self._PLAIN_TABLE}",
+            f"{self._PLAIN_TABLE}\n\nand\n\n{table}",
+        ):
+            parts = slack_format.markdown_table_parts(reply, redactor=self._credential_redactor)
+            assert parts == []
+            posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+            assert secret not in posted
+            assert "[REDACTED: credential]" in posted
+
+    def test_the_cut_is_graded_by_the_redactor_given(self, monkeypatch) -> None:
+        asked: list[str] = []
+
+        def _spy(text: str) -> str:
+            asked.append(text)
+            return text
+
+        def _cut(text: str, capabilities: object, *, redactor) -> list[str]:
+            asked.clear()
+            redactor("a seam")
+            return [text]
+
+        monkeypatch.setattr(slack_format, "chunk_for_transport", _cut)
+        assert slack_format.markdown_table_parts(self._PLAIN_TABLE, redactor=_spy)
+        assert asked[0] == "a seam"
+
+    def test_a_cut_the_redactor_changes_yields_no_parts(self, monkeypatch) -> None:
+        def _cut(text: str, capabilities: object, *, redactor) -> list[str]:
+            redactor(_SECRET)
+            return [text]
+
+        monkeypatch.setattr(slack_format, "chunk_for_transport", _cut)
+        assert slack_format.markdown_table_parts(self._PLAIN_TABLE, redactor=_fake_redactor) == []
+
+    def test_a_value_only_a_text_cut_exposes_to_the_redactor_yields_no_parts(self) -> None:
+        # The text render settles each post as cut. Here its cut starts a post
+        # with the assignment, where a line-anchored rule matches it.
+        def _line_start_redactor(text: str) -> str:
+            return re.sub(r"(?m)^password: \S+", "password: [REDACTED]", text)
+
+        reply = ("x " * 1942) + f"password: H7p9Q2\n\n{self._PLAIN_TABLE}"
+        assert _line_start_redactor(reply) == reply
+        posted = "\n".join(render_for_slack(reply, redactor=_line_start_redactor))
+        assert "H7p9Q2" not in posted
+        assert slack_format.markdown_table_parts(reply, redactor=_line_start_redactor) == []
+
+    def test_the_redactor_given_is_the_one_asked(self) -> None:
+        table = "| Name | Pin |\n|---|---|\n| door | 4321 |"
+
+        def _pin_redactor(text: str) -> str:
+            return text.replace("*Pin:* 4321", "*Pin:* [REDACTED]")
+
+        assert slack_format.markdown_table_parts(table, redactor=_pin_redactor) == []
+        assert slack_format.markdown_table_parts(table, redactor=lambda text: text) == [table]
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            pytest.param(_SECRET[:4] + "\x1b[0m" + _SECRET[4:], id="ansi_split"),
+            pytest.param(f"{_SECRET[:4]}**{_SECRET[4:]}**", id="emphasis_split"),
+            pytest.param(_SECRET, id="plain"),
+        ],
+    )
+    def test_a_key_beside_the_table_yields_no_parts(self, written: str) -> None:
+        reply = f"key is {written}\n\n{self._PLAIN_TABLE}"
+        assert slack_format.markdown_table_parts(reply, redactor=self._credential_redactor) == []
+        posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+        assert _SECRET not in posted.replace("*", "")
+
+    def test_ansi_escapes_are_stripped_from_the_parts(self) -> None:
+        reply = f"\x1b[1mList\x1b[0m\n\n{self._PLAIN_TABLE}"
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == [
+            f"List\n\n{self._PLAIN_TABLE}"
+        ]
+
+    def test_a_long_reply_is_cut_into_posts_with_the_table_whole(self) -> None:
+        prose = "\n\n".join(f"Paragraph {i}. " + "word " * 120 for i in range(34))
+        parts = slack_format.markdown_table_parts(
+            f"{prose}\n\n{self._CELLS_TABLE}\n\nEnd.", redactor=_fake_redactor
+        )
+        assert len(parts) > 1
+        assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+        assert [self._CELLS_TABLE in part for part in parts].count(True) == 1
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param("\n".join(f"| row {i} | {'cell ' * 12}|" for i in range(80)), id="rows"),
+            pytest.param("| row | " + "word " * 1000 + "|", id="inside_one_row"),
+        ],
+    )
+    def test_a_table_cut_across_two_posts_yields_no_parts(self, rows: str) -> None:
+        reply = f"| Name | Note |\n|---|---|\n{rows}"
+        assert len(reply) > SLACK_MSG_LIMIT
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == []
+
+    def test_a_cut_inside_a_code_block_keeps_the_table_parts(self) -> None:
+        code = "```\n" + "\n".join(f"line {i} | " + "x" * 60 for i in range(80)) + "\n```"
+        parts = slack_format.markdown_table_parts(
+            f"{code}\n\n{self._PLAIN_TABLE}", redactor=_fake_redactor
+        )
+        assert len(parts) > 1
+        assert self._PLAIN_TABLE in parts[-1]
 
 
 class TestHeaderCaptionsAreRedactedAtTheSeam:
@@ -765,9 +1039,9 @@ class TestHeaderCaptionsAreRedactedAtTheSeam:
             header=header,
             redactor=_fake_redactor,
         )
-        assert all(len(p) <= SLACK_MSG_LIMIT for p in parts), (
-            "a caption pushed a part past the limit"
-        )
+        assert all(
+            len(p) <= SLACK_MSG_LIMIT for p in parts
+        ), "a caption pushed a part past the limit"
 
     def test_an_empty_body_still_yields_the_caption(self) -> None:
         """The cron path attaches an ack button to the first part."""
@@ -809,9 +1083,9 @@ class TestFencedCodeSurvivesThePreSplit:
         were also treated as code.
         """
         body = "".join(render_for_slack(self._long_fence(), redactor=_fake_redactor))
-        assert body.count("**not_bold_in_code**") == 1_200, (
-            "later blocks lost fence state and had their code rewritten"
-        )
+        assert (
+            body.count("**not_bold_in_code**") == 1_200
+        ), "later blocks lost fence state and had their code rewritten"
 
     def test_the_fence_tracker_agrees_with_the_converter(self) -> None:
         assert ends_inside_code_fence("```py\nx = 1") is True
@@ -870,11 +1144,12 @@ class TestRenderOneForSlackOrdering:
     def test_keep_tables_can_be_forced_by_the_caller(self) -> None:
         """The streaming sink renders tables itself, so it forces raw pipes."""
         table = "| a | b |\n| - | - |\n| 1 | 2 |"
-        assert "| a | b |" in render_one_for_slack(
-            table, keep_tables=True, redactor=_fake_redactor
-        ).text
         assert (
-            "*a:*"
+            "| a | b |"
+            in render_one_for_slack(table, keep_tables=True, redactor=_fake_redactor).text
+        )
+        assert (
+            "• *1:* 2"
             in render_one_for_slack(table, keep_tables=False, redactor=_fake_redactor).text
         )
 
@@ -967,9 +1242,7 @@ class TestOptionsChoicesAreRedacted:
     """
 
     def test_checkbox_labels_and_values_are_redacted(self) -> None:
-        blocks = build_options_blocks(
-            [f"Retry with {_SECRET}", "Abort"], redactor=_fake_redactor
-        )
+        blocks = build_options_blocks([f"Retry with {_SECRET}", "Abort"], redactor=_fake_redactor)
         payload = json.dumps(blocks)
         assert _SECRET not in payload
         assert "[REDACTED]" in payload
@@ -1004,7 +1277,11 @@ class TestOptionsChoicesAreRedacted:
     def test_ordinary_choices_are_unchanged(self) -> None:
         """Redaction must be identity for text that holds no secret."""
         blocks = build_options_blocks(["Merge it now", "Show me the diff"])
-        labels = [el["text"]["text"] for el in blocks[0]["elements"] if el["type"] == "button"]
+        labels = [
+            el["text"]["text"]
+            for el in blocks[0]["elements"]
+            if el["action_id"].startswith(slack_format.OPTIONS_ACTION_PREFIX)
+        ]
         assert labels == ["Merge it now", "Show me the diff"]
 
 
@@ -1017,9 +1294,9 @@ def test_default_redactor_is_the_platform_shim() -> None:
     import kiro_crew.slack.format as fmt
 
     src = pathlib.Path(fmt.__file__).read_text(encoding="utf-8")
-    assert src.count("redact_via_context") >= 2, (
-        "both render helpers must default to redact_via_context"
-    )
+    assert (
+        src.count("redact_via_context") >= 2
+    ), "both render helpers must default to redact_via_context"
 
 
 @pytest.mark.parametrize("limit", [1, 5, len(CONTINUATION), len(CONTINUATION) + 1])
@@ -1027,6 +1304,127 @@ def test_pathological_limits_terminate(limit: int) -> None:
     """A limit at or below the continuation marker must not spin forever."""
     parts = render_for_slack("a\nb\nc\n" * 50, limit=limit, redactor=_fake_redactor)
     assert parts
+
+
+_LONG_CODE = (
+    "Here is the log:\n```\n"
+    + "".join(f"line {i:04d} = compute(value_{i})\n" for i in range(250))
+    + "```\nDone."
+)
+
+
+def test_a_cut_inside_a_code_block_closes_it_and_reopens_it_in_the_next_post() -> None:
+    """Each post shows the code as code: no post leaves a block open or starts mid-block."""
+    parts = slack_format.split_message(_LONG_CODE, limit=SLACK_MSG_LIMIT)
+    assert len(parts) == 2
+    assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+    assert parts[0].endswith("\n```" + CONTINUATION)
+    assert parts[1].startswith("```\nline 0")
+    assert [part.count("```") for part in parts] == [2, 2]
+    rendered = render_for_slack(_LONG_CODE, redactor=_fake_redactor)
+    assert [part.count("```") for part in rendered] == [2, 2]
+
+
+def test_a_cut_after_a_closed_code_block_adds_no_fence() -> None:
+    text = "```\nshort\n```\n" + "prose line\n" * 600
+    parts = slack_format.split_message(text, limit=SLACK_MSG_LIMIT)
+    assert parts[0].count("```") == 2
+    assert all("```" not in part for part in parts[1:])
+
+
+_LINKED_PARAGRAPH = " ".join(
+    f"See <https://example.com/docs/design/section-{i}|the design doc> for item {i}."
+    for i in range(80)
+)
+
+
+def test_a_long_line_is_never_cut_inside_a_slack_link() -> None:
+    """Each post holds whole ``<url|label>`` tokens, so every link stays a link."""
+    parts = slack_format.split_message(_LINKED_PARAGRAPH, limit=SLACK_MSG_LIMIT)
+    assert len(parts) > 1
+    assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+    for part in parts:
+        body = part.removesuffix(CONTINUATION)
+        assert body.count("<") == body.count(">"), body[-60:]
+    assert all(not part.startswith(("|", "sign/", "section-")) for part in parts[1:])
+
+
+def test_a_token_longer_than_a_post_is_cut_at_the_limit_with_no_stub_post() -> None:
+    text = "see <https://" + "a" * 8000 + "|x> end"
+    parts = slack_format.split_message(text, limit=SLACK_MSG_LIMIT)
+    assert len(parts[0]) == SLACK_MSG_LIMIT
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "\U0001f1fa\U0001f1f8",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+        "e\u0301",
+        "1\ufe0f\u20e3",
+    ],
+    ids=["flag", "zwj", "combining", "keycap"],
+)
+@pytest.mark.parametrize("lead", range(3870, 3880))
+def test_a_hard_cut_never_splits_a_visible_character(unit: str, lead: int) -> None:
+    text = "x" * lead + unit * 60
+    parts = slack_format.split_message(text, limit=SLACK_MSG_LIMIT)
+    bodies = [part.removesuffix(CONTINUATION) for part in parts]
+    assert "".join(bodies) == text
+    offset = 0
+    for body in bodies[:-1]:
+        offset += len(body)
+        assert offset <= lead or (offset - lead) % len(unit) == 0, f"cut at {offset}"
+
+
+@pytest.mark.parametrize(
+    "run",
+    ["a" + "\u0301" * 10000, "\U0001f468\u200d" * 3000],
+    ids=["combining-run", "zwj-run"],
+)
+def test_a_line_of_joining_marks_longer_than_a_post_is_cut_at_the_limit(run: str) -> None:
+    """With no boundary in reach the cut falls at the limit, never one mark per post."""
+    parts = slack_format.split_message(run, limit=SLACK_MSG_LIMIT)
+    assert len(parts) <= len(run) // (SLACK_MSG_LIMIT - len(CONTINUATION)) + 1
+    assert "".join(part.removesuffix(CONTINUATION) for part in parts) == run
+
+
+@pytest.mark.parametrize("width", range(3860, 3900, 3))
+def test_a_link_line_after_a_reopened_block_never_leaves_a_bare_opener_post(
+    width: int,
+) -> None:
+    """A link line too long for one post right after a reopened opener is cut and sealed."""
+    text = (
+        "```\n"
+        + "".join(f"short line {i:03d}\n" for i in range(130))
+        + "<https://example.com/"
+        + "a" * (width - 40)
+        + "|label>"
+        + "\n```\nafter the block\n"
+        + "prose line\n" * 400
+    )
+    parts = slack_format.split_message(text, limit=SLACK_MSG_LIMIT)
+    assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+    assert all(part.count("```") % 2 == 0 for part in parts)
+    assert all(part.removesuffix(CONTINUATION).strip() != "```" for part in parts)
+
+
+@pytest.mark.parametrize("width", range(3860, 3900, 3))
+def test_a_line_too_long_for_one_post_after_its_reopened_block_is_cut_inside_it(
+    width: int,
+) -> None:
+    """No post is a bare reopened opener; every post but the last has its block shut."""
+    text = (
+        "```json\n"
+        + "".join(f"short line {i:03d}\n" for i in range(130))
+        + "x" * width
+        + "\n```\nafter the block\n"
+        + "prose line\n" * 400
+    )
+    parts = slack_format.split_message(text, limit=SLACK_MSG_LIMIT)
+    assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+    assert all(part.count("```") % 2 == 0 for part in parts)
+    assert all(part.strip() not in {"```json" + CONTINUATION.strip(), "```json"} for part in parts)
 
 
 class TestEmphasisDelimiterRedaction:
@@ -1038,7 +1436,7 @@ class TestEmphasisDelimiterRedaction:
     backticks and shows the reader the joined text.
     """
 
-    KEY = "AKIAIOSFODNN7EXAMPLE"
+    KEY = _SECRET
 
     def _reader_sees(self, wire: str) -> str:
         """Approximate what Slack DISPLAYS: links show their label, delimiters go."""
@@ -1051,12 +1449,13 @@ class TestEmphasisDelimiterRedaction:
     @pytest.mark.parametrize(
         "payload",
         [
-            "AKIA**IOSFODNN7EXAMPLE**",
-            "AKIAIOSF**ODNN**7EXAMPLE",
-            "AKIAIOSF_ODNN_7EXAMPLE",
-            "AKIAIOSF~~ODNN~~7EXAMPLE",
-            "AKIAIOSF`ODNN`7EXAMPLE",
+            f"{_SECRET[:4]}**{_SECRET[4:]}**",
+            f"{_SECRET[:8]}**{_SECRET[8:12]}**{_SECRET[12:]}",
+            f"{_SECRET[:8]}_{_SECRET[8:12]}_{_SECRET[12:]}",
+            f"{_SECRET[:8]}~~{_SECRET[8:12]}~~{_SECRET[12:]}",
+            f"{_SECRET[:8]}`{_SECRET[8:12]}`{_SECRET[12:]}",
         ],
+        ids=["bold-head", "bold-middle", "italic", "strike", "inline-code"],
     )
     def test_delimiter_split_key_never_reaches_a_reader(self, payload):
         rendered = render_one_for_slack(f"credential: {payload}")
@@ -1080,19 +1479,20 @@ class TestEmphasisDelimiterRedaction:
 
     def test_header_is_canonicalised_too(self):
         """A caption is redacted but NOT converted, so it needs the same guard."""
-        parts = render_for_slack("body", header="key AKIA**IOSFODNN7EXAMPLE** ")
+        parts = render_for_slack("body", header=f"key {_SECRET[:4]}**{_SECRET[4:]}** ")
         assert self.KEY not in self._reader_sees("".join(parts))
 
     @pytest.mark.parametrize(
         "payload",
         [
-            "[AKIA](https://example.com)IOSFODNN7EXAMPLE",
-            "AKIAIOSF[ODNN](https://example.com)7EXAMPLE",
-            "<https://example.com|AKIA>IOSFODNN7EXAMPLE",
+            f"[{_SECRET[:4]}](https://example.com){_SECRET[4:]}",
+            f"{_SECRET[:8]}[{_SECRET[8:12]}](https://example.com){_SECRET[12:]}",
+            f"<https://example.com|{_SECRET[:4]}>{_SECRET[4:]}",
             # A balanced pair in the url: Slack links the whole destination, so
             # the screen has to collapse the same link or the halves join unseen.
-            "[AKIA](https://example.com/a_(b))IOSFODNN7EXAMPLE",
+            f"[{_SECRET[:4]}](https://example.com/a_(b)){_SECRET[4:]}",
         ],
+        ids=["md-link-head", "md-link-middle", "native-link-head", "md-link-balanced-url"],
     )
     def test_link_markup_cannot_smuggle_a_key(self, payload):
         """A link DISPLAYS only its label, so the url is an invisible splitter."""
@@ -1118,10 +1518,11 @@ class TestEmphasisDelimiterRedaction:
     @pytest.mark.parametrize(
         "choice",
         [
-            "use AKIAIOSF`ODNN`7EXAMPLE",
-            "use AKIA**IOSFODNN7EXAMPLE**",
-            "use [AKIA](https://example.com)IOSFODNN7EXAMPLE",
+            f"use {_SECRET[:8]}`{_SECRET[8:12]}`{_SECRET[12:]}",
+            f"use {_SECRET[:4]}**{_SECRET[4:]}**",
+            f"use [{_SECRET[:4]}](https://example.com){_SECRET[4:]}",
         ],
+        ids=["inline-code", "bold", "md-link"],
     )
     def test_options_choices_get_the_display_guard(self, choice):
         """A selected choice is echoed back as mrkdwn, so it has the same vector."""

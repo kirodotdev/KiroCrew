@@ -31,11 +31,14 @@ from onboarding_import_helpers import (  # noqa: F401 -- the autouse fixture reg
     _select,
     _write_lineage_memory_db,
 )
+from redaction_structured_cases import github_classic
 
 from kiro_crew import onboarding_plan, onboarding_scan
 from kiro_crew.cron import CronService
 from kiro_crew.onboarding_sources import lineage as lineage_source
 from kiro_crew.vector_memory import VectorMemoryStore
+
+_KEY = github_classic(seed=18)  # a token the credential plan redacts
 
 # Keep apply_import's MCP sidecar lock off the real ~/.kiro/settings (see the
 # shared fixture in test/conftest.py).
@@ -339,9 +342,7 @@ class TestPreviewPredecessor:
         assert any(item["reason"] == "injection_instruction_excluded" for item in scan.skipped)
 
         credential = onboarding_scan._Scan("predecessor", tmp_path, tmp_path)
-        onboarding_plan._add_db_directive(
-            credential, "lesson.cred", "Use key AKIAIOSFODNN7EXAMPLE always"
-        )
+        onboarding_plan._add_db_directive(credential, "lesson.cred", f"Use key {_KEY} always")
 
         assert credential.items["instructions"] == []
         assert any(
@@ -356,7 +357,7 @@ class TestPreviewPredecessor:
         BROKEN code and lock in nothing. Escaped, the credential is invisible until
         `json.loads` runs, which is exactly the gap.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = _KEY
         # value_json as it sits on disk: the key present only as escape sequences.
         raw = '"Use this deploy key %s always"' % "".join("\\u%04x" % ord(c) for c in secret)
         assert secret not in raw
@@ -443,7 +444,7 @@ class TestPreviewPredecessor:
 
     def test_nested_decoded_credential_is_screened(self, tmp_path: Path) -> None:
         """The screen walks string leaves, so a key nested in an object is caught too."""
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = _KEY
         escaped = "".join("\\u%04x" % ord(char) for char in secret)
         raw = '{"rule": "Use key %s now", "note": "harmless"}' % escaped
         assert secret not in raw
@@ -481,10 +482,14 @@ class TestPreviewPredecessor:
         Silently stopping the walk leaves the deeper leaves unscreened while the
         value is reported clean, so a credential nested past the bound reaches the
         always-injected lesson tier — the bound becomes the bypass.
+
+        The key is written as ``\\uXXXX`` text in the leaf (each backslash escaped in
+        ``value_json``), so the screen of ``value_json`` as stored does not read it
+        and only the depth bound stands between it and the lesson tier.
         """
         api = _api()
-        secret = "AKIAIOSFODNN7EXAMPLE"
-        escaped = "".join("\\u%04x" % ord(char) for char in secret)
+        secret = _KEY
+        escaped = "".join("\\\\u%04x" % ord(char) for char in secret)
         raw = '"Use key %s now"' % escaped
         for _ in range(onboarding_scan._MAX_DECODED_VALUE_DEPTH + 4):
             raw = '{"n": %s}' % raw
@@ -862,6 +867,50 @@ class TestPreviewClaudeCode:
         assert set(mcp["mcpServers"]) == {"scope-package", "other-package"}
         assert mcp["mcpServers"]["scope-package"]["command"] == "scope-mcp"
         assert mcp["mcpServers"]["other-package"]["command"] == "other-mcp"
+
+    def test_claude_mcp_add_user_scope_shapes_are_imported(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        claude = home / ".claude"
+        claude.mkdir(parents=True)
+        url = "https://remote.example.test/mcp"
+        (claude / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        # The two shapes `claude mcp add -s user` writes.
+                        "added-stdio": {
+                            "type": "stdio",
+                            "command": "stdio-mcp",
+                            "args": ["serve"],
+                            "env": {},
+                        },
+                        "added-http": {"type": "http", "url": url},
+                        "http-empty-headers": {"type": "http", "url": url, "headers": {}},
+                        "env-key": {"type": "stdio", "command": "keyed-mcp", "env": {"A": "1"}},
+                        "sse": {"type": "sse", "url": url},
+                        "mismatch": {"type": "http", "command": "mismatch-mcp"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        plan = _select(
+            _api().preview_import(home=home, env={}),
+            ("claude_code", "mcp_servers"),
+        )
+        _api().apply_import(plan, data_home=tmp_path / "destination")
+        mcp = json.loads((tmp_path / "destination" / "mcp.json").read_text(encoding="utf-8"))
+
+        assert mcp["mcpServers"] == {
+            "added-stdio": {"command": "stdio-mcp", "args": ["serve"], "disabled": True},
+            "added-http": {"url": url, "disabled": True},
+            "http-empty-headers": {"url": url, "disabled": True},
+        }
+        assert plan["secret_count"] == 1
+        reasons = [item["reason"] for item in plan["skipped"] if item["source_id"] == "claude_code"]
+        assert "credential_bearing_server" in reasons
+        assert "unsupported_mcp_schema" in reasons
 
     def test_claude_excludes_runtime_subagents_and_prefers_local_settings(
         self, tmp_path: Path

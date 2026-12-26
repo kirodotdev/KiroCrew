@@ -30,12 +30,15 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     would otherwise block here long enough to trip the 25s watchdog and crash-loop the
     gateway before it finished starting.
 
-    Both restores run inside suspend_slots_push() so the per-slot broadcasts
-    coalesce into one at the end: get_or_create_slot() pushes the whole slot list
-    on every call, which makes bulk restore O(N²) in serialization work for
-    intermediate states no client renders. Reseeding happens inside the block too
-    — it must complete before the single broadcast so clients never see slots
-    under a counter that could still re-mint a colliding index.
+    Both restores run inside suspend_slots_push() so the per-slot broadcasts do not
+    each go out: get_or_create_slot() pushes the whole slot list on every call, which
+    makes bulk restore O(N²) in serialization work. Inside the block the list is sent
+    in batches instead (``publish_restored_slots``, paced by ``restore_batches``), so
+    a slow restore shows its chats as they come back. Each batch moves the mint
+    counter first, past the tabs still owed too, so clients never see slots under a
+    counter that could still re-mint a colliding index. Kept approval modes come back
+    after both restores, as before (``restore_or_report``); until they are back, a
+    mode pick in the dashboard is refused (``mode_scope.refuse_while_restoring``).
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong
@@ -47,6 +50,10 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     (one whose read or rehydrate failed, per ``unrestored_slot_notice``) is still
     absent from the slot list; a remote-only reopen seed never holds it. A hold that
     never clears ends at ``_SLOT_LIST_PARTIAL_DEADLINE_S``, armed here.
+
+    ``restore_progress`` (the ``slotsRestoring`` field) says the restore is still
+    adding chats. It ends with the reconciler's first pass, or here when no
+    reconciler was started (``end_restore_progress``).
     """
     reconciler_started = False
     state.arm_slot_list_rebuild_deadline()
@@ -54,18 +61,60 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
 
     await prepare_gateway(state)
     try:
+        from kiro_crew.dashboard import chat_trust_restart, kept_wake_marks
+
+        # The chats that held an approval mode when the previous process stopped,
+        # read before the restore rebuilds them without it (``chat_trust_restart``);
+        # from here on a mode change is recorded as it happens.
+        held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
+        chat_trust_restart.start_prompt_writer(state)
+        clean_chats = await asyncio.to_thread(kept_wake_marks.take)
+        from kiro_crew.dashboard import chat_yolo
+
+        # Each chat's own YOLO comes back before the chats do, so a restored turn
+        # that resumes under it finds it on.
+        await asyncio.to_thread(chat_yolo.restore_at_boot)
+        # Re-derive the stored policies after each per-chat YOLO change, and watch
+        # expiry. ``chat_yolo`` calls back from any thread, often under its lock:
+        # the resync is scheduled on this loop, never run there. The watch task
+        # ends a lapsed grant the moment nobody reads it (``chat_yolo.sweep``).
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+
+        _loop = asyncio.get_running_loop()
+
+        def _resync() -> None:
+            sync_session_policies(state)
+            state.push_slots_update()
+
+        def _yolo_changed() -> None:
+            _loop.call_soon_threadsafe(_resync)
+
+        chat_yolo.set_change_callback(_yolo_changed)
+        # A chat's own Trust keeps the "auto" it wrote while its YOLO is masked.
+        from kiro_crew.dashboard.approval_posture import session_trust_writes_auto
+
+        chat_yolo.set_trust_reader(lambda session: session_trust_writes_auto(state, session))
+        _yolo_watch = asyncio.create_task(chat_yolo.watch(), name="chat-yolo-watch")
+        state._background_tasks.add(_yolo_watch)
+        _yolo_watch.add_done_callback(state._background_tasks.discard)
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
+        from kiro_crew.dashboard.restore_batches import restored_slots_publisher
+        from kiro_crew.history_first_lines import hold_first_lines
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
+        publish = restored_slots_publisher(state)
+
         try:
-            with state.suspend_slots_push():
-                await chat.restore_open_slots_async(state)
+            # Both restores and the listing between them need every first line.
+            with hold_first_lines(state.conversation_log), state.suspend_slots_push():
+                await chat.restore_open_slots_async(state, on_restored=publish)
                 restored = await chat.restore_recent_sessions_async(
                     state,
                     cfg.dashboard.restore_window_minutes if cfg.dashboard.restore_sessions else 0,
                     folders_only=not cfg.dashboard.restore_sessions,
+                    on_restored=publish,
                 )
                 if restored:
                     logger.info("Restored %d session(s)", restored)
@@ -80,6 +129,26 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             # the restore builds exist (``shared_crew.host_hooks``).
             mark_sessions_restored(state)
 
+        # An unstarted chat's greeting is not persisted (``agent_welcome``): read it
+        # again in the background: a read stalled on a project's mount must not hold the boot.
+        from kiro_crew.dashboard.agent_welcome import refresh_restored_welcome_previews
+
+        _greet = asyncio.create_task(refresh_restored_welcome_previews(state), name="welcome-reads")
+        state._background_tasks.add(_greet)
+        _greet.add_done_callback(state._background_tasks.discard)
+
+        kept_wake_marks.give_back(state, clean_chats)
+        # Give the kept ones their mode back, and tell the owner which came back
+        # without it.
+        await chat_trust_restart.restore_or_report(state, held_modes)
+        from kiro_crew.dashboard import yolo_migration
+
+        # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
+        # are back (whichever of the two finishes last applies it).
+        await yolo_migration.apply_pending(state)
+        # Every kept mode is back: from here a mode pick cannot race the restore.
+        state.mode_picks_held = False
+
         from kiro_crew.dashboard.member_slot_retry import schedule_member_slot_retry
         from kiro_crew.dashboard.slot_queue_repository import drain_restored_parked_sends
 
@@ -90,14 +159,15 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         if state._dynamic_cards is not None:
             state._dynamic_cards.seed_open_sessions()
 
-        # Archive idle tabs on a timer once the live count nears the slot cap, so a
-        # dashboard nobody cleans up never reaches the point where new chats fail.
-        if cfg.dashboard.idle_slot_sweep_days > 0:
-            _sweep = asyncio.create_task(
-                slot_retention.idle_slot_sweep_loop(state, cfg.dashboard.idle_slot_sweep_days)
-            )
-            state._background_tasks.add(_sweep)
-            _sweep.add_done_callback(state._background_tasks.discard)
+        # Archive idle tabs on a timer: past their folder's Chat expiry time, and
+        # the rest once the live count nears the slot cap, so a dashboard nobody
+        # cleans up never reaches the point where new chats fail. Started whatever
+        # ``idle_slot_sweep_days`` says: a folder can set an expiry at any time.
+        _sweep = asyncio.create_task(
+            slot_retention.idle_slot_sweep_loop(state, cfg.dashboard.idle_slot_sweep_days)
+        )
+        state._background_tasks.add(_sweep)
+        _sweep.add_done_callback(state._background_tasks.discard)
 
         # Surface conversations started on Slack/Discord/Teams (etc.) in the chat
         # list. These persist under channel-namespaced keys (``slack:<ts>``), which
@@ -113,6 +183,11 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             state._channel_slot_reconciler = _chan_reconciler  # prevent GC
             reconciler_started = True
     finally:
+        # Every pass that can rebuild an owed tab has run (or the restore raised).
+        state.restoring_open_slot_keys = frozenset()
+        state.owed_slot_keys_known.set()
+        state.mode_picks_held = False
         if not reconciler_started:
             state.replace_channel_slot_holds((), hold_channels=False)
             state.finish_slot_list_rebuild()
+            state.end_restore_progress()

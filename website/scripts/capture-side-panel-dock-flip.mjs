@@ -41,12 +41,13 @@ const slots = [{
 
 /** Read the portal container, the motion wrapper, and the panel root together.
  *  The wrapper is `#activity-bar-slot > div` — ChatSidePanels portals the motion.div
- *  into the App shell's actbar grid area, and the panel root is its only child. */
+ *  into the App shell's actbar grid area. The panel root sits inside it, in the
+ *  kept host the column adopts (AdoptPaneHost), behind box-less wrappers. */
 async function measure(page) {
   return page.evaluate(() => {
     const host = document.getElementById('activity-bar-slot')
     const wrap = host?.firstElementChild
-    const panel = wrap?.firstElementChild
+    const panel = wrap?.querySelector('[data-testid="side-panel-root"]')
     const box = el => {
       if (!el) return null
       const r = el.getBoundingClientRect()
@@ -80,22 +81,24 @@ async function main() {
   const page = await context.newPage()
   logPageProblems(page)
 
-  await stubDashboardApi(page, { slots, theme: 'dark' })
-  await page.addInitScript(slot => {
-    localStorage.setItem('mc-active-slot', slot)
-    localStorage.setItem('mc-activity-open:' + slot, 'true')
-    localStorage.setItem('mc-privacy-notice-v1', '1')
-    localStorage.setItem('mc-panel-tabs:' + slot, JSON.stringify({
-      tabs: [
-        { id: 'changes', kind: 'changes', title: 'Changes' },
-        { id: 'files', kind: 'files', title: 'Files' },
-        { id: 'artifacts', kind: 'artifacts', title: 'Artifacts' },
-      ],
-      activeId: 'files',
-    }))
-    // Start from the default dock so frame 1 is the untouched right column.
-    localStorage.removeItem('mc-side-panel-dock')
-  }, SLOT)
+  // The stub's clear leaves the default dock, so frame 1 is the untouched
+  // right column.
+  await stubDashboardApi(page, {
+    slots, theme: 'dark',
+    localStorageEntries: {
+      'mc-active-slot': SLOT,
+      ['mc-activity-open:' + SLOT]: 'true',
+      'mc-privacy-notice-v1': '1',
+      ['mc-panel-tabs:' + SLOT]: JSON.stringify({
+        tabs: [
+          { id: 'changes', kind: 'changes', title: 'Changes' },
+          { id: 'files', kind: 'files', title: 'Files' },
+          { id: 'artifacts', kind: 'artifacts', title: 'Artifacts' },
+        ],
+        activeId: 'files',
+      }),
+    },
+  })
 
   await page.goto(base + '/chat', { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(2600)

@@ -130,9 +130,7 @@ class _Walked:
         return None
 
 
-# --------------------------------------------------------------------------- #
 # work: the board's own units, no migration
-# --------------------------------------------------------------------------- #
 
 
 def test_an_open_bound_item_with_no_board_side_report_waits_for_its_next_report():
@@ -193,9 +191,7 @@ def test_an_eager_advance_with_no_new_entry_reads_no_old_entry(_live_crew_log, n
     assert walked.count == 0, f"an idle {name} advance walked {walked.count} entries"
 
 
-# --------------------------------------------------------------------------- #
 # workstreams: charges and nested boards relayed into the board's own log
-# --------------------------------------------------------------------------- #
 
 
 def _turn(unit: str, turn: int, credits: float) -> None:
@@ -310,9 +306,7 @@ def test_a_nested_boards_records_and_charges_reach_the_parent_board(_live_crew_l
     assert "the sub-goal" in goals
 
 
-# --------------------------------------------------------------------------- #
 # the rebuild and the relay's edges
-# --------------------------------------------------------------------------- #
 
 
 def test_a_report_in_both_logs_is_applied_once_by_a_joined_fold():
@@ -528,10 +522,17 @@ def test_a_binding_cycle_never_folds_a_boards_own_record_twice(_live_crew_log):
 
 
 def _size(unit: str) -> int:
-    from kiro_crew.crew_log.store_paths import _store_name, crew_log_root
+    """The unit's log bytes: its segments and its cut counter.
 
-    store = crew_log_root(lg.KIND_SESSION) / _store_name(unit)
-    return sum(f.stat().st_size for f in store.rglob("*") if f.is_file())
+    Not ``slot-projections/``: a savepoint written beside a unit that stopped being newest
+    is a read cache, not an entry landing in that unit.
+    """
+    from kiro_crew.crew_log.store_cuts import _CUTS_FILE
+    from kiro_crew.crew_log.store_paths import crew_log_dir, segment_paths
+
+    cuts = crew_log_dir(lg.KIND_SESSION, unit) / _CUTS_FILE
+    files = [*segment_paths(lg.KIND_SESSION, unit), *([cuts] if cuts.is_file() else [])]
+    return sum(f.stat().st_size for f in files)
 
 
 def test_after_a_restart_reports_and_relays_land_in_the_new_unit(_live_crew_log):

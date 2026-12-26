@@ -1,12 +1,14 @@
 // The reactive token re-mint budget, the mc-switch-instance gate, the load-timeout
 // verdict, the iframe-mounted journal and mc-embedded-boot attribution are tested in
 // InstancesViewport.paneLoad.test.tsx; both suites share InstancesViewportTestUtils.tsx.
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { useLocation } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstancesViewport from '../components/InstancesViewport'
 import { removeWarm, setActiveId, setWarm } from '../store/instancesSlice'
+import { connectInstanceInto } from '../lib/connectInstance'
 import {
   consumeChatHandoff,
   installSoftNavigate,
@@ -15,6 +17,7 @@ import {
 } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { mockConnectedCd1 } from './InstancesViewportTestUtils'
+import { CHAT_COMPLETE_NOTIFY_KEY, saveChatCompleteNotify } from '../hooks/chatCompleteNotify'
 import { namedCeiling } from './namedCeiling'
 
 // The postinstall patch (scripts/patch-happy-dom-iframe.mjs) makes happy-dom's
@@ -41,7 +44,7 @@ vi.mock('../api/client', () => ({
     }
   },
   api: {
-    listInstances: vi.fn().mockResolvedValue({
+    listInstances: vi.fn(async () => ({
       instances: [
         {
           id: 'cd-1',
@@ -55,19 +58,23 @@ vi.mock('../api/client', () => ({
         },
       ],
       warm_set_cap: 5,
-    }),
-    connectInstance: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7777, token: 'tok' }),
-    disconnectInstance: vi.fn().mockResolvedValue({}),
-    updateInstance: vi.fn().mockResolvedValue({}),
-    addInstance: vi.fn().mockResolvedValue({ id: 'added-1' }),
-    refreshInstanceToken: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' }),
-    themes: vi.fn().mockResolvedValue({ themes: [] }), // unmocked, the theme catalog read retries forever
+    })),
+    connectInstance: vi.fn(async () => ({ state: 'connected', local_port: 7777, token: 'tok' })),
+    disconnectInstance: vi.fn(async () => ({})),
+    updateInstance: vi.fn(async () => ({})),
+    addInstance: vi.fn(async () => ({ id: 'added-1' })),
+    refreshInstanceToken: vi.fn(async () => ({ state: 'connected', local_port: 7778, token: 'tok' })),
+    themes: vi.fn(async () => ({ themes: [] })), // unmocked, the theme catalog read retries forever
+    relayViewerCrews: vi.fn(async () => ({ crews: [] })),
   },
 }))
 import { api } from '../api/client'
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // resetAllMocks, not clearAllMocks: clearing keeps the answer an earlier case set
+  // (a down tunnel, say), and the next case would read it. Resetting goes back to
+  // each mock's own vi.fn(impl) default.
+  vi.resetAllMocks()
   vi.mocked(isEmbeddedPane).mockReturnValue(false)
   // Module-level state in the failure recorder: without this the de-dup from an
   // earlier test would suppress the report a later one asserts on.
@@ -85,6 +92,22 @@ describe('InstancesViewport', () => {
     })
     const { container } = renderWithProviders(<InstancesViewport />, { store })
     expect(container.querySelector('iframe')).toBeNull()
+  })
+
+  it('stops polling the list while remote crews are off', async () => {
+    // Each ask of a disabled feature writes a denied row to the security event log.
+    // Once: a second ask, whatever it answers, is the failure; the suite's default
+    // list implementation stays in place for the tests after this one.
+    vi.mocked(api.listInstances).mockRejectedValueOnce(
+      Object.assign(new Error('instances feature is disabled'), { status: 403, body: JSON.stringify({ code: 'instances_disabled' }) }),
+    )
+    onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers()
+    renderWithProviders(<InstancesViewport />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60_000) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
   })
 
   it('auto-warms connected instances on load but stays on the Local tab', async () => {
@@ -497,6 +520,45 @@ describe('InstancesViewport', () => {
     expect(api.disconnectInstance).not.toHaveBeenCalled()
   })
 
+  it('K-cap eviction drops a re-warmable pane before a relayed one, whose drafts live only in its document', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 2 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b' },
+          'cd-3': { port: 7780, token: 'c' },
+        },
+        activeId: 'cd-3',
+        mru: ['cd-3', 'cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+
+    // cd-1 is the least recently used, but it is relayed: cd-2 goes instead.
+    await waitFor(() => expect(store.getState().instances.warm['cd-2']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-1']?.relayCapability).toBe('cap-1')
+  })
+
+  it('K-cap eviction still keeps the cap when only relayed panes are over it', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 1 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b', relayCapability: 'cap-2', relayCapabilityPort: 7779 },
+        },
+        activeId: 'cd-2',
+        mru: ['cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(store.getState().instances.warm['cd-1']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-2']).toBeDefined()
+  })
+
   it('shows a loading overlay WITH the tab strip for an active warm pane that has not announced readiness', async () => {
     // Regression (strand bug): after Retry succeeds, setWarm mounts the iframe
     // and the error panel (with its escape-hatch tab strip) unmounted
@@ -653,6 +715,144 @@ describe('InstancesViewport', () => {
     })
     expect(focusModeEnabled()).toBe(true)
     __resetFocusMode()
+  })
+
+  it('relays the chat-complete toast opt-in and re-sends it when Settings flips it (#20191)', async () => {
+    onTestFinished(() => { localStorage.removeItem(CHAT_COMPLETE_NOTIFY_KEY) })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    const lastModel = () => post.mock.calls.at(-1)?.[0]
+
+    act(() => { saveChatCompleteNotify(true) })
+    await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: true }))
+    act(() => { saveChatCompleteNotify(false) })
+    await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: false }))
+  })
+
+  it('relays an SSM crew to its pane under its instance id, the machine the local bar names (#34698)', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({
+      instances: [{
+        id: 'cd-1', name: 'ec2-ssm', ssh_host: '', connection_method: 'ssm', ssm_target: 'i-0abc123def4567890',
+        remote_port: 7777, local_port: 7778, ttl: '20h', remote_bin: '',
+        status: { instance_id: 'cd-1', state: 'connected', local_port: 7778, remote_port: 7777 },
+      }],
+      warm_set_cap: 5,
+    } as unknown as Awaited<ReturnType<typeof api.listInstances>>)
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+
+    // Any warm write re-broadcasts the model; the list arriving later does too.
+    act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'mc-host-model', tabs: [{ id: 'cd-1', sshHost: 'i-0abc123def4567890' }],
+    }))
+  })
+
+  it('relays its Remote Crews to the SSH pane in front and opens a listed one it picks from the top bar (row 72)', async () => {
+    const openPane = vi.fn(async () => ({ ok: true }))
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane, closePane: vi.fn(), setPaneInactive: vi.fn(), onPaneEvent: () => () => {} }
+    onTestFinished(() => { delete (window as { relayCrewAPI?: unknown }).relayCrewAPI })
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [{ endpointId: 'ep-1', name: 'Team Lab', crewType: 'TEAM', presence: 'CONNECTED', relayConnectionStatus: 'CONNECTED', crewUrl: 'https://secret.example/' }],
+    })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    const Search = () => <span data-testid="search">{useLocation().search}</span>
+    const { queryClient } = renderWithProviders(<><InstancesViewport /><Search /></>, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'mc-host-model', relayCrews: [{ endpointId: 'ep-1', name: 'Team Lab', crewType: 'TEAM', open: false, current: false }],
+    }))
+    // Only what a row shows crosses: never the Crew's URL.
+    expect(JSON.stringify(post.mock.calls.at(-1)?.[0])).not.toContain('secret.example')
+    expect(post.mock.calls.at(-1)?.[0]?.relayCrewsFailed).toBe(false)
+    // A failed re-read keeps the rows the pane had, so the Remote Crews do not vanish.
+    vi.mocked(api.relayViewerCrews).mockRejectedValueOnce(new Error('down'))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['relay-viewer', 'crews'] }).catch(() => {}) })
+    await waitFor(() => expect(queryClient.getQueryState(['relay-viewer', 'crews'])?.error).toBeTruthy())
+    act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
+    await act(async () => {})
+    expect(post.mock.calls.at(-1)?.[0]?.relayCrews).toHaveLength(1)
+    expect(post.mock.calls.some(c => c[0]?.type === 'mc-host-model' && c[0]?.relayCrews?.length === 0)).toBe(false)
+    // And says the read failed, as the top bar's group does (#40306).
+    expect(post.mock.calls.at(-1)?.[0]?.relayCrewsFailed).toBe(true)
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['relay-viewer', 'crews'] }) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]?.relayCrews).toHaveLength(1))
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]?.relayCrewsFailed).toBe(false))
+    const pick = (id: string) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-switch-instance', id }, origin: 'http://127.0.0.1:7778' }))
+    })
+    pick('relay:ghost')
+    expect(store.getState().instances.activeId).toBe('cd-1')
+    expect(screen.getByTestId('search').textContent).toBe('')
+    // Without the desktop pane calls a pane's pick does nothing (a browser could only pop up a tab).
+    delete (window as { relayCrewAPI?: unknown }).relayCrewAPI
+    pick('relay:ep-1')
+    expect(store.getState().instances.activeId).toBe('cd-1')
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane, closePane: vi.fn(), setPaneInactive: vi.fn(), onPaneEvent: () => () => {} }
+    // Nor from a pane that is not in front: only the front one was sent the rows.
+    act(() => { store.dispatch(setActiveId(null)) })
+    pick('relay:ep-1')
+    expect(screen.getByTestId('search').textContent).toBe('')
+    act(() => { store.dispatch(setActiveId('cd-1')) })
+    // A listed one: Local comes forward and the top bar opens it (its cover, its refusal notice).
+    pick('relay:ep-1')
+    expect(store.getState().instances.activeId).toBeNull()
+    expect(screen.getByTestId('search').textContent).toBe('?relay_crew=ep-1')
+    expect(openPane).not.toHaveBeenCalled()
+    // A pane not in front gets no rows: its switcher is not on screen.
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', relayCrews: [] }))
+  })
+
+  it('re-reads its Remote Crews when the SSH pane in front opens its switcher, as its own switcher does (row 72)', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(), closePane: vi.fn(), setPaneInactive: vi.fn(), onPaneEvent: () => () => {} }
+    onTestFinished(() => { delete (window as { relayCrewAPI?: unknown }).relayCrewAPI })
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [{ endpointId: 'ep-1', name: 'Team Lab', crewType: 'TEAM', presence: 'CONNECTED', relayConnectionStatus: 'CONNECTED', crewUrl: '' }],
+    })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    // Only the clock is pinned: the read's age decides whether the open re-reads.
+    const pinned = new Date('2026-06-01T12:00:00Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(pinned)
+    onTestFinished(() => { vi.useRealTimers() })
+    const { queryClient } = renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(api.relayViewerCrews).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(queryClient.getQueryState(['relay-viewer', 'crews'])?.dataUpdatedAt).toBe(pinned.getTime()))
+    const watched = () => act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-relay-crews-watched', v: 1 }, origin: 'http://127.0.0.1:7778' }))
+    })
+    // The list was read under 5 s ago, so this open reads nothing new.
+    watched()
+    expect(api.relayViewerCrews).toHaveBeenCalledTimes(1)
+    // An older read is read again; the top bar's own open does the same.
+    vi.setSystemTime(new Date(pinned.getTime() + 6_000))
+    // Not from a pane that is not in front: only the front one was sent the rows.
+    act(() => { store.dispatch(setActiveId(null)) })
+    watched()
+    expect(api.relayViewerCrews).toHaveBeenCalledTimes(1)
+    act(() => { store.dispatch(setActiveId('cd-1')) })
+    watched()
+    await waitFor(() => expect(api.relayViewerCrews).toHaveBeenCalledTimes(2))
   })
 
   it('takes chrome visibility from the ACTIVE pane only', async () => {
@@ -1257,6 +1457,28 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(api.connectInstance).toHaveBeenCalledWith('cd-1'))
     expect(await screen.findByText(/rebuild refused: EPERM/i)).toBeInTheDocument()
     expect(screen.queryByText(/ssh unreachable/i)).toBeNull()
+  })
+
+  it('an auto-connect refusal for the active crew shows its reason on the panel (#29777)', async () => {
+    // The tunnel is up but the remote gateway is not: the poll says connected
+    // with no error, and every connect is refused. The refusal comes from the
+    // auto-connect fan-out, not this viewport's Retry.
+    mockConnectedCd1()
+    vi.mocked(api.connectInstance).mockRejectedValue(new Error('check that its remote gateway is running'))
+    const store = createTestStore({
+      instances: { warm: {}, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: {} },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await act(async () => {
+      await connectInstanceInto(store.dispatch, 'cd-1', 'auto-connect').catch(() => {})
+    })
+    expect(await screen.findByTestId('instances-viewport-panel-error')).toHaveTextContent(
+      'check that its remote gateway is running',
+    )
+    // The reason the panel shows is the one the agent hand-off carries.
+    installSoftNavigate(() => {})
+    await userEvent.click(await screen.findByRole('button', { name: /agent/i }))
+    expect(consumeChatHandoff() ?? '').toContain('check that its remote gateway is running')
   })
 
 

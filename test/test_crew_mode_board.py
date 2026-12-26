@@ -85,11 +85,26 @@ def test_the_crew_mode_board_is_goal_board_and_the_block_names_it():
     assert "Your Dashboard tab shows template goal-board v" in block
 
 
+def test_a_root_crew_mode_block_names_the_page_but_no_page_tool():
+    # A root session mounts no kirocrew-panel, so it is never told to call
+    # dashboard_fields or dashboard_write.
+    dashboard_agentic.adopt_crew_mode_board(ROOT)
+    block = dashboard_agentic.session_turn_block(ROOT)
+    assert "Your Dashboard tab shows template goal-board v" in block
+    assert dashboard_agentic.BOARD_IN_PANEL_LINE in block
+    for line in ("dashboard_write", "dashboard_fields", "Fields you write", "Upkeep:"):
+        assert line not in block, (line, block)
+
+
 def test_a_board_page_tells_the_conductor_not_to_draw_a_board():
     dashboard_agentic.adopt_crew_mode_board(ROOT)
     block = dashboard_agentic.session_turn_block(ROOT)
     assert dashboard_agentic.BOARD_IN_PANEL_LINE in block
-    assert "Do not write a task board" in block
+    assert "Do not redraw the board or a per-task status list" in block
+    # A conductor mode chat shows the board on its Board tab and no Dashboard tab.
+    assert "call it the board in the side panel" in block
+    # Narrowed so it does not read as "no pictures": other widgets still get drawn.
+    assert "Other pictures" in block and "still get drawn as widgets" in block
 
 
 def test_a_page_that_is_not_a_board_gets_no_board_line():
@@ -441,11 +456,13 @@ async def test_the_migrations_move_writes_no_stamp_onto_an_older_conductor_chat(
     state = _make_state(tmp_path)
     state.sessions.reset = AsyncMock()
     caller = chat_handlers.SlotAgentSwitchCaller.for_crew_mode_migration()
-    # The migration moves onto the CONFIGURED conductor: the default, the team lead.
-    target = "kirocrew-team-lead"
+    # The migration moves onto the CONFIGURED conductor: the default, the conductor,
+    # here off the team lead that was the default before it.
+    target = CONDUCTOR
+    lead = "kirocrew-team-lead"
 
     older = state.get_or_create_slot("older")
-    older.agent, older.agent_kind, older.crew_mode_agent = CONDUCTOR, "template", ""
+    older.agent, older.agent_kind, older.crew_mode_agent = lead, "template", ""
     resp = await chat_handlers.switch_slot_agent(state, older, "older", target, "template", caller)
     assert resp.status == 200, resp.text
     assert older.agent == target and older.crew_mode_agent == ""
@@ -453,7 +470,7 @@ async def test_the_migrations_move_writes_no_stamp_onto_an_older_conductor_chat(
     assert _template_of("older") == ""
 
     on = state.get_or_create_slot("on")
-    on.agent, on.agent_kind, on.crew_mode_agent = CONDUCTOR, "template", CONDUCTOR
+    on.agent, on.agent_kind, on.crew_mode_agent = lead, "template", lead
     resp = await chat_handlers.switch_slot_agent(state, on, "on", target, "template", caller)
     assert resp.status == 200, resp.text
     assert on.agent == target and on.crew_mode_agent == target

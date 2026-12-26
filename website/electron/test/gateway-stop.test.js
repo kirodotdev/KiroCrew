@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("http");
@@ -11,6 +12,7 @@ const {
   forceStopPort,
   classifyPortOwner,
   isKirocrewCommand,
+  markUserStop,
 } = require("../gateway-stop");
 const { listenerSecretPath } = require("../local-token");
 
@@ -94,6 +96,118 @@ test("postShutdown sends the listener entry for the dialed address", async () =>
     assert.strictEqual(ok, true);
     assert.deepStrictEqual(seen, ["listener"], "the home-wide secret must not be sent");
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("postShutdown says user_stop only for a stop the user chose", async () => {
+  // A Quit the user chose ends the gateway's kept YOLO and chat trust; the stop
+  // before an update must keep them, so it sends no body at all.
+  const home = tmpHomeWithSecret("home-wide");
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => { bodies.push(body); res.writeHead(200); res.end('{"ok":true}'); });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  writeListenerSecret(home, port, "127.0.0.1", "listener");
+  try {
+    const backendUrl = `http://127.0.0.1:${port}`;
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, userStop: true }), true);
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
+    // A stop before the app's own relaunch says so, so the chats it cuts resume.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
+    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
+  } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a Quit leaves the user-stop mark even when the gateway is only signalled", async () => {
+  // The signal fallback is not read as a user stop by the gateway, so the Quit's
+  // own mark is what ends the kept grants; the stop before an update leaves none.
+  for (const userStop of [true, false]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-"));
+    const proc = spawnDummy();
+    await waitReady(proc);
+    try {
+      await stopGatewayGracefully(proc, {
+        backendUrl: "http://127.0.0.1:1",
+        kirocrewHome: home,
+        timeoutMs: 5000,
+        userStop,
+        postShutdownFn: async () => false,
+      });
+      const mark = path.join(home, "kept-grants", "user-stop");
+      assert.strictEqual(fs.existsSync(mark), userStop);
+      if (userStop) {
+        assert.strictEqual(JSON.parse(fs.readFileSync(mark, "utf8")).via, "desktop");
+        if (process.platform !== "win32") {
+          assert.strictEqual(fs.statSync(mark).mode & 0o777, 0o600);
+        }
+      }
+    } finally {
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the user-stop mark is synced, file then directory, so a power loss keeps it", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-sync-"));
+  const steps = [];
+  const fsSpy = {
+    ...fs,
+    fsyncSync: (fd) => {
+      steps.push(fs.fstatSync(fd).isDirectory() ? "sync dir" : "sync file");
+      return fs.fsyncSync(fd);
+    },
+    renameSync: (from, to) => {
+      steps.push("rename");
+      return fs.renameSync(from, to);
+    },
+  };
+  try {
+    assert.strictEqual(markUserStop({ kirocrewHome: home, fsMod: fsSpy }), true);
+    assert.strictEqual(fs.existsSync(path.join(home, "kept-grants", "user-stop")), true);
+    // Windows refuses to sync a directory, so there the file sync is the guarantee.
+    const expected = ["sync file", "rename", "sync dir"];
+    assert.deepStrictEqual(steps.slice(0, 2), expected.slice(0, 2));
+    if (process.platform !== "win32") assert.deepStrictEqual(steps, expected);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a Quit after the gateway child already exited still leaves the user-stop mark", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-gone-"));
+  try {
+    const gone = { exitCode: 137, once: () => {} };
+    await stopGatewayGracefully(gone, { kirocrewHome: home, userStop: true });
+    assert.strictEqual(fs.existsSync(path.join(home, "kept-grants", "user-stop")), true);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-gone-"));
+    await stopGatewayGracefully(gone, { kirocrewHome: other, userStop: false });
+    assert.strictEqual(fs.existsSync(path.join(other, "kept-grants", "user-stop")), false);
+    fs.rmSync(other, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("stopGatewayGracefully passes userStop through to postShutdown", async () => {
+  for (const userStop of [true, false]) {
+    const proc = spawnDummy();
+    await waitReady(proc);
+    const calls = [];
+    try {
+      await stopGatewayGracefully(proc, {
+        backendUrl: "http://127.0.0.1:1",
+        kirocrewHome: "/unused",
+        timeoutMs: 5000,
+        userStop,
+        postShutdownFn: async (opts) => { calls.push(opts); return false; },
+      });
+      assert.strictEqual(calls[0].userStop, userStop);
+    } finally { if (proc.exitCode === null) proc.kill("SIGKILL"); }
+  }
 });
 
 test("postShutdown never sends .local_secret when no listener entry is published", async () => {
@@ -295,6 +409,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
   // real tree: the point is WHICH call the fallback makes, and a test cannot
   // portably assert on grandchildren it did not create.
   const treeKills = [];
+  const logs = [];
   // Collect EVERY 'exit' listener: stopGatewayGracefully registers more than one
   // (the resolver plus the timer-clearing cleanup), so a mock that keeps only the
   // last one never resolves and the test hangs instead of failing.
@@ -315,6 +430,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     postShutdownFn: async () => false,
     platform: "win32",
     killTreeFn: async (pid) => { treeKills.push(pid); proc._finish(); },
+    log: (line) => logs.push(line),
   });
   assert.deepStrictEqual(
     treeKills,
@@ -322,6 +438,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     "on Windows a failed /api/shutdown must escalate to a TREE kill; a single-pid " +
       "kill frees the port but orphans every kiro-cli and MCP child"
   );
+  assert.deepStrictEqual(logs, [], "a tree kill that succeeds logs nothing");
 });
 
 test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing the pid", async () => {
@@ -353,6 +470,42 @@ test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing th
     ["SIGTERM"],
     "a refused tree kill must degrade to the single-pid kill, not to no kill at all"
   );
+});
+
+test("stopGatewayGracefully: a rejected tree kill logs its code, not its message, before the single-pid kill", async () => {
+  // Without the line, a kiro-cli or MCP child the single-pid kill left running
+  // cannot be matched to the stop that left it. The message is never logged: an
+  // exec error's carries taskkill's path and output.
+  const rejections = [
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe /T /F /PID 4242\nERROR: Access is denied."), { code: 1, signal: null }), "1"],
+    [Object.assign(new Error("spawn C:\\Windows\\System32\\taskkill.exe ENOENT"), { code: "ENOENT" }), "ENOENT"],
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe"), { code: null, signal: "SIGTERM", killed: true }), "SIGTERM"],
+    [new Error("Refusing taskkill for pid 4242: process identity changed"), "refused"],
+  ];
+  for (const [rejection, code] of rejections) {
+    const events = [];
+    const proc = {
+      pid: 4242,
+      exitCode: null,
+      signalCode: null,
+      _onExit: [],
+      kill(sig) { events.push(`kill ${sig}`); this.exitCode = 1; for (const fn of this._onExit) fn(); },
+      once(event, fn) { if (event === "exit") this._onExit.push(fn); },
+    };
+    await stopGatewayGracefully(proc, {
+      backendUrl: "http://127.0.0.1:1",
+      kirocrewHome: "/nope",
+      timeoutMs: 50,
+      postShutdownFn: async () => false,
+      platform: "win32",
+      killTreeFn: async () => { throw rejection; },
+      log: (line) => events.push(line),
+    });
+    assert.deepStrictEqual(events, [
+      `gateway tree kill failed for pid=4242: ${code}; falling back to a single-pid kill`,
+      "kill SIGTERM",
+    ]);
+  }
 });
 
 test("stopGatewayGracefully: does not resolve while the tree kill is still reaping", async () => {
@@ -455,7 +608,7 @@ test("wedge recovery kills the gateway TREE, not just the wedged pid", () => {
   // that the wedge kill go through a tree-scoped path on win32, not that it use
   // any particular helper name.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const marker = "liveness: backend unresponsive — force-killing wedged gateway";
   const at = supervisor.indexOf(marker);
@@ -504,7 +657,7 @@ test("the gateway supervisor bounds the shutdown tree kill to the hard deadline"
   // the parent alone and orphaning the tree it exists to reap), the call site
   // passes TIGHTER timeouts so the whole tree kill provably completes first.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const start = supervisor.indexOf("function killGatewayTreeOnWindowsBounded");
   assert.notStrictEqual(
@@ -715,6 +868,63 @@ test("forceStopPort: a failed Windows verification never claims recovery", async
   });
 });
 
+// A probe that cannot run names no owner, the same unproven answer as an empty
+// list, so a caller that passes a bind check lets that bind decide.
+test("forceStopPort: a failed probe on a bindable port is free, with no kill", async () => {
+  const checks = [];
+  let kills = 0;
+  const r = await forceStopPort(7788, {
+    getListenPids: async () => { throw new Error("netstat timed out"); },
+    getCommand: async () => "",
+    kill: async () => { kills += 1; },
+    sleep: async () => {},
+    failClosedOnProbeError: true,
+    confirmFree: async (port) => { checks.push(port); return true; },
+  });
+  assert.deepStrictEqual(checks, [7788]);
+  assert.strictEqual(kills, 0);
+  assert.deepStrictEqual(r, {
+    killed: 0, freed: true, survivors: [], foreignHolder: false, serviceHolder: false,
+  });
+});
+
+test("forceStopPort: a failed probe on a port that stays refused still fails closed", async () => {
+  const sleeps = [];
+  const r = await forceStopPort(7788, {
+    getListenPids: async () => { throw new Error("netstat timed out"); },
+    getCommand: async () => "",
+    kill: async () => {},
+    sleep: async (ms) => { sleeps.push(ms); },
+    failClosedOnProbeError: true,
+    confirmFree: async () => false,
+    confirmFreeWaitMs: 3000,
+  });
+  assert.strictEqual(sleeps.reduce((a, b) => a + b, 0), 3000, "the refusal is waited out first");
+  assert.deepStrictEqual(r, {
+    killed: 0, freed: false, survivors: [], foreignHolder: false,
+    serviceHolder: false, probeFailed: true,
+  });
+});
+
+test("forceStopPort: a failed verification after a kill lets a bindable port read as free", async () => {
+  let probes = 0;
+  const r = await forceStopPort(7788, {
+    getListenPids: async () => {
+      if (probes++ === 0) return [4242];
+      throw new Error("netstat verify timed out");
+    },
+    getCommand: async () => "C:\\bundle\\kirocrew.exe gateway",
+    kill: async () => {},
+    sleep: async () => {},
+    isKirocrew: (command) => command.includes("kirocrew.exe"),
+    failClosedOnProbeError: true,
+    confirmFree: async () => true,
+  });
+  assert.deepStrictEqual(r, {
+    killed: 1, freed: true, survivors: [], foreignHolder: false, serviceHolder: false,
+  });
+});
+
 // ── classifyPortOwner ───────────────────────────────────────────────────────
 // Ground truth for "is the thing on our port local, or a tunnel?". Every
 // outcome except a positively identified local KiroCrew process must be
@@ -786,6 +996,78 @@ test("forceStopPort: never SIGKILLs a service-managed gateway", async () => {
   assert.strictEqual(res.freed, false, "the port is still held, so a respawn would fail to bind");
 });
 
+// On macOS launchd's job list tells a LaunchAgent gateway from an orphan whose
+// app or shell exited: both have PPID 1, only the agent is a job. The orphan has
+// no KeepAlive, so it is a plain local gateway; anything short of a definite
+// "no job" answer keeps the service verdict.
+const PID_1_GATEWAY = {
+  getListenPids: async () => [4242],
+  getCommand: async () => "python -m kiro_crew gateway --port 5476",
+  getPpid: async () => "1",
+};
+
+test("classifyPortOwner: a PID-1 gateway launchd runs no job for is an orphan, 'kirocrew'", async () => {
+  const asked = [];
+  const owner = await classifyPortOwner(5476, {
+    ...PID_1_GATEWAY,
+    isLaunchdJob: async (pid) => { asked.push(pid); return false; },
+  });
+  assert.strictEqual(owner, "kirocrew");
+  assert.deepStrictEqual(asked, [4242]);
+});
+
+test("classifyPortOwner: a PID-1 gateway launchd runs as a job stays 'service'", async () => {
+  const owner = await classifyPortOwner(5476, { ...PID_1_GATEWAY, isLaunchdJob: async () => true });
+  assert.strictEqual(owner, "service");
+});
+
+test("classifyPortOwner: an unreadable launchd job list keeps 'service'", async () => {
+  for (const isLaunchdJob of [async () => null, async () => { throw new Error("launchctl failed"); }]) {
+    assert.strictEqual(await classifyPortOwner(5476, { ...PID_1_GATEWAY, isLaunchdJob }), "service");
+  }
+});
+
+test("classifyPortOwner: the job list is read only for a PID-1 holder", async () => {
+  let asked = 0;
+  const owner = await classifyPortOwner(5476, {
+    ...PID_1_GATEWAY,
+    getPpid: async () => "3310",
+    isLaunchdJob: async () => { asked += 1; return true; },
+  });
+  assert.strictEqual(owner, "kirocrew");
+  assert.strictEqual(asked, 0);
+});
+
+test("forceStopPort: evicts an orphan launchd runs no job for", async () => {
+  const killed = [];
+  let probes = 0;
+  const res = await forceStopPort(5476, {
+    ...PID_1_GATEWAY,
+    getListenPids: async () => (probes++ === 0 ? [4242] : []),
+    isLaunchdJob: async () => false,
+    kill: (pid, sig) => killed.push([pid, sig]),
+    sleep: async () => {},
+  });
+  assert.deepStrictEqual(killed, [[4242, "SIGKILL"]], "nothing restarts an orphan, so the kill frees the port");
+  assert.strictEqual(res.serviceHolder, false);
+  assert.strictEqual(res.freed, true);
+});
+
+test("forceStopPort: never SIGKILLs a launchd job, or a PID-1 holder whose job list is unreadable", async () => {
+  for (const isLaunchdJob of [async () => true, async () => null]) {
+    const killed = [];
+    const res = await forceStopPort(5476, {
+      ...PID_1_GATEWAY,
+      isLaunchdJob,
+      kill: (pid, sig) => killed.push([pid, sig]),
+      sleep: async () => {},
+    });
+    assert.deepStrictEqual(killed, []);
+    assert.strictEqual(res.serviceHolder, true);
+    assert.strictEqual(res.freed, false);
+  }
+});
+
 test("forceStopPort: still evicts a gateway this app spawned", async () => {
   const killed = [];
   let probes = 0;
@@ -812,6 +1094,91 @@ test("classifyPortOwner: an ssh -L forward is foreign, not ours", async () => {
   assert.strictEqual(owner, "foreign");
 });
 
+test("classifyPortOwner: a foreign verdict reports each holder's pid and command", async () => {
+  // The refusal dialog names these, because nothing else tells the user which
+  // program holds the port.
+  const holders = [];
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909],
+    getCommand: async () => "ssh -NL 5476:localhost:5476 build-host\n",
+    holders,
+  });
+  assert.strictEqual(owner, "foreign");
+  assert.deepStrictEqual(holders, [{ pid: 909, command: "ssh -NL 5476:localhost:5476 build-host" }]);
+});
+
+test("classifyPortOwner: an unreadable command is reported unread, not as someone else's program", async () => {
+  // The command readers answer "" when ps (or the Windows query) fails or runs
+  // past its budget. The verdict is `unidentified` rather than `foreign`: the
+  // adopt path still refuses it (holder-decision.js treats it exactly as it
+  // treats `foreign`), so adopting a holder no one identified still cannot post
+  // this machine's local secret to it — but the app-menu gate reads it as
+  // inconclusive rather than as a proven foreign holder, which is what keeps a
+  // transient probe failure from revoking the local user's menu rows. The
+  // holder is still reported as unread instead of as a positively identified
+  // program.
+  const holders = [];
+  const logs = [];
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909],
+    getCommand: async () => "",
+    holders,
+    log: (line) => logs.push(line),
+  });
+  assert.strictEqual(owner, "unidentified");
+  assert.deepStrictEqual(holders, [{ pid: 909, command: null }]);
+  assert.ok(!logs.some((line) => line.includes("NON-KiroCrew")), "an unread holder is not called non-Kiro-Crew");
+  assert.ok(
+    logs.some((line) => line.includes("whose command line could not be read")),
+    "the log says the command could not be read",
+  );
+});
+
+test("classifyPortOwner: this app's own live child is ours without a command read", async () => {
+  // A Windows command read that times out (PowerShell past its budget, no WMIC
+  // behind it) answers "". For the child this app spawned that must not decide
+  // anything: the app holds that ChildProcess.
+  const reads = [];
+  const logs = [];
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [29292],
+    getCommand: async (pid) => { reads.push(pid); return ""; },
+    isOwnChild: (pid) => pid === 29292,
+    log: (line) => logs.push(line),
+  });
+  assert.strictEqual(owner, "kirocrew");
+  assert.deepStrictEqual(reads, [], "the command line is not read for our own child");
+  assert.ok(logs.some((line) => line.includes("own gateway child pid=29292")));
+});
+
+test("classifyPortOwner: a holder that is not our child is still judged by its command", async () => {
+  const holders = [];
+  const isOwnChild = (pid) => pid === 29292;
+  assert.strictEqual(await classifyPortOwner(5476, {
+    getListenPids: async () => [909],
+    getCommand: async () => "",
+    isOwnChild,
+    holders,
+  }), "unidentified");
+  assert.deepStrictEqual(holders, [{ pid: 909, command: null }]);
+  assert.strictEqual(await classifyPortOwner(5476, {
+    getListenPids: async () => [909],
+    getCommand: async () => "ssh -NL 5476:localhost:5476 build-host",
+    isOwnChild,
+  }), "foreign");
+});
+
+test("classifyPortOwner: holders are reported only with a foreign verdict", async () => {
+  const holders = [];
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909, 4242],
+    getCommand: async (pid) => (pid === 4242 ? "kirocrew gateway" : "ssh -NL 5476:localhost:5476 host"),
+    holders,
+  });
+  assert.strictEqual(owner, "kirocrew");
+  assert.deepStrictEqual(holders, []);
+});
+
 test("classifyPortOwner: no listener is 'none'", async () => {
   const owner = await classifyPortOwner(5476, {
     getListenPids: async () => [],
@@ -829,6 +1196,71 @@ test("classifyPortOwner: an unrunnable probe is 'unknown', never 'none'", async 
     getCommand: async () => "",
   });
   assert.strictEqual(owner, "unknown");
+});
+
+test("classifyPortOwner: a holder whose command line cannot be read is 'unidentified'", async () => {
+  // The netstat step SUCCEEDS and names a pid, then both command-line lookups
+  // fail -- a PowerShell policy timeout with WMIC absent returns an empty
+  // string (windowsProcessCommand). That is "could not look", not "someone
+  // else holds the port": reporting `foreign` here revokes the local user's
+  // menu over a probe hiccup, with no grace.
+  //
+  // It must NOT share `unknown` with the unrunnable-probe case above. That one
+  // means nothing was found holding the port, and `holder-decision.js` fails
+  // open on it and adopts; here a holder demonstrably EXISTS and only its name
+  // is missing, so adopting would post this machine's `.local_secret` to a
+  // process we could not identify. Pinned end to end by "win32 never prompts
+  // for an unidentified listener" in gateway-supervisor.port-holders.test.js.
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909],
+    getCommand: async () => "",
+  });
+  assert.strictEqual(owner, "unidentified");
+});
+
+test("classifyPortOwner: a PROVEN foreign holder outranks an unreadable one", async () => {
+  // Precedence matters: one holder we positively identified as not ours is
+  // evidence of a foreign holder, and must not be softened to `unidentified`
+  // just because a second pid's command line could not be read.
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909, 4242],
+    getCommand: async (pid) => (pid === 909 ? "" : "ssh -NL 5476:localhost:5476 host"),
+  });
+  assert.strictEqual(owner, "foreign");
+});
+
+test("classifyPortOwner: ours outranks an unreadable holder", async () => {
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [909, 4242],
+    getCommand: async (pid) => (pid === 909 ? "" : "kirocrew gateway"),
+  });
+  assert.strictEqual(owner, "kirocrew");
+});
+
+test("classifyPortOwner: a from-source venv gateway on Windows is 'foreign' — accepted break", async () => {
+  // ACCEPTED BREAK for this change, pinned here so the behaviour is on the
+  // record rather than discovered. Windows identity is PATH-BOUND: the trusted
+  // set holds the bundled launcher's own resolved interpreters plus whatever
+  // this app spawned, and nothing else. A gateway run out of a source
+  // checkout's virtualenv is in neither, so it classifies as `foreign` and the
+  // app-menu gate greys every LOCAL_ONLY row in the main window on that build.
+  // Teaching the trust predicate to resolve a venv's base prefix through
+  // `pyvenv.cfg` is tracked as a follow-up, not done here.
+  const bundledPython = "C:\\Program Files\\KiroCrew\\python.exe";
+  const venvGatewayCommand =
+    '"C:\\dev\\KiroCrew\\.venv\\Scripts\\python.exe" -m kiro_crew gateway --port 5476';
+  const owner = await classifyPortOwner(5476, {
+    getListenPids: async () => [4242],
+    getCommand: async () => venvGatewayCommand,
+    isKirocrew: (cmd) => isKirocrewCommand(cmd, { trustedExecutablePaths: [bundledPython] }),
+  });
+  assert.strictEqual(owner, "foreign");
+  // It is specifically the PATH that fails, not the command shape: the very
+  // same argv from the bundled interpreter is recognised as ours. That is what
+  // makes this a trust-set gap rather than a parsing one.
+  assert.ok(isKirocrewCommand(`"${bundledPython}" -m kiro_crew gateway --port 5476`, {
+    trustedExecutablePaths: [bundledPython],
+  }));
 });
 
 test("classifyPortOwner: ours wins when a mixed set holds the port", async () => {

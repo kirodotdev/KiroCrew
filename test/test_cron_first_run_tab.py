@@ -52,7 +52,7 @@ def _make_state(history_messages=None):
             slot.messages = []
             slot.title = ""
 
-            def append(role, content, cls, broadcast=True, meta=None, mint_mid=True):
+            def append(role, content, cls, ts="", broadcast=True, meta=None, mint_mid=True):
                 supplied = meta.get("mid") if isinstance(meta, dict) else None
                 stored_meta = dict(meta) if isinstance(meta, dict) else {}
                 if mint_mid and not supplied:
@@ -261,6 +261,38 @@ class TestEnsureCronSlot:
         assert slot.messages == []
 
 
+@pytest.mark.asyncio
+async def test_a_turn_in_the_cron_tab_keeps_its_title(monkeypatch):
+    """A turn in the tab (here a child's result) runs the auto-titler. With a backend
+    that returns no title, its fallback would be the first user row, the run's header
+    with its hidden marker; the tab keeps ``Cron: <name>`` instead."""
+    from kiro_crew.dashboard import chat_title
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    state = _make_state()
+
+    def get_or_create_slot(name=None, agent="", origin=""):
+        if name not in state._slots:
+            state._slots[name] = _ChatSlot(name)
+        return state._slots[name]
+
+    state.get_or_create_slot = get_or_create_slot
+
+    async def _no_title(*_args, **_kwargs):
+        return ""
+
+    monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _no_title)
+    job = _make_job(name="c111")
+
+    await ensure_cron_slot(state, job)
+    inject_cron_result_to_dashboard(state, _inject_shaped(job), "swept", history=[])
+    slot = state.get_slot("cron-job42")
+    assert slot.messages[0]["content"].startswith("# Cron Run: c111")
+    await chat_title._maybe_auto_title(state, slot)
+
+    assert slot.title == "Cron: c111"
+
+
 def _inject_shaped(job):
     """Extend the pre-create fake job with the fields the injector reads.
 
@@ -331,23 +363,27 @@ class TestPreCreateGuard:
         state = _make_state()
         job = self._arm_lifecycle(_make_job())
 
+        import threading
+
+        loop = asyncio.get_running_loop()
         started = asyncio.Event()
+        released = threading.Event()
 
         def _hang(*a, **k):
             # read_messages runs off-loop via prefetch; block it until cancelled.
-            started.set()
-            # A short sync sleep keeps the await pending long enough to cancel.
-            import time as _time
-
-            _time.sleep(0.05)
+            loop.call_soon_threadsafe(started.set)
+            assert released.wait(30), "the test never released the read"
             return []
 
         state.conversation_log.read_messages.side_effect = _hang
         task = asyncio.ensure_future(_pre_create_cron_slot(state, job))
-        await started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            await asyncio.wait_for(started.wait(), 30)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            released.set()
 
         assert (
             job.run_never_started is True

@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import json
 import re
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import steer_requeue_helpers
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 from steer_requeue_helpers import _running_slot
+
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # The shared fixture, bound here by name so pytest registers it for this module.
 _patch_sel = steer_requeue_helpers._patch_sel
@@ -85,7 +87,7 @@ class TestDeliveryIdLifecycle:
             "no later reader, so keeping it holds the message text for the slot's life"
         )
         assert slot._steer_send_ids == {}, (
-            "same for the send id (#6751): this delivery stamped it onto its own "
+            "same for the send id: this delivery stamped it onto its own "
             "row, so nothing downstream reads the map entry again"
         )
 
@@ -303,7 +305,7 @@ class TestSteerConsumedClears:
         assert slot._pending_steers == ["a", "b"]
 
     def test_substring_steer_not_falsely_settled(self, tmp_path, monkeypatch):
-        # review-bot regression: "fix" is a SUBSTRING of the consumed block
+        # "fix" is a SUBSTRING of the consumed block
         # "fix the bug" but was never itself consumed — equality matching on
         # parsed blocks must keep it pending (substring matching would settle
         # it and silently lose it when the turn dies).
@@ -334,7 +336,7 @@ class TestSteerConsumedClears:
         assert slot._pending_steers == []
 
     def test_duplicate_steers_only_settle_consumed_count(self, tmp_path, monkeypatch):
-        # review-bot regression: two identical pending steers, snapshot consumed
+        # Two identical pending steers, snapshot consumed
         # only ONE of them (the duplicate was registered after kiro-cli
         # snapshotted). Set-membership settling would sweep both and silently
         # lose the second — settling must be count-aware.
@@ -432,7 +434,6 @@ class TestSteerRegisteredBeforeAwait:
         slot = _running_slot(state)
 
         async def _steer(message):
-            # Simulate _requeue_unconsumed_steers running mid-await.
             from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
 
             _requeue_unconsumed_steers(state, slot)
@@ -533,7 +534,7 @@ class TestProductionWiring:
 
         src = Path(cd.__file__).read_text(encoding="utf-8")
         register_at = src.index("slot._pending_steers.append(message)")
-        await_at = src.index("await client.steer(wire_message)")
+        await_at = src.index("await client.steer(wire_message")
         assert register_at < await_at, (
             "pending registration must precede the steer RPC await so a turn "
             "dying mid-write still requeues the steer"
@@ -604,6 +605,67 @@ class TestSteerRequeueOnTurnDeath:
         # message is in the queue even though the broadcast failed
         assert [i["content"] for i in slot._queue] == ["important"]
         assert slot._pending_steers == []
+
+    @pytest.mark.asyncio
+    async def test_a_held_steer_the_client_may_have_delivered_requeues_marked(
+        self, tmp_path, monkeypatch
+    ):
+        """A held steer's write stalls off the steer's own RPC, so only the client
+        knows it may have reached the adapter; the release reads that before it
+        drops the client, and the requeue stamps the entry possibly delivered."""
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import responsive_chat
+        from kiro_crew.dashboard.chat_runner import (
+            _requeue_unconsumed_steers,
+            _turn_release_handles,
+        )
+        from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = state.get_or_create_slot("test")
+        slot._pending_steers = ["stalled", "responsive", "answered"]
+        # A responsive steer reaches the client in its wire form.
+        responsive_chat.turn_state(slot).steers["responsive"] = "guidance: responsive"
+        client = SimpleNamespace(
+            held_steers_possibly_delivered=frozenset({"stalled", "guidance: responsive"})
+        )
+        slot._acp_client = client
+        turn = SimpleNamespace(
+            slot=slot,
+            state=state,
+            client=MagicMock(),
+            _native_card_output={},
+            _native_tracker={},
+            # A top-level turn that landed; the release also ends its retry cycle.
+            _prompt_depth=0,
+            _recovering_promise=False,
+            _noticed_leak=False,
+        )
+
+        await _turn_release_handles(turn)
+        assert slot._acp_client is None
+        _requeue_unconsumed_steers(state, slot)
+
+        marked = {
+            item["content"]: bool((item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META))
+            for item in slot._queue
+        }
+        assert marked == {"stalled": True, "responsive": True, "answered": False}
+
+    def test_a_client_without_the_report_marks_nothing(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_turn.steer_queue import (
+            _mark_held_steers_possibly_delivered,
+        )
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        slot = _make_state(tmp_path).get_or_create_slot("test")
+        slot._pending_steers = ["steer"]
+        for client in (None, MagicMock(), object()):
+            _mark_held_steers_possibly_delivered(slot, client)
+        assert slot._steer_possibly_delivered == set()
 
 
 class TestSteerLifecycleState:
@@ -955,8 +1017,8 @@ class TestSteerLifecycleState:
         from kiro_crew.dashboard.chat_delivery import sanitize_outbound, steer_into_running_turn
         from kiro_crew.dashboard.chat_runner import _mark_steer_row_state
 
-        first = "deploy with AKIAIOSFODNN7EXAMPLE"
-        second = "deploy with AKIAI44QH8DHBEXAMPLE"
+        first = f"deploy with {github_classic(seed=35)}"
+        second = f"deploy with {github_classic(seed=36)}"
         # precondition: different raw texts, identical persisted content
         assert first != second
         assert sanitize_outbound(first) == sanitize_outbound(second)
@@ -1014,8 +1076,8 @@ class TestSteerLifecycleState:
         )
         from kiro_crew.dashboard.chat_runner import _settle_consumed_steers
 
-        first = "deploy with AKIAIOSFODNN7EXAMPLE"
-        second = "deploy with AKIAI44QH8DHBEXAMPLE"
+        first = f"deploy with {github_classic(seed=35)}"
+        second = f"deploy with {github_classic(seed=36)}"
         # precondition: distinct raw texts, one persisted content -- the collision
         assert first != second
         target = sanitize_outbound(first)
@@ -1558,3 +1620,360 @@ class TestPeerSteerOnCodex:
         outcome = await steer_into_running_turn(state, slot, "typed here", user_origin=True)
         assert outcome != STEER_UNAVAILABLE
         client.steer.assert_awaited_once()
+
+
+class TestRequeuedSteerShowsOnce:
+    """A steer persisted as a row and then requeued must not be drawn twice.
+
+    The RPC accepted the steer, so its row was written at once. The turn then
+    ended (a soft stop here) before ``steering_consumed``, so the teardown marked
+    that row ``requeued`` and queued the text. The drain writes the turn's own row
+    after the stop card, as for any queued send, and now retires the old row as
+    ``superseded`` so the client draws the text once.
+    """
+
+    _TEXT = "midway is updated"
+
+    async def _steer_then_requeue(
+        self, tmp_path, monkeypatch, *, user_origin=True, decision_strip=None
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        state.subagents = None
+        slot = _running_slot(state)
+        client_mock = MagicMock()
+        client_mock.supports_steer = True
+        client_mock.steer = AsyncMock(return_value=True)
+        slot._acp_client = client_mock
+
+        from kiro_crew.dashboard.chat_delivery import steer_into_running_turn
+        from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
+
+        await steer_into_running_turn(
+            state,
+            slot,
+            self._TEXT,
+            send_id="s-abc-123",
+            user_origin=user_origin,
+            decision_strip=decision_strip,
+        )
+        # No consumption echo: the turn ends with the steer still pending.
+        assert slot._pending_steers == [self._TEXT]
+        _requeue_unconsumed_steers(state, slot)
+        # The soft stop that ended the turn leaves its card after the steer row.
+        slot.append("stop_event", "Stopped", "msg msg-stop", meta={"kind": "stop_event"})
+        slot.task = None
+        return state, slot
+
+    async def _drain(self, state, slot):
+        from kiro_crew.dashboard import chat_runner
+
+        run_chat = MagicMock()
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", run_chat),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+        return run_chat
+
+    @staticmethod
+    def _user_rows(slot, text):
+        return [m for m in slot.messages if m.get("role") == "user" and m.get("content") == text]
+
+    @staticmethod
+    def _updates(state):
+        return [
+            c.args[1]
+            for c in state.broadcast_ws.call_args_list
+            if c.args[0] == "chat_message_update"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_drain_supersedes_the_requeued_row(self, tmp_path, monkeypatch, _patch_sel):
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        (old,) = self._user_rows(slot, self._TEXT)
+        old_mid = old["meta"]["mid"]
+        assert old["meta"]["steerState"] == "requeued"
+        assert slot._queue[0]["meta"]["requeued_steer_row_mid"] == old_mid
+        state.broadcast_ws.reset_mock()
+
+        run_chat = await self._drain(state, slot)
+
+        old_row, fresh = self._user_rows(slot, self._TEXT)
+        assert old_row["meta"]["mid"] == old_mid
+        assert old_row["meta"]["steerState"] == "superseded"
+        # A pin, quote or link saved against the old row resolves to the drawn one.
+        assert fresh["meta"]["mid"] and fresh["meta"]["mid"] != old_mid
+        assert old_row["meta"]["supersededBy"] == fresh["meta"]["mid"]
+        # The turn runs on a row written AFTER the stop card, so the tail walks
+        # that read "deliberately stopped" see the new turn, not the old one.
+        assert slot.messages.index(fresh) > slot.messages.index(
+            next(m for m in slot.messages if m.get("role") == "stop_event")
+        )
+        assert not (fresh.get("meta") or {}).get("steer")
+        assert "requeued_steer_row_mid" not in (fresh.get("meta") or {})
+        assert run_chat.call_args.kwargs["_current_message"] is fresh
+        assert any(
+            u.get("mid") == old_mid
+            and u["meta"]["steerState"] == "superseded"
+            and u["meta"]["supersededBy"] == fresh["meta"]["mid"]
+            for u in self._updates(state)
+        ), "open clients must be told to stop drawing the old row"
+
+    @pytest.mark.asyncio
+    async def test_the_receipt_and_quote_move_to_the_drawn_row(
+        self, tmp_path, monkeypatch, _patch_sel
+    ):
+        """Hiding the old row must not hide the steer's receipt or its quote.
+
+        The persisting tail stamps both onto the steer row only, and the requeued
+        entry carries neither, so the fresh row is the one place left to draw them.
+        """
+        strip = {"point": "message.steer", "decision": "steer", "id": "d-1"}
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch, decision_strip=strip)
+        (old,) = self._user_rows(slot, self._TEXT)
+        quote = {"text": "the line being answered"}
+        old["meta"]["quote"] = quote
+        assert "decisions_strip" not in (slot._queue[0].get("meta") or {})
+        state.broadcast_ws.reset_mock()
+
+        await self._drain(state, slot)
+
+        old_row, fresh = self._user_rows(slot, self._TEXT)
+        assert old_row["meta"]["steerState"] == "superseded"
+        assert fresh["meta"].get("decisions_strip") == strip
+        assert fresh["meta"].get("quote") == quote
+        # Open tabs rebuild the fresh row from the queue_pop frame alone, so the
+        # frame must carry both too, or the decision line vanishes until reload.
+        (pop,) = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_pop"]
+        assert pop["meta"].get("decisions_strip") == strip
+        assert pop["meta"].get("quote") == quote
+
+    @pytest.mark.asyncio
+    async def test_the_author_moves_to_the_drawn_row(self, tmp_path, monkeypatch, _patch_sel):
+        author = {
+            "id": "p_collaborator",
+            "kind": "human",
+            "display": {
+                "name": "Avery",
+                "login": "avery@example.test",
+                "captured_at": 1.0,
+            },
+        }
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        (old,) = self._user_rows(slot, self._TEXT)
+        old["meta"]["author"] = author
+        assert "author" not in (slot._queue[0].get("meta") or {})
+        state.broadcast_ws.reset_mock()
+
+        await self._drain(state, slot)
+
+        old_row, fresh = self._user_rows(slot, self._TEXT)
+        assert old_row["meta"]["steerState"] == "superseded"
+        assert fresh["meta"].get("author") == author
+        assert fresh["meta"]["author"] is not author
+        (pop,) = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_pop"]
+        assert pop["meta"].get("author") == author
+        assert pop["meta"]["author"] is not author
+        assert pop["meta"]["author"] is not fresh["meta"]["author"]
+
+    @pytest.mark.asyncio
+    async def test_a_peer_steer_is_superseded_too(self, tmp_path, monkeypatch, _patch_sel):
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch, user_origin=False)
+        await self._drain(state, slot)
+        old_row, _fresh = self._user_rows(slot, self._TEXT)
+        assert old_row["meta"]["steerState"] == "superseded"
+
+    @pytest.mark.asyncio
+    async def test_an_edited_card_does_not_carry_the_author(
+        self, tmp_path, monkeypatch, _patch_sel
+    ):
+        author = {
+            "id": "p_collaborator",
+            "kind": "human",
+            "display": {
+                "name": "Avery",
+                "login": "avery@example.test",
+                "captured_at": 1.0,
+            },
+        }
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        (old,) = self._user_rows(slot, self._TEXT)
+        old["meta"]["author"] = author
+        slot._queue[0]["content"] = "midway is updated, search origin/mainline"
+        assert "author" not in (slot._queue[0].get("meta") or {})
+        state.broadcast_ws.reset_mock()
+
+        await self._drain(state, slot)
+
+        assert old["meta"]["steerState"] == "requeued"
+        (fresh,) = self._user_rows(slot, "midway is updated, search origin/mainline")
+        assert "author" not in (fresh.get("meta") or {})
+        (pop,) = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_pop"]
+        assert "author" not in (pop.get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_an_edited_card_keeps_the_requeued_row(self, tmp_path, monkeypatch, _patch_sel):
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        slot._queue[0]["content"] = "midway is updated, search origin/mainline"
+
+        await self._drain(state, slot)
+
+        # The old row holds different text from what runs, so it stays drawn as the
+        # requeued record and the edited text gets its own row.
+        (old,) = self._user_rows(slot, self._TEXT)
+        assert old["meta"]["steerState"] == "requeued"
+        (fresh,) = self._user_rows(slot, "midway is updated, search origin/mainline")
+        assert "requeued_steer_row_mid" not in (fresh.get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_a_steer_requeued_before_any_row_appends_one(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        state.subagents = None
+        slot = state.get_or_create_slot("test")
+        # Registered but never persisted: the requeue finds no row to name.
+        slot._pending_steers = [self._TEXT]
+        slot._steer_delivery_ids = {self._TEXT: "did-1"}
+
+        from kiro_crew.dashboard import chat_runner
+
+        chat_runner._requeue_unconsumed_steers(state, slot)
+        assert "requeued_steer_row_mid" not in slot._queue[0]["meta"]
+
+        await self._drain(state, slot)
+
+        (row,) = self._user_rows(slot, self._TEXT)
+        assert (row.get("meta") or {}).get("steerState") != "superseded"
+
+    @pytest.mark.asyncio
+    async def test_a_vanished_row_falls_back_to_appending(self, tmp_path, monkeypatch, _patch_sel):
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        slot.messages[:] = [m for m in slot.messages if m.get("content") != self._TEXT]
+
+        await self._drain(state, slot)
+
+        (row,) = self._user_rows(slot, self._TEXT)
+        assert "requeued_steer_row_mid" not in (row.get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_a_steer_that_drains_as_an_event_keeps_its_user_row(
+        self, tmp_path, monkeypatch, _patch_sel
+    ):
+        # Typed text that happens to open with the cron notice prefix drains as
+        # an `inject` row, not a `user` row. The old user row is then the only
+        # copy drawn as the person's words, so it must stay drawn.
+        self._TEXT = '[Cron notification from "nightly"] is this still running?'
+        state, slot = await self._steer_then_requeue(tmp_path, monkeypatch)
+        (old,) = self._user_rows(slot, self._TEXT)
+
+        await self._drain(state, slot)
+
+        assert old["meta"]["steerState"] == "requeued"
+        assert any(
+            m.get("role") == "inject" and m.get("content") == self._TEXT for m in slot.messages
+        )
+
+
+class TestClientCannotStampSteerLifecycle:
+    """`steerState: superseded` hides a row from the transcript, so only the
+    gateway may write the steer lifecycle keys. A caller that sends them in
+    `meta` must not be able to hide the row of a prompt that actually ran."""
+
+    _FORGED = {
+        "sendId": "s-forged",
+        "steer": True,
+        "steerState": "superseded",
+        "requeued_steer_row_mid": "m-other",
+    }
+
+    @pytest.mark.asyncio
+    async def test_an_idle_send_drops_the_forged_keys(self, tmp_path, monkeypatch, _patch_sel):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = state.get_or_create_slot("test")
+
+        with patch("kiro_crew.dashboard.chat_handlers._run_chat", AsyncMock()):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat?ws=1",
+                    json={"slot": "test", "message": "run me", "meta": dict(self._FORGED)},
+                )
+                assert resp.status == 200
+
+        row = next(r for r in reversed(slot.messages) if r.get("role") == "user")
+        meta = row.get("meta") or {}
+        assert "steer" not in meta
+        assert "steerState" not in meta
+        assert "requeued_steer_row_mid" not in meta
+        assert meta.get("sendId") == "s-forged", "the rest of the caller's meta is kept"
+
+    @pytest.mark.asyncio
+    async def test_a_queued_send_drops_the_forged_keys(self, tmp_path, monkeypatch, _patch_sel):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = _running_slot(state)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat",
+                json={"slot": "test", "message": "later", "meta": dict(self._FORGED)},
+            )
+            assert resp.status == 200
+            assert (await resp.json()).get("queued") is True
+
+        meta = slot._queue[-1].get("meta") or {}
+        assert "steer" not in meta
+        assert "steerState" not in meta
+        assert "requeued_steer_row_mid" not in meta
+
+
+class TestConsumedCronSteerIsNotAPersonSteer:
+    """A consumed cron steer does not mark the turn as one a person steered."""
+
+    @staticmethod
+    def _turn(slot):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            slot=slot,
+            state=None,
+            _person_steered_turn=False,
+            _refusal_notices=[],
+            _refusal_notices_settled=0,
+            _user_authority_text="",
+            _wake_cycle=None,
+            _echo_held=[],
+            _held_after_terminal=[],
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cron", [True, False])
+    async def test_only_a_persons_consumed_steer_marks_the_turn(self, tmp_path, cron):
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.chat_turn import steer_queue
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-1-consumed")
+        text = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+        slot._pending_steers = [text]
+        if cron:
+            slot._steer_attachment_meta[text] = {WIRE_AUTOMATION_META_KEY: True}
+        else:
+            slot._steer_user_origin[text] = True
+        turn = self._turn(slot)
+
+        def _settle(slot_, _text, _state):
+            slot_._pending_steers.clear()
+
+        with patch.object(steer_queue, "_settle_consumed_steers", _settle):
+            await steer_queue._on_steer_consumed(turn, SimpleNamespace(text=text))
+
+        # A cron's steer must not veto a stall or compaction replay of the user's prompt.
+        assert turn._person_steered_turn is (not cron)

@@ -2,6 +2,7 @@
 
 ``resolve`` (one item, ``policy ∩ profile``), ``resolve_ordinal`` (the strictest of the
 two levels), ``gate_decision`` (the gate's verdict for one tool call),
+``command_chain_refusal`` (the ``command_chains: each`` check of one shell command)
 and ``resolve_pinned_commands`` (the ``commands`` force-pins). Pure functions over the
 carriers; a new query goes here.
 
@@ -28,11 +29,19 @@ from kiro_crew.platform.governance_parts.archetypes import (
 )
 from kiro_crew.platform.governance_parts.baseline import BASELINE_UNGATED
 from kiro_crew.platform.governance_parts.carriers import GovernanceCeiling, Profile
-from kiro_crew.platform.governance_parts.catalog import _SCOPE_ALIASES
+from kiro_crew.platform.governance_parts.catalog import (
+    _SCOPE_ALIASES,
+    COMMAND_CHAINS_SCOPE,
+    COMMANDS_SCOPE,
+)
 from kiro_crew.platform.governance_parts.parsing import baseline_controls, with_inner_baseline
 from kiro_crew.platform.governance_parts.tool_calls import (
     _NO_TARGET_ITEM,
+    _NO_WRITE_TARGET_ITEM,
+    _RUNNING_PREFIX,
+    _UNSPLITTABLE_COMMAND_ITEM,
     _governed_targets,
+    classify_image_reads,
     classify_tool_args,
     classify_tool_title,
 )
@@ -70,8 +79,8 @@ def _every_operation_names_a_path(raw_params: object) -> bool:
 
     Each entry (each of a batch's ``operations``, or the params themselves)
     must name a ``TARGET_PATH_KEYS`` path and carry no Image target: an Image
-    read's ``image_paths`` is not scanned, decoy ``path`` or not, so its title's
-    read pair cannot be replaced.
+    entry keeps its title's read pair, decoy ``path`` or not, and a batched one's
+    ``image_paths`` / ``paths`` are judged beside it (:func:`classify_image_reads`).
     shortcut: knows the Image shape only; widen it when another read shape
     carries its target under a key ``TARGET_PATH_KEYS`` lacks.
     """
@@ -97,10 +106,10 @@ def _every_operation_names_a_path(raw_params: object) -> bool:
 
 _PERMIT_NOT_GOVERNED = Decision(True, "not governed", rule="default", layer="default")
 
-_BASELINE_REASON = "enterprise baseline"
+_BASELINE_REASON = "LTS baseline"
 
 # A scope with neither a baseline row nor an ungated reason (one registered at run
-# time) is refused in an enterprise build: an empty allow-set denies every item.
+# time) is refused in an LTS build: an empty allow-set denies every item.
 _DENY_UNLISTED = ScopedRuleset(mode="allow", allow=())
 
 
@@ -109,7 +118,7 @@ def _policy_level(
 ) -> Tuple[object, bool]:
     """The policy level's control for *scope*, and whether the baseline supplied it.
 
-    The remote policy answers a scope it names. In an enterprise build a scope it
+    The remote policy answers a scope it names. In an LTS build a scope it
     does not name is answered by the built-in baseline (RFC D3), never left
     ungoverned. Only the POLICY level is filled in this way: a profile narrows the
     policy beneath it, so an unnamed profile scope stays ``None`` and cannot
@@ -119,7 +128,7 @@ def _policy_level(
     (``baseline=False``) get no baseline.
     """
     control = ceiling.get(scope) if ceiling is not None else None
-    if not baseline or isinstance(ceiling, Profile) or not edition.is_enterprise():
+    if not baseline or isinstance(ceiling, Profile) or not edition.is_lts():
         return control, False
     # A policy's ``folders.*`` rule is stored under its ``filesystem.*`` scope at
     # parse time, so an alias query must find it there before the baseline answers.
@@ -142,7 +151,7 @@ def policy_level_control(ceiling: Optional[GovernanceCeiling], scope: str) -> Op
     For readers that inspect a ceiling's control directly instead of calling
     :func:`resolve`, such as ``governance.may_skip_gate``; reading
     ``ceiling.get`` there would treat an unnamed scope as ungoverned in an
-    enterprise build and skip the gate the baseline is enforced at.
+    LTS build and skip the gate the baseline is enforced at.
     """
     return _policy_level(ceiling, scope)[0]
 
@@ -151,7 +160,7 @@ def _query_level(control: object, scope: str, item: str) -> Decision:
     """Query ONE level's control for *item* in *scope* (Rule 1).
 
     A ``None`` control means the level does not govern this scope → permit
-    (truth-table "not-governed" rows).  In an enterprise build the POLICY level
+    (truth-table "not-governed" rows).  In an LTS build the POLICY level
     is never ``None`` here for a gated scope: :func:`_policy_level` supplies the
     built-in baseline first, so only a profile reaches this permit.  Dispatch is by archetype, not scope
     name.  ``scope`` is used only to locate the sub-leaf for the structured
@@ -200,7 +209,7 @@ def resolve(
     level being ``None`` (or not governing the scope) contributes a permit, so
     ``resolve(None, None, …)`` permits everything (the ungoverned standalone
     default) and a policy-deny is final regardless of the profile. In an
-    enterprise build a scope the policy does not name is answered by the built-in
+    LTS build a scope the policy does not name is answered by the built-in
     baseline instead (:func:`_policy_level`); ``baseline=False`` asks the profile
     layer alone, for a caller that judges each layer separately.
     """
@@ -227,7 +236,7 @@ def resolve(
     if not profile_dec.permitted:
         return Decision(
             False,
-            f"profile denies: {profile_dec.reason}",
+            f"profile denies: {(profile and profile.fallback_reason) or profile_dec.reason}",
             rule=profile_dec.rule,
             layer="profile",
             explicit_deny=profile_dec.explicit_deny,
@@ -245,6 +254,18 @@ def resolve(
     return Decision(True, "permitted", rule="rule2-intersect", layer=layer)
 
 
+def _mcp_title_restates_ref(tool_title: str, mcp_ref: str) -> bool:
+    """Whether *tool_title* is ``mcp__<server>__<tool>`` for ``mcp_ref`` ``@<server>/<tool>``.
+
+    Neither segment of a canonical reference contains ``/``, so the first ``/``
+    separates them.
+    """
+    if not (tool_title.startswith("mcp__") and mcp_ref.startswith("@")):
+        return False
+    server, sep, tool = mcp_ref[1:].partition("/")
+    return bool(sep and server and tool) and tool_title == f"mcp__{server}__{tool}"
+
+
 def gate_decision(
     ceiling: Optional[GovernanceCeiling],
     profile: Optional[Profile],
@@ -254,10 +275,12 @@ def gate_decision(
     raw_params: Optional[Mapping[str, object]] = None,
     diff_path: str = "",
     mcp_ref: str = "",
+    mcp_identity_trusted: bool = False,
     extra_titles: Tuple[str, ...] = (),
     alias_groups: Tuple[Tuple[str, ...], ...] = (),
     deny_aliases: Tuple[str, ...] = (),
     own_scopes: Tuple[str, ...] = (),
+    shell_command: str = "",
 ) -> Decision:
     """Resolve a PreToolUse gate title against the governance ceiling ∩ profile.
 
@@ -281,7 +304,11 @@ def gate_decision(
     ``mcp__<server>__<tool>`` title form is read by splitting on the LAST ``__``,
     so it cannot represent a tool name containing ``__``, and a caller holding
     the untangled fields must not be made to encode them into a form that loses
-    the distinction.
+    the distinction. When ``mcp_identity_trusted`` says the fields came from a
+    provenance-verified source and the title is exactly their ``mcp__`` spelling,
+    the title's pair may refuse the call only by an explicit deny: its split would
+    read tool ``a__b`` as server ``<server>__a``, which an allow list naming the
+    server refuses, while a deny written in that spelling still binds.
 
     ``extra_titles`` carries any further NON-model-authored names the caller holds
     for the SAME call (the trusted ``_meta.kiro.toolName`` beside a prose display
@@ -322,9 +349,23 @@ def gate_decision(
     identity's ``tools`` pair, and a built-in's argument pair in a scope outside
     its row (the kindless read-and-write guess) may refuse the call only by an
     explicit deny, as ``deny_aliases`` do. Each scope of a built-in's row that
-    the arguments name no target in is asked about :data:`_NO_TARGET_ITEM`, so an
-    allow-mode confinement refuses a pathless search or a non-edit write rather
-    than never being asked. Empty keeps the old reading.
+    the arguments name no target in is asked about :data:`_NO_TARGET_ITEM`
+    (:data:`_NO_WRITE_TARGET_ITEM` in ``filesystem.write``), so an allow-mode
+    confinement refuses a pathless search or a non-edit write rather than never
+    being asked. Empty keeps the old reading.
+
+    ``shell_command`` is a shell call's host-recovered command. When set and the
+    title's own ``commands`` item is not already that command, the call is first
+    judged as the gate judged it before (the title and ``Running: <command>``),
+    and admitted if that admits it. Otherwise it and
+    each part of its chain (``chain_commands``) are the call's ``commands`` items,
+    judged like any other pair, so an allow-mode ``commands`` set admits a listed
+    command only when every chained part is listed too; a command that does not
+    split is asked about ``_UNSPLITTABLE_COMMAND_ITEM``, which no allow list holds.
+    Every other ``commands`` pair (the display title, a tool name) may refuse the
+    call only by an explicit deny. ``command_chains: each`` adds a per-command check
+    of every shell call at the gate, after this decision permits it
+    (:func:`command_chain_refusal`).
     """
     builtin = "tools" in own_scopes
     if (builtin and not (extra_titles or alias_groups)) or ("mcp" in own_scopes and not mcp_ref):
@@ -345,9 +386,12 @@ def gate_decision(
         return kept
 
     _grouped = {s for group in alias_groups for s in group if s}
-    pairs = (
-        _own(classify_tool_title(tool_title), identity=False) if tool_title not in _grouped else []
-    )
+    title_pairs = classify_tool_title(tool_title) if tool_title not in _grouped else ()
+    if mcp_identity_trusted and _mcp_title_restates_ref(tool_title, mcp_ref):
+        # The ``mcp__`` spelling of the trusted identity: deny-only (docstring).
+        off_scope.extend(title_pairs)
+        title_pairs = ()
+    pairs = _own(title_pairs, identity=False)
     # Additional NON-model-authored titles the caller holds for the same call --
     # e.g. the trusted ``_meta.kiro.toolName`` beside an LLM-authored display
     # title. They are classified here, in ONE decision, rather than asked as
@@ -377,12 +421,16 @@ def gate_decision(
             )
         ]
     arg_pairs = classify_tool_args(tool_kind, raw_params, diff_path)
+    # An Image read's files are judged beside what the argument scan yields,
+    # never in its place: they join after the marker and the title are decided.
+    image_pairs = classify_image_reads(raw_params)
     if builtin:
-        off_scope.extend(p for p in arg_pairs if p[0] not in own_scopes)
+        off_scope.extend(p for p in (*arg_pairs, *image_pairs) if p[0] not in own_scopes)
         arg_pairs = tuple(p for p in arg_pairs if p[0] in own_scopes)
+        image_pairs = tuple(p for p in image_pairs if p[0] in own_scopes)
         named = {scope for scope, _ in arg_pairs}
         arg_pairs += tuple(
-            (scope, _NO_TARGET_ITEM)
+            (scope, _NO_WRITE_TARGET_ITEM if scope == "filesystem.write" else _NO_TARGET_ITEM)
             for scope in own_scopes
             if scope not in ("tools", "mcp") and scope not in named
         )
@@ -392,9 +440,8 @@ def gate_decision(
     # when EVERY argument read target is anchored, though: a relative local
     # path is anchored at the gateway's working directory too, not where the
     # session reads it, and a marker (no target, truncated scan) names no file,
-    # so in those cases the title's pair is kept beside them. A batch entry
-    # that names no path (an Image read's ``image_paths``) has a target the
-    # scan does not list, so the title's pair is kept for it too.
+    # so in those cases the title's pair is kept beside them. An Image entry
+    # keeps the title's pair too; a batched one's images are judged beside it.
     arg_reads = [item for scope, item in arg_pairs if scope == "filesystem.read"]
     if (
         arg_reads
@@ -403,6 +450,7 @@ def gate_decision(
     ):
         pairs = [pair for pair in pairs if pair[0] != "filesystem.read"]
     pairs.extend(arg_pairs)
+    pairs.extend(image_pairs)
     if mcp_ref:
         pairs.append(("mcp", mcp_ref))
     # Order-preserving dedupe -- a caller whose title already equals its trusted
@@ -416,6 +464,51 @@ def gate_decision(
         for spelling in group
         if spelling
     }
+    if shell_command and (COMMANDS_SCOPE, shell_command) not in pairs:
+        # A shell call whose title does not carry its command (KAS titles it
+        # ``Run Command``). First the reading the gate had before this branch: the
+        # title and ``Running: <command>`` both judged in full. Whatever that
+        # admits stays admitted, so nothing it permitted is newly refused.
+        as_before = gate_decision(
+            ceiling,
+            profile,
+            tool_title,
+            tool_kind=tool_kind,
+            raw_params=raw_params,
+            diff_path=diff_path,
+            mcp_ref=mcp_ref,
+            mcp_identity_trusted=mcp_identity_trusted,
+            extra_titles=(*extra_titles, f"{_RUNNING_PREFIX}{shell_command}"),
+            alias_groups=alias_groups,
+            deny_aliases=deny_aliases,
+            own_scopes=own_scopes,
+        )
+        if as_before.permitted:
+            return as_before
+        # Otherwise the call is judged under ``commands`` on its recovered
+        # command, strictly, since anything admitted here is new permission. A
+        # title that does carry the command (kiro-cli's ``Running: <command>``)
+        # never reaches this branch and is judged as before. Every other
+        # ``commands`` item (the title, a tool name read as a command body) names
+        # no command, so it may refuse only by an explicit deny.
+        off_scope.extend(p for p in pairs if p[0] == COMMANDS_SCOPE)
+        pairs = [p for p in pairs if p[0] != COMMANDS_SCOPE]
+        for spelling, found in group_pairs.items():
+            off_scope.extend(p for p in found if p[0] == COMMANDS_SCOPE)
+            group_pairs[spelling] = [p for p in found if p[0] != COMMANDS_SCOPE]
+        # The whole command, so a deny glob meets every byte of it; and each part
+        # of the chain, because ``*`` in an allow glob also matches ``&&``, ``;``
+        # and ``|``, so ``git *`` alone would admit ``git status && <anything>``.
+        # A command that does not split into plain commands is asked about a
+        # marker no allow pattern lists, so an allow-mode set refuses it.
+        from kiro_crew.platform.allowed_commands import chain_commands
+
+        pairs.append((COMMANDS_SCOPE, shell_command))
+        parts = chain_commands(shell_command)
+        if parts is None:
+            pairs.append((COMMANDS_SCOPE, _UNSPLITTABLE_COMMAND_ITEM))
+        else:
+            pairs.extend((COMMANDS_SCOPE, part) for part in parts if part != shell_command)
     if not pairs and not alias_groups and not deny_aliases and not off_scope:
         return Decision(True, "title not name-gate-governed", rule="default")
     # Off-scope pairs of a proven non-shell call bind by explicit deny only.
@@ -493,6 +586,38 @@ def gate_decision(
         if refusal is not None:
             return refusal
     return Decision(True, "permitted by all mapped scopes", rule="rule2-intersect")
+
+
+def command_chain_refusal(
+    ceiling: Optional[GovernanceCeiling],
+    profile: Optional[Profile],
+    command: str,
+) -> Optional[Decision]:
+    """The ``command_chains: each`` refusal of a shell *command*, or None.
+
+    None unless the strictest of the two levels' ``command_chains`` is ``each``.
+    Then the whole command and each command of its chain (``chain_commands``) are
+    asked ``commands`` (:func:`resolve`); a command that does not split is asked
+    about ``_UNSPLITTABLE_COMMAND_ITEM``, which no allow pattern matches. The first
+    refusal is returned, naming the refusing item. A caller asks this only after its
+    own ``commands`` decision permitted the command, so ``each`` admits nothing
+    ``whole`` refuses.
+    """
+    chains = resolve_ordinal(ceiling, profile, COMMAND_CHAINS_SCOPE)
+    if chains is None or chains.value != "each":
+        return None
+    from kiro_crew.platform.allowed_commands import chain_commands
+
+    parts = chain_commands(command)
+    if parts is None:
+        items = [command, _UNSPLITTABLE_COMMAND_ITEM]
+    else:
+        items = [command, *(part for part in parts if part != command)]
+    for item in items:
+        decision = resolve(ceiling, profile, COMMANDS_SCOPE, item)
+        if not decision.permitted:
+            return replace(decision, item=item)
+    return None
 
 
 def resolve_pinned_commands(

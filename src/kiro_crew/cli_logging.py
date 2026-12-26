@@ -21,9 +21,12 @@ import os
 import queue
 import stat
 import sys
+import threading
+import time
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 
+from kiro_crew import console_streams
 from kiro_crew.cli_log_files import (
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
@@ -34,6 +37,8 @@ from kiro_crew.cli_log_files import (
     older_boot_logs,
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
+from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -238,9 +243,18 @@ def _redirect_fds_to(path: Path, fds: tuple[int, ...] = (1, 2)) -> None:
     except OSError:
         pass  # a broken std stream must not abort gateway boot
     try:
-        # 0o600: this is gateway.log, which is owner-only like the rest of the data
-        # home (kiro_crew.owner_only_files). Only applies when this creates it.
-        raw_fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # Windows: append-only access, so these raw writes and every other
+        # process's records on gateway.log never land on each other. Text mode,
+        # as the os.open below gives, so the raw writes keep their line endings.
+        # Shared for delete: fds 1 and 2 hold this handle for the gateway's whole
+        # run, and without it Windows refuses the next rollover's rename.
+        from kiro_crew.owner_only_files import open_append_only_fd
+
+        raw_fd = open_append_only_fd(path, text=True, share_delete=True)
+        if raw_fd is None:
+            # 0o600: this is gateway.log, which is owner-only like the rest of the data
+            # home (kiro_crew.owner_only_files). Only applies when this creates it.
+            raw_fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     except OSError:
         return
     try:
@@ -321,15 +335,172 @@ class _CliLogQueueHandler(QueueHandler):
 
 # Commands that run an asyncio event loop for hours -- the ones the loop-stall
 # watchdog guards. Only these need file-handler I/O moved off the calling
-# thread, and none of them ever exec-over-self, so the atexit / bounded
-# force-exit drains cover every exit path they have. Short-lived CLI verbs
-# keep synchronous handlers: several replace the process via ``os.exec*``
-# (``logs -f`` -> tail/journalctl, ``config edit`` -> $EDITOR, ``pod exec``),
+# thread. The atexit and bounded hard-exit drains cover how they exit, and the
+# gateway's in-place exec writes the queue first (``flush_log_queue_before_exec``).
+# Short-lived CLI verbs keep synchronous handlers: several replace the process via
+# ``os.exec*`` (``logs -f`` -> tail/journalctl, ``pod exec``),
 # which skips atexit and would strand queued records -- and none of them runs
 # an event loop, so the queue buys them nothing.
 _LONG_LIVED_COMMANDS = {"serve", "gateway", "chat", None}
 
+
+class _FileLogQueueListener(QueueListener):
+    """The ``gateway.log`` listener; a :class:`threading.Event` on its queue is a flush barrier.
+
+    The listener handles its queue in order on one thread, so the event is set once
+    every record queued before it is written: :func:`_flush_file_log_queue`.
+    """
+
+    def handle(self, record: logging.LogRecord | threading.Event) -> None:
+        if isinstance(record, threading.Event):
+            record.set()
+        else:
+            super().handle(record)
+
+
 _LOG_QUEUE_LISTENER: QueueListener | None = None
+
+# The servers the loop-stall watchdog guards. A foreground one echoes to a
+# terminal or pipe, and a write there blocks for as long as the reader stops
+# reading (output paused with Ctrl-S, a stalled terminal app, an undrained
+# pipe). So their console echo also runs on a listener thread, behind a
+# bounded queue that drops records once full: ``gateway.log`` has every one.
+# ``chat`` keeps its synchronous echo: its terminal is the conversation, so
+# a log line must land in order with the chat's own output.
+_CONSOLE_OFF_LOOP_COMMANDS = {"serve", "gateway"}
+_CONSOLE_QUEUE_MAX = 10_000
+_CONSOLE_DRAIN_TIMEOUT = 2.0
+
+_CONSOLE_QUEUE_LISTENER: "_ConsoleQueueListener | None" = None
+
+
+class _ConsoleQueueHandler(_CliLogQueueHandler):
+    """Never blocks and never grows past its queue: a full queue drops the record."""
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            # Not handleError: its traceback goes to the very stderr that stopped reading.
+            pass
+
+
+class _ConsoleQueueListener(QueueListener):
+    """The console echo's listener, with a stop that gives up at a deadline."""
+
+    def __init__(
+        self, bounded: "queue.Queue[logging.LogRecord | None]", *handlers: logging.Handler
+    ) -> None:
+        # respect_handler_level: a service's stderr file echoes WARNING and up only.
+        super().__init__(bounded, *handlers, respect_handler_level=True)
+        self.bounded = bounded
+
+    def stop_within(self, deadline: float) -> None:
+        end = time.monotonic() + deadline  # one budget for the put and the join
+        try:
+            self.bounded.put(None, timeout=deadline)  # None is QueueListener's stop sentinel
+        except queue.Full:
+            _forget_at_shutdown(self.handlers)  # the reader is stuck; nothing more would land
+            return
+        thread = self._thread
+        if thread is not None:
+            thread.join(max(0.0, end - time.monotonic()))
+            if thread.is_alive():
+                _forget_at_shutdown(self.handlers)
+            else:
+                self._thread = None  # what QueueListener.stop leaves behind
+                _release_own_streams(self.handlers)
+
+
+def _forget_at_shutdown(handlers: "tuple[logging.Handler, ...]") -> None:
+    """Take abandoned console handlers off ``logging.shutdown``'s list.
+
+    The stuck write still holds each handler's lock, and ``logging.shutdown``
+    (the last atexit hook) takes every registered handler's lock, so exit
+    would wait on the terminal after all. ``_handlerList`` and ``_lock`` are
+    private but stable across 3.12-3.14.
+    """
+    abandoned = {id(h) for h in handlers}
+    with logging._lock:  # type: ignore[attr-defined]
+        logging._handlerList[:] = [  # type: ignore[attr-defined]
+            ref
+            for ref in logging._handlerList  # type: ignore[attr-defined]
+            if id(ref()) not in abandoned
+        ]
+
+
+def _stop_console_queue_listener(timeout: float | None = None) -> None:
+    """Drain the console echo for at most ``timeout`` seconds, never longer.
+
+    The console may be the thing that stopped reading, so exit must not wait
+    on it: the listener thread is a daemon and is left behind when the
+    deadline passes.
+    """
+    global _CONSOLE_QUEUE_LISTENER
+    listener, _CONSOLE_QUEUE_LISTENER = _CONSOLE_QUEUE_LISTENER, None
+    if listener is None:
+        return
+    try:
+        listener.stop_within(_CONSOLE_DRAIN_TIMEOUT if timeout is None else timeout)
+    except Exception:
+        return  # interpreter-teardown races must not raise
+
+
+def _move_console_echo_off_loop() -> None:
+    """Put the root logger's console handlers behind a bounded queue listener."""
+    global _CONSOLE_QUEUE_LISTENER
+    root = logging.getLogger()
+    console = [h for h in root.handlers if type(h) is logging.StreamHandler]
+    if not console:
+        return
+    for handler in console:
+        root.removeHandler(handler)
+        _own_stream(handler)
+    bounded: "queue.Queue[logging.LogRecord | None]" = queue.Queue(maxsize=_CONSOLE_QUEUE_MAX)
+    _CONSOLE_QUEUE_LISTENER = _ConsoleQueueListener(bounded, *console)
+    _CONSOLE_QUEUE_LISTENER.start()
+    root.addHandler(_ConsoleQueueHandler(bounded))
+
+
+def _own_stream(handler: logging.StreamHandler) -> None:  # type: ignore[type-arg]
+    """Point a console handler at its own copy of stderr's descriptor.
+
+    A write stuck on the terminal holds the stream's buffer lock. On ``sys.stderr``
+    that lock is the one interpreter finalization flushes under, and it aborts
+    after a second when it cannot take it; on a private stream it blocks nothing.
+    """
+    if handler.stream is not sys.stderr:
+        return
+    try:
+        fd = sys.stderr.fileno()
+        own = open(  # noqa: SIM115 -- lives as long as the handler
+            os.dup(fd),
+            "w",
+            buffering=1,
+            encoding=sys.stderr.encoding or "utf-8",
+            errors="backslashreplace",
+        )
+    except (AttributeError, OSError, ValueError):
+        return  # no real descriptor (a test capture, a closed stream): keep the original
+    handler.setStream(own)
+    setattr(handler, _OWN_STREAM_ATTR, own)
+
+
+_OWN_STREAM_ATTR = "_kirocrew_own_stream"
+
+
+def _release_own_streams(handlers: "tuple[logging.Handler, ...]") -> None:
+    """After a clean drain, point handlers back at ``sys.stderr`` and close their copies."""
+    for handler in handlers:
+        own = getattr(handler, _OWN_STREAM_ATTR, None)
+        if own is None or not isinstance(handler, logging.StreamHandler):
+            continue
+        delattr(handler, _OWN_STREAM_ATTR)
+        try:
+            handler.setStream(sys.stderr)  # flushes the copy first
+            own.close()
+        except (OSError, ValueError):
+            pass  # a broken stream must not block shutdown
 
 
 def _stop_log_queue_listener(timeout: float | None = None) -> None:
@@ -346,7 +517,24 @@ def _stop_log_queue_listener(timeout: float | None = None) -> None:
     wedged disk cannot hang the force exit. When the thread does not finish
     in time, flush/close are skipped — they would block on the same wedged
     handler.
+
+    The ``gateway.log`` tail drains first; the console echo gets only what is
+    left of ``timeout``, so a terminal that stopped reading never costs the
+    file the records a post-mortem needs most. Queued ``print()`` text comes last.
     """
+    started = time.monotonic()
+    try:
+        _stop_file_log_listener(timeout)
+    finally:
+        if timeout is None:
+            _stop_console_queue_listener()
+            console_streams.drain_console(_CONSOLE_DRAIN_TIMEOUT)
+        else:
+            _stop_console_queue_listener(max(0.0, timeout - (time.monotonic() - started)))
+            console_streams.drain_console(max(0.0, timeout - (time.monotonic() - started)))
+
+
+def _stop_file_log_listener(timeout: float | None) -> None:
     global _LOG_QUEUE_LISTENER
     listener, _LOG_QUEUE_LISTENER = _LOG_QUEUE_LISTENER, None
     if listener is None:
@@ -400,6 +588,161 @@ async def drain_log_queue_before_hard_exit(timeout: float = 2.0) -> None:
         pass  # includes TimeoutError: reaching the exit is what matters
 
 
+def _flush_file_log_queue(timeout: float) -> bool:
+    """Wait up to *timeout* for every record queued so far to reach ``gateway.log``.
+
+    Unlike :func:`_stop_file_log_listener` the listener keeps running, so whatever
+    is logged next is still written. Returns whether the queued records got there.
+    """
+    listener = _LOG_QUEUE_LISTENER
+    if listener is None:
+        return True
+    written = threading.Event()
+    listener.queue.put_nowait(written)
+    return written.wait(timeout)
+
+
+async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
+    """Write the queued log tail and ``print()`` text before an in-place exec; never raises.
+
+    The exec runs no ``atexit`` handler, so the records still queued would die with
+    the image. :func:`drain_log_queue_before_hard_exit` would stop the listener, and an
+    exec that fails still logs why before it exits, so this one waits for the queue
+    instead. On the teardown pool under an outer deadline, as that drain is.
+    """
+    from kiro_crew.executors import subprocess_executor
+
+    def _flush() -> None:
+        end = time.monotonic() + timeout
+        _flush_file_log_queue(timeout)
+        console_streams.drain_console(max(0.0, end - time.monotonic()))
+
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(subprocess_executor(), _flush),
+            timeout=timeout + 1.0,
+        )
+    except Exception:
+        pass  # includes TimeoutError: the exec goes on
+
+
+def _under_kiro_crew(name: str) -> bool:
+    """Whether logger *name* sits under the ``kiro_crew`` logger, by name or by parent.
+
+    An admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so its records reach every
+    ``kiro_crew`` handler although the name does not say so.
+    """
+    if name == "kiro_crew" or name.startswith("kiro_crew."):
+        return True
+    kiro_crew = logging.getLogger("kiro_crew")
+    node = logging.Logger.manager.loggerDict.get(name)
+    while isinstance(node, logging.Logger):
+        if node is kiro_crew:
+            return True
+        node = node.parent
+    return False
+
+
+def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
+    """False for an internal ``kiro_crew`` record below ERROR, which is already in ``gateway.log``.
+
+    Still echoed: the command's own logger *own*; a ``SECURITY:`` warning, which
+    must stay loud (SEC-009); and a third-party record, which reaches no file.
+    """
+    name = record.name
+    if record.levelno >= logging.ERROR or name == own:
+        return True
+    return not _under_kiro_crew(name) or str(record.msg).startswith("SECURITY")
+
+
+def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
+    """False for a record marked ``GATEWAY_LOG_ONLY``.
+
+    Such a notice describes the install, not the command, so a short-lived
+    command's terminal would repeat it on every run. The gateway's own log still
+    carries it, and ``-v`` still echoes it.
+    """
+    return not getattr(record, GATEWAY_LOG_ONLY, False)
+
+
+_CONSOLE_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+class _GatewayConsoleFormatter(logging.Formatter):
+    """The tracebacks of a config file that is not UTF-8 stay in ``gateway.log``."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)  # the console queue has put a traceback in the message
+        return text.partition("\nTraceback (")[0] if NOT_UTF8_AT in text else text
+
+
+def _chat_console_filter(record: logging.LogRecord) -> bool:
+    """The ``kirocrew chat`` terminal without ``-v``: chat's own warnings explain a
+    refusal its on-screen notice tells the user to fix."""
+    return _kept_on_console(record, "kiro_crew.cli_chat")
+
+
+class _CountingConsoleFilter(logging.Filter):
+    """The ``kirocrew doctor`` or ``kirocrew cloud`` terminal without ``-v``; counts
+    what it keeps off it."""
+
+    held_back = 0
+    lowest_held = logging.CRITICAL
+
+    def __init__(self, own: str) -> None:
+        super().__init__()
+        self.own = own
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _kept_on_console(record, self.own):
+            return True
+        self.held_back += 1
+        self.lowest_held = min(self.lowest_held, record.levelno)
+        return False
+
+    @property
+    def flag(self) -> str:
+        """The flag that shows them: -v sets INFO whatever agent.log_level says, so a
+        DEBUG record needs -vv."""
+        return "-vv" if self.lowest_held < logging.INFO else "-v"
+
+
+def _held_back_by(own: str) -> _CountingConsoleFilter | None:
+    """The console filter for logger *own*'s command, when it kept any record off."""
+    for handler in logging.getLogger().handlers:
+        for f in handler.filters:
+            if isinstance(f, _CountingConsoleFilter) and f.own == own and f.held_back:
+                return f
+    return None
+
+
+def print_doctor_held_back_line() -> None:
+    """Doctor's last line, when its console filter kept any record off the terminal."""
+    held = _held_back_by("kiro_crew.cli_doctor")
+    if held is not None:
+        print(
+            f"{held.held_back} log record(s) went only to gateway.log; "
+            f"`kirocrew {held.flag} doctor` shows them"
+        )
+
+
+def print_cloud_held_back_line() -> None:
+    """Cloud's last line, when its console filter kept any record off the terminal.
+
+    On stderr, where those records would have gone: a verb's stdout can be a document
+    (``iam-policy``). It names the file, where those records already are: rerunning a
+    verb such as ``launch`` to see them changes AWS.
+    """
+    held = _held_back_by("kiro_crew.cli_cloud")
+    if held is not None:
+        print(
+            f"{held.held_back} log record(s) went only to {config_dir() / 'gateway.log'}; "
+            f"with `kirocrew {held.flag} cloud` they also show on the terminal",
+            file=sys.stderr,
+        )
+
+
 def _setup_cli_logging(command: str | None, verbose: int) -> None:
     """Configure console echo + persistent ``gateway.log`` logging.
 
@@ -430,7 +773,9 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     In every shape the ``kiro_crew`` logger is the SINGLE level gate: the file
     handler and the queue handler carry no level of their own, so a runtime
     ``agent.log_level`` change (``handlers/updates_streams.py::apply_log_level``) that
-    moves the logger reaches ``gateway.log`` with nothing else to update.
+    moves the logger reaches ``gateway.log`` with nothing else to update. An
+    admitted companion's top-level logger is made a child of ``kiro_crew``
+    (``platform.discovery._log_through_kiro_crew``), so the same gate covers it.
 
     Only the ``gateway`` command rotates ``gateway.log``. Every other process
     writes through ``_AppendOnlyLogFileHandler``, which never rotates and holds
@@ -457,7 +802,7 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     else:
         logging.basicConfig(
             level=logging.WARNING,  # third-party libs stay quiet
-            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            format=_CONSOLE_FORMAT,
             datefmt="%H:%M:%S",
         )
         if command == "gateway" and _fd_is_regular_file(2):
@@ -468,6 +813,15 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
                     handler.setLevel(logging.WARNING)
+        if verbose == 0:
+            # Before the config load below, which is where the notice is said.
+            for handler in logging.getLogger().handlers:
+                if type(handler) is logging.StreamHandler:
+                    if command == "gateway":
+                        handler.addFilter(lambda r: not getattr(r, NOT_UTF8_NOTICE, False))
+                        handler.setFormatter(_GatewayConsoleFormatter(_CONSOLE_FORMAT, "%H:%M:%S"))
+                    else:
+                        handler.addFilter(_not_a_terminal_notice)
     # Kiro Crew loggers: --verbose CLI flag takes precedence, otherwise
     # fall back to the persistent log_level from config.
     if verbose == 0:
@@ -519,6 +873,11 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     except OSError as exc:
         if detached:
             raise
+        # The console is now the only log; a server still must not write it
+        # from the event loop. Move it first, so the warning below is queued too.
+        if command in _CONSOLE_OFF_LOOP_COMMANDS:
+            _move_console_echo_off_loop()
+            atexit.register(_stop_log_queue_listener)
         logging.getLogger("kiro_crew").warning(
             "persistent log file %s unavailable (%s); continuing with console logging only",
             log_file,
@@ -554,23 +913,42 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     # hooks the log-record FACTORY, upstream of any handler.
     if command in _LONG_LIVED_COMMANDS:
         global _LOG_QUEUE_LISTENER
+        # Re-entrant call: basicConfig was a no-op (root still held the console
+        # queue handler), so the console handlers come back from the old listener.
+        prior_console = list(_CONSOLE_QUEUE_LISTENER.handlers) if _CONSOLE_QUEUE_LISTENER else []
         _stop_log_queue_listener()  # re-entrant call (tests): retire the old thread
         for lgr in (logging.getLogger(), logging.getLogger("kiro_crew")):
             for stale in [h for h in lgr.handlers if isinstance(h, _CliLogQueueHandler)]:
                 lgr.removeHandler(stale)  # re-entrant call: orphaned producer
-        log_queue: "queue.SimpleQueue[logging.LogRecord]" = queue.SimpleQueue()
+        for handler in prior_console:
+            logging.getLogger().addHandler(handler)
+        log_queue: "queue.SimpleQueue[logging.LogRecord | threading.Event]" = queue.SimpleQueue()
         # No level on the queue handler either, and no handler-level re-check at
         # dequeue: the loggers decide what enters the queue, and everything that
         # enters is written. A level here would be a second copy of `level` that
         # the runtime applier does not move; a re-check at dequeue would judge
         # records already queued by a level set after they were logged.
         queue_handler = _CliLogQueueHandler(log_queue)
-        _LOG_QUEUE_LISTENER = QueueListener(log_queue, fh)
+        _LOG_QUEUE_LISTENER = _FileLogQueueListener(log_queue, fh)
         _LOG_QUEUE_LISTENER.start()
         atexit.register(_stop_log_queue_listener)
         target_logger.addHandler(queue_handler)
+        if command in _CONSOLE_OFF_LOOP_COMMANDS and not detached:
+            _move_console_echo_off_loop()
     else:
         target_logger.addHandler(fh)
+
+    # The chat terminal is the conversation, and doctor's and cloud's are their
+    # reports: without -v each shows our errors only. After the file handler, so a
+    # log file that cannot open keeps the full echo.
+    if command in ("chat", "doctor", "cloud") and verbose == 0:
+        for handler in logging.getLogger().handlers:
+            if type(handler) is logging.StreamHandler:
+                handler.addFilter(
+                    _chat_console_filter
+                    if command == "chat"
+                    else _CountingConsoleFilter(f"kiro_crew.cli_{command}")
+                )
 
     # Install secret redaction filter — scrubs Bearer tokens from all kiro_crew
     # log output before it reaches any handler. The filter also accepts literal

@@ -59,7 +59,7 @@ class TestLearnCli:
         with _LearnHarness() as h:
             h.vs.write_lesson.return_value = LessonWriteResult(LessonWriteOutcome.INSERTED)
             cc._learn(_ns(learn_action="add", rule="do x", category="tool", negative="not y"))
-        h.vs.write_lesson.assert_called_once_with("do x", "tool", "not y")
+        h.vs.write_lesson.assert_called_once_with("do x", "tool", "not y", applies=None)
         h.jsonl.save.assert_not_called()
         h.vs.close.assert_called_once()
         assert "Saved: do x (not y) [tool]" in capsys.readouterr().out
@@ -218,12 +218,12 @@ class TestLearnCli:
             h.jsonl.remove.assert_not_called()
         assert "does not name a usable scope" in capsys.readouterr().err
 
-    def test_unknown_action_prints_usage_and_closes_store(
+    def test_no_verb_prints_usage_without_opening_the_store(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         with _LearnHarness() as h:
             cc._learn(_ns(learn_action=None))
-        h.vs.close.assert_called_once()
+        h.vs.init.assert_not_called()
         assert "Usage: kirocrew learn" in capsys.readouterr().out
 
 
@@ -380,6 +380,34 @@ class TestMemoryCli:
             cc._memory_cmd(_ns(mem_action="audit"))
         assert "1 suspicious entries" in capsys.readouterr().out
 
+    def test_audit_prints_a_finding_without_its_control_codes(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        findings = [
+            {"type": "semantic", "key": "k\x1b[31mey", "warning": "w", "value": "v\x1b]0;x\x07al"}
+        ]
+        with _MemHarness(), patch("kiro_crew.cli_commands.scan_memory", return_value=findings):
+            cc._memory_cmd(_ns(mem_action="audit"))
+        out = capsys.readouterr().out
+        assert "1 suspicious entries" in out
+        assert "\x1b" not in out and "\x07" not in out
+
+    def test_audit_preview_keeps_a_phrase_after_many_newlines(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The 120-character cut counts the stored text, not its escaped newlines.
+        findings = [
+            {
+                "type": "lesson",
+                "key": "k",
+                "warning": "w",
+                "value": "Step: ok\n" * 11 + "you are now",
+            }
+        ]
+        with _MemHarness(), patch("kiro_crew.cli_commands.scan_memory", return_value=findings):
+            cc._memory_cmd(_ns(mem_action="audit"))
+        assert "you are now" in capsys.readouterr().out
+
     def test_export_to_stdout(self, capsys: pytest.CaptureFixture[str]) -> None:
         with _MemHarness() as h:
             h.store.get_all_semantic.return_value = [{"key": "a"}]
@@ -522,6 +550,29 @@ class TestMemoryCli:
             cc._memory_cmd(_ns(mem_action="bogus"))
         h.store.close.assert_called_once()
         assert "Usage: kirocrew memory" in capsys.readouterr().out
+
+    def test_no_verb_lists_every_verb_and_creates_no_store(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import argparse
+
+        from kiro_crew.cli_parser_agent import register_memory_parser
+        from kiro_crew.config.loader import config_dir
+        from kiro_crew.memory_stores import MEMORY_DB_FILE
+
+        commands = argparse.ArgumentParser().add_subparsers(dest="command")
+        register_memory_parser(commands)
+        verbs = next(
+            a
+            for a in commands.choices["memory"]._actions
+            if isinstance(a, argparse._SubParsersAction)
+        ).choices
+        cc._memory_cmd(_ns(mem_action=None))
+        out = capsys.readouterr().out
+        assert out.startswith("Usage: kirocrew memory {")
+        listed = out.strip().split("{", 1)[1].rstrip("}").split("|")
+        assert sorted(listed) == sorted(verbs)
+        assert not (config_dir() / MEMORY_DB_FILE).exists()
 
 
 # ── artifact subcommands ──
@@ -1082,13 +1133,14 @@ class TestTelemetryCli:
         assert exc.value.code == 1
         assert "Unknown telemetry action" in capsys.readouterr().err
 
-    def test_disable_writes_config_and_acks_privacy(
+    def test_disable_writes_both_switches_only(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         path = tmp_path / "config.json"
         path.write_text(json.dumps({"agent": {"model": "auto"}}), encoding="utf-8")
         effective = KiroCrewConfig()
         effective.telemetry.beacon_enabled = False
+        effective.telemetry.enabled = False
         with (
             patch.object(KiroCrewConfig, "load", return_value=effective),
             patch("kiro_crew.cli_commands.config_path", return_value=path),
@@ -1099,7 +1151,9 @@ class TestTelemetryCli:
             cc._telemetry(_ns(telemetry_action="disable"))
         data = json.loads(path.read_text())
         assert data["telemetry"]["beacon_enabled"] is False
-        assert data["dashboard"]["privacy_acked"] is True
+        # Both switches: "disable" turns usage data off, not only the heartbeat.
+        assert data["telemetry"]["enabled"] is False
+        assert "dashboard" not in data
         # Unrelated sections survive the rewrite.
         assert data["agent"] == {"model": "auto"}
         assert "DISABLED" in capsys.readouterr().out
@@ -1108,6 +1162,7 @@ class TestTelemetryCli:
         path = tmp_path / "nested" / "config.json"
         effective = KiroCrewConfig()
         effective.telemetry.beacon_enabled = True
+        effective.telemetry.enabled = True
         with (
             patch.object(KiroCrewConfig, "load", return_value=effective),
             patch("kiro_crew.cli_commands.config_path", return_value=path),
@@ -1115,7 +1170,10 @@ class TestTelemetryCli:
         ):
             beacon.is_governance_pinned_off.return_value = False
             cc._telemetry(_ns(telemetry_action="enable"))
-        assert json.loads(path.read_text())["telemetry"]["beacon_enabled"] is True
+        written = json.loads(path.read_text())
+        assert written["telemetry"]["beacon_enabled"] is True
+        assert written["telemetry"]["enabled"] is True
+        assert "dashboard" not in written
 
     def test_enable_refused_when_governance_pins_off(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1187,6 +1245,7 @@ class TestTelemetryCli:
         path.write_text("{}", encoding="utf-8")
         still_on = KiroCrewConfig()
         still_on.telemetry.beacon_enabled = True
+        still_on.telemetry.enabled = False
         with (
             patch.object(KiroCrewConfig, "load", return_value=still_on),
             patch("kiro_crew.cli_commands.config_path", return_value=path),
@@ -1252,8 +1311,20 @@ def _scenario_result(passed: bool = True, *, turn: Any | None = None) -> Any:
     turns = [turn] if turn is not None else []
     return SimpleNamespace(
         passed=passed,
+        status="PASS" if passed else "FAIL",
         sessions=[SimpleNamespace(turns=turns)],
         summary=lambda: {"passed": passed},
+    )
+
+
+def _turn(assertion: Any, ok: bool) -> Any:
+    """A turn that ran without an error and holds *assertion* at *ok*."""
+    return SimpleNamespace(
+        assertion_results=[(assertion, ok)],
+        assertion_notes=[],
+        user_message="hi",
+        agent_response="hello",
+        error="",
     )
 
 
@@ -1507,11 +1578,7 @@ print("wrote=" + report_path.name + "," + json_path.name)
     ) -> None:
         monkeypatch.chdir(tmp_path)
         assertion = SimpleNamespace(type=AssertionType.JUDGE, value="was it helpful")
-        turn = SimpleNamespace(
-            assertion_results=[(assertion, False)],
-            user_message="hi",
-            agent_response="hello",
-        )
+        turn = _turn(assertion, False)
         with (
             _EvalHarness([_scenario_result(True, turn=turn)]) as h,
             patch("kiro_crew.cli_commands.load_scenario", return_value=_scenario()),
@@ -1529,11 +1596,7 @@ print("wrote=" + report_path.name + "," + json_path.name)
     ) -> None:
         monkeypatch.chdir(tmp_path)
         assertion = SimpleNamespace(type=AssertionType.JUDGE, value=None)
-        turn = SimpleNamespace(
-            assertion_results=[(assertion, True)],
-            user_message="hi",
-            agent_response="hello",
-        )
+        turn = _turn(assertion, True)
         with (
             _EvalHarness([_scenario_result(True, turn=turn)]) as h,
             patch(
@@ -1553,11 +1616,7 @@ print("wrote=" + report_path.name + "," + json_path.name)
     ) -> None:
         monkeypatch.chdir(tmp_path)
         assertion = SimpleNamespace(type=AssertionType.CONTAINS, value="x")
-        turn = SimpleNamespace(
-            assertion_results=[(assertion, False)],
-            user_message="hi",
-            agent_response="hello",
-        )
+        turn = _turn(assertion, False)
         with (
             _EvalHarness([_scenario_result(True, turn=turn)]) as h,
             patch("kiro_crew.cli_commands.load_scenario", return_value=_scenario()),

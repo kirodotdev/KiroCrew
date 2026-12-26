@@ -88,7 +88,14 @@ describe('FilesHomePanel header', () => {
   it('titles the tab and names the project by its last path segment', () => {
     mount()
     expect(screen.getByText('Files')).toBeInTheDocument()
-    expect(screen.getByText('my-project')).toHaveAttribute('title', DIR)
+    // The full path shows in the shared bubble on keyboard focus, and is the name's
+    // description, never only a native `title` the desktop app may not paint.
+    const name = screen.getByText('my-project')
+    expect(name).toHaveAttribute('title', '')
+    expect(name).toHaveAttribute('tabindex', '0')
+    expect(document.getElementById(name.getAttribute('aria-describedby') ?? '')).toHaveTextContent(DIR)
+    fireEvent.focus(name)
+    expect(screen.getByRole('tooltip')).toHaveTextContent(DIR)
   })
 
   it('ignores trailing slashes when naming the project', () => {
@@ -98,7 +105,7 @@ describe('FilesHomePanel header', () => {
 
   it('falls back to the whole path when it has no name segment', () => {
     mount('/')
-    expect(screen.getByTitle('/')).toHaveTextContent('/')
+    expect(screen.getByText('/')).not.toHaveAttribute('aria-describedby')
   })
 
   it('drops the project name and its actions when no directory is set', () => {
@@ -259,7 +266,7 @@ describe('FilesHomePanel tree availability', () => {
   })
 
   it.each([
-    ['a deadline', Object.assign(new Error('deadline'), { name: 'TimeoutError' }), "Couldn't load the file tree"],
+    ['a deadline', Object.assign(new Error('deadline'), { name: 'TimeoutError' }), 'Loading the file tree timed out. A git repository or a smaller folder loads faster'],
     ['a refused root', { code: 'unknown_project_dir' }, 'Folder not found'],
   ])('takes the same error arm on %s as on any other failed read', async (_label, failure, copy) => {
     // `useTreeState` splits failures into `recoverable` and `error` for FolderPanel's

@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -38,15 +39,19 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import live
 from kiro_crew.config.loader import (
     CRED_WEIXIN_TOKEN,
+    ConfigReadError,
     KiroCrewConfig,
+    PendingEditBlocksSave,
     _env_name_key,
     apply_env_credential_changes,
     config_path,
     env_bom_prefix,
     env_path,
-    read_config_text,
+    read_endorsed_config_text,
     read_env_text,
+    update_config_locked,
 )
+from kiro_crew.dashboard.channel_config_read import run_channel_read
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -59,6 +64,7 @@ from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 from kiro_crew.dashboard.handlers.messaging import is_direct_local_request
 from kiro_crew.hidden_leaf_staging import EnvStagingRefused, publish_env
 from kiro_crew.weixin.client import ILINK_BASE_URL, WeixinClient
+from kiro_crew.weixin.client import _resolve_proxy as _resolve_weixin_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +299,7 @@ def _restore_env_entry(key: str, prior_lines: list[str], written_line: str) -> N
     _atomic_write(ep, env_bom_prefix(ep) + "\n".join(out) + ("\n" if out else ""), secret=True)
 
 
-def _commit_credential_and_config(cp: Path, serialized: str, token: str) -> None:
+def _commit_credential_and_config(cp: Path, staged: Dict[str, Any], token: str) -> None:
     """Write the credential then the config, rolling the credential back on failure.
 
     These are two separate files, so the pair cannot be replaced atomically.
@@ -341,7 +347,10 @@ def _commit_credential_and_config(cp: Path, serialized: str, token: str) -> None
         prior_text, written_text = _write_env_secret(CRED_WEIXIN_TOKEN, token)
         prior_entry = _env_entry_lines(CRED_WEIXIN_TOKEN, prior_text)
         try:
-            _atomic_write(cp, serialized)
+            # Through the config writer, so the endorsed copy is updated with the file
+            # and the sign-in takes effect at once rather than being held as an
+            # outside edit. *staged* was read under the caller's config lock.
+            update_config_locked(cp, mutate=lambda _current: staged, stamp_meta=False)
         except BaseException:
             try:
                 if prior_text is not None and _env_file_text(ep) == written_text:
@@ -376,8 +385,8 @@ def _commit_credential_and_config(cp: Path, serialized: str, token: str) -> None
         os.close(lock_fd)
 
 
-def _stage_weixin_config(*, account_id: str, base_url: str) -> tuple[Path, str]:
-    """Parse config.json and return ``(path, serialized)`` with the weixin patch.
+def _stage_weixin_config(*, account_id: str, base_url: str) -> tuple[Path, Dict[str, Any]]:
+    """Parse config.json and return ``(path, document)`` with the weixin patch.
 
     Parsing/serializing is separated from writing so the caller can validate the
     config BEFORE overwriting the credential: a corrupt ``config.json`` must not
@@ -390,10 +399,13 @@ def _stage_weixin_config(*, account_id: str, base_url: str) -> tuple[Path, str]:
     """
     cp = config_path()
     data: Dict[str, Any] = {}
-    if cp.exists():
-        data = json.loads(read_config_text(cp))
-        if not isinstance(data, dict):
-            raise ValueError("config.json is not a JSON object")
+    try:
+        # Starts from what the load reads, so this write cannot endorse a held hand edit.
+        data = json.loads(read_endorsed_config_text(cp))
+    except FileNotFoundError:
+        pass
+    if not isinstance(data, dict):
+        raise ValueError("config.json is not a JSON object")
     weixin = data.get("weixin")
     if not isinstance(weixin, dict):
         weixin = {}
@@ -402,7 +414,7 @@ def _stage_weixin_config(*, account_id: str, base_url: str) -> tuple[Path, str]:
     if base_url:
         weixin["base_url"] = base_url
     data["weixin"] = weixin
-    return cp, json.dumps(data, ensure_ascii=False, indent=2)
+    return cp, data
 
 
 async def weixin_qr_start(request: web.Request) -> web.Response:
@@ -413,12 +425,20 @@ async def weixin_qr_start(request: web.Request) -> web.Response:
     must never be able to start one — it could scan the returned code with its own
     WeChat account and take over the channel.
     """
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {"error": "read-only from remote sessions (local machine only)"}, status=403
         )
     _prune_sessions()
-    client = WeixinClient(token="", base_url=ILINK_BASE_URL)
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(_resolve_weixin_proxy) or ""
+    client = WeixinClient(token="", base_url=ILINK_BASE_URL, proxy=proxy)
     try:
         await client.connect()
         resp = await client.get_bot_qrcode()
@@ -495,8 +515,8 @@ async def weixin_qr_status(request: web.Request) -> web.Response:
         # Parse + stage the config FIRST: if config.json is corrupt we must fail
         # before touching the credential, otherwise a re-login would replace a
         # working token and then abort, losing it.
-        cp, serialized = _stage_weixin_config(account_id=account_id, base_url=base_url)
-        _commit_credential_and_config(cp, serialized, token)
+        cp, staged = _stage_weixin_config(account_id=account_id, base_url=base_url)
+        _commit_credential_and_config(cp, staged, token)
 
     try:
         # Both writes touch shared stores (.env + config.json) that other config
@@ -523,6 +543,10 @@ async def weixin_qr_status(request: web.Request) -> web.Response:
         # message names the directory and its fix.
         logger.warning("weixin: QR sign-in not saved: %s", exc)
         return web.json_response({"error": str(exc), "code": "env_staging_refused"}, status=409)
+    except PendingEditBlocksSave:
+        # config.json has a change pending owner review: the credential was rolled
+        # back, and the dashboard chain answers 409 with the code the UI translates.
+        raise
     except Exception as exc:
         # A corrupt config.json or an un-restrictable credential file must NOT be
         # reported as a successful sign-in.
@@ -548,6 +572,12 @@ def setup_weixin_routes(app: web.Application) -> None:
 
 async def weixin_config_get(request: web.Request) -> web.Response:
     """GET /api/weixin/config — status + policy. Never returns the credential."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.config.read")
+    if owner_denied is not None:
+        return owner_denied
 
     def _load() -> tuple[Any, bool]:
         cfg = KiroCrewConfig.load()
@@ -560,7 +590,7 @@ async def weixin_config_get(request: web.Request) -> web.Response:
         return cfg.weixin, bool(creds.get(CRED_WEIXIN_TOKEN, "") or cfg.weixin.token)
 
     # Off-loop: both config.json and the .env credential store are read from disk.
-    wx, has_cred = await asyncio.to_thread(_load)
+    wx, has_cred = await run_channel_read(_load)
     state = request.app.get("state")
     return web.json_response(
         {
@@ -580,12 +610,38 @@ async def weixin_config_get(request: web.Request) -> web.Response:
     )
 
 
+# The two shapes an iLink peer id takes: ``wxid_…`` and ``<opaque>@im.<kind>``
+# (``…@im.wechat`` for a person, ``…@im.bot`` for a bot identity).
+_ILINK_PEER_ID = re.compile(r"(?:wxid_[A-Za-z0-9_-]+|[^\s@]+@im\.[A-Za-z0-9.]+)\Z")
+
+
+def _is_ilink_peer_id(value: str) -> bool:
+    """True when *value* has the shape of an id iLink reports for a sender.
+
+    The transport matches an inbound sender against the allow-list by exact
+    string, so an entry of any other shape -- the WeChat handle shown in a
+    profile, a nickname, a phone number -- can never match and would leave the
+    allow-list authorizing nobody.
+    """
+    return _ILINK_PEER_ID.match(value) is not None
+
+
+class _InvalidAllowedUserId(Exception):
+    """A save tried to ADD an allow-list entry that is not an iLink peer id."""
+
+
 async def weixin_config_save(request: web.Request) -> web.Response:
     """PUT /api/weixin/config — persist policy fields to config.json.
 
     Serialized with every other config.json writer via the repository-wide
     ``_get_config_lock()``; loopback-only like the sibling channel savers.
     """
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {"error": "read-only from remote sessions (local machine only)"}, status=403
@@ -593,9 +649,11 @@ async def weixin_config_save(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be an object"}, status=400)
+        return web.json_response(
+            {"error": "body must be an object", "code": "body_not_object"}, status=400
+        )
 
     if "enabled" in body and not isinstance(body["enabled"], bool):
         return web.json_response({"error": "enabled must be a boolean"}, status=400)
@@ -614,33 +672,61 @@ async def weixin_config_save(request: web.Request) -> web.Response:
     async with _get_config_lock():
         cp = config_path()
 
-        def _read_config() -> Dict[str, Any]:
-            return json.loads(read_config_text(cp)) if cp.exists() else {}
+        def _apply(data: Dict[str, Any]) -> Dict[str, Any]:
+            if not isinstance(data.get("weixin"), dict):
+                data["weixin"] = {}
+            wx = data["weixin"]
+            if "enabled" in body:
+                wx["enabled"] = bool(body["enabled"])
+            if "dm_policy" in body:
+                wx["dm_policy"] = str(body["dm_policy"])
+            if "allowed_user_ids" in body:
+                wanted = [str(u).strip() for u in body["allowed_user_ids"] if str(u).strip()]
+                # Only an entry this save ADDS is checked. The panel sends the
+                # whole list on every change, so refusing an entry that is
+                # already stored would also refuse the save that removes it, or
+                # that removes or adds anything beside it. Read here, inside the
+                # locked read-modify-write, so it is the list this save replaces.
+                stored = wx.get("allowed_user_ids")
+                kept = {str(u).strip() for u in stored} if isinstance(stored, list) else set()
+                for user_id in wanted:
+                    if user_id not in kept and not _is_ilink_peer_id(user_id):
+                        raise _InvalidAllowedUserId(user_id)
+                wx["allowed_user_ids"] = wanted
+            if "session_folder" in body:
+                wx["session_folder"] = session_folder
+            return data
 
-        # Off-loop read: a large or slow config.json must not stall the gateway
-        # event loop. Reading under the lock keeps the snapshot current relative
-        # to every other config writer (mirrors the Telegram saver).
+        # Off-loop: a large or slow config.json must not stall the gateway event loop.
+        # Through the config writer, which reads what the load reads, refuses a
+        # corrupt or non-object file, and endorses what it publishes, so the save
+        # takes effect at once rather than being held as an outside edit.
         try:
-            data: Dict[str, Any] = await asyncio.to_thread(_read_config)
-        except Exception:
+            data = await asyncio.to_thread(
+                update_config_locked, cp, mutate=_apply, stamp_meta=False
+            )
+        except ConfigReadError:
             return web.json_response({"error": "config.json is corrupt"}, status=500)
-        if not isinstance(data, dict):
-            return web.json_response({"error": "config.json is corrupt"}, status=500)
-        if not isinstance(data.get("weixin"), dict):
-            data["weixin"] = {}
+        except OSError:
+            # Full disk, read-only storage: the atomic write left the file as
+            # it was, so this is a refusal the caller can report and retry.
+            logger.warning("weixin config save: config.json write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
+            )
+        except _InvalidAllowedUserId as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"invalid WeChat user id: {exc} (expected the iLink id of the "
+                        "sender, such as ...@im.wechat, not a WeChat handle)"
+                    ),
+                    "code": "invalid_id",
+                },
+                status=400,
+            )
         wx = data["weixin"]
-        if "enabled" in body:
-            wx["enabled"] = bool(body["enabled"])
-        if "dm_policy" in body:
-            wx["dm_policy"] = str(body["dm_policy"])
-        if "allowed_user_ids" in body:
-            wx["allowed_user_ids"] = [
-                str(u).strip() for u in body["allowed_user_ids"] if str(u).strip()
-            ]
-        if "session_folder" in body:
-            wx["session_folder"] = session_folder
-        serialized = json.dumps(data, ensure_ascii=False, indent=2)
-        await asyncio.to_thread(_atomic_write, cp, serialized)
 
         # Create the configured session folder now, on this user-initiated save,
         # so the reconcile path never has to write the folder store. Best-effort:

@@ -27,8 +27,12 @@
  * Call it once per `memo()`-wrapped component body. Do NOT sprinkle it at
  * `i18nT()` call sites: many of those are render callbacks or plain helpers
  * where a hook is a rules-of-hooks violation — which is exactly why the
- * standalone `i18nT()` exists (see `./t.ts`). Non-memoized components never
- * need it; the provider's `cloneElement` repaint already reaches them.
+ * standalone `i18nT()` exists (see `./t.ts`). A non-memoized component needs
+ * it only when an effect hands its translated strings on (an imperative model
+ * fed from a memo, say): a store-driven re-render that lands between the
+ * switch and the provider's repaint bails out, keeping the memo's new strings
+ * but dropping the effect, so the repaint finds the effect's deps unchanged.
+ * Other non-memoized components are reached by the `cloneElement` repaint.
  *
  * The subscription is wired at module load, not on first hook use: a switch
  * that lands between a component's first render and its store subscription
@@ -38,7 +42,7 @@
 
 import { useSyncExternalStore } from 'react'
 
-import { i18next } from './index'
+import { i18next, STRINGS_ADDED_EVENT } from './index'
 
 let generation = 0
 
@@ -47,10 +51,13 @@ const listeners = new Set<() => void>()
 // `languageChanged` fires strictly AFTER the catalog swap (the same ordering
 // LanguageProvider relies on), so a re-render triggered here always reads the
 // NEW strings.
-i18next.on('languageChanged', () => {
+function bump(): void {
   generation++
   listeners.forEach(l => l())
-})
+}
+i18next.on('languageChanged', bump)
+// Late strings for the current language (./enRest) repaint the same way.
+i18next.on(STRINGS_ADDED_EVENT, bump)
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb)

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import BadHttpMessage
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
@@ -24,7 +25,10 @@ if TYPE_CHECKING:
         _require_owner,
         _safe_color,
         _sel,
+        agent_route_name,
+        bounded_read,
         data_home,
+        invalid_agent_name_response,
         logger,
         replace_with_retry,
     )
@@ -198,7 +202,7 @@ def _read_avatar_file(path: Path) -> bytes | None:
             logger.warning("refusing non-regular avatar file %s", path.name)
             return None
         with path.open("rb") as fh:
-            data = fh.read(_AVATAR_MAX_BYTES + 1)
+            data = bounded_read(fh, _AVATAR_MAX_BYTES + 1)
     except OSError:
         return None
     if len(data) > _AVATAR_MAX_BYTES:
@@ -272,18 +276,34 @@ def _commit_promoted_avatar(name: str, keep_pin: str) -> None:
 
 
 def _rollback_promoted_avatar(name: str, installed_pin: str, keep_pin: object) -> None:
-    """Undo an install whose config save failed: remove the installed file.
+    """Undo an install whose config save failed: put the upload back in staging.
 
-    The committed picture was never touched — installs are content-addressed
-    — so rollback is a single unlink, skipped when the install landed on the
-    committed pin itself (a re-upload of identical bytes).
+    The save was refused, not the upload, so a retry with the same token must
+    find the bytes staged again. The committed picture was never touched —
+    installs are content-addressed — so the install moves back to the staging
+    slot, or is copied there when it landed on the committed pin itself (a
+    re-upload of identical bytes). A slot a newer upload re-staged meanwhile
+    keeps that upload, and the install is only removed.
     """
-    if installed_pin == keep_pin:
-        return
+    d = _avatars_dir()
+    stem = _avatar_stem(name)
+    installed = d / f"{stem}.{installed_pin}"
     try:
-        (_avatars_dir() / f"{_avatar_stem(name)}.{installed_pin}").unlink(missing_ok=True)
+        if _pending_avatar_path(name) is None:
+            staged = d / f"{stem}.pending.{installed_pin.rsplit('.', 1)[-1]}"
+            if installed_pin != keep_pin:
+                replace_with_retry(installed, staged)
+                return
+            tmp = staged.with_suffix(f"{staged.suffix}.tmp-{uuid.uuid4().hex[:8]}")
+            try:
+                tmp.write_bytes(installed.read_bytes())
+                replace_with_retry(tmp, staged)
+            finally:
+                tmp.unlink(missing_ok=True)
+        elif installed_pin != keep_pin:
+            installed.unlink(missing_ok=True)
     except OSError:
-        logger.debug("could not remove installed avatar %s for %s", installed_pin, name)
+        logger.debug("could not roll back installed avatar %s for %s", installed_pin, name)
 
 
 def _live_avatar_file(name: str, pin: object) -> Path | None:
@@ -365,7 +385,11 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
     denied = await _require_owner(request, "agent.avatar_upload")
     if denied is not None:
         return denied
-    name = request.match_info["name"]
+    route_name = agent_route_name(request)
+    if route_name is None:
+        return invalid_agent_name_response()
+    # A plain ``str`` local, so the ``_stage`` closure below sees it narrowed.
+    name: str = route_name
     if not (request.content_type or "").startswith("multipart/"):
         return web.json_response(
             {"error": "expected multipart/form-data", "code": "not_multipart"}, status=400
@@ -395,9 +419,11 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
                     },
                     status=413,
                 )
-    except (ValueError, AssertionError):
+    except (ValueError, AssertionError, BadHttpMessage, RuntimeError):
         # aiohttp raises plain ValueError for a bad/missing boundary or a
-        # body truncated mid-part; that is caller junk, not a server error.
+        # body truncated mid-part, BadHttpMessage for a part header it cannot
+        # parse and RuntimeError for an over-long `_charset_` part; that is
+        # caller junk, not a server error.
         return web.json_response(
             {"error": "malformed multipart body", "code": "invalid_multipart"}, status=400
         )
@@ -457,7 +483,50 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
                 {"error": f"Agent '{name}' not found", "code": "agent_not_found"},
                 status=404,
             )
-        await _drained_to_thread(_stage)
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+            identity_mismatch,
+        )
+
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
+
+        def _stage_if_same_bot(expect: str) -> bool:
+            """Stage only while the record on disk is still the expected Bot.
+
+            The cross-process namespace lock is held across the check and the
+            staging: a CLI delete and same-name create each take it, so neither
+            can land between the two.
+            """
+            from kiro_crew.config.loader import update_config_locked
+            from kiro_crew.memory_stores import memory_store_namespace_lock
+
+            with memory_store_namespace_lock():
+                seen: list[dict | None] = []
+
+                def _read(data: dict) -> None:
+                    agents = data.get("agents")
+                    current = agents.get(name) if isinstance(agents, dict) else None
+                    seen.append(current if isinstance(current, dict) else None)
+                    return None
+
+                update_config_locked(mutate=_read)
+                entry = seen[-1] if seen else None
+                # A missing record is refused whatever the expectation, so one that
+                # expects no id cannot stage for a Bot deleted since the read.
+                if entry is None or identity_mismatch(expect, entry.get("member_id") or None):
+                    return False
+                _stage()
+                return True
+
+        if not (isinstance(undo_expect, str) and undo_expect):
+            await _drained_to_thread(_stage)
+        elif not await _drained_to_thread(_stage_if_same_bot, undo_expect):
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.avatar_upload",

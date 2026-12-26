@@ -34,6 +34,7 @@ from kiro_crew.relay_client import connection as connection_module
 from kiro_crew.relay_client.client import STATE_CONNECTED
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings
 from kiro_crew.relay_client.protocol import DRAIN_BACKSTOP_SECONDS
+from kiro_crew.relay_client.services import host_credential
 from kiro_crew.relay_client.streams import HttpStream
 from kiro_crew.relay_client.token_source import HostCredential
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
@@ -765,6 +766,7 @@ async def test_a_dropped_replacement_keeps_the_binding_for_the_draining_connecti
             third = await relay.next_leg()
             assert old_conn.serving
             assert gateway.binding is not None
+            assert host_credential() is not None
 
             late = valid_message("frames/request", id=slow["id"] + 2)
             await old.send(late)
@@ -779,6 +781,7 @@ async def test_a_dropped_replacement_keeps_the_binding_for_the_draining_connecti
             await old_conn.close(1000)
             await async_wait_until(lambda: client._draining is None)
             await async_wait_until(lambda: gateway.binding is None)
+            assert host_credential() is None
             assert not third.closed.is_set()
         finally:
             crew.release.set()
@@ -958,8 +961,8 @@ async def test_back_to_back_moves_keep_only_one_draining_connection(monkeypatch)
         handoffs = asyncio.Queue()
         now_connected = client._now_connected
 
-        async def record_handoff(conn):
-            await now_connected(conn)
+        async def record_handoff(conn, **kwargs):
+            await now_connected(conn, **kwargs)
             handoffs.put_nowait(conn)
 
         monkeypatch.setattr(client, "_now_connected", record_handoff)
@@ -1160,24 +1163,27 @@ async def test_stop_ends_within_its_budget_when_a_close_handshake_never_finishes
 
 
 async def test_an_unreachable_crew_sends_the_relay_no_port_or_os_error_text() -> None:
+    # Bound but never listening, so no other listener on the host can take the
+    # port while the test holds it. A connect to it is refused (macOS drops it
+    # until the connect times out), and either error's own text names the port.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         closed_port = probe.getsockname()[1]
-    async with FakeRelay() as relay:
-        client, _, ingress = make_client(relay, closed_port)
-        await client.start()
-        try:
-            leg = await relay.next_leg()
-            await leg.handshake()
-            head = valid_message("frames/request", path="/api/sessions", query="", headers={})
-            await leg.send(head)
-            await leg.send({"type": "request-end", "id": head["id"]})
-            error = await leg.recv_type("error")
-            assert error["code"] == "crew_unreachable"
-            assert str(closed_port) not in error["message"]
-            assert error["message"].startswith("the Crew's web server could not be reached (")
-        finally:
-            await stop(client, ingress)
+        async with FakeRelay() as relay:
+            client, _, ingress = make_client(relay, closed_port)
+            await client.start()
+            try:
+                leg = await relay.next_leg()
+                await leg.handshake()
+                head = valid_message("frames/request", path="/api/sessions", query="", headers={})
+                await leg.send(head)
+                await leg.send({"type": "request-end", "id": head["id"]})
+                error = await leg.recv_type("error")
+                assert error["code"] == "crew_unreachable"
+                assert str(closed_port) not in error["message"]
+                assert error["message"].startswith("the Crew's web server could not be reached (")
+            finally:
+                await stop(client, ingress)
 
 
 async def test_empty_partial_frames_end_only_the_overflowing_stream(monkeypatch) -> None:

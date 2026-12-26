@@ -1,43 +1,67 @@
-"""Whether the user put off a specific update, as the unattended apply reads it.
+"""The ``dashboard.update_nudge`` record, kept readable for configs that still carry it.
 
-The dashboard's update prompts record the answer in ``dashboard.update_nudge``:
-"Remind me tomorrow" (and any dismissal) writes a snooze for one version, "Skip
-this version" a skip. The background coordinator reads the same record, so an
-update the user said "later" to is never installed and restarted behind their
-back. It stays available for the user to install from the prompt or Settings,
-and the record names one version only, so a newer release is offered again.
-
-"Later" never turns into a silent install when the snooze runs out: the prompt
-opens again at that moment, and the deferral holds for one more prompt window
-(``REPROMPT_WINDOW_SECS``) so the user can answer it. Only a prompt left
-unanswered for that whole window lets the update install unattended.
+The removed update prompts wrote "Remind me tomorrow" (a snooze for one
+version) and "Skip this version" (``skipped_versions``) here. Nothing reads the
+record to decide an install: the overnight update brings in every
+staged release, and no surface is left that could clear a skip. A config that
+holds the record must still validate, and a whole-record writer (a change card
+and its Undo) still stores the skip list as sent.
 """
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
-# How long the prompt that reopens after a snooze waits for an answer; the
-# same length as the snooze itself (``SNOOZE_SECS`` in updateNudge.ts).
-REPROMPT_WINDOW_SECS = 24 * 60 * 60
+# How many skips the record holds (the PATCH spec's ``max_items``). A new skip
+# past the cap is refused rather than evicting one that still holds.
+# shortcut: no skip is ever dropped, so the cap is reached after this many
+# distinct skipped releases; add pruning that knows every update route's
+# notion of "offered again" if users hit it.
+MAX_SKIPPED_VERSIONS = 100
 
 
-def user_deferred_update(config: Any, version: str, *, now: float | None = None) -> bool:
-    """True when the user snoozed or skipped *version* and has not had a full
-    prompt window since the snooze ran out.
+class SkipListFull(Exception):
+    """A new skip would push the record past ``MAX_SKIPPED_VERSIONS``."""
 
-    A record for another version, a malformed record and a missing one all
-    answer False: a deferral is a verdict on one release only.
+
+def _skips_of(record: Any) -> list[str]:
+    """The skips *record* holds, including a top-level skip from before the list."""
+    if not isinstance(record, dict):
+        return []
+    raw = record.get("skipped_versions")
+    skips = [v for v in raw if isinstance(v, str) and v] if isinstance(raw, list) else []
+    version = record.get("version")
+    if record.get("skipped") is True and isinstance(version, str) and version not in skips:
+        skips.append(version)
+    return skips
+
+
+def with_skip_list(record: Any) -> Any:
+    """*record* with its ``skipped_versions`` spelled out, as a whole-record
+    writer (a change card and its Undo) reads it."""
+    if not isinstance(record, dict) or "skipped_versions" in record:
+        return record
+    return {**record, "skipped_versions": _skips_of(record)}
+
+
+def merge_update_nudge_record(saved: Any, submitted: dict) -> dict:
+    """The record to store when *submitted* replaces *saved*.
+
+    The popup sends only its verdict, with no list: the saved skips are kept in
+    their order and a skip moves its version to the newest end, so a verdict
+    from a dashboard holding a stale record cannot drop a skip. A new skip past
+    ``MAX_SKIPPED_VERSIONS`` raises ``SkipListFull`` instead of evicting a skip
+    that still holds. A record that sends the list is a whole record (a change
+    card, or its Undo restoring the one it replaced) and is stored as sent.
     """
-    if not version:
-        return False
-    record = getattr(getattr(config, "dashboard", None), "update_nudge", None)
-    if not isinstance(record, dict) or record.get("version") != version:
-        return False
-    if record.get("skipped") is True:
-        return True
-    until = record.get("snoozed_until")
-    if isinstance(until, bool) or not isinstance(until, (int, float)):
-        return False
-    return float(until) + REPROMPT_WINDOW_SECS > (time.time() if now is None else now)
+    if "skipped_versions" in submitted:
+        return dict(submitted)
+    skips = list(dict.fromkeys(_skips_of(saved)))
+    version = submitted.get("version")
+    if submitted.get("skipped") is True and isinstance(version, str) and version:
+        if version not in skips and len(skips) >= MAX_SKIPPED_VERSIONS:
+            raise SkipListFull(
+                f"already {MAX_SKIPPED_VERSIONS} skipped versions; install an update first"
+            )
+        skips = [v for v in skips if v != version] + [version]
+    return {**submitted, "skipped_versions": skips}

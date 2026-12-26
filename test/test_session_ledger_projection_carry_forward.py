@@ -97,6 +97,51 @@ def test_the_carry_names_what_it_could_not_bring():
     assert "1 event(s)" in note
 
 
+def test_a_carry_over_the_entry_ceiling_drops_artifacts_instead_of_wedging_the_slot():
+    """Every field is within its own clamp, yet together they overflow one crew log entry.
+
+    The carry drops the oldest artifacts until the entry fits and names them in its note,
+    so the slot can record again instead of refusing every update with a retry hint.
+    """
+    text = "\u6587" * sl._MAX_TEXT  # 6 bytes each once the store escapes it
+    _legacy_document(
+        SLOT,
+        goal=text,
+        phase="implementing",
+        next=text,
+        tried=[{"approach": text, "rejected_because": text, "at": ""}],
+        artifacts={"spec": text, "design": text, "pr": "12027"},
+    )
+    _unit()
+    outcomes = []
+    for step in ("first", "second"):
+        try:
+            sl.record(SLOT, session_id=SESSION, next_step=step)
+            outcomes.append("recorded")
+        except sl.LedgerUnavailable as exc:
+            outcomes.append(f"refused: {exc}")
+    assert outcomes == ["recorded", "recorded"]
+
+    state = sl.read_state(SLOT)
+    assert state["goal"] == text
+    assert state["phase"] == "implementing"
+    assert state["next"] == "second"
+    assert state["artifacts"]["pr"] == "12027"
+    assert "spec" not in state["artifacts"]
+    note = state["events"][0]["text"]
+    dropped = 3 - len(state["artifacts"])
+    assert f"{dropped} artifact(s)" in note
+
+
+def test_the_carry_keeps_at_most_the_artifact_cap():
+    """The carry applies the same artifact cap as an ordinary update."""
+    artifacts = {f"a{i:02d}": "v" for i in range(sl._MAX_ARTIFACTS + 3)}
+    payload = sl._legacy_carry_payload(SLOT, {"goal": "g", "artifacts": artifacts})
+
+    assert list(payload["artifacts"]) == list(artifacts)[3:]
+    assert "3 artifact(s)" in payload["event"]
+
+
 def test_the_carry_happens_once_and_never_again_for_that_slot():
     """It is consumed, not consulted: a second update adds no second carry."""
     _legacy_document(SLOT, goal="carried")
@@ -363,9 +408,15 @@ def test_a_carry_the_queue_drained_without_releases_its_claim():
     _legacy_document(SLOT, goal="owed")
     _unit()
     from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log import late_writes
+
+    def _dropped(session_id, *_a, **_kw):
+        receipt = late_writes.Receipt(session_id)
+        receipt.settle(session_id, 0, landed=False)  # what the job settles on a drop
+        return receipt
 
     real = crew_log_emit.on_ledger_recorded
-    crew_log_emit.on_ledger_recorded = lambda *a, **kw: None  # type: ignore[assignment]
+    crew_log_emit.on_ledger_recorded = _dropped  # type: ignore[assignment]
     try:
         with pytest.raises(sl.LedgerUnavailable):
             sl.record(SLOT, session_id=SESSION, next_step="n")
@@ -529,6 +580,88 @@ def test_a_record_written_under_the_caller_key_keeps_reading():
     state = sl.read_state("cron:42", LATER_SESSION)
     assert state["goal"] == "written under the alias"
     assert state["next"] == "written canonically"
+
+
+def test_a_channel_key_read_without_a_session_finds_the_units_its_writer_used():
+    """A nudge cycle reads a Slack loop's ledger by ``slack:<ts>`` with no live session.
+
+    Both writers of a channel conversation head its unit with the key folded to the
+    filename charset (``slack_<ts>``), so a read of the raw key found only units an
+    older build headed ``slack:<ts>`` and injected that stale snapshot every cycle.
+    """
+    key = "slack:1785370133.085469"
+    _unit(SESSION, slot=key)  # an older build's header spelling
+    sl.record(key, session_id=SESSION, goal="old goal")
+    crew_log.forget_slot_folds()
+    _unit(LATER_SESSION, slot="slack_1785370133.085469")  # what writers record now
+    sl.record(key, session_id=LATER_SESSION, goal="current goal")
+    crew_log.forget_slot_folds()
+
+    assert sl.read_state(key)["goal"] == "current goal"
+    assert "current goal" in sl.render_snapshot(key)
+    assert sl.canonical_slot(key, "") == "slack_1785370133.085469"
+    # A cron key folds to its tab's name, which its writers record; any other key
+    # that is not a channel session keeps its own spelling.
+    assert sl.canonical_slot("cron:42", "") == "cron-42"
+    assert sl.canonical_slot("hook:42", "") == "hook:42"
+
+    # A delete excludes each unit under the slot its header names; the alias unit's
+    # exclusion must still hold once the read is keyed by the folded spelling.
+    sl.exclude_units(key, (SESSION,))
+    sl.exclude_units("slack_1785370133.085469", (LATER_SESSION,))
+    crew_log.forget_slot_folds()
+    assert sl.read_state(key)["goal"] == ""
+
+
+CHANNEL_KEY = "slack:1785370133.085469"
+CHANNEL_FOLD = "slack_1785370133.085469"
+
+
+def _carries() -> int:
+    return sum(
+        1
+        for e in _entries(LATER_SESSION)
+        if e.type == sl.LEDGER_ENTRY_TYPE and "carried forward" in e.data.get("event", "")
+    )
+
+
+def test_a_channel_key_previews_the_document_its_raw_spelling_wrote():
+    """A pre-fold document sits under ``slack:<ts>``; the read is keyed by the fold."""
+    _legacy_document(CHANNEL_KEY, goal="pre-fold goal", phase="implementing")
+
+    state = sl.read_state(CHANNEL_KEY)
+    assert state["goal"] == "pre-fold goal"
+    assert state["phase"] == "implementing"
+
+
+def test_a_channel_key_carries_the_raw_spelling_document_once():
+    """The carry claims the raw key's document and names the folded slot."""
+    _legacy_document(CHANNEL_KEY, goal="pre-fold goal")
+    _unit(LATER_SESSION, slot=CHANNEL_FOLD)
+    sl.record(CHANNEL_KEY, session_id=LATER_SESSION, next_step="one")
+    sl.record(CHANNEL_KEY, session_id=LATER_SESSION, next_step="two")
+
+    assert _carries() == 1
+    carried = [e for e in _entries(LATER_SESSION) if "carried forward" in e.data.get("event", "")]
+    assert carried[0].data["slot"] == CHANNEL_FOLD
+    crew_log.forget_slot_folds()
+    state = sl.read_state(CHANNEL_KEY)
+    assert state["goal"] == "pre-fold goal"
+    assert state["next"] == "two"
+
+
+@pytest.mark.parametrize("deleted_under", [CHANNEL_KEY, CHANNEL_FOLD])
+def test_a_deleted_channel_conversation_never_previews_or_carries_its_raw_document(
+    deleted_under,
+):
+    """A delete tombstones one spelling; neither spelling may bring the document back."""
+    _legacy_document(CHANNEL_KEY, goal="deleted conversation")
+    assert sl.exclude_units(deleted_under, ()).carry_tombstoned is True
+
+    assert sl.read_state(CHANNEL_KEY)["goal"] == ""
+    _unit(LATER_SESSION, slot=CHANNEL_FOLD)
+    assert sl.record(CHANNEL_KEY, session_id=LATER_SESSION, next_step="n")["goal"] == ""
+    assert _carries() == 0
 
 
 def test_a_caller_that_is_not_the_carrier_refuses_instead_of_recording_first():
@@ -1201,29 +1334,47 @@ def test_a_late_first_record_from_a_retired_unit_does_not_freeze_the_order():
     assert sl.read_state(SLOT)["goal"] == "the live conversation"
 
 
-def test_an_append_that_did_not_land_does_not_publish_the_units_precedence():
+def test_an_append_that_did_not_land_does_not_publish_the_units_precedence(monkeypatch):
     """A refused or still-queued append must not pin its unit ahead of the successor.
 
     A unit whose append did not land has not recorded, and the order rewrite is fsynced
     at once. A successor with no ledger content would then fold the retired unit's
-    stale goal and phase as current.
-
-    The fault is injected on the observation, not the append: the retired entry really
-    is in its log, so the fold has it and still must not let it win.
+    stale goal and phase as current. The note is the writer job's step after the
+    append, so the store refusing the append publishes nothing.
     """
+    from kiro_crew.crew_log.errors import CODE_NO_LEDGER, CrewLogError
+
     _unit(SESSION)  # the unit the slot has since replaced
     _unit(LATER_SESSION)
     sl.record(SLOT, session_id=LATER_SESSION, goal="the live conversation")
     assert sl._recorded_unit_order(SLOT) == (LATER_SESSION,)
 
-    # The delayed request from the retired session records, but its append is not
-    # observed to land: this unit's own newest seq does not move.
-    real = sl._unit_last_seq
-    sl._unit_last_seq = lambda unit_id: 0  # type: ignore[assignment]
-    try:
-        sl.record(SLOT, session_id=SESSION, goal="from the retired session")
-    finally:
-        sl._unit_last_seq = real  # type: ignore[assignment]
+    class _Refusing:
+        """The retired unit's log, refusing the ledger append and nothing else."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def append(self, entry_type, data, **kwargs):
+            if entry_type == sl.LEDGER_ENTRY_TYPE:
+                raise CrewLogError("the log refused this append", code=CODE_NO_LEDGER)
+            return self._inner.append(entry_type, data, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    # The delayed request from the retired session records, and its append is refused.
+    real_handle = crew_log_emit._handle
+    with monkeypatch.context() as refused:
+        refused.setattr(
+            crew_log_emit,
+            "_handle",
+            lambda unit: _Refusing(real_handle(unit)) if unit == SESSION else real_handle(unit),
+        )
+        _state, durable = sl.record_update(
+            SLOT, session_id=SESSION, goal="from the retired session"
+        )
+    assert durable is False
 
     # Precedence was NOT published, so the successor keeps it.
     assert sl._recorded_unit_order(SLOT) == (LATER_SESSION,)
@@ -1443,3 +1594,85 @@ def test_a_unit_id_over_the_bound_is_refused_at_every_site_that_retains_it(caplo
     assert sl.exclude_units(SLOT, (SESSION,)).added == (SESSION,)
     sl._note_unit_order(SLOT, SESSION)
     assert SESSION in sl._recorded_unit_order(SLOT)
+
+
+def test_a_carry_that_lands_mid_migration_takes_the_carried_document_to_its_unit(monkeypatch):
+    """A reset carries and closes the slot's unit after the migration claimed the
+    document, before its entry is queued: the entry follows the slot to the newest
+    unit, the claim commits only once that entry landed there, and the record keeps it
+    once the superseded unit is collected.
+
+    Appended into the unit the migration named, the entry would sit in a unit already
+    closed ``superseded`` and the document would be marked consumed because that unit
+    grew: the sweep then deletes the only copy of the carried state.
+    """
+    from crew_log_drain import assert_drained
+
+    from kiro_crew.crew_log import eager
+    from kiro_crew.crew_log import session_tree_projection as stp
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+    monkeypatch.setattr(crew_log_emit, "_submit_carry_fold", lambda job: job())
+    crew_log_emit.set_session_key_probe(lambda session_id: None)
+    stp.reset_for_tests()
+    try:
+        crew_log_emit.on_session_opened(SESSION, agent="kirocrew", slot=SLOT)
+        assert_drained()
+        _legacy_document(SLOT, goal="finish the migration", phase="implementing")
+
+        real_payload = sl._legacy_carry_payload
+        reset = []
+
+        def _payload_then_reset(slot_key, legacy):
+            data = real_payload(slot_key, legacy)
+            if not reset:
+                reset.append(True)
+                crew_log_emit.on_session_opened(
+                    LATER_SESSION,
+                    agent="kirocrew",
+                    slot=SLOT,
+                    previous_sid=SESSION,
+                    session_key=f"dashboard:{SLOT}",
+                )
+                assert_drained()
+            return data
+
+        monkeypatch.setattr(sl, "_legacy_carry_payload", _payload_then_reset)
+        sl.record(SLOT, session_id=SESSION, next_step="then record normally")
+        assert reset, "the reset never landed inside the migration"
+        assert_drained()
+
+        closes = [e.data for e in _entries(SESSION) if e.type == "session/closed"]
+        assert closes and closes[-1]["reason"] == "superseded", "the control: it was carried"
+
+        def _carried(unit_id: str) -> list:
+            return [
+                e
+                for e in _entries(unit_id)
+                if e.type == sl.LEDGER_ENTRY_TYPE and "carried forward" in e.data.get("event", "")
+            ]
+
+        assert not _carried(SESSION), "the carried document landed in the closed unit"
+        assert len(_carried(LATER_SESSION)) == 1
+        marker = sl.control_dir(SLOT) / sl._CARRIED_FILE
+        assert marker.read_text(encoding="utf-8").strip() == sl._CARRY_COMMITTED
+
+        assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS), "the eager folder never settled"
+        store.sweep_expired(0, now=4_000_000_000.0)
+        crew_log.forget_slot_folds()
+        assert sl.crew_log_units(SLOT) == (LATER_SESSION,)
+        state = sl.read_state(SLOT)
+        assert (state["goal"], state["phase"], state["next"]) == (
+            "finish the migration",
+            "implementing",
+            "then record normally",
+        ), "the carried document was lost"
+    finally:
+        crew_log_emit.set_session_key_probe(None)
+        assert_drained()
+        tree = stp.projection()
+        stp.reset_for_tests()
+        wait_until(
+            lambda: not tree._write_scheduled,
+            describe=lambda: "the session tree's debounced checkpoint is still sleeping",
+        )

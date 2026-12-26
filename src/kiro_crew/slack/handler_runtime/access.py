@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         _dashboard_state,
         _orch_cfg,
         _owner_id,
+        _removes_in_flight,
         _tracking_channels,
         apply_config_duration,
         clear_trusted_sessions,
@@ -178,12 +179,11 @@ def _reload_orch_cfg(fresh: "KiroCrewConfig | None" = None) -> None:
 
 
 def is_owner(user_id: str) -> bool:
-    """Check if *user_id* is the primary owner (with W/U prefix cross-match)."""
-    if not _owner_id or not user_id:
-        return False
-    if user_id == _owner_id:
-        return True
-    return user_id.replace("W", "U", 1) == _owner_id or user_id.replace("U", "W", 1) == _owner_id
+    """Check if *user_id* is the primary owner, by
+    :func:`kiro_crew.slack.shared_access.is_owner_id`."""
+    from kiro_crew.slack import shared_access
+
+    return bool(user_id) and shared_access.is_owner_id(user_id, _owner_id)
 
 
 def disable_yolo() -> None:
@@ -193,10 +193,15 @@ def disable_yolo() -> None:
     reports False while the governance verdict is momentarily unknown, so gating an
     explicit off on it skipped the teardown and let the grant resume once the refresh
     settled -- the operator's revocation silently undone.
+
+    ``deactivate`` runs with no grant too: it is silent then, and it still moves the
+    off-switch fence a kept grant's restore and an old YOLO's pending move to Trust
+    check (``SafetyOverride._off_epoch``), so an explicit off in the boot window wins.
     """
-    if not safety_override().has_grant():
-        return
+    had_grant = safety_override().has_grant()
     safety_override().deactivate("slack")
+    if not had_grant:
+        return
     # Through the shared revoke, which undoes BOTH halves of each grant. Dropping
     # only the in-memory mapping leaves every granted session's approval_policy at
     # "auto", and a subagent reads that policy rather than the mapping, so a later
@@ -250,11 +255,42 @@ def is_allowed_user(user_id: str) -> bool:
     """Check if user_id is the owner.
 
     Multi-user access is disabled for security — only the owner
-    (KIROCREW_OWNER_ID) is authorized to interact via Slack.
+    (KIROCREW_OWNER_ID) is authorized to interact via Slack. A shared user
+    (``slack.shared_access``) is admitted only where a site asks
+    :func:`is_shared_user` on purpose, never here.
     """
     if not user_id:
         return False
     return is_owner(user_id)
+
+
+def is_shared_user(user_id: str) -> bool:
+    """Whether *user_id* is admitted only as a shared user (never the owner).
+
+    The owner-only gates refuse exactly these people; see
+    :mod:`kiro_crew.slack.shared_access`.
+    """
+    if not user_id or is_owner(user_id):
+        return False
+    from kiro_crew.slack import shared_access
+
+    return shared_access.is_shared_user(slack_cfg(), user_id, owner=False)
+
+
+def is_shared_listed(user_id: str) -> bool:
+    """Whether the owner-only gates must treat *user_id* as a shared user (never the owner).
+
+    True while the switch is on and the id is listed, and also for anyone admitted
+    as a shared user earlier in this process. Unlike :func:`is_shared_user` it needs
+    no fresh Slack confirmation, and a removal or a switch-off does not clear it, so
+    neither a confirmation ageing out nor the owner removing the person while their
+    message is in flight lets that message past a gate that refuses shared users.
+    """
+    if not user_id or is_owner(user_id):
+        return False
+    from kiro_crew.slack import shared_access
+
+    return shared_access.listed(slack_cfg(), user_id) or shared_access.was_shared(user_id)
 
 
 def set_tracking_channels(channel_ids: set[str]) -> None:
@@ -275,5 +311,7 @@ def is_open_channel(channel_id: str) -> bool:
 
 
 def is_tracked_channel(channel_id: str) -> bool:
-    """Check if *channel_id* is in the tracking set."""
-    return bool(channel_id and channel_id in _tracking_channels)
+    """Check if *channel_id* is in the tracking set and no remove of it is still saving."""
+    return bool(
+        channel_id and channel_id in _tracking_channels and channel_id not in _removes_in_flight
+    )

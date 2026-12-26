@@ -3,8 +3,8 @@ title: "App agent routes: an installed app declares which of its routes agents m
 status: draft
 author: unstablebrainiac
 created: 2026-10-13
-last-audited: 2026-10-21
-audited-at: 098bc0a17
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: 19676
 implementation-prs: [17015]
 tracking-issues: [16910]
@@ -49,7 +49,8 @@ An agent reaches the gateway through an MCP server that holds the internal
 secret. `token_auth` accepts that secret only on the hardcoded path sets in
 `dashboard/server_internal_paths.py`, enforced through `dashboard/server_runtime/security_middleware.py`.
 Each app agents use today got its own core change: paths added to one of those
-sets and a hand-written tool in `mcp_tools/apps.py` or `mcp_core.py` (Issue Radar's
+sets and a hand-written tool in `mcp_tools/apps.py` (since removed by #33542,
+after #32660 let an app declare the `agentTools` it serves itself) or `mcp_core.py` (Issue Radar's
 investigation and crew routes, Ops Mission Control's API, Dev Fleet's four
 `/pod/*` paths, Design Tweak's thread route).
 
@@ -230,12 +231,11 @@ header.
   chose to open, and only while that app is enabled.
 - **Who writes the declaration.** `agentRoutes` is only as trustworthy as the
   `app.json` it comes from. A registry app's checkout under `app-sources` is on
-  the write-protected path list, so agent file tools cannot edit it. That
-  protection covers file tools only: `app-sources` has no disposition in the OS
-  sandbox, so a shell-capable agent can still edit an app's `app.json`. That
-  differs from `config.json`, which the OS sandbox mounts read-only
-  (`_CREW_READONLY_LEAVES` in `sandbox.py`). No signature check stops it in
-  Phase 1 (Design §1). This is
+  the write-protected path list, so agent file tools cannot edit it, and the
+  OS sandbox mounts `app-sources` read-only (`_CREW_READONLY_LEAVES` in
+  `sandbox_leaves.py`), so a shell inside Kiro Crew's sandbox cannot edit an
+  app's `app.json` either. A shell that runs outside that sandbox still can, and
+  no signature check stops it in Phase 1 (Design §1). This is
   the threat Phase 1 leaves open: such an agent can add routes to an app's
   declaration and gain that app's own routes after the next app reload, never a
   core route. The same agent can also edit the app's handler code in that

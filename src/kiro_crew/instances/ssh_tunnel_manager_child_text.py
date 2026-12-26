@@ -55,7 +55,13 @@ _SSH_TRANSPORT_DROP_SIGNALS = (
     "bad packet length",
     "connection corrupted",
 )
-_SSH_BIND_SIGNALS = ("address already in use", "cannot listen to port")
+# A ProxyCommand that found its machine stopped says so on stderr and exits;
+# ssh then adds its own "Connection closed by ...", which alone reads as a
+# network drop. Matched on the proxy's own words, and only this one shape: for
+# any other status "start it" would be a guess, so it is classified as before.
+_SSH_MACHINE_STOPPED_SIGNALS = ("is not running (status: stopped)",)
+_SSH_CANNOT_LISTEN = "cannot listen to port"
+_SSH_BIND_SIGNALS = ("address already in use", _SSH_CANNOT_LISTEN)
 # Appended to a transport drop ONLY when the child died before the forward ever
 # came up. A drop on the first connect is most often not a drop at all: the
 # instance's ``ssh_host`` names a host that does not exist under that name
@@ -188,6 +194,22 @@ def _first_hit(low: str, phrases: tuple[str, ...]) -> str | None:
     return None
 
 
+def _ssh_cannot_listen_on(stderr: str, port: int) -> bool:
+    """True when ssh's *stderr* says it could not listen on local *port*.
+
+    ssh prints ``channel_setup_fwd_listener_tcpip: cannot listen to port: <n>``
+    for each forward it could not bind, whether or not it then exits. The port
+    is what tells this tunnel's own ``-L`` apart from a forward the user's
+    ssh_config adds for the same host; one on the same port number prints the
+    same line and counts as the tunnel's own.
+    """
+    for line in stderr.lower().splitlines():
+        _, found, rest = line.partition(f"{_SSH_CANNOT_LISTEN}:")
+        if found and rest.strip() == str(port):
+            return True
+    return False
+
+
 def _strip_benign_ssh_noise(text: str) -> str:
     """Drop ssh's benign post-quantum KEX warning lines so a real error shows."""
     kept = [
@@ -207,7 +229,9 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _BANNER_DETAIL_MAX_CHARS = 200
 
 
-def _sanitize_banner(text: str, *, anchor: str | None = None) -> str:
+def _sanitize_banner(
+    text: str, *, anchor: str | None = None, limit: int = _BANNER_DETAIL_MAX_CHARS
+) -> str:
     """ANSI-strip + credential/exfil-redact untrusted ssh stderr before it is
     surfaced in status/logs, capped at ``_BANNER_DETAIL_MAX_CHARS``. The banner
     is external, proxy-controlled text, so it is a redacted secondary detail
@@ -230,15 +254,15 @@ def _sanitize_banner(text: str, *, anchor: str | None = None) -> str:
     # run ahead of it can shorten a `?token=<long>` query below that threshold
     # and leave the destination and payload parameters on the wire.
     cleaned = redact(cleaned)
-    if len(cleaned) <= _BANNER_DETAIL_MAX_CHARS:
+    if len(cleaned) <= limit:
         return cleaned
     if anchor:
         hit = cleaned.lower().find(anchor)
         if hit >= 0:
-            start = hit + len(anchor) // 2 - _BANNER_DETAIL_MAX_CHARS // 2
-            start = max(0, min(start, len(cleaned) - _BANNER_DETAIL_MAX_CHARS))
-            return cleaned[start : start + _BANNER_DETAIL_MAX_CHARS]
-    return cleaned[:_BANNER_DETAIL_MAX_CHARS]
+            start = hit + len(anchor) // 2 - limit // 2
+            start = max(0, min(start, len(cleaned) - limit))
+            return cleaned[start : start + limit]
+    return cleaned[:limit]
 
 
 def _build_ssh_tunnel_argv(
@@ -267,7 +291,11 @@ def _build_ssh_tunnel_argv(
         "-o",
         "BatchMode=yes",  # never prompt — fail fast if auth is needed
         "-o",
-        "ExitOnForwardFailure=yes",  # exit if the local forward can't bind
+        # A held ssh_config LocalForward on another port must not end the tunnel;
+        # its own bind failure is read off stderr instead (_SshTunnel._drain_stderr).
+        "ExitOnForwardFailure=no",
+        "-o",
+        "LogLevel=INFO",  # a user's QUIET/FATAL would hide that bind error
         "-o",
         "ServerAliveInterval=30",
         "-o",

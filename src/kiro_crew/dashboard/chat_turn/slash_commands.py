@@ -2,7 +2,9 @@
 answers a local slash command before a session is claimed): /workflow, /agent and /goal, the
 backend a slash command would run on, the refusal of a slash command the dashboard does not
 offer, the answer to a slash command no channel can take, and the answer to a /compact the
-session did not compact for (``_turn_compact_command``)."""
+session did not compact for (``_turn_compact_command``), with the mark a /compact carries while
+it runs (``_begin_compact_command``) and the wait a Stop press gives it
+(``compact_command_stop_wait``)."""
 
 from __future__ import annotations
 
@@ -11,7 +13,11 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_KAS,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
+    advertises_prompt,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import label_for
@@ -20,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -29,24 +36,32 @@ from kiro_crew.dashboard.kas_local_commands import (
     answer_kas_inspect_command,
 )
 from kiro_crew.dashboard.kas_local_commands import answers_locally as kas_answers_locally
+from kiro_crew.dashboard.mcp_typed_command import answer_typed_mcp, typed_mcp_origin
 from kiro_crew.dashboard.session_directive_apply import _reset_conversation
 from kiro_crew.dashboard.state import (
     HOOK_CONTINUATION_RECOVERY_PREFIX,
     MONITOR_WAKE_PREFIX,
+    REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
+from kiro_crew.workflows.library import command_ref
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _BLOCKED_SLASH_COMMANDS,
         ACP_BACKEND_KIRO,
+        ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
         ACP_BACKENDS_COMPACT,
         ACP_BACKENDS_LOCAL_CLEAR,
         ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
+        STOP_REASON_END_TURN,
         DashboardState,
         KiroCrewConfig,
         RepeatLoopTracker,
@@ -59,21 +74,25 @@ if TYPE_CHECKING:
         logger,
         sel,
         select_provider_backend,
+        subagents_attached_async,
     )
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.prompt_assembly import _expand_prompt_mention_off_loop
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
+    from kiro_crew.dashboard.chat_turn.recipient import _deliver_linked_slack_message
     from kiro_crew.dashboard.chat_turn.recovery import (
         _COMPACT_FAIL_REASON_MAX_CHARS,
         COMPACT_FRESH_SESSION_NOTICE,
         COMPACT_REPLAY_PENDING_NOTICE,
     )
-    from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _append_command_reply,
         _cleared_segment_text,
     )
-    from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
+    from kiro_crew.dashboard.chat_turn.session_reset import (
+        _a_completion_is_queued,
+        _consume_pending_reset,
+    )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
         _channels_judging_turn,
         _refuse_channel_turn,
@@ -96,15 +115,19 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
     if provider is not None and await state.sessions.is_provider_alive(session_key) is True:
         return capabilities_of(provider).backend
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_backend_pin
+    from kiro_crew.members import session_backend_pick
 
     cfg = KiroCrewConfig.load()
     agent_cfg = cfg.agent
+    pick = session_backend_pick(session_key)
     try:
         backend = select_provider_backend(
             session_key,
             getattr(agent_cfg, "member_acp_backend", ""),
             getattr(agent_cfg, "acp_backend", ""),
-            crew_backend=crewmate_backend_pin(cfg, session_key),
+            backend_override=pick,
+            crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except CrewmateHarnessUnavailable:
         # Only a pre-check: the turn goes on to the session start, which refuses
@@ -113,27 +136,90 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
     return backend if isinstance(backend, str) else ACP_BACKEND_KIRO
 
 
+#: How :func:`_harness_forward` forwards a word: by a command rule, or because the live
+#: session advertised it as a prompt (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``).
+FORWARD_COMMAND = "command"
+FORWARD_ADVERTISED_PROMPT = "advertised_prompt"
+
+
 async def _forwards_harness_command(
-    state: DashboardState, session_key: str, first_word: str, *, cc_provider: bool
+    state: DashboardState,
+    session_key: str,
+    first_word: str,
+    *,
+    cc_provider: bool,
+    message: str = "",
 ) -> bool:
     """Whether *first_word* reaches the harness on *session_key* as a command.
+
+    :func:`_harness_forward` with every rule on, as the app-grant send refusal reads it.
+    """
+    return bool(
+        await _harness_forward(
+            state, session_key, first_word, cc_provider=cc_provider, message=message
+        )
+    )
+
+
+async def _harness_forward(
+    state: DashboardState,
+    session_key: str,
+    first_word: str,
+    *,
+    cc_provider: bool,
+    message: str = "",
+    advertised_prompts: bool = True,
+) -> str:
+    """How *first_word* reaches the harness on *session_key* as a command, or ``""``.
 
     :func:`is_harness_slash_command`, with its harness-owned rule granted by the
     backend the command would reach (``runs_own_slash_commands``) as well as by the
     dormant ``claude_code`` label. Only a word that rule alone would forward pays for
     the backend lookup; a kiro-cli command name or plain text never does. A word
     naming the user's own quick prompt is a macro, like ``/plain``, so it is kept
-    for ``build_message`` to expand rather than forwarded.
+    for ``build_message`` to expand rather than forwarded. On a backend in
+    ``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``, with *advertised_prompts* on,
+    *message* (the whole message) is forwarded when it is only the name of a prompt
+    the live session advertised (:func:`_is_advertised_prompt`).
     """
     if is_harness_slash_command(first_word, cc_provider=False):
-        return True
+        return FORWARD_COMMAND
     if not is_harness_slash_command(first_word, cc_provider=True):
-        return False
+        return ""
+    kind = FORWARD_COMMAND
     if not cc_provider:
         backend = await _slash_command_backend(state, session_key)
         if not capabilities_for(backend).runs_own_slash_commands:
-            return False
-    return await asyncio.to_thread(user_quick_prompt, first_word) is None
+            if not (
+                advertised_prompts
+                and backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+                and await _is_advertised_prompt(state, session_key, first_word, message)
+            ):
+                return ""
+            kind = FORWARD_ADVERTISED_PROMPT
+    return kind if await asyncio.to_thread(user_quick_prompt, first_word) is None else ""
+
+
+async def _is_advertised_prompt(
+    state: DashboardState, session_key: str, first_word: str, message: str
+) -> bool:
+    """Whether *message* is only ``/<name>`` of a prompt the live session advertised.
+
+    Only a row kept as a ``prompt`` (``client_transport.bounded_commands``, which keeps
+    no prompt a skill, steering file or agent also lists under its name) counts: a
+    skill, steering or custom-agent row is never forwarded, nor is text after the
+    name. A kiro-cli-only command stays the dashboard's; a word in ``_SLASH_COMMANDS``
+    never reaches this. shortcut: the gate reads the list the session had read by now;
+    on the shared runtime a list KAS sends between turns is read by the next turn's
+    pre-turn drain, after this gate, so a prompt it newly lists runs from the turn after
+    that. Capture at the runtime's reader if that delay matters.
+    """
+    if message.strip() != first_word or first_word.lower() in KAS_KIRO_CLI_ONLY_COMMANDS:
+        return False
+    provider = state.sessions.get_provider(session_key)
+    if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
+        return False
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(
@@ -196,18 +282,27 @@ async def _answer_slash_for_harness(
             if slot.set_todo(None):
                 state.broadcast_ws("todo_update", {"slot": slot.key, "todo": None})
             text = (
-                "🗑 Conversation cleared. Earlier messages stay visible, but the agent "
+                "Conversation cleared. Earlier messages stay visible, but the agent "
                 "no longer remembers them."
             )
         else:
+            discard_key = slot._pending_discard_conversation_key
+            if (
+                discard_key is not None
+                and _a_completion_is_queued(slot)
+                and not await subagents_attached_async(state, slot, discard_key, "clear_drop_plan")
+            ):
+                # Waiting only on a queued completion, which runs in the old conversation
+                # with its plan: the plan goes where the discard lands.
+                slot._pending_discard_drops_plan = True
             text = (
-                "🗑 Clear queued. The agent is busy right now, so your next reply "
+                "Clear queued. The agent is busy right now, so your next reply "
                 "may still remember this conversation."
             )
     else:
         outcome = "unsupported_backend"
         harness = "KAS" if backend == ACP_BACKEND_KAS else label_for(backend)
-        text = f"⚠ `{command}` doesn't work with {harness}. It was not sent to the agent."
+        text = f"Warning: `{command}` doesn't work with {harness}. It was not sent to the agent."
     sel().log_tool_invocation(
         session_key=session_key,
         agent=slot.agent or "kirocrew",
@@ -236,7 +331,14 @@ async def _handle_workflow_command(
         text = "Saved workflows are not available in this runtime."
         outcome = "unavailable"
     elif not workflow_ref:
-        definitions = await asyncio.to_thread(workflow_service.list_definitions)
+        # A workflow neither of whose refs reaches it has no command that
+        # runs it, so this list leaves it out; the library in Customize >
+        # Workflows still shows it.
+        definitions = [
+            definition
+            for definition in await asyncio.to_thread(workflow_service.list_definitions)
+            if command_ref(definition)
+        ]
         if not definitions:
             text = "No saved workflows yet. Create one under Customize > Workflows."
             outcome = "empty"
@@ -246,7 +348,7 @@ async def _handle_workflow_command(
                 description = definition.get("description") or ""
                 suffix = f" — {description}" if description else ""
                 lines.append(
-                    f"- `/workflow {definition.get('slug')}` "
+                    f"- `/workflow {command_ref(definition)}` "
                     f"(revision {definition.get('revision')}){suffix}"
                 )
             text = "\n".join(lines)
@@ -261,8 +363,13 @@ async def _handle_workflow_command(
             text = str(started.get("error") or "Could not start the saved workflow.")
             outcome = "error"
         else:
+            # When the slug does not reach this workflow (a removed workflow
+            # holds it, or another one answers to it first), only the ref typed
+            # (its id) starts it; naming the slug would offer another command.
+            shadowed = started.get("shadowed_refs") or []
+            shown = workflow_ref if started.get("slug") in shadowed else started.get("slug")
             text = (
-                f"Started `/workflow {started.get('slug') or workflow_ref}` as "
+                f"Started `/workflow {shown or workflow_ref}` as "
                 f"`{started.get('run_id')}` from revision {started.get('revision')}. "
                 "Its result will appear here when it finishes."
             )
@@ -307,7 +414,7 @@ async def _handle_agent_command(
         text = switch_announcement(str(body.get("agent") or agent), str(body.get("warning") or ""))
     else:
         reason = str(body.get("error") or "the switch was refused")
-        text = f"⚠️ Could not switch to agent `{agent}`: {reason}"
+        text = f"Warning: Could not switch to agent `{agent}`: {reason}"
     _append_command_reply(slot, text)
     sel().log_tool_invocation(
         session_key=session_key,
@@ -337,14 +444,14 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
     _rest = _parts[1].strip() if len(_parts) > 1 else ""
     if _goal_svc is None:
         body = (
-            "🎯 Goal loops are unavailable (AutoNudge is disabled). "
+            "Goal loops are unavailable (AutoNudge is disabled). "
             "Set `KIROCREW_AUTONUDGE=1` and restart the gateway."
         )
     elif _rest in ("", "status"):
         _loop = _goal_svc.get_by_slot(slot.key)
         if _loop is not None and getattr(_loop, "active", True):
             _cap = _loop.max_cycles or "∞"
-            body = f"🎯 Active goal (budget {_cap} turns). " "Use `/goal clear` to stop it."
+            body = f"Active goal (budget {_cap} turns). " "Use `/goal clear` to stop it."
         elif _loop is not None:
             # The slot holds a record the service KEPT after it stopped -- a goal
             # its stop file finished, a paused one, a bound reached -- which is
@@ -353,7 +460,7 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
             _why = getattr(_loop, "stopped_reason", "") or "stopped"
             _ended = "finished" if reason_in(_why, FINISHED_LOOP_REASONS) else "stopped"
             body = (
-                f"🎯 Goal {_ended} ({_why}); it is not running. "
+                f"Goal {_ended} ({_why}); it is not running. "
                 "Use `/goal clear` to clear it, or `/goal <objective>` to set a new one."
             )
         else:
@@ -365,7 +472,7 @@ async def _handle_goal_command(state: "DashboardState", slot: "_ChatSlot", messa
         _loop = _goal_svc.get_by_slot(slot.key)
         if _loop is not None:
             await _goal_svc.remove(_loop.id, stop_reason="goal_cleared")
-            body = "🎯 Goal cleared."
+            body = "Goal cleared."
         else:
             body = "No active goal to clear."
     else:
@@ -446,14 +553,7 @@ def _refuse_blocked_slash(turn) -> None:
     )
     # Recorded like every command answer: a Regenerate of this command
     # replaces its previous reply with this row (``regenerate_swap``).
-    note_regenerate_reply(
-        slot,
-        slot.append(
-            "assistant",
-            f"⚠️ `{first_word}` is not available in the dashboard.",
-            "msg msg-a",
-        ),
-    )
+    _append_command_reply(slot, f"Warning: `{first_word}` is not available in the dashboard.")
     state.push_slots_update()
 
 
@@ -496,8 +596,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.
@@ -505,10 +604,29 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
+    # The same run count for refusal recoveries, on the same provenance gate: it
+    # bounds the recoveries owed for the transport's own refusals
+    # (``_fold_host_refusals``). A hook continuation keeps it: that turn resets
+    # the hook depth above, so if it reset this one too, a hook that blocks and a
+    # handle that refuses on every turn would take turns resetting each other's
+    # count and neither cap would hold. Every other turn resets it, the gateway's
+    # own too (a heartbeat, a workflow follow-up, a sub-agent synthesis), so on a
+    # slot no person types in the cap still counts recoveries in a row and not
+    # over the slot's whole life.
+    if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
+        slot._refusal_recovery_depth += 1
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
+        slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
     # surfaces (Slack/Telegram) as if the user typed it — only the assistant reply
@@ -525,14 +643,27 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # hand-off entry reaches the model as the text it is, whatever it opens with.
     first_word = message.split()[0] if message.strip() and not _commands_off else ""
     turn.first_word = first_word
-    _cfg_agent = KiroCrewConfig.load().agent
-    _is_cc_provider = is_claude_code(_cfg_agent.provider)
+    from kiro_crew.config import load_memo
+
+    _is_cc_provider = is_claude_code(
+        load_memo.memoized("agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider)
+    )
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
-    is_slash = await _forwards_harness_command(
-        state, session_key, first_word, cc_provider=_is_cc_provider
+    # An app's turn never takes the advertised-prompt forward: its send was judged by
+    # the app-grant refusal when it arrived, maybe before the session advertised the
+    # prompt, so the words stay text, as they were then. Nor does a turn restored from
+    # disk, whose entry names no actor (``sanitize_restored_queue``).
+    _forward = await _harness_forward(
+        state,
+        session_key,
+        first_word,
+        cc_provider=_is_cc_provider,
+        message=message,
+        advertised_prompts=turn._turn_actor != "app" and not turn._turn_provenance_restored,
     )
+    is_slash = bool(_forward)
     turn.is_slash = is_slash
     # Linked surfaces still hear a command only the backend's own rule forwards
     # (``runs_own_slash_commands``: Claude Code's ``/review``, a skill): it answers
@@ -551,6 +682,37 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # opposite harness from the current factory defaults.
     if first_word in (_BLOCKED_SLASH_COMMANDS - _KIRO_ONLY_BLOCKED_SLASH_COMMANDS):
         _refuse_blocked_slash(turn)
+        return _Flow.END
+
+    # ── /mcp add|remove the person typed: an mcp.server card on every harness ──
+    # Only the person's own words: a wake, a synthetic prompt or an app's message
+    # keeps the existing path. A channel turn gets the MCP Servers page reply.
+    _typed_mcp = (
+        typed_mcp_origin(turn, message, synthetic=bool(_is_synthetic))
+        if first_word == "/mcp"
+        else None
+    )
+    if _typed_mcp is not None:
+        turn_exit.local_command = first_word
+
+        async def _reply_to_thread(text: str) -> None:
+            # The turn ends here, before the reply mirror, so the linked Slack
+            # thread is told directly, as the other early-ending notices are.
+            # shortcut: other linked channels see only the dashboard row; route
+            # them through the fenced cross-surface leg if one is ever needed.
+            await _deliver_linked_slack_message(
+                state, slot, getattr(state, "sessions", None), session_key, text
+            )
+
+        await answer_typed_mcp(
+            state,
+            slot,
+            session_key,
+            message,
+            channel=_typed_mcp == "channel",
+            reply_with=_append_command_reply,
+            reply_to_channel=_reply_to_thread,
+        )
         return _Flow.END
 
     # ── /goal: arm / clear a goal-driven self-verdict loop (v0) ──
@@ -606,8 +768,14 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 # fallback is ``user``, so dropping it here would record a person
                 # who never typed anything.
                 # The nested call is a whole turn with its own exit guard, so the
-                # tail is its to run, however it ends.
+                # tail is its to run, however it ends, and so is the turn's time limit.
                 turn_exit.handed_off = True
+                release_turn_limit(turn_exit.runner)
+                # The caller's trace id (tracing/inbound.py) goes to the nested turn,
+                # the one that produces the reply.
+                from kiro_crew.tracing import inbound as trace_inbound
+
+                trace_inbound.hand_back(turn._recovery_turn_id)
                 await _run_chat(
                     state,
                     slot,
@@ -619,7 +787,29 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_self_wake=_directive_self_wake,
                     _directive_channel_origin=_directive_channel_origin,
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
+                    _card_origin=turn._card_origin,
+                    # Whose turn it is, for its cards and their late answers
+                    # (``approval_opener``): the nested turn is the same request.
+                    _directive_owner_origin=turn._directive_owner_origin,
+                    _live_sender_key=turn._vouched_sender,
+                    _outside_text=turn._outside_text,
+                    _turn_provenance_restored=turn._turn_provenance_restored,
+                    _approval_opener=turn._approval_opener,
+                    _mirror_reply_only=turn._mirror_reply_only,
+                    _prompt_on_channel=turn._prompt_on_channel,
+                    _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
+                    _sound_automation=turn._sound_automation,
+                    _current_message=turn._current_replay_message,
+                    _message_is_typed=turn._message_is_typed,
+                    _queued_entries=turn._queued_entries,
+                    # A package's prompt body is context; the words
+                    # typed after the name stay the person's.
+                    _typed_beside_mention=(
+                        "".join(text for source, text in expanded.segments if source == SOURCE_USER)
+                        if isinstance(expanded, SegmentedPrompt)
+                        else None
+                    ),
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(
@@ -631,7 +821,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     outcome="blocked",
                     metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
                 )
-                _append_command_reply(slot, f"🔒 Prompt `{name}` blocked — sensitive path.")
+                _append_command_reply(slot, f"Prompt `{name}` blocked — sensitive path.")
                 state.push_slots_update()
             elif status == "too_large":
                 sel().log_tool_invocation(
@@ -644,9 +834,21 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
                 )
                 _append_command_reply(
-                    slot, f"⚠️ Prompt `{name}` exceeds size limit ({MAX_PROMPT_BYTES // 1000}KB)."
+                    slot,
+                    f"Warning: Prompt `{name}` exceeds size limit ({MAX_PROMPT_BYTES // 1000}KB).",
                 )
                 state.push_slots_update()
+            elif status == "wrong_encoding":
+                # Its refusal, naming the file's encoding, came back as the chip.
+                sel().log_tool_invocation(
+                    session_key="",
+                    agent=slot.agent or "kirocrew",
+                    source="dashboard",
+                    tool_name="prompt_expansion",
+                    tool_kind="prompt",
+                    outcome="wrong_encoding",
+                    metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
+                )
             else:
                 sel().log_tool_invocation(
                     session_key="",
@@ -657,7 +859,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     outcome="not_found",
                     metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
                 )
-                _append_command_reply(slot, f"❌ Prompt `{name}` not found.")
+                _append_command_reply(slot, f"Error: Prompt `{name}` not found.")
                 state.push_slots_update()
             return _Flow.END
 
@@ -673,15 +875,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             prompts = []
         if not prompts:
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    "No prompts found. Create prompts in `~/.kiro/prompts/` "
-                    "(or `~/.kiro/crew/prompts/`).",
-                    "msg msg-a",
-                ),
-            )
+            where = "`~/.kiro/prompts/`"
+            if project_dir is not None:
+                where += ", or in this project's `.kiro/prompts/`"
+            _append_command_reply(slot, f"No prompts found. Create prompts in {where}.")
             sel().log_tool_invocation(
                 session_key="",
                 agent=slot.agent or "kirocrew",
@@ -764,15 +961,19 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 CrewmateHarnessUnavailable,
                 crewmate_backend_pin,
             )
+            from kiro_crew.members import session_backend_pick
 
             _cfg = KiroCrewConfig.load()
             _agent_cfg = _cfg.agent
+            _pick = session_backend_pick(session_key)
             try:
                 _cfg_backend = select_provider_backend(
                     session_key,
                     getattr(_agent_cfg, "member_acp_backend", ""),
                     getattr(_agent_cfg, "acp_backend", ""),
-                    crew_backend=crewmate_backend_pin(_cfg, session_key),
+                    backend_override=_pick,
+                    crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
+                    required_pick=None,
                 )
             except CrewmateHarnessUnavailable:
                 # As in _slash_command_backend: the session start reports it.
@@ -796,18 +997,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    compact_unsupported_reply(_compact_unsupported),
-                    "msg msg-a",
-                ),
-            )
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
+            _append_command_reply(slot, compact_unsupported_reply(_compact_unsupported))
             state.push_slots_update()
             return _Flow.END
 
@@ -828,8 +1022,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # that got past its own gate is on a harness that runs it natively.
     # The other harnesses in ACP_BACKENDS_LOCAL_CLEAR have no /clear of their own
     # either, or (claude) run one Crew cannot observe, so /clear alone is answered
-    # here for them too; their other commands keep the prompt path, where those
-    # harnesses serve the ones they know.
+    # here for them too. A harness with a row in ACP_BACKEND_PROMPT_HANDLER_COMMANDS
+    # (codex, opencode, mimocode, pi, deepseek, goose, copilot, antigravity) keeps
+    # the prompt path only for the commands in its row; its other commands get the
+    # notice, as on KAS.
     # A kiro-cli command that is not a Crew harness command (/knowledge, /effort,
     # /plan, /rewind) is answered here on KAS alone; anywhere else it stays text.
     # The user's own quick prompt of that name is a macro and keeps the text path.
@@ -838,17 +1034,24 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         and first_word.lower() in KAS_KIRO_CLI_ONLY_COMMANDS
         and await asyncio.to_thread(user_quick_prompt, first_word) is None
     )
+    # A word forwarded because the live session advertised it as a prompt is the
+    # harness's to run, so it gets no answer here.
     if (
         (is_slash or _kas_only_word)
         and not _is_cc_provider
         and first_word != "/compact"
         and first_word not in _KIRO_ONLY_BLOCKED_SLASH_COMMANDS
+        and _forward != FORWARD_ADVERTISED_PROMPT
     ):
         _command_backend = await _slash_command_backend(state, session_key)
+        _runs_from_prompt = ACP_BACKEND_PROMPT_HANDLER_COMMANDS.get(_command_backend)
         if (
             _command_backend == ACP_BACKEND_KAS
             if _kas_only_word
-            else _command_backend in ACP_BACKENDS_LOCAL_HARNESS_COMMANDS
+            else (
+                _command_backend in ACP_BACKENDS_LOCAL_HARNESS_COMMANDS
+                or (_runs_from_prompt is not None and first_word not in _runs_from_prompt)
+            )
         ) or (_this_turn_is_clear and _command_backend in ACP_BACKENDS_LOCAL_CLEAR):
             turn_exit.local_command = first_word
             await _answer_slash_for_harness(
@@ -866,6 +1069,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._dispatch_lock_held = False
     _mirror_stream_ts: str = ""
     turn._mirror_stream_ts = _mirror_stream_ts
+    turn._mirror_stream_messages_noted = None
+    turn._mirror_stream_started_at = 0.0
+    turn._mirror_stream_lock = asyncio.Lock()
+    turn._mirror_stream_renewal = None
     # The task stream opens lazily on the first mirrored tool call; one attempt
     # per turn, so a stream Slack refuses is not re-requested on every tool.
     turn._mirror_stream_tried = False
@@ -873,18 +1080,23 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._mirror_thinking_ts = ""
     # Whether this turn posted its prompt echo; a recovery requeue reads it.
     turn._mirror_echo_posted = False
+    # Whether the owner was told Slack did not reconnect (``slack_reply_client``).
+    turn._mirror_owner_told = False
     _mirror_chan: str | None = ""
     turn._mirror_chan = _mirror_chan
     _mirror_active_task = ""
     turn._mirror_active_task = _mirror_active_task
     _mirror_active_task_title = ""
     turn._mirror_active_task_title = _mirror_active_task_title
+    turn._mirror_refinable_call = None
     _mirror_thread: str | None = ""
     turn._mirror_thread = _mirror_thread
     # Where mirrored posts go: `_mirror_thread`, or None (top-level) for a Slack
     # code channel's own session. `_mirror_thread` keeps its ownership meaning.
     _mirror_post_ts: str | None = ""
     turn._mirror_post_ts = _mirror_post_ts
+    # Filled at dispatch (``recipient.app_link_verdicts``); until then no thread is cleared.
+    turn._slack_link_verdicts = {}
     turn._code_channel_turn = False
     _mirror_task_counter = 0
     turn._mirror_task_counter = _mirror_task_counter
@@ -908,13 +1120,62 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     return None
 
 
+def _compact_empty_session_notice(turn: _ChatTurn) -> str:
+    """The notice for a /compact whose session holds no conversation yet, else ``""``.
+
+    kiro-cli ends such a turn with "Conversation too short to compact." and sends
+    no compaction status, so awaiting one would hold the chat for the whole
+    compaction timeout. Two cases. A slash command never delivers a pending
+    replay, so the lease is still armed and the provider session is empty. And a
+    FRESH provider session (a brand-new chat) that no ordinary prompt has reached
+    yet: the first-turn history debt is armed at admission and only a kept
+    non-slash turn settles it, so the native session holds nothing.
+    """
+    if turn._replay_pending:
+        return COMPACT_REPLAY_PENDING_NOTICE
+    if (
+        not capabilities_of(turn.client).compacts_inline
+        and turn.state.sessions.first_turn_history_owed_pending(turn.session_key) is True
+    ):
+        return COMPACT_FRESH_SESSION_NOTICE
+    return ""
+
+
+def _begin_compact_command(turn: _ChatTurn) -> None:
+    """Mark the /compact this turn sends as the compaction it is, before it is sent.
+
+    The turn runs the compaction, not a prompt, so a steer has nothing to join
+    and waits in the queue (``steer_into_running_turn``), and the chat shows the
+    compacting state rather than "Thinking…" from the start: on a backend that
+    reports the compaction only when it ends, nothing else says so. A session
+    with nothing to compact answers at once, so it gets no frame.
+    """
+    turn.slot._compact_command_turn = True
+    if not _compact_empty_session_notice(turn):
+        turn.state.broadcast_ws(
+            "chat_message", {"slot": turn.slot.key, "role": "compacting", "content": ""}
+        )
+
+
+def compact_command_stop_wait(state: Any, slot: Any, *, pressed: bool) -> dict[str, Any]:
+    """The ``stop_turn`` keywords for a Stop on *slot*'s turn (soft-stop.md, "The budget").
+
+    On KAS, a typed /compact acknowledges a cancel only when its summary call
+    returns, which can outlast the soft-stop budget, and the hard reset at the end
+    of that budget restarts the session. The Stop button's press (*pressed*) waits
+    for the ack up to the session's compaction wait budget instead; its second
+    press still kills. Any other turn or caller keeps the soft-stop budget.
+    """
+    if pressed and getattr(slot, "_compact_command_turn", False) is True:
+        return {"ack_budget": state.sessions.compact_wait_budget_secs()}
+    return {}
+
+
 async def _turn_compact_command(turn: _ChatTurn) -> None:
     """Answer a /compact the session did not compact for."""
-    _replay_pending = turn._replay_pending
     client = turn.client
     first_word = turn.first_word
     saw_compaction = turn.saw_compaction
-    session_key = turn.session_key
     slot = turn.slot
     state = turn.state
     # /compact acknowledged but compaction deferred — send a lightweight
@@ -929,6 +1190,10 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
         # upstream.
         slot.purge_chunks()
         _drop_wire_tail(turn)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
         turn.assistant_text = _cleared_segment_text(slot)
         turn._produced_visible_output = True
         await _send_chat_done(state, slot, continuing=True, ends_turn=False)
@@ -956,33 +1221,25 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
         # harness it is. The two arms are not interchangeable: acknowledging a
         # backend that reports asynchronously loses the notice, and awaiting one
         # that already finished strands the waiter for its whole timeout.
-        if _replay_pending:
-            # A slash command never delivers the replay, so the lease is
-            # still armed and the provider session is empty: kiro-cli ends
-            # the turn with "Conversation too short to compact." and sends
-            # no compaction status. Awaiting one would hold the chat for the
-            # whole compaction timeout. Nothing was compacted, so skills
-            # context is not re-armed and the lease stays for the next prompt.
-            _append_compaction_notice(state, slot, COMPACT_REPLAY_PENDING_NOTICE)
-        elif (
-            not capabilities_of(client).compacts_inline
-            and state.sessions.first_turn_history_owed_pending(session_key) is True
-        ):
-            # A FRESH provider session (a brand-new chat) that no ordinary
-            # prompt has reached yet: the first-turn history debt is armed at
-            # admission and only a kept non-slash turn settles it, so the
-            # native session holds no conversation. kiro-cli ends this turn
-            # with "Conversation too short to compact." and sends no
-            # compaction status, the same shape as the replay case
-            # above. Answer now rather than wait out the compaction timeout;
-            # nothing was compacted, so the debt and skills context stay as
-            # they are for the next prompt.
-            _append_compaction_notice(state, slot, COMPACT_FRESH_SESSION_NOTICE)
+        empty_notice = _compact_empty_session_notice(turn)
+        if empty_notice:
+            # Answer now. Nothing was compacted, so skills context, the replay
+            # lease and the first-turn history debt stay for the next prompt.
+            _append_compaction_notice(state, slot, empty_notice)
         elif capabilities_of(client).compacts_inline:
-            _restore_skills_context_after_compaction(turn)
-            msg = "✅ Conversation compacted."
-            _append_compaction_notice(state, slot, msg)
-            state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            # The turn's own end boundary is the whole evidence an inline harness
+            # gives, so the test is the one ``AcpClient.turn_finished_cleanly``
+            # makes: the harness itself must report ``end_turn``. A /compact that
+            # was cancelled, refused, cut at a limit, reported no reason, or ended
+            # on a synthesized completion compacted nothing. A cancelled turn
+            # already has its Stop card.
+            if turn._stop_reason == STOP_REASON_END_TURN and not turn._terminal_synthetic:
+                _restore_skills_context_after_compaction(turn)
+                msg = "Conversation compacted."
+                _append_compaction_notice(state, slot, msg)
+                state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            elif turn._stop_reason != STOP_REASON_CANCELLED:
+                _append_compaction_notice(state, slot, "Error: Compaction failed.")
         else:
             # Tell frontend to show compacting state and disable input
             logger.info("Deferred compaction: waiting for compaction result")
@@ -999,16 +1256,12 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
             if compaction_result["type"] == "completed":
                 _restore_skills_context_after_compaction(turn)
                 summary = redact(compaction_result.get("summary", ""))
-                msg = (
-                    f"✅ Conversation compacted: {summary}"
-                    if summary
-                    else "✅ Conversation compacted."
-                )
+                msg = f"Conversation compacted: {summary}" if summary else "Conversation compacted."
             elif compaction_result["type"] == "failed":
                 # The provider ships the reason on `failed` too, and every
                 # other surface already tells the user what it was — Slack,
                 # Telegram, Discord, and this dashboard's own AUTO-compact
-                # notice (see chat_utils._compaction_notice_text). Dropping
+                # notice (see chat_utils._append_compaction_notice). Dropping
                 # it here left the one path a user takes deliberately as the
                 # only one that says nothing, so a `/compact` that fails
                 # because the conversation is too large is indistinguishable
@@ -1027,9 +1280,9 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
                     # payload) would otherwise push the whole transcript out
                     # of the reader's view.
                     error = error[:_COMPACT_FAIL_REASON_MAX_CHARS].rstrip() + "…"
-                msg = f"❌ Compaction failed: {error}" if error else "❌ Compaction failed."
+                msg = f"Error: Compaction failed: {error}" if error else "Error: Compaction failed."
             else:
-                msg = "⚠️ Compaction timed out."
+                msg = "Warning: Compaction timed out."
             _append_compaction_notice(state, slot, msg)
             # Update the context meter from the provider's post-compaction
             # state. On success the provider has dropped its stale counts by

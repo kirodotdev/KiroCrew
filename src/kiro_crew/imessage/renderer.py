@@ -32,6 +32,7 @@ from kiro_crew.messaging.renderer import (
     count_redaction_tags,
     redaction_notice,
     render_options_as_text,
+    take_back_buffered,
 )
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import (
@@ -104,6 +105,14 @@ class IMessageRenderer(Renderer):
         # once, at the end.
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Buffered only, so nothing of it was sent.
+        self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        # The refused text is still in the buffer, unsent.
+        return take_back_buffered(self._buf, text)
+
     async def on_thinking(self, text: str) -> None:
         # Reasoning is not surfaced inline (parity with Webex/WeCom).
         return None
@@ -140,30 +149,32 @@ class IMessageRenderer(Renderer):
             return
         self._finalized = True
         ok = stop_reason != "error"
-        content = self.delivery_text() or ("…" if ok else _ERROR_TEXT)
+        content = self.delivery_text() or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         chunks = chunk_plaintext(content, self.capabilities.max_message_chars) or ["…"]
-        for index, chunk in enumerate(chunks):
+        # A plain counter numbers the chunks, so the log line below carries no
+        # value read from the answer text.
+        sent = 0
+        for chunk in chunks:
             try:
                 await self._client.send(self._handle, chunk)
             except (RpcError, RpcTransportError) as exc:
                 # Log which chunk died -- the driver's own error will not know --
-                # then RE-RAISE. Swallowing here is what made an undelivered
-                # answer look like a completed turn: `on_done` is the terminal
-                # hook, so a clean return tells `drive_turn` the reply was
-                # delivered and the turn is persisted as successful. Catching in
-                # `client.send` and then catching again here would have moved the
-                # defect up a layer rather than fixing it.
+                # then RE-RAISE. Swallowing here would make an undelivered answer
+                # look like a completed turn: `on_done` is the terminal hook, so a
+                # clean return tells `drive_turn` the reply was delivered and the
+                # turn is persisted as successful.
                 #
                 # Remaining chunks are abandoned deliberately: the bridge is down
                 # or rejecting, so they would fail too.
                 logger.error(
                     "imessage: delivery to %s failed on chunk %d of %d: %s",
                     redact_handle(self._handle),
-                    index + 1,
+                    sent + 1,
                     len(chunks),
                     exc,
                 )
                 raise
+            sent += 1
 
         # The answer shipped. If either redactor rewrote it -- a credential, or a
         # suspicious URL `_default_redactor` also strips -- the reader is holding
@@ -177,9 +188,7 @@ class IMessageRenderer(Renderer):
         # the way out, so re-redacting the assembled answer reports nothing while
         # the placeholders are plainly visible. Sum every tag the redactor can emit
         # (`CREDENTIAL_REDACTION_TAGS`) so an encoded-credential-only answer is not
-        # missed, and count the URL tag by `EXFILTRATION_REDACTION_TAG_PREFIX`
-        # prefix (it interpolates the domain, so it has no constant form). The two
-        # stay separate because the notice is worded by kind: the remedies differ.
+        # missed (`count_redaction_tags`).
         #
         # Best-effort AFTER the answer succeeded: a failure to deliver the notice
         # must NOT re-raise and convert an already-delivered answer into a failed

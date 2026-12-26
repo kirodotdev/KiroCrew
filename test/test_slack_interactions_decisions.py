@@ -50,9 +50,7 @@ def _audit_ops(audit: sel_mod.SecurityEventLog, operation: str) -> list[tuple[st
     return [(e["outcome"], e.get("resources", "")) for e in reversed(rows)]
 
 
-# ---------------------------------------------------------------------------
 # Transport-path tool approval
-# ---------------------------------------------------------------------------
 
 
 def _prompt(session_key: str, rid: str) -> tuple[SlackApprovalDecider, str, asyncio.Task]:
@@ -130,6 +128,33 @@ class TestDispatchTransportToolApproval:
         assert orch.slack.update_message.await_args.kwargs["text"].startswith("🔓 Trusted")
 
     @pytest.mark.asyncio
+    async def test_trust_denied_during_the_channels_check_approves_once(
+        self, orch: MagicMock, _decider: MagicMock, audit: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``permission_mode`` deny of ``trust`` that lands during the channels await
+        approves the one tool, and the label and audit do not claim a grant."""
+        from kiro_crew.messaging import session_trust
+        from kiro_crew.slack.renderer import TOOL_TRUST_ACTION_PREFIX
+
+        allowed = {"trust": True}
+        monkeypatch.setattr(ix, "trust_permitted", lambda: allowed["trust"])
+        monkeypatch.setattr(session_trust, "trust_permitted", lambda: allowed["trust"])
+
+        async def _deny_during_check(_channel: str) -> bool:
+            allowed["trust"] = False
+            return True
+
+        monkeypatch.setattr(ix, "channel_inbound_permitted", _deny_during_check)
+        _, nonce, waiter = _prompt("sess1", "rid7")
+        await ix.dispatch(_action_payload(f"{TOOL_TRUST_ACTION_PREFIX}rid7", f"sess1:rid7|{nonce}"))
+        assert is_session_trusted("sess1") is False
+        assert await await_until(waiter) is True
+        assert orch.slack.update_message.await_args.kwargs["text"] == "✅ Approved"
+        assert _audit_ops(audit, "slack.transport_tool_approval") == [
+            ("approved", "approval_key=sess1:rid7")
+        ]
+
+    @pytest.mark.asyncio
     async def test_expired_approval_reports_expiry(
         self, orch: MagicMock, _decider: MagicMock, audit: Any
     ) -> None:
@@ -194,9 +219,7 @@ class TestDispatchTransportToolApproval:
         assert "Failed to update transport approval message" in _ix_messages(ix_logs)
 
 
-# ---------------------------------------------------------------------------
 # Cron / subagent acknowledge
-# ---------------------------------------------------------------------------
 
 
 def _dashboard_with_notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, notes: list[dict]) -> Any:
@@ -275,11 +298,8 @@ class TestAckHandlers:
         orch.dashboard_state = ds
         await ix._handle_cron_ack(_payload(), {"value": "job1"}, "C1", "m1")
         ds.ack_notification.assert_awaited_once_with("n1")
-        # The real ack broadcasts once itself, and the handler broadcasts once more.
-        assert ds.broadcast_ws.call_args_list == [
-            call("notification_ack", {"ts": "n1"}),
-            call("notification_ack", {"ts": "n1"}),
-        ]
+        # The ack tells the open dashboards itself, once, with the state it saved.
+        assert ds.broadcast_ws.call_args_list == [call("notification_ack", {"ts": "n1"})]
         assert _acked_by_ts(tmp_path) == {"n1": True, "n2": True, "n3": False}
 
     @pytest.mark.asyncio
@@ -298,6 +318,27 @@ class TestAckHandlers:
         await ix._handle_subagent_ack(_payload(), {"value": "abc"}, "C1", "m1")
         ds.ack_notification.assert_awaited_once_with("n1")
         assert _acked_by_ts(tmp_path) == {"n1": True, "n2": False}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["cron", "subagent"])
+    async def test_an_ack_marks_every_note_though_the_ring_trims_meanwhile(
+        self, orch: MagicMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, kind: str
+    ) -> None:
+        orch.cron_svc.ack_job_async = AsyncMock()
+        note = {"kind": kind, "title": "agent abc done", "job_id": "abc", "acked": False}
+        ds = _dashboard_with_notes(
+            monkeypatch, tmp_path, [{**note, "ts": "n1"}, {**note, "ts": "n2"}]
+        )
+        orch.dashboard_state = ds
+
+        async def _ack(ts: str) -> None:
+            # Another note landed while this one was saved: a full ring drops its oldest.
+            del ds._notification_log[0]
+
+        ds.ack_notification = AsyncMock(side_effect=_ack)
+        ack = ix._handle_cron_ack if kind == "cron" else ix._handle_subagent_ack
+        await ack(_payload(), {"value": "abc"}, "C1", "m1")
+        assert [c.args[0] for c in ds.ack_notification.await_args_list] == ["n1", "n2"]
 
     @pytest.mark.asyncio
     async def test_subagent_ack_still_acks_button_without_id(

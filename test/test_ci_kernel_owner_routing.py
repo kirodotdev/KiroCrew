@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from coverage import CoverageData
-from test_ci_ipv6_routing import _env, _run, _shell, _step
+from test_ci_ipv6_routing import _combine_body, _env, _run, _shell, _step
 from test_gateway_lock_diagnosis import _STRICT_ENV
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,7 +127,7 @@ def test_the_coverage_artifact_is_required_by_combine_and_gate(jobs):
     assert (
         JOB in gate["needs"]
         and gate["if"]
-        == "${{ !cancelled() && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true') }}"
+        == "${{ !cancelled() && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]') }}"
     )
     guard = _step(jobs, "coverage-gate", "Require upstream")
     assert guard["env"]["KERNEL_LOCK_OWNER"] == f"${{{{ needs.{JOB}.result }}}}"
@@ -255,7 +255,7 @@ def test_combine_requires_the_strict_lane_data_before_producing_a_report(jobs, c
         data.write()
     env = _env(coverage_root)
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
-    body = _step(jobs, "coverage-combine", "Combine into")["run"]
+    body = _combine_body(jobs, coverage_root)
     for name in (".coverage.1", ".coverage.ipv6"):
         shutil.copyfile(staged / name, coverage_root / name)
     result = _shell(body, coverage_root, env)

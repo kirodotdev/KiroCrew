@@ -27,7 +27,8 @@ function generateErrorText(error: unknown): string {
   }
 }
 
-export function EmbeddingStatus() {
+/** `handOff` false keeps the failure notice from leaving the page (an open Add Source draft). */
+export function EmbeddingStatus({ handOff = true }: { handOff?: boolean } = {}) {
   const queryClient = useQueryClient()
   const generateMutation = useMutation({
     // Through the shared client: a refusal arrives as an `ApiError` carrying the
@@ -89,10 +90,13 @@ export function EmbeddingStatus() {
             <>
               <AlertTriangle size={12} className="text-warn" />
               <span className="text-muted">{i18nT('pages.knowledge.embeddingStatus.embedding_engine_ready_knowledge_items_need_embe')}</span>
+              {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
+                  order and drops a keyboard user's focus while the run is in flight. */}
               <button
-                onClick={() => generateMutation.mutate()}
-                disabled={generateMutation.isPending}
-                className="text-accent underline bg-transparent border-none cursor-pointer text-[12px] p-0"
+                type="button"
+                onClick={() => { if (!generateMutation.isPending) generateMutation.mutate() }}
+                aria-disabled={generateMutation.isPending || undefined}
+                className="text-accent underline bg-transparent border-none cursor-pointer text-[12px] p-0 aria-disabled:opacity-50 aria-disabled:cursor-default"
               >
                 {generateMutation.isPending ? i18nT('pages.knowledge.embeddingStatus.generating') : i18nT('pages.knowledge.embeddingStatus.generate_now')}
               </button>
@@ -118,7 +122,8 @@ export function EmbeddingStatus() {
       </div>
       {/* Outside the status row on purpose: a refusal re-reads the status, which can
           swap the row to "unavailable", and the reason must stay visible through it.
-          The banner holds no draft input, so the agent hand-off loses nothing. */}
+          No hand-off while the Sources tab's Add Source form is open: navigating
+          to the chat would discard its unsaved drafts. */}
       <ErrorNotice
         className="mb-3"
         testId="knowledge-embedding-generate-error"
@@ -127,7 +132,7 @@ export function EmbeddingStatus() {
         // so the report rides on the error rather than being looked up by text.
         report={generateMutation.isError ? reportForError(generateMutation.error) : undefined}
         onDismiss={() => generateMutation.reset()}
-        askAgent
+        askAgent={handOff}
       />
     </>
   )

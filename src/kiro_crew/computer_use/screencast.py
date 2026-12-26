@@ -1,12 +1,19 @@
-"""Computer-use live view (PiP) — relay the frame the agent already captured.
+"""Computer-use live view — relay the frame the agent already captured.
 
 The desktop the agent drives may not be the desktop the operator is sitting at
 (a cloud Mac, a headless-ish session over a reverse SSH tunnel, or simply another
 Space). The dashboard is the only window onto it, so this module mirrors the
-JPEG that :mod:`capture_macos` **already encoded** for the model into a floating
-``ComputerUseLiveView`` panel. It adds no capture of its own: no second
+JPEG that :mod:`capture_macos` **already encoded** for the model into the chat's
+``ComputerUseLiveCard``. The relay adds no capture of its own: no second
 ``CGWindowListCreateImage`` call, no timer, no full-screen grab. One frame per
 tool-call capture, and only when that capture already happened.
+
+A second source runs beside it. With ``computer_use.live.enabled`` on, the
+owner's live stream (:mod:`live_source`, run by the dashboard's live hub) walks and
+captures the driven window on its own timer while a host-owner panel watches, each
+frame under the model's screenshot floor (the live-stream RFC). The relay stays the
+fallback whenever the stream does not run, and it is what teammates get.
+:func:`frame_scope` is where the stream learns that a dispatch is in flight.
 
 Shape (deliberately the ``browser/screencast.py`` shape, for the same reasons):
 
@@ -37,9 +44,9 @@ import (the package's "importing it is side-effect free" property).
    window holds a password field".
 3. **A withheld ``screenshot`` channel emits nothing** — consulted through
    ``gate.permitted_observation_channels``, the same helper the tool path and the
-   Settings snapshot use. That helper currently permits every channel (the
-   observation ceiling was removed), so this is the seam that keeps the relay
-   honest if one is ever reintroduced, not a live restriction.
+   Settings snapshot use. It withholds the screenshot channel from a desktop agent
+   session while the keystone ``desktop_agent_screenshots`` leaf is not literally
+   ``true``, so no frame of such a session is relayed. Nothing else is narrowed.
 
 Wire constants live in this module rather than in ``types.py`` because they are
 the transport contract of this one relay (exactly as ``BROWSER_FRAME_EVENT`` and
@@ -59,12 +66,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
+from kiro_crew.computer_use import live_source
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX, OBS_SCREENSHOT, Snapshot
 from kiro_crew.loopback_http import loopback_urlopen
 
 logger = logging.getLogger(__name__)
 
-# WS event name the dashboard ``ComputerUseLiveView`` panel listens for.
+# WS event name the dashboard's ``ComputerUseLiveCard`` listens for.
 COMPUTER_USE_FRAME_EVENT = "computer_use_frame"
 
 # Loopback ingress that rebroadcasts one frame. Registered in
@@ -125,7 +133,7 @@ _APP_LABEL_RE = re.compile(r"[A-Za-z0-9 ._+&()-]{1,96}")
 class FrameScope:
     """Which surface a capture belongs to, for the duration of one dispatch.
 
-    The three fields are exactly the identity axes
+    The first three fields are exactly the identity axes
     ``gate.permitted_observation_channels`` resolves against, so the mirror is
     governed by the same decision as the tool result it accompanies.
     """
@@ -133,29 +141,79 @@ class FrameScope:
     session_key: str
     agent: str = ""
     app: str = ""
+    #: The live registry's count of the session's turns as the dispatch began.
+    turn: int = 0
+    #: The sub-agent's run that made the call, ``""`` for a chat's own.
+    run: str = ""
 
 
-# Per-thread, because the dispatch runs synchronously on ONE worker thread
-# (``run_in_executor(subprocess_executor(), …)``) and the pool reuses threads. A
+# Per-thread, because the dispatch runs synchronously on ONE worker thread of
+# computer use's dispatch pool, and the pool reuses threads. A
 # module-global would leak one surface's identity into the next dispatch on a
 # different thread; a contextvar would not survive the executor hop.
 _scope_local = threading.local()
 
 
 @contextmanager
-def frame_scope(*, session_key: str, agent: str = "", app: str = "") -> Iterator[None]:
+def frame_scope(
+    *,
+    session_key: str,
+    agent: str = "",
+    app: str = "",
+    attested: bool = True,
+    withheld: bool = False,
+    turn: int | None = None,
+    run: str = "",
+) -> Iterator[None]:
     """Publish the calling surface's identity for the enclosed dispatch.
 
     Installed by ``handlers/computer_use.api_computer_use_invoke`` around the one
     blocking dispatch call. Restores the previous value on exit (rather than
-    clearing) so nesting can never strand a stale identity on a pooled thread.
+    clearing) so nesting can never strand a stale identity on a pooled thread. *turn* is
+    the session's turn as the gateway accepted the call; without one, the turn now. *run* is
+    the sub-agent's run it belongs to, which its screenshots name.
+
+    A call whose screenshots are *withheld* gets no scope, so no capture of it reaches a
+    live view. Only that its session acts is recorded, for the card to say why.
     """
     previous = getattr(_scope_local, "scope", None)
-    _scope_local.scope = FrameScope(session_key=session_key, agent=agent, app=app)
+    previous_turn = active_turn()
+    of = turn or 0
+    # The live stream skips its ticks while a dispatch runs and ticks again when it
+    # returns. The registry never raises; the guard keeps the dispatch safe anyway.
+    try:
+        of = live_source.driving().dispatch_started(
+            session_key,
+            agent=agent,
+            scope_app=app,
+            attested=attested,
+            withheld=withheld,
+            turn=turn,
+            run=run,
+        )
+    except Exception:
+        logger.debug("live dispatch start was not recorded", exc_info=True)
+    _scope_local.scope = (
+        None
+        if withheld
+        else FrameScope(session_key=session_key, agent=agent, app=app, turn=of, run=run)
+    )
+    _scope_local.turn = of
     try:
         yield
     finally:
         _scope_local.scope = previous
+        _scope_local.turn = previous_turn
+        try:
+            live_source.driving().dispatch_ended(session_key, turn=of)
+        except Exception:
+            logger.debug("live dispatch end was not recorded", exc_info=True)
+
+
+def active_turn() -> "int | None":
+    """The session's turn the dispatch on this thread belongs to, also when its screenshots
+    are withheld; ``None`` outside one."""
+    return getattr(_scope_local, "turn", None)
 
 
 def active_scope() -> "FrameScope | None":
@@ -169,7 +227,7 @@ def build_frame_payload(body: dict[str, Any]) -> "dict[str, Any] | None":
 
     ``body`` is the JSON :func:`emit_snapshot_frame` sends:
     ``{"data": "<base64 jpeg>", "format": "jpeg", "width": …, "height": …,
-    "session_key": …, "app": …}``.
+    "session_key": …, "run": …, "app": …}``.
 
     Returns the payload the panel renders, or ``None`` when the body carries no
     usable frame (the caller answers 400). Every field is bounded at this
@@ -202,10 +260,22 @@ def build_frame_payload(body: dict[str, Any]) -> "dict[str, Any] | None":
     session_key = body.get("session_key")
     if isinstance(session_key, str) and _SESSION_KEY_RE.fullmatch(session_key):
         payload["session_key"] = session_key
-    app = body.get("app")
-    if isinstance(app, str) and _APP_LABEL_RE.fullmatch(app):
+    run = body.get("run")
+    if isinstance(run, str) and _SESSION_KEY_RE.fullmatch(run):
+        payload["run"] = run
+    app = app_label(body.get("app"))
+    if app:
         payload["app"] = app
     return payload
+
+
+def app_label(name: object) -> str:
+    """*name* when it is an application display name the panel header may show, else "".
+
+    Bounded to :data:`_APP_LABEL_RE`, the relay's charset, so neither surface can carry
+    free text in its header. The live stream's frame header reads it too.
+    """
+    return name if isinstance(name, str) and _APP_LABEL_RE.fullmatch(name) else ""
 
 
 def emit_snapshot_frame(snap: Snapshot) -> bool:
@@ -245,6 +315,9 @@ def emit_snapshot_frame(snap: Snapshot) -> bool:
             "width": snap.image_width,
             "height": snap.image_height,
             "session_key": scope.session_key,
+            # The capture's turn, which may be over by now: the ingress asks.
+            "turn": scope.turn,
+            "run": scope.run,
             # The resolved application's display name, for the panel header. NOT
             # the window title: titles are their own observation channel and can
             # carry document names and paths.
@@ -348,6 +421,8 @@ __all__ = [
     "FrameScope",
     "MAX_FRAME_B64_CHARS",
     "active_scope",
+    "active_turn",
+    "app_label",
     "build_frame_payload",
     "emit_snapshot_frame",
     "frame_scope",

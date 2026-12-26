@@ -1180,6 +1180,158 @@ describe('MarkdownPanel — the last copy of a file that is gone', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('closes a binary tab without a close-time read, so the stream\'s first frame cannot cancel the close', async () => {
+    // A video tab's text buffer is empty, so the disk's answer protects
+    // nothing. The stream re-reads on every frame of a binary tab, and its
+    // first frame can land while the close is still waiting on a read: that
+    // re-read overtook the close's own read and the click did nothing.
+    const VIDEO = '/tmp/clip.mp4'
+    const onClose = vi.fn()
+    render(<LastCopyTab filePath={VIDEO} content="" binary onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf(VIDEO)).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads(VIDEO)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: 'ftypisom' }) }) })
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf(VIDEO)).toBe(2)                                 // the frame's re-read only
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks the disk again when a frame\'s re-read overtakes the close-time read, and closes', async () => {
+    const onClose = vi.fn()
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))       // the close-time read
+    // An equal frame still re-reads while a read is out, and that re-read
+    // aborts the close's.
+    act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: bodyOf('/tmp/b.md') }) }) })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf('/tmp/b.md')).toBe(4)                           // asked once more
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks "close anyway?" when the close-time read is overtaken twice, rather than doing nothing', async () => {
+    const onClose = vi.fn()
+    const frame = () => act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: bodyOf('/tmp/b.md') }) }) })
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+    frame()
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    const landAgain = holdReads('/tmp/b.md')                        // holds the second ask
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(4))
+    frame()
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(5))
+    landAgain()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(i18nT('components.markdownPanel.close_unverified'))).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.markdownPanel.close_unverified_button') }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('closes once when a second close lands while the first is checking the disk: the newer close decides', async () => {
+    // Two closes that each asked again would abort each other's reads, and
+    // the older one would end on "close anyway?" for a file that is there.
+    const onClose = vi.fn()
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+    // A second press, not a key repeat: its read aborts the first close's.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf('/tmp/b.md')).toBe(3)                           // the first close did not ask again
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('lets a confirmed Cancel decide over a close still checking the disk: the edits go, the tab stays, nothing asks twice', async () => {
+    // Escape on a dirty tab starts the close's disk check, and the user then
+    // discards the edits with Cancel, whose re-read overtakes the close's. A
+    // close that asked again would overtake Cancel's read in turn, keep the
+    // edits and ask "Discard unsaved changes?" a second time.
+    const onClose = vi.fn()
+    render(<LastCopyTab filePath={CODE} content={CODE_AS_OPENED} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf(CODE)).toBe(1))
+    await queriesLanded()
+    await settle()
+    fireEvent.change(screen.getByTestId('pierre-editor'), { target: { value: CODE_AS_OPENED + 'edited\n' } })
+
+    const land = holdReads(CODE)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf(CODE)).toBe(2))             // the close-time read
+    const closeRead = vi.mocked(fetchFileRead).mock.results.at(-1)!.value as Promise<unknown>
+    // Out of the hold, so it can answer first while Cancel's read is still out.
+    const answerClose = held.get(CODE)!.splice(0)
+    fireEvent.click(screen.getByTitle(i18nT('components.markdownPanel.cancel_discard_unsaved_edits')))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.markdownPanel.discard_changes_button') }))
+    await waitFor(() => expect(readsOf(CODE)).toBe(3))             // Cancel's read
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())  // through its exit animation
+    for (const answer of answerClose) answer()
+    // The read the close waits on has answered; the settle gives the close
+    // its turn to act on that answer before the absence is read.
+    await closeRead
+    await settle()
+    expect(readsOf(CODE)).toBe(3)                                  // the close did not ask again
+    land()
+    // Cancel's read applies: the unsaved-changes banner folds away.
+    const banner = screen.getByText(i18nT('components.markdownPanel.unsaved_changes')).closest('[aria-hidden]')!
+    await waitFor(() => expect(banner.getAttribute('aria-hidden')).toBe('true'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  for (const leave of ['unmounts', 'moves to another file'] as const) {
+    it(`does not close from a close-time read the panel withdrew because it ${leave}`, async () => {
+      // The withdrawal overtakes the read the way a newer read does, but the
+      // panel has moved on (unmounted, or to another file): the close neither
+      // asks again nor closes.
+      const onClose = vi.fn()
+      const { rerender, unmount } = render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+      await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+      await waitFor(() => expect(openStreams()).toHaveLength(1))
+      await queriesLanded()
+
+      const land = holdReads('/tmp/b.md')
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+      const closeRead = vi.mocked(fetchFileRead).mock.results.at(-1)!.value as Promise<unknown>
+      if (leave === 'unmounts') unmount()
+      else rerender(<LastCopyTab filePath="/tmp/c.md" content={bodyOf('/tmp/c.md')} onClose={onClose} />)
+      land()
+      // The read the close waits on has answered; the settle gives the close
+      // its turn to act on that answer before the absence is read.
+      await closeRead
+      await settle()
+      expect(readsOf('/tmp/b.md')).toBe(2)                         // not asked again
+      expect(onClose).not.toHaveBeenCalled()
+    })
+  }
+
   // What the gateway hands a tab for a file it could not serve whole: a body
   // cut at its character cap (`X-Truncated`), one with the redaction pass's
   // tag in place of a secret (`X-Redacted`), or one decoded with replacement

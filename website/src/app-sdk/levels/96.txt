@@ -1,0 +1,2 @@
+#51891
+The backend SDK's redact_log_line, the gateway's own log-line pass for an app's own log lines, run in full whatever the owner's redaction setting.

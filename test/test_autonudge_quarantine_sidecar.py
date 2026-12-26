@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import AutoNudgeService, AutoNudgeStoreUnvetted
@@ -32,7 +33,7 @@ class TestTheQuarantineSidecarIsWrittenSafely:
     consistent file. Shape: a non-object sidecar is ignored rather than fatal.
     """
 
-    SECRET = "AKIAIOSFODNN7EXAMPLE"
+    SECRET = github_classic(seed=31)
 
     def _store_with_one_unusable_row(self, tmp_path):
         good = {"id": "keep", "slot_key": "chat-1-1", "message": "fine", "idle_secs": 300}
@@ -371,9 +372,9 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             events.append(f"fsync_dir:{Path(path).name}")
             return real_fsync_dir(path, **kwargs)
 
-        def _record_replace(src, dst):
+        def _record_replace(src, dst, **kwargs):
             events.append(f"replace:{Path(dst).name}")
-            return real_replace(src, dst)
+            return real_replace(src, dst, **kwargs)
 
         monkeypatch.setattr(_an, "fsync_dir", _record_fsync)
         monkeypatch.setattr(_an, "replace_with_retry", _record_replace)
@@ -388,7 +389,8 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             assert (
                 f"replace:{store.name}" in events
             ), f"the main store never landed, so this run proves nothing: {events!r}"
-            sidecar_synced = [i for i, e in enumerate(events) if e.startswith("fsync_dir:")]
+            # The sidecar's own directory: the digest record's ``.vault`` sync proves nothing here.
+            sidecar_synced = [i for i, e in enumerate(events) if e == f"fsync_dir:{tmp_path.name}"]
             assert sidecar_synced, (
                 "the sidecar's parent directory was never synced, so its rename is not "
                 f"durable when the store drops the quarantined rows: {events!r}"
@@ -607,9 +609,9 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             events.append(f"fsync_dir:{Path(path).name}")
             return real_fsync_dir(path, **kwargs)
 
-        def _record_replace(src, dst):
+        def _record_replace(src, dst, **kwargs):
             events.append(f"replace:{Path(dst).name}")
-            return real_replace(src, dst)
+            return real_replace(src, dst, **kwargs)
 
         monkeypatch.setattr(_an, "fsync_dir", _record_fsync)
         monkeypatch.setattr(_an, "replace_with_retry", _record_replace)

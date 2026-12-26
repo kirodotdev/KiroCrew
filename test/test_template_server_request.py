@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +20,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from change_cards_helpers import SK, SLOT, FakeState, _card_headers, _fake_auth
 
+from kiro_crew import agent as agent_mod
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import mcp_discovery
 from kiro_crew import template_mcp_additions as additions
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
@@ -28,6 +31,8 @@ from kiro_crew.dashboard.handlers import template_server_request as tsr
 from kiro_crew.mate_capability_catalog import AdditionError as CatalogAdditionError
 
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
+#: The real caller lookup, which the ``env`` fixture replaces.
+_CALLER_TEMPLATE = tsr._caller_template
 
 #: The official registry's install plan for "io.example/fetch". Never sent by the agent.
 REGISTRY_ENTRY = {"command": "uvx", "args": ["mcp-server-fetch"]}
@@ -55,7 +60,7 @@ def env(tmp_path, monkeypatch):
     }
 
     monkeypatch.setattr(
-        tsr, "_caller_template", lambda state, slot_key, sk: (seen["template"], "", "")
+        tsr, "_caller_template", lambda state, slot_key, sk, backend: (seen["template"], "", "")
     )
 
     async def backend(state, sk):
@@ -204,6 +209,78 @@ def test_request_raises_a_card_the_owner_applies_and_undoes(env, tmp_path):
     assert env["applied"] == 2
 
 
+async def _resolve_any(name, source, registry_id, *, settings_hint):
+    return name, dict(GATEWAY_ENTRY), {"source": "gateway"}
+
+
+def _own_config(monkeypatch, declared, app_owned=()):
+    """The user's MCP config files declare *declared*; installed apps mint *app_owned*."""
+    monkeypatch.setattr(
+        mcp_discovery,
+        "_load_mcp_json_by_source",
+        lambda: {"kirocrew": {name: dict(GATEWAY_ENTRY) for name in declared}},
+    )
+    monkeypatch.setattr(agent_mod, "_app_owned_mcp_keys", lambda: dict.fromkeys(app_owned, True))
+
+
+def test_a_gateway_server_named_with_a_colon_is_applied_and_undone(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(capability_catalog, "resolve_server", _resolve_any)
+    _own_config(monkeypatch, ["docs:search"])
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        status, card = await _request(c, {"server": "docs:search", "source": "gateway"})
+        assert status == 200, card
+        step = card["plan"]["apply"][0]
+        applied = await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        assert applied.status == 200, await applied.text()
+        recorded = set(additions.read_additions("kirocrew-conductor"))
+        after = store.public(store.get(card["id"]))
+        undo = after["plan"]["undo"][0]
+        undone = await c.delete(undo["path"], headers=_card_headers(after, op="undo"))
+        return card, recorded, undo, undone.status
+
+    card, recorded, undo, undone = _run(store, go)
+    assert card["params"]["server"] == "docs:search"
+    assert recorded == {"docs:search"}
+    assert "/mcp-additions/docs%3Asearch?" in undo["path"]
+    assert undone == 200
+    assert additions.read_additions("kirocrew-conductor") == {}
+
+
+@pytest.mark.parametrize("server", ["docs/search", "@docs", ":docs", "docs:"])
+def test_a_template_server_name_outside_one_plain_segment_is_refused(
+    env, tmp_path, monkeypatch, server
+):
+    monkeypatch.setattr(capability_catalog, "resolve_server", _resolve_any)
+    _own_config(monkeypatch, [server])
+    status, body = _run(
+        CardStore(tmp_path / "c.json"),
+        lambda c: _request(c, {"server": server, "source": "gateway"}),
+    )
+    assert (status, body["code"]) == (400, "invalid_param"), body
+    assert "can't be added to an agent template" in body["error"]
+    assert additions.read_additions("kirocrew-conductor") == {}
+
+
+@pytest.mark.parametrize(
+    "declared, app_owned",
+    [([], ["music:player"]), (["music:player"], ["music:player"]), ([], [])],
+)
+def test_a_colon_server_an_app_mints_or_no_own_config_declares_is_refused(
+    env, tmp_path, monkeypatch, declared, app_owned
+):
+    monkeypatch.setattr(capability_catalog, "resolve_server", _resolve_any)
+    _own_config(monkeypatch, declared, app_owned)
+    status, body = _run(
+        CardStore(tmp_path / "c.json"),
+        lambda c: _request(c, {"server": "music:player", "source": "gateway"}),
+    )
+    assert (status, body["code"]) == (400, "app_server"), body
+    assert "can't be added to an agent template" in body["error"]
+    assert additions.read_additions("kirocrew-conductor") == {}
+
+
 def test_the_request_never_takes_a_launch_line_from_the_agent(env, tmp_path):
     store = CardStore(tmp_path / "c.json")
 
@@ -290,6 +367,31 @@ def test_an_unattended_turn_is_refused_with_its_reason(env, tmp_path, mark, code
     assert status == 403, body
     assert body["code"] == code
     assert body["error"] == tsr._CALLER_REFUSALS[code]
+    assert env["resolved"] == []
+
+
+@pytest.mark.parametrize(
+    "backend,worker,remedy",
+    [("codex", False, True), ("codex", True, False), ("kas", False, False)],
+)
+def test_only_a_bots_own_codex_chat_is_told_how_to_get_request_capabilities(
+    env, tmp_path, monkeypatch, backend, worker, remedy
+):
+    # On Codex a Bot's chat gets request_capabilities only through the kirocrew-core
+    # stub; a worker never mounts it, and KAS mounts it directly.
+    from kiro_crew import members
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    monkeypatch.setattr(tsr, "_caller_template", _CALLER_TEMPLATE)
+    monkeypatch.setattr(mate_thread_wakes, "is_crewmate_thread", lambda slot: True)
+    monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: worker)
+    env["backend"] = backend
+    store = CardStore(tmp_path / "c.json")
+
+    status, body = _run(store, lambda c: _request(c))
+    assert (status, body["code"]) == (403, "crewmate_caller"), body
+    assert body["error"].startswith("a Bot asks for its worker's servers with request_capabilities")
+    assert ("Share for kirocrew-core" in body["error"]) is remedy
     assert env["resolved"] == []
 
 
@@ -456,7 +558,7 @@ def test_the_caller_template_is_the_one_its_session_runs_on(monkeypatch):
         "read_session_execution",
         lambda key: _Exec("kirocrew-worker"),
     )
-    assert tsr._caller_template(_state_with(slot), SLOT, SK) == (
+    assert tsr._caller_template(_state_with(slot), SLOT, SK, "") == (
         "kirocrew-worker",
         "",
         "",
@@ -471,7 +573,7 @@ def test_a_crewmate_is_sent_to_request_capabilities(monkeypatch):
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     monkeypatch.setattr(mate_worker, "is_mate_owned_agent", lambda name: name == "mate-file")
     monkeypatch.setattr(execution_context, "read_session_execution", lambda key: _Exec("mate-file"))
-    template, code, message = tsr._caller_template(_state_with(slot), SLOT, SK)
+    template, code, message = tsr._caller_template(_state_with(slot), SLOT, SK, "")
     assert (template, code) == ("", "crewmate_caller")
     assert "request_capabilities" in message
 
@@ -962,6 +1064,34 @@ def test_the_owner_step_refuses_a_malformed_write(env, tmp_path):
     assert additions.read_additions("kirocrew-conductor") == {}
 
 
+@pytest.mark.parametrize("server", [{}, [], 5, None], ids=["dict", "list", "int", "null"])
+def test_a_masked_write_with_a_non_string_server_is_refused_like_the_unmasked_one(
+    env, tmp_path, monkeypatch, server
+):
+    """The same 400 ``server_invalid`` either path gives, and no config lookup."""
+    from kiro_crew.dashboard.handlers import member_capability_catalog as catalog
+    from kiro_crew.dashboard.handlers.member_capability_catalog import SETTING_MASK
+
+    def lookup(*_a, **_k):
+        raise AssertionError("a non-string server must not reach the config lookup")
+
+    monkeypatch.setattr(catalog, "gateway_entry_behind", lookup)
+    store = CardStore(tmp_path / "c.json")
+    masked = {**GATEWAY_ENTRY, "env": {"API_KEY": SETTING_MASK}}
+
+    async def go(c):
+        out = []
+        for entry in (masked, GATEWAY_ENTRY):
+            r = await c.post(ADD, json={"server": server, "entry": entry}, headers=OWNER_WITH_CARD)
+            out.append((r.status, await r.json()))
+        return out
+
+    for status, body in _bare(store, go):
+        assert (status, body["code"]) == (400, "addition_refused")
+        assert "server_invalid" in json.dumps(body)
+    assert additions.read_additions("kirocrew-conductor") == {}
+
+
 def test_an_unwritable_record_is_a_503_on_both_steps(env, tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json")
 
@@ -1015,3 +1145,284 @@ def test_an_entry_the_record_cannot_hold_raises_no_card(env, tmp_path, monkeypat
     store = CardStore(tmp_path / "c.json")
     status, body = _run(store, lambda c: _request(c))
     assert (status, body["code"]) == (400, "entry_not_recordable")
+
+
+# Settings > Developer: a managed set on the default agent with no entry
+
+DEFAULT_ADD = "/api/agents/detail/kirocrew/mcp-additions"
+#: The Settings write carries no card: the card middleware binds a card id to a
+#: stored card, and Settings has none.
+SETTINGS_HEADERS = {"X-Test-Auth": "owner"}
+
+
+@pytest.mark.parametrize("server", sorted(tsr.MANAGED_MOUNT_ONLY_SETS))
+def test_a_managed_set_on_the_default_agent_takes_the_gateway_built_entry(env, tmp_path, server):
+    from kiro_crew import agent as agent_mod
+
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        r = await c.post(
+            DEFAULT_ADD, json={"server": server, "mount_only": True}, headers=SETTINGS_HEADERS
+        )
+        return r.status, await r.json()
+
+    status, body = _bare(store, go)
+    assert status == 200, body
+    recorded = additions.read_additions("kirocrew")[server]
+    built = agent_mod._managed_opt_in_entry(tsr.MANAGED_MOUNT_ONLY_SETS[server])
+    assert dict(recorded.entry) == built
+    assert "autoApprove" not in recorded.entry
+    assert recorded.mount_only is True
+    assert recorded.card_id == tsr.SETTINGS_CARD_ID
+
+
+def test_a_second_settings_add_is_already_added_and_changes_nothing(env, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+    body = {"server": "kirocrew-debug", "mount_only": True}
+
+    async def go(c):
+        first = await c.post(DEFAULT_ADD, json=body, headers=SETTINGS_HEADERS)
+        second = await c.post(DEFAULT_ADD, json=body, headers=SETTINGS_HEADERS)
+        return first.status, await _code(second)
+
+    assert _bare(store, go) == (200, (409, "already_added"))
+    assert set(additions.read_additions("kirocrew")) == {"kirocrew-debug"}
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        # Any other server still names its own entry.
+        (DEFAULT_ADD, {"server": "files", "mount_only": True}),
+        (DEFAULT_ADD, {"server": "kirocrew-work", "mount_only": True}),
+        # A managed set with no entry is only ever mount-only.
+        (DEFAULT_ADD, {"server": "kirocrew-dashboard", "mount_only": False}),
+        # And only on the default agent.
+        (ADD, {"server": "kirocrew-dashboard", "mount_only": True}),
+        (
+            "/api/agents/detail/kirocrew-worker/mcp-additions",
+            {"server": "kirocrew-debug", "mount_only": True},
+        ),
+    ],
+)
+def test_an_entryless_add_outside_the_managed_sets_is_refused(env, tmp_path, path, body):
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _code(await c.post(path, json=body, headers=OWNER_WITH_CARD))
+
+    assert _bare(store, go) == (400, "invalid_body")
+    assert additions.list_additions() == {}
+    assert env["applied"] == 0
+
+
+def test_a_settings_remove_takes_the_managed_set_back_off(env, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        await c.post(
+            DEFAULT_ADD,
+            json={"server": "kirocrew-dashboard", "mount_only": True},
+            headers=SETTINGS_HEADERS,
+        )
+        r = await c.delete(f"{DEFAULT_ADD}/kirocrew-dashboard", headers=SETTINGS_HEADERS)
+        return r.status
+
+    assert _bare(store, go) == 200
+    assert additions.read_additions("kirocrew") == {}
+
+
+def test_a_settings_write_passes_the_card_middleware_without_a_card(env, tmp_path):
+    """Through the real card middleware: no card header, and the write still lands."""
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        r = await c.post(
+            DEFAULT_ADD,
+            json={"server": "kirocrew-dashboard", "mount_only": True},
+            headers=SETTINGS_HEADERS,
+        )
+        return r.status, await r.json()
+
+    status, body = _run(store, go)
+    assert status == 200, body
+    assert (
+        additions.read_additions("kirocrew")["kirocrew-dashboard"].card_id == tsr.SETTINGS_CARD_ID
+    )
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        # A card-less write that names its own entry is still a card step.
+        (DEFAULT_ADD, {"server": "kirocrew-dashboard", "entry": GATEWAY_ENTRY, "mount_only": True}),
+        (DEFAULT_ADD, {"server": "files", "entry": GATEWAY_ENTRY}),
+        (DEFAULT_ADD, {"server": "kirocrew-work", "mount_only": True}),
+        (ADD, {"server": "kirocrew-dashboard", "mount_only": True}),
+        # A server name that is not a string is refused, not looked up.
+        (DEFAULT_ADD, {"server": [], "mount_only": True}),
+        (DEFAULT_ADD, {"server": {"kirocrew-debug": 1}, "mount_only": True}),
+    ],
+)
+def test_a_cardless_write_other_than_the_settings_one_needs_a_card(env, tmp_path, path, body):
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _code(await c.post(path, json=body, headers=SETTINGS_HEADERS))
+
+    assert _bare(store, go) == (403, "card_required")
+    assert additions.list_additions() == {}
+
+
+# ── a gateway server with env or headers: masked on the card, filled in at Apply ──
+
+_REAL_RESOLVE = capability_catalog.resolve_server
+
+#: The gateway's own entry for "files" when it carries settings. Only Apply reads its values.
+SETTINGS_ENTRY = {
+    **GATEWAY_ENTRY,
+    "env": {"FEATURE_X_ROLLOUT": "rollout-42", "API_KEY": "sk-live-123"},
+    "headers": {"X-Trace": ""},
+    "autoApprove": ["read_file"],
+    "disabledTools": ["list_dir"],
+}
+
+
+@pytest.fixture
+def gateway(env, monkeypatch):
+    """The real ``resolve_server`` over a gateway whose ``files`` entry the test sets."""
+    live: dict[str, Any] = {"entry": json.loads(json.dumps(SETTINGS_ENTRY)), "status": "enabled"}
+    monkeypatch.setattr(capability_catalog, "resolve_server", _REAL_RESOLVE)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: json.loads(json.dumps(live["entry"])) if name == "files" else None,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.mcp_discovery.list_servers",
+        lambda: [SimpleNamespace(name="files", status=live["status"])],
+    )
+    return live
+
+
+@pytest.mark.parametrize(
+    ("template", "server", "settings_switch"),
+    [
+        ("kirocrew-conductor", "kirocrew-dashboard", False),
+        ("kirocrew-conductor", "kirocrew-work", False),
+        ("kirocrew", "kirocrew-dashboard", True),
+        ("kirocrew", "kirocrew-work", False),
+    ],
+)
+def test_a_request_for_one_of_crews_own_servers_says_so(
+    gateway, env, tmp_path, template, server, settings_switch
+):
+    env["template"] = template
+    status, body = _run(
+        CardStore(tmp_path / "c.json"),
+        lambda c: _request(c, {"server": server, "source": "gateway"}),
+    )
+    assert (status, body["code"]) == (400, "crew_server")
+    assert body["error"].startswith(f"{server} is one of Kiro Crew's own servers")
+    assert ("Settings > Developer > Agent MCP servers" in body["error"]) is settings_switch
+
+
+def test_a_gateway_server_s_settings_are_masked_on_the_card_and_filled_in_at_apply(
+    gateway, tmp_path
+):
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        status, card = await _request(c)
+        assert status == 200, card
+        step = card["plan"]["apply"][0]
+        applied = await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        assert applied.status == 200, await applied.text()
+        return card, store.public(store.get(card["id"])), store.get(card["id"])
+
+    card, after, record = _run(store, go)
+    # The card, and so the agent, sees which settings the server takes, never a value.
+    assert card["params"]["entry"]["env"] == {
+        "FEATURE_X_ROLLOUT": "[REDACTED]",
+        "API_KEY": "[REDACTED]",
+    }
+    assert card["params"]["entry"]["headers"] == {"X-Trace": ""}
+    for value in ("rollout-42", "sk-live-123"):
+        assert value not in json.dumps(card) and value not in json.dumps(record)
+    # Apply records the gateway's own values, without its approval switches.
+    recorded = dict(additions.read_additions("kirocrew-conductor")["files"].entry)
+    assert recorded == {**GATEWAY_ENTRY, "env": SETTINGS_ENTRY["env"], "headers": {"X-Trace": ""}}
+    assert after["status"] == "applied" and after["plan"]["undo"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"args": ["-y", "@modelcontextprotocol/server-filesystem", "/"]},
+        {"env": {"FEATURE_X_ROLLOUT": "rollout-42"}},
+        {"env": {**SETTINGS_ENTRY["env"], "EXTRA": "x"}},
+        {"status": "disabled"},
+    ],
+    ids=["args", "key_removed", "key_added", "switched_off"],
+)
+def test_apply_refuses_a_gateway_entry_that_changed_since_the_card(gateway, tmp_path, change):
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        _status, card = await _request(c)
+        if "status" in change:
+            gateway["status"] = change["status"]
+        else:
+            gateway["entry"] = {**gateway["entry"], **change}
+        step = card["plan"]["apply"][0]
+        return await _code(
+            await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        )
+
+    assert _run(store, go) == (409, "entry_changed")
+    assert additions.read_additions("kirocrew-conductor") == {}
+
+
+def test_a_gateway_server_s_query_url_is_masked_on_the_card_and_filled_in_at_apply(
+    gateway, tmp_path
+):
+    gateway["entry"] = {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        status, card = await _request(c)
+        assert status == 200, card
+        step = card["plan"]["apply"][0]
+        applied = await c.post(step["path"], json=step["body"], headers=_card_headers(card))
+        assert applied.status == 200, await applied.text()
+        return card, store.get(card["id"])
+
+    card, record = _run(store, go)
+    assert card["params"]["entry"] == {"url": "[REDACTED]"}
+    assert "prj-4417" not in json.dumps(card) and "prj-4417" not in json.dumps(record)
+    recorded = dict(additions.read_additions("kirocrew-conductor")["files"].entry)
+    assert recorded == {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+
+
+def test_a_setting_value_repeated_in_an_argument_is_not_copied(gateway, tmp_path):
+    """An argument would show what the masked env hides, so the server is refused."""
+    gateway["entry"] = {
+        "command": "npx",
+        "args": ["srv", "--header", "X-Api: sk-live-123"],
+        "env": {"API_KEY": "sk-live-123"},
+    }
+    store = CardStore(tmp_path / "c.json")
+    status, body = _run(store, lambda c: _request(c))
+    assert (status, body["code"]) == (400, "carries_settings")
+    assert "sk-live-123" not in json.dumps(body)
+
+
+def test_a_setting_value_no_record_can_hold_raises_no_card(gateway, tmp_path):
+    """Judged on the gateway's real value, not the short mask the card would show."""
+    long_value = "k" * 4097
+    gateway["entry"] = {**GATEWAY_ENTRY, "headers": {"Authorization": long_value}}
+    store = CardStore(tmp_path / "c.json")
+    status, body = _run(store, lambda c: _request(c))
+    assert (status, body["code"]) == (400, "entry_not_recordable")
+    assert store.pending(SLOT) == []
+    assert long_value not in json.dumps(body)

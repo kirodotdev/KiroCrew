@@ -2,9 +2,10 @@
 
 When a shared backend dies mid-call the stub keeps its transport: a fresh backend
 is admitted like any other spawn, primed with the captured ``initialize`` and
-re-bound -- but adopted only when what it publishes still supports every call the
-session could be holding, and only for the owner the respawn was captured for
-(``docs/system-specs/modules/mcp-gateway-backend-replacement.md``).
+re-bound, and only for the owner the respawn was captured for. When what it
+publishes drops or changes a tool the session holds, it is still adopted: the
+session is told to re-read the tool list, and a call to a moved tool is refused
+until it does (``docs/system-specs/modules/mcp-gateway-backend-replacement.md``).
 """
 
 from __future__ import annotations
@@ -15,13 +16,14 @@ import time
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, tool_surface
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGateClosed, SpawnGateTimeout
 from kiro_crew.mcp_gateway.backend import _DEFAULT_INITIALIZE_TIMEOUT_SECS, Backend, BackendGone
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.control_plane import _caller_for_backend
 from kiro_crew.mcp_gateway.daemon.identity import _StubConn
-from kiro_crew.mcp_gateway.daemon.launch import TargetResolver, _TargetUnknown
+from kiro_crew.mcp_gateway.daemon.launch import OwnerPortUnproven, TargetResolver, _TargetUnknown
 from kiro_crew.mcp_gateway.host_budget import HostBudgetExhausted
 from kiro_crew.mcp_gateway.pool import BackendPool, BackendUnavailable, PoolAtCapacity, PoolKey
 
@@ -199,10 +201,11 @@ async def _respawn_backend_for_stub_unrecorded(
     in the spawn gate up to the daemon's queue budget, during which the caller
     keeps answering the stub's bridge pings.
 
-    Never re-forwards the in-flight request itself: a ``tools/call`` may have
-    executed on the old backend before it died, so replaying it could
-    double-execute a non-idempotent tool. The caller fails just that one
-    request with a retryable error instead.
+    Never re-forwards the in-flight request itself. The caller sends it to the
+    replacement only when the old backend is known never to have received it
+    (a precheck, or a backend already dead when the forward started); a write
+    that failed may have run a non-idempotent ``tools/call`` there, so that
+    request gets a retryable error instead.
     """
     # Stop the old inbox drain first so it cannot race the new writer task
     # onto the same socket, then flush whatever the dying backend already
@@ -280,7 +283,7 @@ async def _respawn_backend_for_stub_unrecorded(
     # digest this respawn never reserved and drop a concurrent pooled
     # connection's eviction protection.
     respawn_exclusive_uuid = stub_uuid if old_backend.exclusive_token else ""
-    if not respawn_exclusive_uuid and hazards.observed_codes(
+    if not respawn_exclusive_uuid and hazards.retreat_codes(
         pool_key.server_name,
         hazards.launch_identity(
             pool_key.command_args_hash,
@@ -323,6 +326,7 @@ async def _respawn_backend_for_stub_unrecorded(
         HostBudgetExhausted,
         SpawnGateTimeout,
         SpawnGateClosed,
+        OwnerPortUnproven,
         OSError,
     ) as exc:
         logger.info(
@@ -346,6 +350,9 @@ async def _respawn_backend_for_stub_unrecorded(
     # leaking a pool slot for every key that ever mid-call respawned.
     try:
         try:
+            # The chat's folder is known before the replayed handshake, which
+            # may ask for roots before this stub attaches.
+            _scope_hooks.seed_caller_folder(new_backend, caller)
             # The backend's own bound, so the replay expires together with the
             # first-handshake deadline the daemon configured this backend with.
             await new_backend.prime_initialize(captured_init, timeout=_init_timeout_of(new_backend))
@@ -370,25 +377,33 @@ async def _respawn_backend_for_stub_unrecorded(
         # refusing then would turn a recovery this path already performs today
         # into a failure on no evidence. ``old_surface`` was captured above,
         # before the detach that prunes it.
+        #
+        # A replacement whose tools MOVED (a tool gone or its schema changed) is
+        # still adopted: the tools that did not move are served on it, the
+        # moved ones are refused per call until the session reads the list
+        # again, and the session is told to (see the adoption below). Only a
+        # replacement that cannot be read, or an owner retargeted mid-respawn,
+        # is refused: then nothing says which held call is still valid.
+        published: Optional[tool_surface.ToolSurface] = None
         if old_surface is not None:
-            drift = tool_surface.describe_surface_change(
-                old_surface,
-                await new_backend.probe_tool_surface(
-                    # Re-decided against the REPLACEMENT: ``caller`` arrives
-                    # tokenless, and a fresh process that failed the
-                    # control-plane check must not read the token the dead
-                    # one was entitled to.
-                    caller=_caller_for_backend(new_backend, caller, conn),
-                    tenant_nonce=(conn.tenant_nonce if conn is not None else ""),
-                ),
+            published = await new_backend.probe_tool_surface(
+                # Re-decided against the REPLACEMENT: ``caller`` arrives
+                # tokenless, and a fresh process that failed the control-plane
+                # check must not read the token the dead one was entitled to.
+                caller=_caller_for_backend(new_backend, caller, conn),
+                tenant_nonce=(conn.tenant_nonce if conn is not None else ""),
+            )
+            refusal = (
+                tool_surface.describe_surface_change(old_surface, published)
+                if published is None
+                else ""
             ) or _rekey_refusal_reason(conn, captured_key)
-            if drift:
+            if refusal:
                 # The fresh backend is deliberately left in the pool. Its tool
-                # set is wrong only for a session holding the OLD declaration;
-                # a session that starts after this reads the new one correctly
-                # and legitimately, so tearing it down would punish every
-                # future session for this one's frozen view.
-                _refuse_replacement(stub_uuid, pool_key, captured_key, drift)
+                # set is unknown only for a session holding the OLD declaration;
+                # a session that starts after this reads it directly, so tearing
+                # it down would punish every future session for this one's view.
+                _refuse_replacement(stub_uuid, pool_key, captured_key, refusal)
         new_inbox = await new_backend.attach_stub(stub_uuid, agent=old_agent)
         if replay_uris and conn is not None:
             # Rekey race: a ``claim`` frame can retarget this connection's
@@ -467,6 +482,29 @@ async def _respawn_backend_for_stub_unrecorded(
         # Set after the ownership re-check above, so a refused adoption never
         # seeds a surface onto a backend the stub is not going to use.
         new_backend.carry_served_tool_surface(stub_uuid, old_surface)
+    moved = ""
+    if old_surface is not None and published is not None and published != old_surface:
+        # The client re-reads ``tools/list`` on this notification, so it also
+        # learns of a tool the replacement only added, and that fresh listing
+        # lifts any per-call refusal recorded below. Queued before the writer
+        # task starts. A full inbox drops it: a refusal then stays, which is the
+        # safe side.
+        try:
+            new_inbox.put_nowait(b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n')
+        except asyncio.QueueFull:
+            logger.warning(
+                "transparent respawn: stub=%s inbox full, "
+                "notifications/tools/list_changed not sent",
+                stub_uuid,
+            )
+        if new_backend.mark_stale_tools(stub_uuid, old_surface, published):
+            moved = tool_surface.describe_surface_change(old_surface, published)
+            logger.warning(
+                "transparent respawn: stub=%s adopted a replacement whose tool set "
+                "changed (%s); calls to those tools are refused until it re-lists",
+                stub_uuid,
+                moved,
+            )
     new_writer_task = asyncio.create_task(
         facade._drain_inbox_to_stub(new_inbox, writer, stub_uuid),
         name=f"mcp-gateway-stub-writer-{stub_uuid[:8]}",
@@ -493,9 +531,14 @@ async def _respawn_backend_for_stub_unrecorded(
         pool_key.human_readable(),
         "allowed",
         (
-            f"tool set verified: {len(old_surface)} tool(s) unchanged"
-            if old_surface is not None
-            else "tool set not verified: this stub was served no listing"
+            f"tool set changed ({moved}); calls to those tools are refused until "
+            f"the session reads the tool list again"
+            if moved
+            else (
+                f"tool set verified: {len(old_surface)} tool(s) unchanged"
+                if old_surface is not None
+                else "tool set not verified: this stub was served no listing"
+            )
         ),
     )
     return new_backend, new_inbox, new_writer_task

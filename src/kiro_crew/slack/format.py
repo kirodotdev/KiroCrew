@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Callable, NamedTuple, Sequence
 
+from kiro_crew import redaction_seams
 from kiro_crew.constants import OPTIONS_RE_LINE, relocate_glued_tail_marker
+from kiro_crew.messaging.approval_scan import _has_hidden_chars
 from kiro_crew.messaging.display_safety import (
     DISPLAY_SETTLING_PASSES,
     SLACK_MARKDOWN_LINK,
@@ -21,8 +25,15 @@ from kiro_crew.messaging.display_safety import (
     slack_mrkdwn_reading,
     strip_ansi,
 )
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.messaging.markup import flatten_mermaid_body
-from kiro_crew.messaging.renderer import cap_choices, format_overflow
+from kiro_crew.messaging.renderer import (
+    MIRROR_ECHO_LABEL,
+    cap_choices,
+    chunk_for_transport,
+    format_overflow,
+)
+from kiro_crew.messaging.split import rebalance_fenced_cuts
 from kiro_crew.messaging.tables import _MAX_INDENT as _TABLE_MAX_INDENT
 from kiro_crew.messaging.tables import _cells as _table_cells
 from kiro_crew.messaging.tables import (
@@ -31,7 +42,9 @@ from kiro_crew.messaging.tables import (
     _is_row_candidate,
     _table_run_end,
 )
+from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security.exfil import redact_exfiltration_urls
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.slack.break_point import last_break
@@ -88,7 +101,11 @@ _MAX_FILE_FIELD_CHARS = 300
 def _fence_fold(ch: str) -> str:
     """*ch* as the marker matcher's normalized view spells it (see ``_marker_spans``)."""
     from kiro_crew.context import _MULTIBYTE_TABLE, _is_marker_ignorable
+    from kiro_crew.context_assembly.markers import _VIEW_CONTROL_RE
 
+    if _VIEW_CONTROL_RE.match(ch):
+        # ``drop_controls`` leaves these out of the view.
+        return ""
     if ch.isascii():
         return ch
     folded = ""
@@ -136,7 +153,7 @@ def _neutralize_fence_markers(text: str) -> str:
     # module initialization; these helpers run only after startup.
     from kiro_crew.context import _apply_marker_spans, _marker_spans, _merge_overlapping_spans
 
-    spans = _marker_spans(text, (_FENCE_MARKER_RE,))
+    spans = _marker_spans(text, (_FENCE_MARKER_RE,), drop_controls=True)
     floor = 0
     extended: list[tuple[int, int]] = []
     for start, end in spans:
@@ -180,11 +197,13 @@ class ForwardedMessage:
     omitted_files: int = 0
 
 
-def _bounded_str(value: object) -> str:
-    return str(value or "")[:_MAX_FILE_FIELD_CHARS]
+def _bounded_str(value: object, limit: int = _MAX_FILE_FIELD_CHARS) -> str:
+    return cut_text(str(value or ""), limit)
 
 
-def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
+def forwarded_files_from_slack(
+    raw_files: object, *, name_max: int = _MAX_FILE_FIELD_CHARS
+) -> tuple[ForwardedFile, ...]:
     """Normalize a Slack ``files`` array into :class:`ForwardedFile` records.
 
     Accepts the file objects Slack attaches to messages (and the compact
@@ -192,8 +211,8 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
     uses the same keys). Tolerant of malformed entries: non-dict items and
     entries with no usable metadata are skipped. Keeps at most
     ``_MAX_FORWARDED_FILES`` entries and cuts each string field to
-    ``_MAX_FILE_FIELD_CHARS``; :func:`count_forwarded_files` gives the
-    uncapped count.
+    ``_MAX_FILE_FIELD_CHARS`` (the name to *name_max*);
+    :func:`count_forwarded_files` gives the uncapped count.
     """
     result: list[ForwardedFile] = []
     for entry in _usable_file_entries(raw_files):
@@ -205,7 +224,7 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
             size = 0
         result.append(
             ForwardedFile(
-                name=_bounded_str(entry.get("name") or entry.get("title")),
+                name=_bounded_str(entry.get("name") or entry.get("title"), name_max),
                 mimetype=_bounded_str(entry.get("mimetype")),
                 filetype=_bounded_str(entry.get("filetype")),
                 size=size,
@@ -402,9 +421,9 @@ def is_wait_identity(tool_name: str) -> bool:
 # Action ID prefix for OPTIONS buttons: one button per choice, suffixed with its index.
 OPTIONS_ACTION_PREFIX = "options_choice_"
 
-# The ⋯ overflow menu on an OPTIONS card, and its one item: "Choose several...",
-# which opens a modal (callback OPTIONS_SEVERAL_CALLBACK) whose checkboxes
-# submit several choices together.
+# The "Choose several..." button that ends an OPTIONS card (a ⋯ overflow menu
+# with that one item on cards posted before it): it opens a modal (callback
+# OPTIONS_SEVERAL_CALLBACK) whose checkboxes submit several choices together.
 OPTIONS_SEVERAL_ACTION = "options_several"
 OPTIONS_SEVERAL_VALUE = "choose_several"
 OPTIONS_SEVERAL_CALLBACK = "options_several_submit"
@@ -447,13 +466,14 @@ def extract_options(text: str) -> tuple[str, list[str]]:
     m = _OPTIONS_RE.search(text)
     if not m:
         return text, []
-    choices = [c.strip() for c in m.group("labels").split("|") if c.strip()]
+    choices = option_labels(m.group("labels"))
     before = text[: m.start()].rstrip()
     after = text[m.end() :].strip()
     cleaned = before + ("\n" + after if after else "") if before else after
     return cleaned, choices
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def _redact_choices(
     choices: list[str],
     redactor: Callable[[str], str] | None,
@@ -515,8 +535,9 @@ def build_options_blocks(
     """Build the Slack OPTIONS card: one plain button per choice.
 
     One click sends that choice. More than ``OPTIONS_BUTTONS_PER_ROW`` choices
-    wrap into further rows, and the last row ends in a ⋯ overflow menu whose
-    "Choose several..." item opens a modal for picking more than one.
+    wrap into further rows, and the last row ends in a "Choose several..."
+    button (on a row of its own when the last row is full) that opens a modal
+    for picking more than one.
 
     This is the single chokepoint for every Slack producer of OPTIONS blocks
     (renderer footer, legacy handler, cron delivery, subagent footer,
@@ -556,18 +577,16 @@ def build_options_blocks(
         for i in range(0, len(buttons), OPTIONS_BUTTONS_PER_ROW)
     ]
     if len(safe) > 1:
-        rows[-1].append(
-            {
-                "type": "overflow",
-                "action_id": OPTIONS_SEVERAL_ACTION,
-                "options": [
-                    {
-                        "text": {"type": "plain_text", "text": "Choose several…"},
-                        "value": OPTIONS_SEVERAL_VALUE,
-                    }
-                ],
-            }
-        )
+        several: dict[str, Any] = {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Choose several…", "emoji": True},
+            "action_id": OPTIONS_SEVERAL_ACTION,
+            "value": OPTIONS_SEVERAL_VALUE,
+        }
+        if len(rows[-1]) < OPTIONS_BUTTONS_PER_ROW:
+            rows[-1].append(several)
+        else:
+            rows.append([several])
     blocks: list[dict] = []
     for row, elements in enumerate(rows):
         actions: dict = {"type": "actions", "elements": elements}
@@ -652,6 +671,50 @@ def escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+#: What a code channel's approval card shows for a literal ```, which would
+#: otherwise close the card's code block (U+02CB MODIFIER LETTER GRAVE ACCENT).
+CODE_FENCE_STAND_IN = "\u02cb\u02cb\u02cb"
+
+
+def command_and_rest(tool_input: str) -> tuple[str | None, str | None]:
+    """How a code channel's approval card shows a tool's input: the command once.
+
+    ``(command, the other arguments as JSON or None)`` when *tool_input* is a JSON
+    object with a string ``command``; ``(None, None)`` otherwise, and the caller
+    shows the input as it came. Also ``(None, None)`` when decoding would turn an
+    escape into a live hidden character (a bidi override, a zero-width space):
+    the raw input keeps it visible as ``\\uXXXX``. The caller redacts each part
+    again, since decoding can also undo an escape the redactors could not read.
+    """
+    try:
+        data = json.loads(tool_input)
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(data, dict) or not isinstance(data.get("command"), str):
+        return None, None
+    rest = {k: v for k, v in data.items() if k != "command" and v not in (None, "", [], {})}
+    extra = json.dumps(rest, indent=2, ensure_ascii=False) if rest else None
+    if _has_hidden_chars(data["command"]) or (extra is not None and _has_hidden_chars(extra)):
+        return None, None
+    return data["command"], extra
+
+
+def title_restates_command(title: str, command: str) -> bool:
+    """Whether a tool title only repeats *command* (``Running: git status``).
+
+    A title carrying anything else -- an ``UNVERIFIED`` warning above all -- is
+    not a restatement and stays on the card.
+    """
+    if "UNVERIFIED" in title:
+        return False
+    shown = title.strip()
+    if shown.startswith("Running: "):
+        shown = shown[len("Running: ") :]
+    shown = shown.rstrip("…").rstrip(".").strip()
+    cmd = command.strip()
+    return bool(shown) and bool(cmd) and cmd.startswith(shown)
+
+
 # A Slack angle-bracket entity, closed on the same line. Each body character
 # excludes ``<`` and ``>``, so an entity cannot nest or swallow its neighbour,
 # and an opener left unterminated (a prompt cut mid-link by the echo's length
@@ -715,8 +778,10 @@ def escape_mrkdwn_keep_links(text: str) -> str:
 
 
 def mirror_prompt_echo(text: str) -> str:
-    """Render a mirrored dashboard prompt as a Slack ``> 💬 …`` blockquote.
+    """Render a mirrored dashboard prompt as a Slack blockquote with its label.
 
+    ``> *Sent from Kiro Crew:* …``: the bold label is host-written and comes
+    first, so a prompt that spells the label itself is just quoted text after it.
     *text* is the already redacted, already truncated prompt. A quote rather
     than the old ``_…_`` italic wrapper: an underscore pair splits a link that
     contains one, and italics cannot hold a multi-line prompt. Slack quotes one
@@ -724,7 +789,7 @@ def mirror_prompt_echo(text: str) -> str:
     line with was escaped to ``&gt;`` first and cannot open a nested quote.
     """
     lines = escape_mrkdwn_keep_links(text).split("\n")
-    lines[0] = f"💬 {lines[0]}"
+    lines[0] = f"*{MIRROR_ECHO_LABEL}* {lines[0]}"
     return "\n".join(f"> {line}" for line in lines)
 
 
@@ -904,7 +969,13 @@ def ends_inside_code_fence(text: str, start: bool = False) -> bool:
     return in_code
 
 
-def to_slack_mrkdwn(text: str, *, keep_tables: bool = False, in_code: bool = False) -> str:
+def to_slack_mrkdwn(
+    text: str,
+    *,
+    keep_tables: bool = False,
+    in_code: bool = False,
+    redactor: Callable[[str], str] | None = None,
+) -> str:
     """Convert LLM markdown to Slack mrkdwn format.
 
     **Do not call this to put text on Slack.** Use :func:`render_for_slack` (or
@@ -926,6 +997,9 @@ def to_slack_mrkdwn(text: str, *, keep_tables: bool = False, in_code: bool = Fal
     by inline conversion. A fenced region can be longer than any block size, so
     choosing cut points cannot avoid this -- the state has to be carried. Use
     :func:`ends_inside_code_fence` to compute it for the next block.
+
+    ``redactor`` is the caller's redactor, which :func:`_convert_tables` uses to
+    choose a table's shape.
     """
     text = strip_ansi(text)
 
@@ -943,7 +1017,7 @@ def to_slack_mrkdwn(text: str, *, keep_tables: bool = False, in_code: bool = Fal
     # opening mid-fence would find INSIDE code. Skip both while in a fence.
     if not in_code:
         if not keep_tables:
-            text = _convert_tables(text)
+            text = _convert_tables(text, redactor)
         text = _convert_mermaid(text)
 
     out: list[str] = []
@@ -1060,14 +1134,12 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
     return line
 
 
-def _table_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
+def _labelled_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
     """One ``•`` line per data row, each cell labelled by its column header.
 
-    An empty row keeps its place as ``• —``. A table whose every row is
-    empty returns ``[]``, so the caller keeps the authored table instead.
+    An empty row keeps its place as ``• —``.
     """
     bullets: list[str] = []
-    any_cell = False
     for row in data_rows:
         parts: list[str] = []
         for i, cell in enumerate(row):
@@ -1077,9 +1149,40 @@ def _table_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
                 parts.append(f"*{headers[i]}:* {cell}")
             else:
                 parts.append(cell)
-        any_cell = any_cell or bool(parts)
         bullets.append("• " + (" | ".join(parts) if parts else "—"))
-    return bullets if any_cell else []
+    return bullets
+
+
+def _inside_bold(cell: str) -> str:
+    """*cell* without its ``**`` markers: Slack does not nest bold."""
+    hidden, spans = _hide_inline_code(cell)
+    return _restore_inline_code(hidden.replace("**", ""), spans)
+
+
+def _table_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
+    """The column headers on one bold line, then one ``•`` line per data row.
+
+    A row's first cell leads it in bold and the other cells follow in column
+    order, so an empty cell is written ``—`` to keep the later ones in their
+    columns. An empty row keeps its place as ``• —``. Headers that are all
+    empty get no line. A table whose every row is empty returns ``[]``, so
+    the caller keeps the authored table instead.
+    """
+    if not any(cell for row in data_rows for cell in row):
+        return []
+    lines: list[str] = []
+    if any(headers):
+        lines.append("*" + " | ".join(_inside_bold(h) or "—" for h in headers) + "*")
+    for row in data_rows:
+        if not any(row):
+            lines.append("• —")
+            continue
+        cells = [cell or "—" for cell in row]
+        # The label's own trailing colon would double the one written here.
+        label = _inside_bold(row[0]).strip().removesuffix(":") if len(headers) > 1 else ""
+        line = f"*{label}:* " + " | ".join(cells[1:]) if label else " | ".join(cells)
+        lines.append("• " + line.rstrip())
+    return lines
 
 
 def _starts_with_pipe(line: str) -> bool:
@@ -1101,7 +1204,7 @@ def _slack_table_end(lines: list[str], start: int) -> int | None:
     return end
 
 
-def _convert_tables(text: str) -> str:
+def _convert_tables(text: str, redactor: Callable[[str], str] | None = None) -> str:
     """Convert markdown tables to vertical list format for mobile readability.
 
     Only a real GFM table is converted: a header row, a separator row right
@@ -1111,6 +1214,12 @@ def _convert_tables(text: str) -> str:
     (backtick or tilde, in a list or not) is opaque, as it is to
     :func:`kiro_crew.messaging.tables.render_tables`. Cells are split by the
     same module, so ``\\|`` and a pipe inside inline code stay cell text.
+
+    A column header is written once, above the rows. A header beside each cell
+    is what lets a named-credential pattern match a value by its column name,
+    so a table that *redactor* (the platform redactor when ``None``) would
+    change with every cell labelled is written that way instead, where the
+    render helpers' redaction of converted text finds the value.
     """
     lines = text.split("\n")
     result: list[str] = []
@@ -1148,7 +1257,13 @@ def _convert_tables(text: str) -> str:
             index += 1
             continue
         run = lines[index:end]
-        bullets = _table_bullets(_table_cells(run[0]), [_table_cells(r) for r in run[2:]])
+        headers, rows = _table_cells(run[0]), [_table_cells(r) for r in run[2:]]
+        bullets = _table_bullets(headers, rows)
+        if bullets:
+            labelled = _labelled_bullets(headers, rows)
+            as_posted = "\n".join(_convert_inline(bullet) for bullet in labelled)
+            if _settled_slack_emission(as_posted, redactor or redact_via_context) != as_posted:
+                bullets = labelled
         result.extend(bullets if bullets else run)
         index = end
     return "\n".join(result)
@@ -1186,37 +1301,16 @@ SLACK_MSG_LIMIT = 3900
 TRUNCATION_NOTICE = "\n\n⚠️ _Response truncated (Slack message limit)_"
 CONTINUATION = "\n\n_(continued…)_"
 
-# Inline thinking tags that some models embed in text
-_THINKING_TAG_RE = re.compile(
-    r"<(?:thinking|antml:thinking)>.*?</(?:thinking|antml:thinking)>",
-    re.DOTALL,
-)
-
-
-def strip_thinking_tags(text: str, *, strip_whitespace: bool = True) -> tuple[str, str]:
-    """Strip inline <thinking> tags from text.
-
-    Returns (cleaned_text, extracted_thinking).
-    """
-    thinking_parts: list[str] = []
-    for m in _THINKING_TAG_RE.finditer(text):
-        # Extract content between tags
-        block = m.group(0)
-        inner = re.sub(r"^<[^>]+>|<[^>]+>$", "", block).strip()
-        if inner:
-            thinking_parts.append(inner)
-    cleaned = _THINKING_TAG_RE.sub("", text)
-    if strip_whitespace:
-        cleaned = cleaned.strip()
-    return cleaned, "\n\n".join(thinking_parts)
-
 
 def split_message(text: str, limit: int = SLACK_MSG_LIMIT) -> list[str]:
     """Split text into chunks that fit within Slack's message limit.
 
     Splits at the line break :func:`~kiro_crew.slack.break_point.last_break`
     picks (at least a quarter into the chunk, or one before a line that fits one
-    post whole); with none that counts, it cuts where the limit falls.
+    post whole); with none that counts, it cuts where the limit falls. A cut
+    inside a fenced code block closes the block in its post and reopens it in the
+    next one (:func:`~kiro_crew.messaging.split.rebalance_fenced_cuts`), so each
+    post shows the code as code.
     """
     if len(text) <= limit:
         return [text]
@@ -1232,20 +1326,96 @@ def split_message(text: str, limit: int = SLACK_MSG_LIMIT) -> list[str]:
         # loop would spin forever. Keep at least one character of progress per
         # iteration so the function always terminates regardless of `limit`.
         chunk_limit = max(1, limit - len(CONTINUATION))
-        cut = last_break(text, chunk_limit, ("\n",))
-        if cut <= 0:
-            # The last post carries no CONTINUATION, so a remainder up to
-            # ``limit`` still goes out whole after an early line break.
-            early = text.rfind("\n", 0, chunk_limit)
-            fits = early > 0 and len(text[early:].lstrip("\n")) <= limit
-            cut = early if fits else chunk_limit
-        remainder = text[cut:].lstrip("\n")
+        cut, closer, remainder = _fenced_cut(text, chunk_limit, limit)
+        if closer and len(text[:cut]) + len(closer) > chunk_limit:
+            # The closer has to fit in the post too, so cut again short of it.
+            cut, closer, remainder = _fenced_cut(text, max(1, chunk_limit - len(closer)), limit)
         if remainder:
-            parts.append(text[:cut] + CONTINUATION)
+            parts.append(text[:cut] + closer + CONTINUATION)
         else:
             parts.append(text[:cut])
         text = remainder
     return parts
+
+
+def _fenced_cut(text: str, chunk_limit: int, limit: int) -> tuple[int, str, str]:
+    """Where :func:`split_message` cuts *text*: the cut, the fence closer, the rest.
+
+    The closer is ``""`` when the cut is outside every fenced block. Inside one it
+    is the block's closer on a new line, and the rest starts with the block's
+    opener line, so the next post opens the block again.
+    """
+    cut = last_break(text, chunk_limit, ("\n",))
+    if cut <= 0:
+        # The last post carries no CONTINUATION, so a remainder up to
+        # ``limit`` still goes out whole after an early line break.
+        early = text.rfind("\n", 0, chunk_limit)
+        fits = early > 0 and len(text[early:].lstrip("\n")) <= limit
+        cut = early if fits else _hard_cut(text, chunk_limit)
+    sealed = _sealed_at(text, cut)
+    if sealed is None and cut < chunk_limit:
+        # The cut holds no more than the reopened opener, so the next line is too
+        # long for one post: cut inside it, as a line with no break is cut.
+        cut = _hard_cut(text, chunk_limit, past=cut)
+        sealed = _sealed_at(text, cut)
+        if sealed is None and cut < chunk_limit:
+            # Moving back to a token's ``<`` still left only the opener, so the
+            # token cannot be kept whole here: cut at the limit and seal it.
+            cut = chunk_limit
+            sealed = _sealed_at(text, cut)
+    if sealed is None:
+        return cut, "", text[cut:].lstrip("\n")
+    return cut, *sealed
+
+
+def _hard_cut(text: str, chunk_limit: int, past: int = 0) -> int:
+    """Where a line too long for one post is cut: at the limit, never in a token.
+
+    A cut inside a Slack ``<...>`` token (a link, a mention, a channel) moves
+    back to its ``<``, because either half of a torn token posts as raw text: the
+    head's link is no link and the next post opens with ``label>``. A token
+    longer than a whole post cannot move whole, so it is cut where the limit
+    falls. The move never goes back to *past* or before it, so a cut already
+    ruled out stays ruled out. A cut that would split one visible character (a
+    flag, a ZWJ emoji, a mark on its base) moves left to that character's start,
+    by the rule the shared splitter uses (``messaging.graphemes``).
+    """
+    cut = chunk_limit
+    while cut > past + 1 and cut < len(text) and joins_previous(text, cut):
+        cut -= 1
+    if cut < len(text) and joins_previous(text, cut):
+        # The whole reach is one run of joining marks: no boundary to step back
+        # to, so cut at the limit rather than posting one mark at a time.
+        cut = chunk_limit
+    opened = text.rfind("<", 0, cut)
+    line_start = text.rfind("\n", 0, cut)
+    if opened > max(text.rfind(">", 0, cut), line_start, past, 0):
+        closed = text.find(">", cut)
+        newline = text.find("\n", cut)
+        fits = closed - opened < chunk_limit
+        if closed != -1 and (newline == -1 or closed < newline) and fits:
+            cut = opened
+    return cut
+
+
+def _sealed_at(text: str, cut: int) -> tuple[str, str] | None:
+    """The fence closer and the rest of *text* for a cut at *cut*.
+
+    The closer is ``""`` outside every fenced block. ``None`` means the cut is
+    inside one but the reopened rest would not be shorter than *text*.
+    """
+    remainder = text[cut:].lstrip("\n")
+    if not remainder:
+        return "", remainder
+    # The newlines the cut drops stay on the head, so its last line counts as
+    # finished when the fence state at the cut is read.
+    head = text[: len(text) - len(remainder)]
+    sealed, reopened = rebalance_fenced_cuts([head, remainder])
+    if sealed == head:
+        return "", remainder
+    if len(reopened) >= len(text):
+        return None
+    return "\n" + sealed[len(head) :].lstrip("\n"), reopened
 
 
 def _slack_client_display(text: str) -> str:
@@ -1256,8 +1426,8 @@ def _slack_client_display(text: str) -> str:
 def _settled_slack_emission(text: str, redactor: Callable[[str], str]) -> str:
     """Return *text* unchanged unless its literal or Slack reading needs redaction.
 
-    A block dirty only as written keeps its markup. ``_convert_tables`` renders a
-    data row as ``*<header>:* <cell>``, writing the ``:`` a named-credential
+    A block dirty only as written keeps its markup. ``_convert_tables`` can render
+    a data row as ``*<header>:* <cell>``, writing the ``:`` a named-credential
     pattern needs after a ``SecretAccessKey`` header, and that match is in the
     bytes alone: the Slack reading of the redacted block scans clean, so the
     literal redaction is what gets posted, native links and emphasis intact.
@@ -1408,12 +1578,15 @@ def _render_blocks(
     # prose. A fenced region can exceed the block size, so no cut point avoids it.
     in_code = False
     for block in blocks:
-        converted = to_slack_mrkdwn(block, keep_tables=resolved_keep_tables, in_code=in_code)
+        converted = to_slack_mrkdwn(
+            block, keep_tables=resolved_keep_tables, in_code=in_code, redactor=redactor
+        )
         out.append(_settled_slack_emission(converted, _redact))
         in_code = ends_inside_code_fence(block, in_code)
     return out, changed
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def render_for_slack(
     text: str,
     *,
@@ -1455,11 +1628,10 @@ def render_for_slack(
     posted part is scanned as posted (:func:`_settled_pieces`).
 
     When — and only when — the pre-split produces more than one block, tables are
-    left as raw markdown. ``_convert_tables`` keys a table's labels off the first
-    ``|`` row it sees, so a block beginning part-way through a table adopts a
-    DATA row as its header: that row's values are then only emitted as labels
-    (and vanish entirely if no rows follow, because ``_flush_table`` returns
-    early on an empty body). Raw pipes read worse on mobile, which is why this is
+    left as raw markdown. ``_convert_tables`` takes the first ``|`` row it sees
+    as a table's header, so a block beginning part-way through a table adopts a
+    DATA row as its header: that row is then written as the header line, not as
+    a row. Raw pipes read worse on mobile, which is why this is
     not the default — but a message that never splits keeps the nicer rendering,
     and one that does keeps all of its rows.
 
@@ -1522,6 +1694,59 @@ def render_for_slack(
     return parts
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
+def markdown_table_parts(text: str, *, redactor: Callable[[str], str] | None = None) -> list[str]:
+    """*text* as Markdown posts when it holds a table Slack can draw, else ``[]``.
+
+    mrkdwn has no table, which is why :func:`render_for_slack` writes one as
+    bullets. A ``markdown`` block draws a GFM table as a grid, so a caller that
+    can post blocks sends each part in one (``no_stream_reply.post_markdown``)
+    and renders the text with :func:`render_for_slack` on ``[]``.
+
+    The parts are Markdown, not mrkdwn: passed through the display pass
+    (:func:`redact_for_display`), then cut into posts with every seam graded
+    (:func:`chunk_for_transport`). ``[]`` when *text* holds no table, and when
+    a cut falls inside a table: between two rows or inside one, what follows
+    the cut has no header row to be drawn under.
+
+    ``[]`` also whenever the redactor changes anything: in the text render, in
+    the display pass or in the cut. The text render is asked first because it
+    is where a value meets its name: it writes each table as bullets, the
+    column's name or the row's leading cell beside the value, and settles each
+    post as cut. A raw table has neither, so a reply the redactor touches at
+    all is the text render's to post, and a reply posted in blocks is one it
+    would have posted unredacted.
+    """
+    if "|" not in text:
+        return []
+    given = redact_via_context if redactor is None else redactor
+    changed = False
+
+    def _watched(value: str) -> str:
+        nonlocal changed
+        redacted = given(value)
+        changed = changed or redacted != value
+        return redacted
+
+    def _table_lines(markdown: str) -> Counter[str]:
+        """The lines of *markdown* that :func:`_convert_tables` reads as a table's."""
+        flattened = _convert_tables(markdown, _watched)
+        return Counter(markdown.split("\n")) - Counter(flattened.split("\n"))
+
+    render_for_slack(text, redactor=_watched)
+    cleaned = redact_for_display(text, _watched)[0]
+    table_lines = _table_lines(cleaned)
+    if changed or not table_lines:
+        return []
+    from kiro_crew.slack.transport import SLACK_CAPABILITIES  # circular: transport -> format
+
+    parts = chunk_for_transport(cleaned, SLACK_CAPABILITIES, redactor=_watched)
+    # A table cut in two is whole in neither part, so its lines go missing here.
+    if changed or sum((_table_lines(part) for part in parts), Counter()) != table_lines:
+        return []
+    return parts
+
+
 def _lossless_blocks(text: str, limit: int) -> list[str]:
     """Split *text* into blocks whose concatenation is EXACTLY *text*.
 
@@ -1568,6 +1793,7 @@ class SlackRender(NamedTuple):
     redacted: bool
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def render_one_for_slack(
     text: str,
     *,

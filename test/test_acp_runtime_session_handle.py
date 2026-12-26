@@ -45,7 +45,7 @@ from kiro_crew.acp.types import (
     METHOD_SET_CONFIG_OPTION,
     JsonRpcMessage,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, until_parked
 
 # ── Send paths ──
 
@@ -116,6 +116,42 @@ async def test_handle_destroy_terminates_and_unregisters_session():
     assert rt._send_and_await.call_args.args[1] == {"sessionId": "sA"}
     # Local queue also unregistered.
     assert "sA" not in rt._session_queues
+
+
+@pytest.mark.asyncio
+async def test_handle_destroy_forgets_the_sessions_agent_binding():
+    """destroy() drops this session's entry from the agent-binding cache.
+
+    On a shared runtime the pid outlives each ephemeral session, so the
+    dead-pid eviction never fires for one; without a forget on session end the
+    cache would grow for every session the long-lived runtime hosts. A handle
+    that carried no stub token leaves the cache untouched."""
+    from kiro_crew.mcp_gateway import claim
+
+    rt, _, _ = _make_runtime()
+    q = _register(rt, "sA", "sB")
+    rt._send_and_await = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    token = "stub-tok-destroy"
+    other = "stub-tok-other"
+    claim._BOUND_AGENTS[token] = (os.getpid(), "start", frozenset({"agentA"}))
+    claim._BOUND_AGENTS[other] = (os.getpid(), "start", frozenset({"agentB"}))
+    try:
+        handle = AcpSessionHandle("sA", q["sA"], rt)
+        handle.stub_session_token = token
+        await handle.destroy()
+        # This session's binding is gone; a co-tenant session's stays.
+        assert token not in claim._BOUND_AGENTS
+        assert other in claim._BOUND_AGENTS
+
+        # A session with no stub token forgets nothing.
+        handle_b = AcpSessionHandle("sB", q["sB"], rt)
+        assert handle_b.stub_session_token == ""
+        await handle_b.destroy()
+        assert other in claim._BOUND_AGENTS
+    finally:
+        claim._BOUND_AGENTS.pop(token, None)
+        claim._BOUND_AGENTS.pop(other, None)
 
 
 @pytest.mark.asyncio
@@ -642,6 +678,34 @@ async def test_prompt_resets_turn_done_when_cancelled_while_building_blocks():
 
 
 @pytest.mark.asyncio
+async def test_prompt_gate_is_asked_under_the_write_lock():
+    """A sender revoked while the prompt waits behind another writer's frame is
+    refused under the lock: nothing is written, the id is not left routed, and
+    the handle stays reusable."""
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    admitted = [True]
+
+    def _gate():
+        if not admitted[0]:
+            raise PermissionError("sender no longer admitted")
+
+    lock = rt._stdin_write_lock()
+    await lock.acquire()  # another session's frame holds the shared stdin
+    first = asyncio.ensure_future(handle.prompt("hi", prompt_gate=_gate).__anext__())
+    await until_parked(lock)
+    admitted[0] = False
+    lock.release()
+    with pytest.raises(PermissionError):
+        await await_until(first, what="the gated prompt's refusal")
+
+    proc.stdin.write.assert_not_called()
+    assert rt._routed_requests == {}
+    assert handle.is_turn_active is False
+
+
+@pytest.mark.asyncio
 async def test_handle_wait_turn_done_immediate():
     rt, _, _ = _make_runtime()
     q = _register(rt, "sA")
@@ -893,6 +957,124 @@ async def test_approve_tool_echoes_recorded_option():
     sent = json.loads(proc.stdin.write.call_args.args[0].decode())
     assert sent["result"]["outcome"]["optionId"] == "allow"
     assert 42 not in handle._permission_options  # consumed on use
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offered_allow, sent",
+    [
+        # Nothing recorded: the canonical literal goes out as the offered id of its kind.
+        ({"once": "allow-once", "always": "allow-with-updates"}, "allow-once"),
+        # The literal is offered, but as an allow-always: refused with the reject id.
+        ({"always": "allow_once"}, "reject"),
+    ],
+)
+async def test_approve_tool_answers_a_canonical_literal_by_its_offered_kind(offered_allow, sent):
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    ids = [*offered_allow.values(), "reject"]
+    handle._permission_options[42] = {"reject": "reject"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=42,
+        title="get_me",
+        options=[{"id": i, "label": i} for i in ids],
+        offered_allow=offered_allow,
+    )
+    approved = await handle.approve_tool(42, option_id="allow_once")
+    assert approved is (sent != "reject")
+    answer = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert answer["result"]["outcome"]["optionId"] == sent
+    assert 42 not in handle._permission_options
+    assert 42 not in handle._permission_gate_events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bridged, sent", [(True, "allow"), (False, "allow_always")])
+async def test_approve_tool_answers_a_connection_tool_once(bridged, sent):
+    """An allow-always on a Crew-owned Connection would stop the harness asking,
+    and the gateway proxy refuses every call no approval was minted for."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+    from kiro_crew.connections import crew_oauth_proxy
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._session_key = "dashboard_chat-bridge-h"
+    if bridged:
+        crew_oauth_proxy.register_bridge(
+            version="vh",
+            token="tok",
+            session_key="dashboard_chat-bridge-h",
+            server="github",
+            slug="github",
+            mcp_url="https://api.githubcopilot.com/mcp/",
+        )
+    handle._permission_options[42] = {"once": "allow", "always": "allow_always"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST, request_id=42, title="get_me", mcp_server_name="github"
+    )
+    try:
+        await handle.approve_tool(42, option_id="allow_always")
+    finally:
+        crew_oauth_proxy._bridges.pop("vh", None)
+    sent_frame = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert sent_frame["result"]["outcome"]["optionId"] == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bridged, option_id, sent",
+    [
+        (False, None, "allow_always"),
+        (False, "allow_once", "allow_always"),
+        # The caller picked the frame's own one-call option by its id.
+        (False, "allow_always", "allow_always"),
+        (False, "persist", "persist"),
+        (True, "allow_once", "allow_always"),
+        (True, "allow_always", "allow_always"),
+        (True, "persist", "allow_always"),
+    ],
+)
+async def test_approve_tool_never_reads_a_one_call_id_spelled_like_always_as_always(
+    bridged, option_id, sent
+):
+    """The frame offers its one-call allow under the id ``allow_always``: a one-call
+    approval, or a Connection tool's downgrade, sends it, never the allow-always."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+    from kiro_crew.connections import crew_oauth_proxy
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._session_key = "dashboard_chat-bridge-h"
+    if bridged:
+        crew_oauth_proxy.register_bridge(
+            version="vh",
+            token="tok",
+            session_key="dashboard_chat-bridge-h",
+            server="github",
+            slug="github",
+            mcp_url="https://api.githubcopilot.com/mcp/",
+        )
+    handle._permission_options[42] = {"once": "allow_always", "always": "persist"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=42,
+        title="get_me",
+        mcp_server_name="github",
+        options=[{"id": "allow_always", "kind": "allow_once"}, {"id": "persist"}],
+        offered_allow={"once": "allow_always", "always": "persist"},
+    )
+    try:
+        assert await handle.approve_tool(42, option_id=option_id) is True
+    finally:
+        crew_oauth_proxy._bridges.pop("vh", None)
+    sent_frame = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert sent_frame["result"]["outcome"]["optionId"] == sent
 
 
 @pytest.mark.asyncio
@@ -1344,6 +1526,27 @@ class TestAcpSessionHandleCommands:
         assert cmd["args"] == {"level": "high"}
 
     @pytest.mark.asyncio
+    async def test_send_command_raises_when_kiro_cli_refuses(self):
+        """A success: false answer with no JSON-RPC error is a refusal, not text."""
+        from kiro_crew.acp.client import AcpError
+
+        rt, _, _ = _make_runtime()
+        q = _register(rt, "s1")
+        handle = AcpSessionHandle("s1", q["s1"], rt)
+
+        async def refuse_send(method, params, **_kw):
+            resp_msg = JsonRpcMessage.from_dict(
+                {"id": 250, "result": {"success": False, "message": "invalid effort level 'bogus'"}}
+            )
+            await q["s1"].put(resp_msg)
+            return 250
+
+        rt.send_request = refuse_send
+        with pytest.raises(AcpError, match="invalid effort level 'bogus'") as refused:
+            await handle.send_command("/effort", args={"level": "bogus"})
+        assert refused.value.command_refused is True
+
+    @pytest.mark.asyncio
     async def test_set_config_option(self):
         """set_config_option sends correct JSON-RPC request."""
         rt, _, _ = _make_runtime()
@@ -1354,14 +1557,14 @@ class TestAcpSessionHandleCommands:
         req_counter = [300]
 
         async def capture_send(method, params, **_kw):
+            # The answer is the future the reader resolves, never a queue frame.
             sent_payloads.append((method, params))
-            req_id = req_counter[0]
             req_counter[0] += 1
-            resp_msg = JsonRpcMessage.from_dict({"id": req_id, "result": {}})
-            await q["s1"].put(resp_msg)
-            return req_id
+            answer = asyncio.get_running_loop().create_future()
+            answer.set_result({})
+            return answer
 
-        rt.send_request = capture_send
+        rt.send_request_for_answer = capture_send
         await handle.set_config_option("effort", "high")
         assert sent_payloads[0][0] == METHOD_SET_CONFIG_OPTION
         assert sent_payloads[0][1] == {

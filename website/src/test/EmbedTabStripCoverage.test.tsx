@@ -32,6 +32,7 @@ vi.mock('../store/chatSlice', async () => {
 
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { createSlot, setActiveSlot } from '../store/chatSlice'
+import { removeSlotOptimistic, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
 
 const STORAGE_KEY = 'kirocrew-embed-tabs'
 const STORAGE_INDEX_KEY = 'kirocrew-embed-active-index'
@@ -63,6 +64,8 @@ function makeStore(opts: { slots?: Slots; activeSlot?: string | null; unread?: s
   return createTestStore({
     dashboard: {
       ...defaults.dashboard,
+      // The socket is open and has sent its list, so a session it leaves out is gone.
+      connected: true,
       slots: opts.slots ?? DEFAULT_SLOTS,
       unreadSlots: opts.unread ?? [],
     },
@@ -367,6 +370,31 @@ describe('EmbedTabStrip — deleted slots', () => {
     expect(tabTitles()).toEqual(['First Chat'])
     expect(mockNavigate).not.toHaveBeenCalledWith('/embed/sessions')
   })
+
+  it('drops a closed tab also when the list was empty for a moment while sessions are restored', () => {
+    seed(['chat-9', 'chat-1', 'chat-2'], 2)
+    const store = makeStore({ slots: DEFAULT_SLOTS.filter(s => s.key === 'chat-1') })
+    act(() => { store.dispatch(sseSlotsPartial(true)); store.dispatch(sseSlotsRestoring([1, 4])) })
+    wrap(store)
+    act(() => { store.dispatch(removeSlotOptimistic('chat-1')) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1', 'chat-2'])
+    act(() => { store.dispatch(sseSlots([{ key: 'chat-2', title: 'Two', messages: 1, running: false }])) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-2'])
+  })
+
+  it('keeps tabs whose sessions are still being restored, and drops one closed meanwhile', () => {
+    seed(['chat-9', 'chat-1', 'chat-2'], 0)
+    const store = makeStore()
+    act(() => { store.dispatch(sseSlotsPartial(true)); store.dispatch(sseSlotsRestoring([3, 4])) })
+    wrap(store)
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1', 'chat-2'])
+    expect(mockNavigate).not.toHaveBeenCalledWith('/embed/chat/chat-1?sid=chat-1')
+    act(() => { store.dispatch(removeSlotOptimistic('chat-2')) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1'])
+    // The list is complete and still leaves it out: the session is gone.
+    act(() => { store.dispatch(sseSlotsPartial(false)); store.dispatch(sseSlotsRestoring(null)) })
+    expect(storedTabs()).toEqual(['chat-1'])
+  })
 })
 
 describe('EmbedTabStrip — selection and scrolling', () => {
@@ -387,6 +415,16 @@ describe('EmbedTabStrip — selection and scrolling', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/embed/chat/chat-2?sid=chat-2')
     mockNavigate.mockClear()
     fireEvent.keyDown(screen.getAllByRole('tab')[0], { key: ' ' })
+    expect(mockNavigate).toHaveBeenCalledWith('/embed/chat/chat-1?sid=chat-1')
+  })
+
+  it('navigates back to the current tab when it is picked from the all-tabs menu', () => {
+    seed(['chat-1', 'chat-2'], 0)
+    wrap(makeStore())
+    mockNavigate.mockClear()
+    // Opened from the keyboard: a pointer press does not open the menu in this file.
+    act(() => { fireEvent.keyDown(screen.getByTestId('all-tabs-trigger'), { key: 'Enter' }) })
+    act(() => { fireEvent.click(screen.getAllByRole('menuitemradio')[0]) })
     expect(mockNavigate).toHaveBeenCalledWith('/embed/chat/chat-1?sid=chat-1')
   })
 
@@ -450,6 +488,31 @@ describe('EmbedTabStrip — pointer drag reorder', () => {
     // Non-dragged tabs animate into their new slot instead of being offset.
     expect(after[1].style.transform).toBe('')
     expect(after[1].style.transition).toBe('transform 200ms ease')
+  })
+
+  it('keeps the lifted tab under the cursor when activating it scrolled the strip', () => {
+    seed(['chat-1', 'chat-2', 'chat-3'], 0)
+    wrap(makeStore())
+    const tabs = screen.getAllByRole('tab')
+    const strip = layOut(tabs)
+    fireEvent.pointerDown(tabs[2], { clientX: 250, pointerId: 1 })
+    // The reveal of the newly active tab moves the row under the pointer.
+    strip.scrollLeft = 60
+    fireEvent.pointerMove(strip, { clientX: 260 })
+    expect(screen.getAllByRole('tab')[2].style.transform).toBe('translateX(70px)')
+  })
+
+  it('does not start a drag when only the strip scrolled under a press', () => {
+    seed(['chat-1', 'chat-2', 'chat-3'], 0)
+    wrap(makeStore())
+    const tabs = screen.getAllByRole('tab')
+    const strip = layOut(tabs)
+    fireEvent.pointerDown(tabs[2], { clientX: 250, pointerId: 1 })
+    strip.scrollLeft = 60
+    fireEvent.pointerMove(strip, { clientX: 251 })
+    expect(screen.getAllByRole('tab')[2].style.transform).toBe('')
+    fireEvent.pointerUp(strip, { clientX: 20 })
+    expect(tabTitles()).toEqual(['First Chat', 'Second Chat', 'Third Chat'])
   })
 
   it('scrolls the strip when the drag reaches either edge', () => {

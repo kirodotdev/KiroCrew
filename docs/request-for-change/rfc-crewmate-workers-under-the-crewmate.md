@@ -1,12 +1,12 @@
 ---
 title: A crewmate's sessions live under the crewmate — out of the sidebar, in a grouped status view, closed by the AI that opened them
-status: accepted
+status: partial
 author: iamwhatever
 created: 2026-10-31
-last-audited: 2026-10-31
-audited-at: 19c481f1ad
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr: null
-implementation-prs: []
+implementation-prs: [26952, 28869, 28931, 30220]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: A crewmate's sessions live under the crewmate
 
-**Status:** accepted 2026-11-03. The maintainer Joe Guo (@iamwhatever) picked this path (path B) in [rfc-mate-sessions-folder-or-lineage.md](rfc-mate-sessions-folder-or-lineage.md), merged in [#27837](https://github.com/kirodotdev/KiroCrew/pull/27837); the pick is recorded in [2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md](../decisions/2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md). Nothing built yet; this document changes no code. Every "exists today" claim below was verified at main `19c481f1ad` (2026-10-31); citations name files and symbols at that commit.
+**Status:** accepted 2026-11-03. The maintainer Joe Guo (@iamwhatever) picked this path (path B) in [rfc-mate-sessions-folder-or-lineage.md](rfc-mate-sessions-folder-or-lineage.md), merged in [#27837](https://github.com/kirodotdev/KiroCrew/pull/27837); the pick is recorded in [2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md](../decisions/2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md). Partial at `1d08e941b3`: migration PRs 2 ([#26952](https://github.com/kirodotdev/KiroCrew/pull/26952), `mate_root` stamps), 3 ([#28869](https://github.com/kirodotdev/KiroCrew/pull/28869), Crew panel routes), 4 ([#28931](https://github.com/kirodotdev/KiroCrew/pull/28931), Sessions tab) and 6 ([#30220](https://github.com/kirodotdev/KiroCrew/pull/30220), hidden behind a preview; [#37713](https://github.com/kirodotdev/KiroCrew/pull/37713) retired the preview and made it the default) are on main; PR 7 is not (conductor specs still grant `chat_folder_file_self`). Every "exists today" claim below was verified at main `19c481f1ad` (2026-10-31); citations name files and symbols at that commit.
 
 This RFC amends one clause of an owner decision: [2026-10-17-crewmate-chat-hands-off-to-worker-sessions.md](../decisions/2026-10-17-crewmate-chat-hands-off-to-worker-sessions.md) (Ray Xu, @buluoray), which says a crewmate's worker sessions appear in the sidebar. The rest of that decision stands. It builds on [rfc-mate-owned-agent-config.md](rfc-mate-owned-agent-config.md) (`accepted`), which makes a crewmate's chat a dispatch-only conductor whose work runs on worker sessions.
 
@@ -139,6 +139,8 @@ flowchart TD
 
 A hidden worker still needs the person for tool approvals and question cards. `CrewApprovalCards`, filtered by `mate_root`, shows in the mate chat on the Mates page. A worker's open question card shows there too; this is new, since Crew Mode does not route question cards to the root today (its worker refusal in `src/kiro_crew/dashboard/handlers/ask_question.py` is inert while `APPROVAL_ROUTING_LIVE` is `False`). A pending prompt badges the mate's row on the Mates roster, the way `crewWorkerRoot` badges a Crew Mode root, and counts skip hidden mate workers, the way `crewMemberKeys` does. This lands before hiding is turned on, or an approval could sit unseen.
 
+Unread here means the wait. A hidden worker's tool approval or question card reaches the person as a wait, not as an unread mark: the mate chat shows it, the Mates roster marks the mate as needing you, the mate's Sessions tab counts it, and All Dashboards shows a card on the mate thread that opens the mate's Sessions tab. The worker's own chime, bell note, banner and toast are unchanged, except that a routine finished turn raises no turn-done chime or completion toast, as a crew member's does not: the Bot reads it. A turn that ends on a question or a terminal error still sounds. Its unread stays on its own key, and counts skip it, as they skip a crew member's; the mate thread's unread mark is the mate's own messages, so it never outlives a wait answered somewhere else.
+
 ### 5. Cleanup: the AI closes its own sessions
 
 This is the part that matters most to the person: **the person does not close sessions by hand.** The dispatcher that opened a session closes it.
@@ -194,7 +196,7 @@ Once conductor workers and mate workers both live under their root, no dispatche
 | Folder steps in conductor prompts and the goal, security and pipeline conductor skills | remove; `session_create` without `folder` |
 | Other `chat_folder_*` tools, and `folder=` for callers outside both trees | keep; an ordinary agent can still be asked to file chats |
 | The person's folders, `src/kiro_crew/dashboard/chat_folders.py` and its routes, the sidebar folder UI | keep |
-| Mate home folders that already exist | unchanged: mate-owned and locked, released to the person when the mate is deleted, as today |
+| Mate home folders that already exist | unchanged: mate-owned and locked, released to the person when the mate is deleted, as today; narrowed by `rfc-bot-subfolder-person-delete.md`, which lets the person delete an empty sub-folder inside a home, never the home itself |
 
 [rfc-conductor-folder-scope.md](rfc-conductor-folder-scope.md) (`draft`) bounds where an agent on the person's store may create sessions and folders; crew members were never in its scope. This RFC does not supersede it. After PR 7 its remaining population is ordinary agent tabs, and a conductor outside a Crew Mode tree that still passes `folder=`. That document is not edited here.
 

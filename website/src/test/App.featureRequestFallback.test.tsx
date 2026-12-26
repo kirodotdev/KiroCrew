@@ -16,16 +16,19 @@
  * Same mocks as App.featureRequestFailure.test.tsx, so the two files drive the
  * same real flow: `createSlot` thunk, seed, `sendTurn`, receipt.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { screen, fireEvent, act, renderHook } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { loadShellParts } from './shellLazyParts'
 import { i18nT } from '../i18n/t'
 import { FEATURE_REQUEST_ROW_META_KEY } from '../prompts/featureRequest'
 import type { RootState } from '../store'
-import { setActiveSlot, selectSlotStreamState, startLocalTurn } from '../store/chatSlice'
+import { setActiveSlot, selectPendingTurn, selectSlotStreamState, startLocalTurn } from '../store/chatSlice'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import App from '../App'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
+vi.mock('../components/StartupModules', () => ({ default: () => null }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
 vi.mock('../pages/ProjectsPage', () => ({ default: () => null }))
 vi.mock('../pages/LogsPage', () => ({ default: () => null }))
@@ -84,9 +87,12 @@ const connectedState = {
   dashboard: { connected: true, status: { platform: 'darwin' }, slots: [], approvalMode: 'normal' } as unknown as RootState['dashboard'],
 }
 
+beforeAll(async () => { await loadShellParts() }, 30_000)
+
 /** Mount, click the feedback pill's Request-a-Feature action, and settle. */
 async function clickRequestFeature() {
   const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+  await act(async () => { await loadShellParts() })
   const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
   await act(async () => {
     fireEvent.click(button)
@@ -170,21 +176,23 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     const chat = store.getState().chat
     expect(selectSlotStreamState(store.getState(), 'fr-slot')).toBe('idle')
     expect(chat.pendingTurnSlot).toBeNull()
+    // The refusal also cleared the mark the slot took with it when it was left.
+    expect(selectPendingTurn(store.getState(), 'fr-slot')).toBe(false)
     // The error row still lands where the request did, not on the active slot.
     expect((chat.slotMessages['fr-slot'] ?? []).some(m => m.role === 'error')).toBe(true)
   })
 
-  it('a slot left before its create settled gets no running mark, so it cannot overwrite another slot\'s pending send', async () => {
-    // `pendingTurnSlot` is one field for the whole store. If the user leaves
-    // the new slot while its create is still in flight and starts a send
-    // elsewhere, the feature-request flow must NOT mark its own (now
-    // background) slot: doing so would replace the other slot's in-flight
-    // guard, and a stale idle snapshot could then unlock that composer
-    // mid-send.
+  it('a slot left before its create settled marks its own send without touching another slot\'s pending send', async () => {
+    // If the user leaves the new slot while its create is still in flight and
+    // starts a send elsewhere, the feature-request flow marks its own (now
+    // background) slot on that slot's run entry. Replacing the other slot's
+    // in-flight guard instead would let a stale idle snapshot unlock that
+    // composer mid-send.
     let settleCreate!: (v: unknown) => void
     createChatSlotMock.mockImplementation(() => new Promise(resolve => { settleCreate = resolve }))
     sendChatMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) })
     const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+    await act(async () => { await loadShellParts() })
     const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
     await act(async () => { fireEvent.click(button); await Promise.resolve() })
     // While the create is in flight the user moves on and sends from another slot.
@@ -204,6 +212,8 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     // ...and the other slot's unconfirmed-send guard is untouched.
     expect(chat.pendingTurnSlot).toBe('elsewhere')
     expect(selectSlotStreamState(rendered.store.getState(), 'fr-slot')).toBe('idle')
+    // The request's own send is still awaiting confirmation on its own slot.
+    expect(selectPendingTurn(rendered.store.getState(), 'fr-slot')).toBe(true)
   })
 
   it('says on the button itself that the action starts a chat and spends the plan\'s monthly usage', async () => {
@@ -215,5 +225,21 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     expect(button).not.toHaveAttribute('title')
     // The visible label is still the action, so the accessible name is unchanged.
     expect(button).toHaveAccessibleName(i18nT('app.request_a_feature_2'))
+  })
+})
+
+describe('Request a Feature — spoken as a composer send is', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    sendChatMock.mockReset()
+    createChatSlotMock.mockReset()
+    createChatSlotMock.mockResolvedValue({ key: 'fr-slot', name: 'New chat' })
+  })
+
+  it('speaks the request in the transcript showing the new chat', async () => {
+    sendChatMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) })
+    const transcript = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'fr-slot', undefined, 0, { speaker: 'You', own: true }, true))
+    await clickRequestFeature()
+    expect(transcript.result.current.announcement).toBe(`You: ${i18nT('app.i_d_like_to_request_a_feature')}`)
   })
 })

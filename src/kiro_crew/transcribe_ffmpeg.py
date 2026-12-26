@@ -18,7 +18,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -27,7 +26,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import pinned_fs, platform_compat, soffice_discovery
 from kiro_crew.stt import decoder
 
 # Logs under the facade's name, which operators and tests filter on.
@@ -58,9 +57,12 @@ def _ffmpeg_candidate_dirs() -> list[str]:
     Ordered most-trusted first regardless, and `_find_ffmpeg` consults
     `platform_compat.trusted_system_path` ahead of this list entirely.
 
-    On Windows the two idiomatic install locations are the winget/Chocolatey
-    machine-wide ``%ProgramFiles%\\ffmpeg\\bin`` and the winget/scoop user-scope
-    ``%LOCALAPPDATA%\\Programs\\ffmpeg\\bin``. Expanded once at import time.
+    On Windows the two install locations are the machine-wide
+    ``%ProgramFiles%\\ffmpeg\\bin`` and the user-scope
+    ``%LOCALAPPDATA%\\Programs\\ffmpeg\\bin``. winget's portable ``Gyan.FFmpeg``
+    package lands in neither (it unpacks under a versioned ``WinGet\\Packages``
+    folder), so no remedy may name it. Expanded once at import time. The two
+    POSIX dirs are left out there: Windows resolves them against the current drive.
     """
     dirs = ["/opt/homebrew/bin", "/usr/local/bin"]
     if platform_compat.IS_WINDOWS:
@@ -69,12 +71,10 @@ def _ffmpeg_candidate_dirs() -> list[str]:
             "LOCALAPPDATA",
             os.path.join(os.path.expanduser("~"), "AppData", "Local"),
         )
-        dirs.extend(
-            [
-                os.path.join(program_files, "ffmpeg", "bin"),
-                os.path.join(local_appdata, "Programs", "ffmpeg", "bin"),
-            ]
-        )
+        dirs = [
+            os.path.join(program_files, "ffmpeg", "bin"),
+            os.path.join(local_appdata, "Programs", "ffmpeg", "bin"),
+        ]
     return dirs
 
 
@@ -790,12 +790,12 @@ DECODER_NOT_EXECUTABLE = "decoder_not_executable"
 
 #: Windows loader refusals worth naming in the build gate's report. Both mean the
 #: image was rejected BEFORE its entry point ran -- a missing or wrong-version
-#: import -- which is a property of the host, never of the bytes. Spelled as the
-#: signed values ``subprocess`` reports, because CPython surfaces the Windows exit
-#: DWORD through a signed C int.
+#: import -- which is a property of the host, never of the bytes. Keyed by the
+#: unsigned DWORD, which ``subprocess`` reports on Windows; the lookup masks the
+#: code, so a signed spelling of the same status names it too.
 _WINDOWS_LOADER_STATUS: dict[int, str] = {
-    -1073741515: "STATUS_DLL_NOT_FOUND",
-    -1073741511: "STATUS_ENTRYPOINT_NOT_FOUND",
+    0xC0000135: "STATUS_DLL_NOT_FOUND",
+    0xC0000139: "STATUS_ENTRYPOINT_NOT_FOUND",
 }
 
 
@@ -830,9 +830,9 @@ class PackagedDecoderProbe:
 def _decoder_exit_detail(source_path: str, result: subprocess.CompletedProcess[bytes]) -> str:
     """Describe a decoder that authenticated but would not run."""
     code = result.returncode
-    named = _WINDOWS_LOADER_STATUS.get(code)
-    # The unsigned spelling is what a reader can look up; the signed one is what
-    # the log of a failing build will actually have shown them.
+    named = _WINDOWS_LOADER_STATUS.get(code & 0xFFFFFFFF)
+    # The hex spelling is what a reader can look up; the decimal one is what the
+    # log of a failing build will actually have shown them.
     status = f"exit {code} (0x{code & 0xFFFFFFFF:08X}{f', {named}' if named else ''})"
     # Decoded here rather than by asking subprocess for text mode: a loader or
     # dynamic-linker complaint arrives in the host's console encoding, not
@@ -1025,7 +1025,12 @@ async def _create_ffmpeg_subprocess(
     validated local file and writes a local temp file, a null sink, or a pipe,
     so nothing legitimate needs a network protocol; the pin applies to nested
     opens (playlist segments) as well as the top-level input.
+
+    The child's stdin is empty unless the caller names one: FFmpeg reads an
+    inherited stdin as its keyboard, where a ``q`` ends the run early with
+    exit 0, so a truncated output would pass for the whole recording.
     """
+    kwargs.setdefault("stdin", asyncio.subprocess.DEVNULL)
     guarded = ("-protocol_whitelist", "file,pipe", *args)  # wokeignore:rule=whitelist
     if not platform_compat.IS_WINDOWS:
         # A descriptor-path input (``/dev/fd/N``) is only readable by the child
@@ -1072,6 +1077,18 @@ _DEMUXER_BY_SUFFIX = {
     ".mkv": "matroska,webm",
     ".aac": "aac",
     ".wma": "asf",
+    ".amr": "amr",
+    ".spx": "ogg",
+    ".wave": "wav",
+    ".3gp": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".3g2": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".m4b": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".mka": "matroska,webm",
+    ".weba": "matroska,webm",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".aifc": "aiff",
+    ".caf": "caf",
 }
 
 
@@ -1110,13 +1127,15 @@ def _input_suffix(audio_path: str) -> str | None:
 
 
 def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
-    """``("-f", <demuxer>)`` for a recognized audio suffix, else ``()``.
+    """``("-f", <demuxer>)`` for a recognized audio suffix; OSError otherwise.
 
-    Every import-admissible suffix (``k.IMPORT_AUDIO_EXTENSIONS``) is covered,
-    so an attacker-influenced import input is ALWAYS decoded by the demuxer its
-    validated name promises — never by content sniffing. The empty fallback is
-    reachable only for the gateway's own internal temp files, whose names this
-    process chose itself.
+    Every input is decoded by the demuxer its suffix promises, never by content
+    sniffing. That covers every import-admissible suffix
+    (``k.IMPORT_AUDIO_EXTENSIONS``), every suffix a channel gives a voice note
+    FFmpeg can read, the common audio names of the containers the shipped decoder
+    reads, the suffixes the WAV and Apple native paths take, and the gateway's own
+    temp files. A suffix taken from a sender's file name can be anything, so an
+    unmapped one is refused rather than probed.
     """
     suffix = _input_suffix(audio_path)
     if suffix is None:
@@ -1138,30 +1157,47 @@ def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
             # Refuse: a rename may only ever cause a loud refusal, never a
             # sniffed playlist.
             raise OSError(f"descriptor input {audio_path} resolved to unmapped suffix {suffix!r}")
-        return ()
+        raise OSError(f"no demuxer is pinned for {audio_path} (suffix {suffix!r})")
     return ("-f", demuxer)
 
 
 def _find_system_ffmpeg() -> str | None:
-    """Return a system FFmpeg from fixed directories rather than ambient PATH."""
+    """Return a system FFmpeg from fixed directories rather than ambient PATH.
+
+    Each directory is probed with :func:`soffice_discovery.which_within`, which
+    refuses any hit outside the directory that was asked about. The name it is
+    given is already joined to the directory: ``shutil.which`` looks a name with
+    a directory part up in that directory alone and still applies ``PATHEXT``,
+    so on Windows the working directory is never searched first. A bare
+    ``"ffmpeg"`` would let a working-directory ``ffmpeg.exe`` answer every probe;
+    ``which_within`` refuses that answer, and the trusted install in the
+    directory would be missed.
+    """
     trusted_path = platform_compat.trusted_system_path()
-    if trusted_path:
-        found = shutil.which("ffmpeg", path=trusted_path)
-        if found:
-            return found
-    for directory in _FFMPEG_CANDIDATE_DIRS:
-        found = shutil.which("ffmpeg", path=directory)
+    directories = trusted_path.split(os.pathsep) if trusted_path else []
+    for directory in [*directories, *_FFMPEG_CANDIDATE_DIRS]:
+        if not directory:
+            continue
+        found = soffice_discovery.which_within(os.path.join(directory, "ffmpeg"), directory)
         if found:
             return found
     return None
 
 
 def _unlink_if_exists(path: str) -> None:
-    """Remove *path*, tolerating another cleanup path winning the race."""
+    """Remove the temp file *path*, best effort.
+
+    A missing file means another cleanup path won the race. Any other
+    ``OSError`` (on Windows, a scanner or indexer holding the file) is logged
+    and the file left, so a temp file never replaces the caller's result or
+    the error already in flight.
+    """
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    except OSError as exc:
+        logger.warning("could not remove temporary file %s: %s", path, exc)
 
 
 async def _kill_and_reap(proc: Any) -> None:

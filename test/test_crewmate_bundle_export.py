@@ -21,6 +21,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from conftest import requires_symlinks
 from kiro_crew import crewmate_bundle as reader
 from kiro_crew import crewmate_bundle_export as ex
 from kiro_crew import member_goals
@@ -34,13 +35,16 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.loader_locations import workspace_dir_from_entry
 from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
-from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.cron import CronJob, CronSchedule, CronStoreUnreadable
 from kiro_crew.dashboard.handlers import member_export
+from kiro_crew.dashboard.handlers import usage as usage_mod
 from kiro_crew.portability_archive import EXPORT_EXCLUDE
 from kiro_crew.portability_templates import AGENT_TEMPLATE_SECRET_PLACEHOLDER
+from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: Credential-shaped values that must never reach the file.
-TOKEN = "ghp_" + "a" * 36
+TOKEN = github_classic(seed=79)
 SECRET = "sk-proj-" + "Ab3dE" * 10
 MEMBER = "scout"
 
@@ -355,7 +359,7 @@ def test_skills_come_from_the_mates_own_kiro_skills_folder_never_the_shared_one(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     ws.mkdir()
-    (ws / ".kiro").symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(ws / ".kiro", elsewhere)
     assert member_export._skills_root(cfg, SimpleNamespace(workspace="mine")) is None
 
 
@@ -523,7 +527,32 @@ def test_a_script_path_outside_the_cron_folder_is_refused(spec: str, tmp_path: P
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_the_extended_spelling_of_a_cron_script_travels(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import cron_script
+
+    root = _crons_root()
+    (root / "notes.py").write_text("def run(): pass\n", encoding="utf-8", newline="")
+    prefixed = "\\\\?\\" + str(root.resolve() / "notes.py")
+    monkeypatch.setattr(cron_script, "resolve_script_path", lambda spec: (spec, "run"))
+    assert ex.read_cron_script(prefixed, root) == ("notes.py", "run", "def run(): pass\n")
+    # A folder only the extended spelling reaches (``crons.``) stays home, though
+    # its plain spelling, the script's name and its suffix all pass. Modelled
+    # lexically: an ordinary Windows mkdir would trim the dot.
+    dotted = Path(str(root.resolve()) + ".")
+
+    class _DottedRoot:
+        def resolve(self) -> Path:
+            return dotted
+
+    monkeypatch.setattr(ex, "_read_capped", lambda *_a, **_k: b"def run(): pass\n")
+    plain = str(dotted / "notes.py")
+    expected = ("notes.py", "run", "def run(): pass\n")
+    assert ex.read_cron_script(plain, _DottedRoot()) == expected  # type: ignore[arg-type]
+    refused = ex.read_cron_script("\\\\?\\" + plain, _DottedRoot())  # type: ignore[arg-type]
+    assert isinstance(refused, ex.LeftOut) and refused.reason == ex.REASON_SCRIPT_REFUSED
+
+
+@requires_symlinks
 def test_a_linked_script_and_a_script_holding_a_credential_stay_home() -> None:
     root = _crons_root()
     target = root.parent / "real.py"
@@ -659,7 +688,7 @@ def test_a_sub_folder_or_an_oversized_skill_is_left_out(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_a_linked_skill_folder_file_or_root_is_never_followed(tmp_path: Path) -> None:
     secret_dir = tmp_path / "elsewhere"
     secret_dir.mkdir()
@@ -819,6 +848,26 @@ def test_avatar_content_changes_the_plan_fingerprint(kind: str) -> None:
     assert ex.plan_fingerprint(first) != ex.plan_fingerprint(second)
     assert ex.preview(first)["avatar_digest"] != ex.preview(second)["avatar_digest"]
     assert len(ex.preview(first)["avatar_digest"]) == 64
+
+
+def test_reasoning_effort_in_the_file_is_in_the_preview_and_fingerprint() -> None:
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    low, high = [
+        ex.plan_export(
+            _sources(model="claude-sonnet", reasoning_effort=effort),
+            MEMBER,
+            ex.ExportChoices(),
+            now=now,
+        )
+        for effort in ("low", "high")
+    ]
+    assert json.loads(_zip(ex.write_bundle(low))["kirobot.json"])["reasoningEffortHint"] == "low"
+    assert ex.plan_fingerprint(low) != ex.plan_fingerprint(high)
+    assert ex.preview(low).get("reasoning_effort") == "low"
+    assert ex.preview(high).get("reasoning_effort") == "high"
+    assert ex.preview(_build(_sources())[0]).get("reasoning_effort") == ""
 
 
 def test_avatar_digest_uses_exported_content_and_canonical_traits() -> None:
@@ -1038,18 +1087,23 @@ async def _auth(request: web.Request, handler):
 
 
 class _Crons:
-    def __init__(self, jobs: list[CronJob]) -> None:
+    def __init__(self, jobs: list[CronJob], unreadable: bool = False) -> None:
         self.jobs = jobs
+        self.unreadable = unreadable
 
     async def list_jobs_async(self, include_disabled: bool = False) -> list[CronJob]:
-        return list(self.jobs)
+        return [] if self.unreadable else list(self.jobs)
+
+    def raise_if_store_unreadable(self) -> None:
+        if self.unreadable:
+            raise CronStoreUnreadable("the last load could not read crons.json")
 
 
 class _State:
     owner_id = ""
 
-    def __init__(self, jobs: list[CronJob]) -> None:
-        self.crons = _Crons(jobs)
+    def __init__(self, jobs: list[CronJob], unreadable: bool = False) -> None:
+        self.crons = _Crons(jobs, unreadable)
 
 
 @pytest.fixture
@@ -1089,10 +1143,16 @@ def _member_skills() -> Path:
     return root
 
 
-def _call(slug: str, body: dict[str, Any], who: str, jobs: list[CronJob] | None = None):
+def _call(
+    slug: str,
+    body: dict[str, Any],
+    who: str,
+    jobs: list[CronJob] | None = None,
+    unreadable: bool = False,
+):
     async def main():
         app = web.Application(middlewares=[_auth])
-        app["state"] = _State(jobs or [])
+        app["state"] = _State(jobs or [], unreadable)
         app.router.add_post("/api/members/{slug}/export", member_export.api_member_export)
         client = TestClient(TestServer(app))
         await client.start_server()
@@ -1112,6 +1172,17 @@ def test_the_route_answers_403_to_everyone_but_the_owner(seeded: str, who: str) 
     status, _h, body = _call(seeded, {"member": MEMBER}, who)
     assert status in (401, 403), body
     assert b"PK" not in body[:2]
+
+
+def test_an_unreadable_cron_store_refuses_an_export_that_carries_crons(seeded: str) -> None:
+    # It loads as an empty list: exporting would drop the Bot's schedule unsaid.
+    status, _h, body = _call(seeded, {"member": MEMBER, "preview": True}, "owner", unreadable=True)
+    assert status == 500
+    assert b"record_unreadable" in body
+    status, _h, body = _call(
+        seeded, {"member": MEMBER, "preview": True, "crons": False}, "owner", unreadable=True
+    )
+    assert status == 200, body
 
 
 def _tree(root: Path) -> dict[str, float]:
@@ -1251,7 +1322,11 @@ def _draft(slug: str, who: str, sessions: _Sessions, member: str = MEMBER):
                 json={"member": member},
                 headers={"X-Test-Auth": who},
             )
-            return r.status, await r.json()
+            status, body = r.status, await r.json()
+            # The draft's usage row is appended off the turn's path: let it land
+            # before this loop closes, as a running gateway's loop would.
+            await asyncio.gather(*usage_mod._ROW_APPENDS)
+            return status, body
         finally:
             await client.close()
 
@@ -1351,7 +1426,18 @@ def test_the_draft_runs_one_tool_less_turn_and_stores_nothing(
     assert sessions.conversations == {}
     # Its native transcript too: it holds the lessons and the draft.
     assert sessions.transcripts_removed == [f"sid-{key}"]
-    assert _tree(config_dir()) == before
+    # Nothing of the draft is kept: the turn's usage row is its one write, and it
+    # carries no lesson text.
+    tokens = config_dir() / "usage" / "tokens"
+
+    def _outside_tokens(tree: dict[str, float]) -> dict[str, float]:
+        return {path: m for path, m in tree.items() if not Path(path).is_relative_to(tokens)}
+
+    assert _outside_tokens(_tree(config_dir())) == _outside_tokens(before)
+    shards = "".join(f.read_text(encoding="utf-8") for f in sorted(tokens.glob("*.jsonl")))
+    rows = [json.loads(line) for line in shards.splitlines()]
+    assert [row["surface"] for row in rows if row["slot"] == key] == ["bg:lessons_draft"]
+    assert "Check first" not in shards and "check the release branch" not in shards
 
 
 def test_two_drafts_for_two_mates_share_no_conversation(

@@ -3,8 +3,9 @@
 Three subcommands:
 
 * ``doctor [--json]`` — platform support, the keystone primary enable, and the
-  ADVISORY macOS permission probe. ``--json`` is the machine form the dashboard
-  shells out for its Settings permission rows, which is how the native
+  ADVISORY macOS permission probe, plus on a Linux computer with no desktop session
+  the private desktop's setting and missing programs. ``--json`` is the machine form
+  the dashboard shells out for its Settings permission rows, which is how the native
   accessibility probe stays OUT of the gateway process: a ctypes fault in a
   short-lived subprocess costs one diagnostic, while the same fault in-gateway
   would take down every session, the cron scheduler, the Slack socket and every
@@ -51,7 +52,9 @@ singleton) is per-process with a 90s TTL. Two ``kirocrew computer call``
 invocations therefore cannot share indices at all — the second would refuse with
 "no state for …". ``--calls`` exists so a snapshot-then-act sequence is
 reproducible from one command line, which is the shape the reference
-implementation's ``call --calls`` has for the same reason.
+implementation's ``call --calls`` has for the same reason. ``--calls-file`` reads
+the same array from a file (``-`` is standard input), for a shell whose argument
+quoting does not pass the JSON through intact, as on Windows.
 
 Hand-rolled dispatch mirroring ``browser/cli.py`` rather than argparse
 subparsers: the command surface is two words plus free-form arguments, and the
@@ -62,6 +65,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from typing import Any, Mapping
 
@@ -71,9 +75,22 @@ from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.computer_use import enable_state, service, tools
 from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.policy import blocked_app_categories
+from kiro_crew.computer_use.responsible import (
+    KEY_KIND,
+    KEY_NAME,
+    KEY_RESPONSIBLE,
+    KIND_OTHER_APP,
+    KIND_PROGRAM,
+    KIND_SELF,
+    KIND_TERMINAL,
+    KIND_THIS_APP,
+    ResponsibleApp,
+)
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     PERMISSION_UNKNOWN,
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
     STATE_KEY_ENABLED,
     TOOL_LIST_APPS,
 )
@@ -115,6 +132,67 @@ _ROUTABLE_BACKEND = ACP_BACKEND_CODEX
 # computer-use tools. Absent when it will, so a healthy report is unchanged.
 REPORT_KEY_WITHHELD_ON_BACKEND = "withheld_on_backend"
 
+#: ``responsible.subject`` in ``doctor --json``: whose responsible app was read. The
+#: running gateway's when one holds the lock, else this command's own.
+KEY_SUBJECT = "subject"
+SUBJECT_GATEWAY = "gateway"
+SUBJECT_COMMAND = "command"
+
+# The "Grant to:" line, rendered from the responsible app's kind. English lives here
+# only: the HTTP payload carries the kind and the Settings page has its own catalog.
+_GRANT_TO_BY_KIND: dict[str, str] = {
+    KIND_THIS_APP: "{name}, the app that started Kiro Crew",
+    KIND_TERMINAL: "{name}, the terminal Kiro Crew was started from",
+    KIND_OTHER_APP: "{name}, the app that started Kiro Crew",
+    KIND_PROGRAM: "{name}, the program that started Kiro Crew",
+}
+_SELF_CAUSE = (
+    "macOS holds Kiro Crew's own program responsible: it runs as a background "
+    "service, or the app that started it quit."
+)
+_SELF_START = "Start it from the desktop app or a terminal you keep open."
+_UNKNOWN_HOLDER = "the app that started Kiro Crew (macOS did not say which)"
+
+
+def grant_to_line(app: ResponsibleApp) -> str:
+    """The doctor's "Grant to:" text for *app*: who holds the grants, in English."""
+    template = _GRANT_TO_BY_KIND.get(app.kind)
+    if template is not None and app.name:
+        return template.format(name=app.name)
+    if app.kind == KIND_SELF:
+        # Whatever a self answer names is no app to reopen: no app holds the grants.
+        return f"{_SELF_CAUSE} {_SELF_START}"
+    return _UNKNOWN_HOLDER
+
+
+def _responsible_reading() -> dict[str, str]:
+    """``responsible`` for ``doctor --json``: the gateway's reading, else this command's.
+
+    The grant rows are this command's own, but the grants that matter are the
+    gateway's, so the running gateway's pid (from ``gateway.lock``, which names only a
+    live holder) is the subject when there is one. Never raises.
+    """
+    from kiro_crew.computer_use import permissions
+
+    gateway_pid: int | None = None
+    try:
+        from kiro_crew import gateway_lock
+        from kiro_crew.config.loader import config_dir
+
+        gateway_pid = gateway_lock.lock_holder(config_dir()).pid
+    except Exception:
+        logger.debug("doctor: gateway lock probe failed", exc_info=True)
+    subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
+    app = permissions.responsible_app(gateway_pid or os.getpid())
+    return {**app.as_dict(), KEY_SUBJECT: subject}
+
+
+# The report key ``doctor`` adds on a Linux computer where the private desktop applies:
+# its keystone setting, the programs it needs that are missing, and how to install them.
+# This process never owns the desktop, so its running state is shown only in Settings.
+REPORT_KEY_PRIVATE_DESKTOP = "private_desktop"
+TEXT_GATEWAY_OWNS = "The gateway owns the private desktop; its state is in Settings > Computer Use."
+
 
 def _session_key() -> str:
     """The identity to gate this invocation with — always the attended CLI surface.
@@ -138,16 +216,25 @@ _CALL_KEYS: frozenset[str] = frozenset({_CALL_KEY_TOOL, _CALL_KEY_ARGS})
 _USAGE = """kirocrew computer — desktop automation (computer use) diagnostics
 
 Commands:
-  doctor           Show platform support, whether computer use is enabled, and
-                   the macOS Accessibility / Screen Recording permission hints
-  doctor --json    The same report as JSON (used by the dashboard)
+  doctor           Show platform support, whether computer use is enabled, the
+                   macOS Accessibility / Screen Recording permission hints, and on
+                   Linux with no desktop session the private desktop's setting
+  doctor --json    The same report as JSON
   apps             List applications with an on-screen window
   call <tool> [key=value ...]
                    Run one computer-use tool and print its reply
   call --calls '[{"tool": "...", "args": {...}}, ...]'
                    Run several tools in ONE process, so element_index values from
                    an earlier computer_get_state are still valid for later calls
+  call --calls-file <path>
+                   The same batch read from a file (- reads standard input).
+                   Use this on Windows (PowerShell, cmd.exe); the single-quoted
+                   --calls form is for POSIX shells (bash, zsh)
   call ... --json  Emit the replies as a JSON array instead of prose
+  setup            Show Computer Use's setup state (driver, session, last
+                   check) as JSON. Read-only: the check runs in Settings.
+                   The session is this shell's own, which can differ from
+                   the gateway's
 
 A key=value argument is parsed as JSON when it can be (element_index=3,
 screenshot=false, x=120.5) and kept as a plain string otherwise (app=Finder).
@@ -185,6 +272,11 @@ def run_computer(args: list[str]) -> None:
     if cmd == "call":
         _cmd_call(args[1:])
         return
+    if cmd == "setup":
+        from kiro_crew.computer_use import setup as setup_mod
+
+        print(json.dumps(setup_mod.get_setup_status(), indent=2))
+        return
     print(f"Unknown command: {cmd}. Run 'kirocrew computer' for help.", file=sys.stderr)
     sys.exit(_EXIT_PROBLEM)
 
@@ -193,14 +285,19 @@ def _cmd_doctor(*, as_json: bool) -> None:
     """Print the support/enable/permission report."""
     report = build_doctor_report()
     if as_json:
-        # Exit 0 regardless: the dashboard reads the body, and a non-zero exit
-        # would make it treat a legitimately-unsupported platform as a probe
-        # failure and render "unknown" instead of the real reason.
+        # Exit 0 regardless: a caller reads the body, and a non-zero exit would
+        # make it treat a legitimately-unsupported platform as a probe failure
+        # and report "unknown" instead of the real reason.
         print(json.dumps(report, indent=2))
         return
 
     print(f"Platform:      {report['platform']}")
-    if report["supported"]:
+    if report["supported"] and report["reason"]:
+        # Supported with a reason is a setup state (a session with no desktop, or
+        # one the driver cannot use): every call refuses with that reason, so a bare
+        # "yes" would say the opposite of what the next call does.
+        print(f"Supported:     yes, but no call runs until this is fixed: {report['reason']}")
+    elif report["supported"]:
         print("Supported:     yes")
     else:
         print(f"Supported:     no — {report['reason']}")
@@ -213,13 +310,25 @@ def _cmd_doctor(*, as_json: bool) -> None:
             else "Use the Kiro CLI backend."
         )
         print(f"Chat backend:  {withheld_on} chats do not load these tools. {remedy}")
+    private = report.get(REPORT_KEY_PRIVATE_DESKTOP)
+    if private:
+        print()
+        print(f"Private desktop: {'on' if private['on'] else 'off'}")
+        if private["missing"]:
+            print(f"  Missing programs: {', '.join(private['missing'])}")
+        if private["install_hint"]:
+            print(f"  {private['install_hint']}")
+        print(f"  {TEXT_GATEWAY_OWNS}")
 
     perms = report["permissions"]
     if report["platform"] == "macos":
         print(f"Accessibility: {perms['accessibility']}")
         print(f"Screen record: {perms['screen_recording']}")
-        if perms.get("responsible_hint"):
-            print(f"Grant to:      {perms['responsible_hint']}")
+        responsible = perms.get(KEY_RESPONSIBLE) or {}
+        app = ResponsibleApp(
+            kind=str(responsible.get(KEY_KIND, "")), name=str(responsible.get(KEY_NAME, ""))
+        )
+        print(f"Grant to:      {grant_to_line(app)}")
         # Stated every time, not only on a miss. macOS attributes a TCC grant to
         # the RESPONSIBLE PARENT of the process tree, so a probe reporting
         # "missing" while a full-fidelity capture succeeds is normal — and a user
@@ -249,24 +358,31 @@ def build_doctor_report() -> dict:
     """Assemble the doctor report. Never raises.
 
     Every probe is individually guarded and its failure recorded in ``errors``:
-    this function is what the dashboard shells out to, and it must produce a
-    usable payload on a machine where the accessibility framework will not load
+    this function backs ``kirocrew computer doctor``, and it must produce a
+    usable report on a machine where the accessibility framework will not load
     at all. A missing probe degrades to ``unknown``, never to ``granted``.
     """
     errors: list[str] = []
     platform_id = platform_id_for_current_os()
 
     enabled = False
+    state: dict = {}
     try:
-        enabled = enable_state.is_enabled()
+        # One read: ``is_enabled`` fails soft to off, so a present file it could not use
+        # is named here from the same read the enable comes from.
+        state, state_problem = enable_state.load_state_for_report()
+        if state_problem is not None:
+            errors.append(state_problem)
+        enabled = enable_state.is_enabled(state)
     except Exception as exc:
         errors.append(f"could not read the computer-use state file: {exc}")
 
     supported = False
     reason = ""
-    permissions = {
+    permissions: dict[str, Any] = {
         "accessibility": PERMISSION_UNKNOWN,
         "screen_recording": PERMISSION_UNKNOWN,
+        KEY_RESPONSIBLE: {**ResponsibleApp().as_dict(), KEY_SUBJECT: SUBJECT_COMMAND},
         "responsible_hint": "",
     }
     try:
@@ -276,17 +392,16 @@ def build_doctor_report() -> dict:
         reason = status.reason
         platform_id = status.platform_id or platform_id
         probe = svc.probe_permissions()
-        permissions = {
-            "accessibility": probe.accessibility,
-            "screen_recording": probe.screen_recording,
-            "responsible_hint": probe.responsible_hint,
-        }
+        permissions["accessibility"] = probe.accessibility
+        permissions["screen_recording"] = probe.screen_recording
     except Exception as exc:
         # A driver that will not even construct is exactly what this command
         # exists to report, so name it rather than crashing.
         errors.append(f"the computer-use driver could not be probed: {exc}")
         reason = reason or str(exc)
 
+    if platform_id == PLATFORM_MACOS:
+        permissions[KEY_RESPONSIBLE] = _responsible_reading()
     report = {
         "platform": platform_id,
         "supported": supported,
@@ -301,7 +416,35 @@ def build_doctor_report() -> dict:
     withheld_on = _backend_withholding_tools() if enabled else None
     if withheld_on:
         report[REPORT_KEY_WITHHELD_ON_BACKEND] = withheld_on
+    private = _private_desktop_report(state)
+    if private is not None:
+        report[REPORT_KEY_PRIVATE_DESKTOP] = private
     return report
+
+
+def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
+    """The private desktop's part of the report, or ``None`` where it does not apply.
+
+    Only on Linux, and only while the key is on or no desktop session the built-in
+    driver can use is found here: a real desktop always wins. Read from
+    the host through this process's owner, which is never armed here, so nothing
+    starts. ``None`` on any failure: this part is advice, and the probe it rides in must
+    still answer.
+    """
+    if platform_id_for_current_os() != PLATFORM_LINUX:
+        return None
+    try:
+        from kiro_crew.computer_use import private_desktop, private_desktop_setup
+
+        on = enable_state.virtual_desktop(state)
+        checked = private_desktop_setup.host_check(private_desktop.get_shared(), on, fresh=False)
+    except Exception:
+        logger.debug("computer doctor: private desktop check unreadable", exc_info=True)
+        return None
+    if checked is None:
+        return None
+    found, _offered = checked
+    return {"on": on, "missing": list(found.missing), "install_hint": found.install_hint}
 
 
 def _backend_withholding_tools() -> str | None:
@@ -318,9 +461,7 @@ def _backend_withholding_tools() -> str | None:
 
     Runs only in the short-lived ``kirocrew computer`` process: the projection
     logs each withheld server as a session's would, into the data home's gateway
-    log, so every WARNING is silenced for the call. No session runs here, and the
-    Settings panel repeats this probe every few seconds while a permission is
-    missing.
+    log, so every WARNING is silenced for the call. No session runs here.
     """
     previous = logging.root.manager.disable
     logging.disable(logging.WARNING)
@@ -432,11 +573,12 @@ def _cmd_call(argv: list[str]) -> None:
 def _parse_calls(argv: list[str]) -> list[tuple[str, dict[str, Any]]]:
     """Turn the argv tail into an ordered ``(tool_name, args)`` list.
 
-    Two accepted forms, and never a mix — ``--calls`` carries its own tool names,
+    Three accepted forms, and never a mix — ``--calls`` carries its own tool names,
     so a positional tool beside it is ambiguous about ordering and is rejected
     rather than guessed at:
 
     * ``--calls '<json array>'`` — the batch form;
+    * ``--calls-file <path>`` — the same batch read from a file, ``-`` for stdin;
     * ``<tool> [key=value ...]`` — the single form.
 
     Raises :class:`ValueError` with a user-facing sentence for every malformed
@@ -454,6 +596,12 @@ def _parse_calls(argv: list[str]) -> list[tuple[str, dict[str, Any]]]:
         if len(argv) > 2:
             raise ValueError("--calls takes exactly one JSON array; quote it as one argument")
         return _parse_batch(argv[1])
+    if argv[0] == "--calls-file":
+        if len(argv) < 2:
+            raise ValueError("--calls-file needs a file path argument, or - for standard input")
+        if len(argv) > 2:
+            raise ValueError("--calls-file takes exactly one file path")
+        return _parse_batch(_read_calls_file(argv[1]), source="--calls-file")
     if "--calls" in argv:
         raise ValueError("use either --calls or a positional tool name, not both")
 
@@ -463,20 +611,47 @@ def _parse_calls(argv: list[str]) -> list[tuple[str, dict[str, Any]]]:
     return [(tool_name, _parse_kv_args(argv[1:]))]
 
 
-def _parse_batch(raw: str) -> list[tuple[str, dict[str, Any]]]:
-    """Parse the ``--calls`` JSON array into ``(tool_name, args)`` pairs."""
+def _read_calls_file(path: str) -> str:
+    """The text of a ``--calls-file`` batch: *path*, or standard input for ``-``.
+
+    Both are read as bytes and decoded as UTF-8: text-mode stdin uses the locale
+    code page (cp1252 on Windows), and the byte reader screens a Windows UNC path
+    before anything resolves it. One leading BOM is dropped, since Windows
+    PowerShell 5.1 writes one into a UTF-8 file and ``json.loads`` refuses it.
+    """
+    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+
+    try:
+        data = sys.stdin.buffer.read() if path == "-" else safe_read_file_bytes(path)
+    except FileTooLargeError as exc:
+        raise ValueError(f"cannot read --calls-file: {exc}") from None
+    except OSError as exc:
+        raise ValueError(f"cannot read --calls-file: {exc.strerror}") from None
+    if data is None:
+        raise ValueError(
+            "cannot read --calls-file: it is missing, unreadable, or in a protected location"
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("--calls-file must be UTF-8 text") from None
+    return text.removeprefix("\ufeff")
+
+
+def _parse_batch(raw: str, source: str = "--calls") -> list[tuple[str, dict[str, Any]]]:
+    """Parse a batch JSON array into ``(tool_name, args)`` pairs; *source* names the option."""
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"--calls is not valid JSON: {exc}") from exc
+        raise ValueError(f"{source} is not valid JSON: {exc}") from exc
     if not isinstance(parsed, list):
-        raise ValueError('--calls must be a JSON array of {"tool": ..., "args": ...} objects')
+        raise ValueError(f'{source} must be a JSON array of {{"tool": ..., "args": ...}} objects')
     if not parsed:
-        raise ValueError("--calls array is empty")
+        raise ValueError(f"{source} array is empty")
 
     calls: list[tuple[str, dict[str, Any]]] = []
     for position, entry in enumerate(parsed):
-        label = f"--calls entry {position + 1}"
+        label = f"{source} entry {position + 1}"
         if not isinstance(entry, dict):
             raise ValueError(f"{label} must be a JSON object")
         unknown = sorted(set(entry) - _CALL_KEYS)

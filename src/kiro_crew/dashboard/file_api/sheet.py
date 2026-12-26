@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
+        _FILE_BUSY_ERROR,
         _MAX_UPLOAD_BYTES,
         _SHEET_MAX_CDIR_ENTRY_BYTES,
         _SHEET_MAX_CELL_CHARS,
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
         _SHEET_MAX_ROWS,
         _SHEET_MAX_SHEETS,
         _SHEET_MAX_TEXT_CHARS,
+        _UNC_PATH_REFUSED_ERROR,
         ZipInventoryRejected,
         _open_checked_file,
         _OpenDenied,
@@ -28,6 +30,8 @@ if TYPE_CHECKING:
         _probe_busy_response,
         _run_path_probe,
         _sel,
+        _unc_path_refused,
+        bounded_read,
         logger,
         redact,
         require_owner_dashboard_request,
@@ -105,7 +109,7 @@ def _load_sheet_payload(f: BinaryIO, *, max_bytes: int) -> dict:
         # concurrent writer (the file can grow between the stat and the read,
         # e.g. an agent still generating the workbook), while reading at most
         # cap+1 bytes bounds memory unconditionally.
-        data = f.read(max_bytes + 1)
+        data = bounded_read(f, max_bytes + 1)
     if len(data) > max_bytes:
         raise _SheetRefusal(413, "file too large", "file_too_large")
     header = data[:4]
@@ -191,6 +195,10 @@ def _parse_workbook_grid(data: bytes) -> dict:
                 ws_v.reset_dimensions()
                 ws_f.reset_dimensions()
             raw: list[list[object]] = []
+            # [row, col] of each cell showing its formula because the file
+            # stores no value for it. A text cell that starts with "=" is not
+            # one, so the client cannot tell them apart without this list.
+            formula_cells: list[list[int]] = []
             rows_truncated = False
             cols_truncated = False
             paired = zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))
@@ -205,9 +213,13 @@ def _parse_workbook_grid(data: bytes) -> dict:
                 if len(vrow) > _SHEET_MAX_COLS:
                     cols_truncated = True
                 out: list[object] = []
-                for vv, fv in list(zip(vrow, frow))[:_SHEET_MAX_COLS]:
+                for ci, (vv, fv) in enumerate(list(zip(vrow, frow))[:_SHEET_MAX_COLS]):
                     ftxt = _sheet_formula_text(fv)
-                    cell = ftxt if (vv is None and ftxt) else _sheet_cell_json(vv)
+                    if vv is None and ftxt:
+                        cell: object = ftxt
+                        formula_cells.append([len(raw), ci])
+                    else:
+                        cell = _sheet_cell_json(vv)
                     if isinstance(cell, str):
                         text_chars += len(cell)
                         if text_chars > _SHEET_MAX_TEXT_CHARS:
@@ -237,6 +249,8 @@ def _parse_workbook_grid(data: bytes) -> dict:
                     "rows": rows,
                     "truncated_rows": rows_truncated,
                     "truncated_cols": cols_truncated,
+                    # The trim above drops only empty cells, so these stay valid.
+                    "formula_cells": formula_cells,
                 }
             )
         return {
@@ -347,6 +361,10 @@ async def api_file_sheet(request: web.Request) -> web.Response:
         code, res = result.code, result.path
         if code == "invalid_path":
             _log("denied", res)
+            if _unc_path_refused(res):
+                return web.json_response(
+                    {"error": _UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+                )
             return web.json_response(
                 {"error": "invalid or forbidden path", "code": "invalid_path"}, status=400
             )
@@ -371,6 +389,9 @@ async def api_file_sheet(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "file too large", "code": "file_too_large"}, status=413
             )
+        if code == "file_busy":
+            _log("failure", res)
+            return web.json_response({"error": _FILE_BUSY_ERROR, "code": "file_busy"}, status=503)
         # read_failed: the residual code.
         _log("failure", res)
         return web.json_response({"error": "cannot read file", "code": "read_failed"}, status=500)

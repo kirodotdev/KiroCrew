@@ -2,6 +2,10 @@
 home, which daily shards a reporting window covers, the window a request names, how a
 row's slot is classified, and the readers for a row's time and numeric fields.
 
+The shard walk, the row field readers and the slot readers are defined in
+:mod:`kiro_crew.usage_rows`, outside the handlers package, so ``kirocrew usage`` reads the
+store without importing it; this module imports them and the usage facade serves them.
+
 An owner of :mod:`kiro_crew.dashboard.handlers.usage`: callers and tests import and
 patch these names through that facade, which mirrors a patch into every module of the
 family that holds the name.
@@ -16,8 +20,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from kiro_crew.config.paths import data_home, kiro_sessions_dir
+from kiro_crew import usage_rows as _usage_rows
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
+from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE
+from kiro_crew.config.paths import data_home, kiro_sessions_dir  # noqa: F401 - facade serves it
 from kiro_crew.messaging.link import telemetry_channel_of
+from kiro_crew.usage_rows import (  # noqa: F401 - the usage facade and its owners read these here
+    _NON_SESSION_CHANNELS,
+    _THREAD_PREFIX,
+    BOT_CHANNEL,
+    _parse_row_day,
+    _parse_row_dt,
+    _parse_row_ts,
+    _usage_number,
+    is_session_slot,
+    usage_channel_of,
+)
 
 # The facade's logger, so a log filter or capture keyed on the usage handler's name
 # sees this module's records too.
@@ -54,12 +73,49 @@ _TOKEN_USAGE_DIR: Path | None = None
 #: The per-day credits column reads the same window so the two line up.
 _SESSIONS_HISTORY_DAYS = 30
 
+#: Usage-row providers whose sessions write no transcript the Session Activity
+#: parse reads (the kiro-cli ``cli`` directory and the KAS records), so their
+#: sessions are counted from the per-turn usage rows instead. A positive set: a
+#: provider that writes those transcripts is counted from them and never twice.
+_SHARD_COUNTED_PROVIDERS = frozenset({PROVIDER_CLAUDE_CODE})
+
+
+#: The same rule for a row's ``harness`` (the ``kirocrew.harness`` vocabulary,
+#: :func:`kiro_crew.metrics.harness.harness_of`), which tells a Codex turn from a
+#: kiro-cli one where ``provider`` cannot: both record ``acp``. Every known backend
+#: whose capability record says it writes no transcript the parse reads
+#: (``SessionCapabilities.writes_crew_readable_transcript``); kiro-cli is not a
+#: member. A row with no ``harness`` (written before the field) or one that
+#: names no known backend counts as before.
+#:
+#: KAS (:data:`_RECORD_KEEPING_HARNESSES`) is a member too: its engine deletes a
+#: session's record (an incognito chat, a sub-agent, a cron run), so its sessions
+#: are counted from the rows, and a record still on disk adds only the tool calls
+#: it holds beyond the rows' ``tool_calls`` (turns written before that field).
+def _shard_counted_harnesses() -> frozenset[str]:
+    """The known backends whose sessions are counted from the usage rows."""
+    return frozenset(
+        backend
+        for backend in ACP_BACKENDS_KNOWN
+        if backend in _RECORD_KEEPING_HARNESSES
+        or not capabilities_for(backend).writes_crew_readable_transcript
+    )
+
+
+#: The harnesses whose per-session record the Session Activity parse reads but whose
+#: sessions are counted from the rows. A row of one is keyed on its
+#: ``acp_session_id``, the name of the record's directory.
+_RECORD_KEEPING_HARNESSES = frozenset({ACP_BACKEND_KAS})
+
+
+_SHARD_COUNTED_HARNESSES = _shard_counted_harnesses()
+
 
 def _token_usage_dir() -> Path:
-    """Per-turn usage shard directory, resolved against the live data home."""
+    """Per-turn usage shard directory: the override, else the live data home's."""
     if _TOKEN_USAGE_DIR is not None:
         return _TOKEN_USAGE_DIR
-    return data_home() / "usage" / "tokens"
+    return _usage_rows.token_usage_dir()
 
 
 def _shard_path_for(ts: datetime) -> Path:
@@ -72,48 +128,16 @@ def _shard_path_for(ts: datetime) -> Path:
 
 
 def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
-    """Return shards whose date falls inside the last ``days`` days.
+    """Return shards whose date falls inside the last ``days`` days, oldest day first.
 
-    ``until`` (an epoch) anchors the window's END instead of now, so a range
-    that ended in the past also drops the shards written after it.
-
-    The directory listing is cheap (≤31 entries) and we filter by filename
-    rather than statting each file, so this stays well under a millisecond
-    even on years-old installs.
-
-    A directory that exists but cannot be listed (a permission change, a
-    roaming or network home that is briefly unreachable) yields the same empty
-    window as a missing one: every reader of the shards treats an unreadable
-    shard as "no rows", and the directory is held to the same rule, so a
-    transient listing failure costs one refresh rather than the whole request.
+    :func:`kiro_crew.usage_rows.shards_in_window` over this store's directory
+    (:func:`_token_usage_dir`, which honours the ``_TOKEN_USAGE_DIR`` override) at this
+    module's clock, so a patch of either through the usage facade moves the window.
+    ``until`` (an epoch) anchors the window's END instead of now.
     """
-    paths: list[Path] = []
-    shard_dir = _token_usage_dir()
-    if not shard_dir.exists():
-        return paths
-    end = (
-        datetime.now().astimezone() if until is None else datetime.fromtimestamp(until).astimezone()
+    return _usage_rows.shards_in_window(
+        days, until, directory=_token_usage_dir(), now=datetime.now()
     )
-    # Subtract in epoch seconds, then convert: ``end - timedelta`` would keep
-    # END's UTC offset, so a window whose start sits on the other side of a DST
-    # change lands on the wrong local day and drops that day's shard.
-    cutoff_date = datetime.fromtimestamp(end.timestamp() - days * 86400).astimezone().date()
-    last_date = end.date()
-    try:
-        entries = list(shard_dir.iterdir())
-    except OSError as exc:
-        logger.warning("usage: cannot list the per-turn usage shard directory: %s", exc)
-        return paths
-    for p in entries:
-        if not p.is_file() or p.suffix != ".jsonl":
-            continue
-        try:
-            shard_date = datetime.strptime(p.stem, "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        if cutoff_date <= shard_date and (until is None or shard_date <= last_date):
-            paths.append(p)
-    return paths
 
 
 #: Default window (in days) for a spend request that names no window, and the
@@ -233,25 +257,6 @@ def resolve_window(
     return TimeWindow(start, end, False)
 
 
-#: Keys that are not a session at all, and so are not rows.
-#:
-#: A subagent is a FRAGMENT of another session's turn, not a session with its own
-#: lifecycle — nobody starts one, resumes one, or goes to look at one. It also
-#: cannot be attributed: a `subagent:*` usage row carries no field pointing back
-#: at the session that spawned it, so it cannot even be nested under its parent.
-#: Ranking 218 of them beside 34 real sessions buried the list in work the user
-#: never held.
-#:
-#: These rows are dropped at the point the row is READ, so their credits leave
-#: the window total, the deltas and every breakdown together. That is deliberate:
-#: filtering at the grouping step instead would leave the money in the total with
-#: no row that could explain it, and no two views would agree. The consequence is
-#: that these totals are the totals of the sessions the panel LISTS, not of the
-#: account — stated in `docs/system-specs/modules/metrics.md` and pinned by
-#: `test_a_subagent_is_not_a_session_and_reaches_no_figure`.
-_NON_SESSION_CHANNELS = frozenset({"subagent"})
-
-
 # Channels that ARE sessions but run without a person on the other end.
 #
 # A cron tick, the heartbeat and the task runner each have their own lifecycle —
@@ -306,16 +311,15 @@ def _canonical_telemetry_surface(surface: str) -> str:
     return _LEGACY_TELEMETRY_SURFACES.get(surface, surface)
 
 
-def is_session_slot(slot: str) -> bool:
-    """Whether *slot* is a session in its own right, and so earns a row."""
-    return bool(slot) and telemetry_channel_of(slot) not in _NON_SESSION_CHANNELS
-
-
-def session_category(slot: str) -> str:
+def session_category(slot: str, app: str = "") -> str:
     """Classify *slot* into the session taxonomy the panel groups by.
 
-    Returns ``bg`` for a session that runs unattended, otherwise the transport it
-    came from (``dashboard``, ``telegram``, ``slack``, …). Built on
+    Returns ``app:<name>`` when the row was stamped with the app that owns the
+    session (*app*, the token row's ``app`` field), because an app's slot key
+    (``<app>-<id>``) matches no transport and would otherwise land in ``other``.
+    Without a stamp it returns ``bg`` for a session that runs unattended,
+    otherwise the transport it came from (``dashboard``, ``telegram``, ``slack``,
+    …). Built on
     :func:`telemetry_channel_of` rather than matching key shapes here: that is
     the one place that knows every session-key form, so a surface it learns
     about is classified consistently for metrics and for this panel.
@@ -325,82 +329,21 @@ def session_category(slot: str) -> str:
     its own new category — visible, reportable, fixable — whereas an allowlist of
     "real" transports would silently file it as background and bury it.
     """
+    if app:
+        return f"app:{app}"
     channel = telemetry_channel_of(slot) if slot else "unknown"
     return "bg" if channel in _BACKGROUND_CHANNELS else channel
-
-
-def _parse_row_dt(raw: Any) -> datetime | None:
-    """A row's timestamp as a ``datetime``, or ``None`` when unparseable.
-
-    THE one spelling for reading a stored row timestamp (``Z`` rewritten to
-    ``+00:00`` for py3.10's ``fromisoformat``; a naive stamp left naive so a
-    caller's ``.timestamp()`` reads it in local time): every reader of the same
-    rows derives from this helper, because two readers that disagree about
-    which rows a window contains produce numbers that cannot be reconciled.
-    """
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        ts_str = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-        return datetime.fromisoformat(ts_str)
-    except ValueError:
-        return None
-
-
-def _parse_row_ts(raw: str) -> float | None:
-    """A shard row's ``ts`` as an epoch, or ``None`` when unparseable.
-
-    ``timestamp()`` is guarded too: a parseable-but-extreme stamp (year 1)
-    raises ``ValueError`` on local-time conversion, and a corrupt row must
-    never take a read path down.
-    """
-    dt = _parse_row_dt(raw)
-    if dt is None:
-        return None
-    try:
-        return dt.timestamp()
-    except (ValueError, OverflowError, OSError):
-        return None
-
-
-def _parse_row_day(raw: Any) -> str | None:
-    """A row timestamp's LOCAL calendar day (``YYYY-MM-DD``), or ``None``.
-
-    Same guard rationale as :func:`_parse_row_ts`: ``astimezone()`` performs
-    the same local-time conversion and raises on the same extreme stamps.
-    """
-    dt = _parse_row_dt(raw)
-    if dt is None:
-        return None
-    try:
-        return dt.astimezone().strftime("%Y-%m-%d")
-    except (ValueError, OverflowError, OSError):
-        return None
-
-
-def _usage_number(value: Any) -> int | float | None:
-    """A shard row's numeric field, or ``None`` when it is not a usable number.
-
-    ints are accepted directly: ``math.isfinite`` would convert to float first
-    and an oversized int raises ``OverflowError`` (a corrupt row must never 500
-    a read path). bool is an int subclass and is not a count.
-    """
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    return None
 
 
 def _coerce_int(value: Any) -> int:
     """Coerce ``value`` to ``int``, defaulting to 0 for non-numeric input.
 
     Keeps the emitted record JSON-serializable even if a caller passes a
-    non-numeric context value.
+    non-numeric context value, and keeps a row's infinite value (``json.loads``
+    reads ``Infinity`` and ``1e999`` as ``inf``, which ``int`` refuses with
+    ``OverflowError``) from failing the reader that holds it.
     """
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0

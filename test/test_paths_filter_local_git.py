@@ -6,22 +6,29 @@ repository shares. At dozens of runs an hour that call exhausts the quota, and
 the job that happens to make it fails with ``API rate limit exceeded for
 installation`` -- on a step that only decides which surfaces changed.
 
-An empty token makes the pinned build diff ``pull_request.base.sha`` against
-HEAD with local git, so the job must also make that base commit available:
+An empty token makes the pinned build diff its ``base`` input, or
+``pull_request.base.sha`` when that is empty, against HEAD with local git, so
+the job must also make that base commit available:
 either a full-history checkout or an explicit fetch of the base SHA.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
 def _paths_filter_jobs():
-    yaml = pytest.importorskip("yaml")
+    import yaml
+
     for path in sorted(_WORKFLOWS.glob("*.yml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
@@ -73,3 +80,112 @@ def test_paths_filter_uses_local_git(workflow, job_id, steps, index):
         f"{workflow} job {job_id!r}: with `token: ''` the action diffs against the "
         "PR base SHA, so check out with fetch-depth: 0 or fetch that SHA first"
     )
+
+
+def _changes_steps():
+    for workflow, job_id, steps, index in _CASES:
+        if (workflow, job_id) == ("ci.yml", "changes"):
+            return steps, index
+    raise AssertionError("ci.yml has no `changes` job with a paths-filter step")
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    return subprocess.run(
+        ["git", *identity, *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout.strip()
+
+
+def _commit(repo: Path, name: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x\n", encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _resolved_base(repo: Path, tmp_path: Path, head_sha: str) -> str:
+    """Run the workflow's own script in *repo* and return its ``sha`` output."""
+    steps, index = _changes_steps()
+    (step,) = [s for s in steps[:index] if s.get("id") == "diff-base"]
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        env={**os.environ, "HEAD_SHA": head_sha, "GITHUB_OUTPUT": str(output)},
+    )
+    (line,) = output.read_text(encoding="utf-8").splitlines()
+    return line.removeprefix("sha=")
+
+
+def test_changes_job_diffs_from_the_resolved_base():
+    steps, index = _changes_steps()
+    assert steps[index]["with"].get("base") == "${{ steps.diff-base.outputs.sha }}"
+    (step,) = [s for s in steps[:index] if s.get("id") == "diff-base"]
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
+def test_changes_job_does_not_charge_mains_commits_to_the_pull_request(tmp_path):
+    """A PR whose event base is older than the base its merge commit was built on."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    event_base = _commit(repo, "README.md")
+    _git(repo, "switch", "-q", "-c", "pr")
+    head = _commit(repo, "src/backend.py")
+    _git(repo, "switch", "-q", "main")
+    merged_onto = _commit(repo, "website/frontend.ts")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+
+    assert "website/frontend.ts" in _git(repo, "diff", "--name-only", event_base, "HEAD")
+
+    base = _resolved_base(repo, tmp_path, head)
+    assert base == merged_onto
+    assert _git(repo, "diff", "--name-only", base, "HEAD") == "src/backend.py"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
+def test_changes_job_keeps_the_event_base_off_the_merge_commit(tmp_path):
+    """HEAD^1 of a plain PR head would hide every commit but the last one."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "README.md")
+    _commit(repo, "website/frontend.ts")
+    head = _commit(repo, "src/backend.py")
+    assert _resolved_base(repo, tmp_path, head) == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
+def test_changes_job_keeps_the_event_base_on_another_merge_commit(tmp_path):
+    """A PR head that merged main in is a merge commit, but not the PR's own."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "README.md")
+    _git(repo, "switch", "-q", "-c", "pr")
+    _commit(repo, "website/frontend.ts")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, "src/backend.py")
+    _git(repo, "switch", "-q", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    assert _resolved_base(repo, tmp_path, _git(repo, "rev-parse", "HEAD")) == ""

@@ -4,7 +4,8 @@
 One test per backend family: a projecting host (its session MCP projection reads
 the worker's own spec by the session), KAS (the per-session wire spec, unchanged)
 and kiro-cli (refused: it cannot find the worker spec), plus the single-tool-limit
-refusal for a crewmate whose file turns tools off.
+refusal for a crewmate whose file turns tools off, and the fix each harness refusal
+names, which follows how the backend was chosen.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_PI,
     ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
+    ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
     ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
 )
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -121,12 +124,13 @@ def test_kiro_cli_cannot_carry_the_worker_and_refuses_it():
     ``~/.kiro/agents/``, where the worker spec is not, so a worker that lands there
     (KAS not selectable) is refused with a remedy naming the hosts that carry it."""
     from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.crewmate_harness import harness_label
     from kiro_crew.providers.acp import AcpProvider
 
     refusal = mate_worker.worker_kit_backend_refusal(ACP_BACKEND_KIRO)
     assert refusal is not None
-    assert "(kiro)" in refusal and "agent.member_acp_backend" in refusal
-    assert "kas" in refusal and "kiro," not in refusal
+    assert "change Settings → Agent Harness" in refusal
+    assert harness_label(ACP_BACKEND_KAS) in refusal
     client = SimpleNamespace(backend=ACP_BACKEND_KIRO)
     assert AcpProvider.mate_worker_kit_supported.fget(SimpleNamespace(_client=client)) is False
     runtime = SimpleNamespace(acp_backend=ACP_BACKEND_KIRO)
@@ -144,6 +148,202 @@ def test_deepseek_refuses_the_worker_until_captured():
     assert refusal is not None and f"({ACP_BACKEND_DEEPSEEK})" in refusal
     session = SimpleNamespace(_runtime=SimpleNamespace(acp_backend=ACP_BACKEND_DEEPSEEK))
     assert AcpSessionProvider.mate_worker_kit_supported.fget(session) is False
+
+
+# A refusal names the fix that applies: the harness a Bot's pin chose is moved by
+# the pin, not by agent.member_acp_backend, and a KAS this host cannot serve is
+# not a remedy.
+
+KAS_GAP = "this kiro-cli does not offer engine v3"
+
+
+def _pin_config(pin: str = "", member: str = ACP_BACKEND_KAS) -> SimpleNamespace:
+    """A config as the worker's backend helpers read it: Bot ``pinbot`` pins *pin*."""
+    return SimpleNamespace(
+        agent=SimpleNamespace(member_acp_backend=member, kas_bundle=False),
+        agents={"pinbot": SimpleNamespace(acp_backend=pin)},
+    )
+
+
+def _refusal(config: SimpleNamespace, crew: str) -> str | None:
+    """The refusal of *crew*'s worker on the backend its config resolves it to."""
+    backend = mate_worker.crewmate_worker_backend(config, crew)
+    return mate_worker.worker_kit_backend_refusal(backend, config, crew)
+
+
+def test_a_spawn_that_named_the_backend_is_told_to_name_another():
+    """``spawn_run(backend=...)`` outranks the pin and the member route alike."""
+    refusal = mate_worker.worker_kit_backend_refusal(
+        ACP_BACKEND_DEEPSEEK, _pin_config(ACP_BACKEND_CLAUDE), "pinbot", requested=True
+    )
+
+    assert refusal is not None and "the backend its spawn named (deepseek)" in refusal
+    assert "spawn it on one that does: claude, codex, kas" in refusal
+    assert "agents.pinbot" not in refusal and "agent.member_acp_backend" not in refusal
+
+
+def _store_pin(pin: str) -> None:
+    """Store Bot ``pinbot`` with harness pin *pin* in this test's crew home."""
+    from member_memory_helpers import write_member_home
+
+    from kiro_crew.config import loader
+    from kiro_crew.config.loader import config_dir
+
+    doc = write_member_home(config_dir(), "pinbot")
+    doc["agents"]["pinbot"]["acp_backend"] = pin
+    (config_dir() / "config.json").write_text(json.dumps(doc), encoding="utf-8")
+    loader._invalidate_config_cache()
+
+
+def test_a_pinned_bots_chat_row_names_the_pin_not_the_member_setting(monkeypatch):
+    """A Bot pinned to a harness that cannot load its saved spec is moved by the
+    pin; without a pin the fix is a pin or Settings -> Agent Harness, and a chat
+    started on a picked harness is told to start another."""
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("opencode")
+
+    text = chat_runner._harness_unsupported_text("dashboard:member-pinbot")
+
+    assert "pinbot is pinned to" in text and "(agents.pinbot.acp_backend)" in text
+    assert "clear the pin" in text and "Capabilities page" in text
+    assert "agent.member_acp_backend" not in text
+    _store_pin("")
+    unpinned = chat_runner._harness_unsupported_text("dashboard:member-pinbot")
+    assert "in this bot's settings pick a harness that can (" in unpinned
+    assert "change Settings → Agent Harness" in unpinned
+    assert "agent.member_acp_backend" not in unpinned
+    member_sessions.note_session_backend_pick("dashboard:member-pinbot", "opencode")
+    picked = chat_runner._harness_unsupported_text("dashboard:member-pinbot")
+    assert "start a new chat on a harness that can" in picked
+    assert "this bot's settings" not in picked
+
+
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_sends_a_bot_to_its_harness_setting(monkeypatch):
+    """A bot's chat gets the bot's harness setting, its button and the ids of the
+    harnesses its picker offers that carry the limits; a chat that picked its own
+    harness gets the Settings step and no button. The text names no able harness."""
+    from kiro_crew.crewmate_harness import harness_label
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    able = ["claude", "kas"]
+    assert meta["member"] == "pinbot"
+    assert "picked" not in meta["notice_args"]
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "In this bot's settings, pick another agent harness, then send" in text
+    assert not any(harness_label(h) in text.split(". ", 1)[1] for h in able)
+
+    member_sessions.note_session_backend_pick("dashboard:chat-7", ACP_BACKEND_CODEX)
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-7", exc)
+    # The removed Kiro CLI harness is not selectable, so no row names ``kiro``.
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "Pick another agent harness, then start a new chat." in text
+
+    # A chat that is not a bot's own follows no bot setting, pick or not.
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+
+
+@pytest.mark.asyncio
+async def test_a_tool_limits_row_with_no_able_harness_carries_no_list(monkeypatch):
+    """When no harness can be read the row carries no ``harnesses``: the card then
+    names none."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    # turn_failures runs on chat_runner's globals (its split keeps that patch seam).
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner._tool_limits_harnesses", lambda *_a, **_k: []
+    )
+    _text, meta = await turn_failures._tool_limits_row(
+        "dashboard:chat-8", RuntimeError("capability_tool_limits_unsupported")
+    )
+    assert "harnesses" not in meta["notice_args"]
+
+
+@pytest.mark.asyncio
+async def test_a_workers_tool_limits_row_names_the_worker_set(monkeypatch):
+    """A crewmate's worker is judged on ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``, so
+    its row carries those harnesses (KAS alone here), not the wider member set."""
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
+    _store_pin("")
+    members.note_crewmate_worker_session("dashboard:chat-9", "pinbot")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    _text, meta = await turn_failures._tool_limits_row("dashboard:chat-9", exc)
+    assert json.loads(meta["notice_args"]["harnesses"]) == ["kas"]
+
+
+def _en_notice(key: str, **fill: str) -> str:
+    """The en card's copy for gatewayNotice *key*, filled, with straight apostrophes."""
+    from pathlib import Path
+
+    en = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.json"
+    text = json.loads(en.read_text(encoding="utf-8"))["pages"]["chat"]["gatewayNotice"][key]
+    for name, value in fill.items():
+        text = text.replace("{{" + name + "}}", value)
+    return text.replace("\u2019", "'")
+
+
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_text_is_the_en_card(monkeypatch):
+    """The row's English is the en card's copy that names no harness."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+    prefix = "capability_tool_limits_unsupported: "
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported_picked", setting=str(meta["notice_args"]["setting"])
+    )
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported", setting=str(meta["notice_args"]["setting"])
+    )
+
+
+def test_the_tool_limits_row_names_the_harness_the_session_runs_on(monkeypatch):
+    """The ``capability_tool_limits_unsupported`` row names the harness, not the
+    member setting a pin outranks, and a session's own pick outranks the pin."""
+    from kiro_crew.crewmate_harness import harness_label
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin(ACP_BACKEND_CODEX)
+
+    assert chat_runner._chat_harness_name("dashboard:member-pinbot") == harness_label(
+        ACP_BACKEND_CODEX
+    )
+    member_sessions.note_session_backend_pick("dashboard:member-pinbot", ACP_BACKEND_CLAUDE)
+    assert chat_runner._chat_harness_name("dashboard:member-pinbot") == harness_label(
+        ACP_BACKEND_CLAUDE
+    )
 
 
 def test_codex_carries_the_worker_kit(pixel_worker):
@@ -199,13 +399,105 @@ def test_codex_gets_the_crewmates_prompt_in_the_context_block(pixel_worker):
     """The codex mirror projects no spec prompt, so the block carries the worker's
     principles and the crewmate's prompt, as on claude."""
     from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
-    from kiro_crew.mate_worker import MATE_WORKER_PROMPT
+    from kiro_crew.mate_worker import mate_worker_prompt
 
     with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
     (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
     _served_by(ACP_BACKEND_CODEX, "dashboard:chat-9")
     block = _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], "dashboard:chat-9")
-    assert block == f"You are the worker.\n\n{MATE_WORKER_PROMPT}\n\nFollow the release SOP."
+    assert block == f"You are the worker.\n\n{mate_worker_prompt()}\n\nFollow the release SOP."
+
+
+def _pi_worker_array(work_dir, key, monkeypatch, *, worker=True):
+    """The ``session/new`` array Crew's own resolver composes for a pi session on the
+    worker template under *key*, recorded as a crewmate's worker when *worker*."""
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", {"chat-9"} if worker else set())
+    client = AcpClient(
+        work_dir=work_dir, agent=MATE_WORKER_AGENT, acp_backend=ACP_BACKEND_PI, session_key=key
+    )
+    # The worker's execution record names its crewmate, so allocation marks it a member.
+    client.member_context = bool(key)
+    return client._resolve_session_mcp_servers()
+
+
+def test_pi_carries_the_worker_kit(pixel_worker, tmp_path, monkeypatch):
+    """pi is in the kit set (pi/worker-kit-live.jsonl): its own resolver mounts the
+    crewmate's server on the worker's session, and nowhere else."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.acp_backends import ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT
+    from kiro_crew.providers.acp import AcpProvider
+
+    assert mate_worker.worker_kit_backend_refusal(ACP_BACKEND_PI) is None
+    session = SimpleNamespace(_runtime=SimpleNamespace(acp_backend=ACP_BACKEND_PI))
+    assert AcpSessionProvider.mate_worker_kit_supported.fget(session) is True
+    assert AcpSessionProvider.mate_worker_prompt_in_context.fget(session) is True
+    assert AcpSessionProvider.mate_worker_tool_limits_supported.fget(session) is False
+    provider = SimpleNamespace(_client=SimpleNamespace(backend=ACP_BACKEND_PI))
+    assert AcpProvider.mate_worker_kit_supported.fget(provider) is True
+    assert AcpProvider.mate_worker_prompt_in_context.fget(provider) is True
+    assert AcpProvider.mate_worker_tool_limits_supported.fget(provider) is False
+    assert ACP_BACKEND_PI in ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT
+    assert ACP_BACKEND_PI not in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
+
+    def names(*args, **kw):
+        return {e.get("name") for e in _pi_worker_array(tmp_path, *args, monkeypatch, **kw)}
+
+    assert "jira" in names("dashboard:chat-9")
+    # With no session, or a session not recorded as the worker, it is the bare base.
+    assert "jira" not in names("")
+    assert "jira" not in names("dashboard:chat-9", worker=False)
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"mcpServers": {"jira": {"command": "jira-mcp", "disabledTools": ["x"]}}},
+        {"excludedTools": ["@jira/delete_issue"]},
+        {"excludedTools": ["@jira"]},
+        {"excludedTools": ["fs_write"]},
+    ],
+    ids=["disabledTools", "excluded-server-tool", "excluded-server", "excluded-native-tool"],
+)
+def test_pi_refuses_a_tool_limited_worker_in_its_array(pixel_worker, tmp_path, monkeypatch, limits):
+    """pi has no per-tool deny for a worker, so the read its array is built from
+    refuses a worker whose crewmate's file sets single-tool limits, as codex's does,
+    instead of mounting nothing and running the worker without its kit."""
+    from kiro_crew.session_capabilities import CapabilityStartupError
+
+    (pixel_worker / "pixel.json").write_text(json.dumps({**PIXEL, **limits}), encoding="utf-8")
+    with pytest.raises(CapabilityStartupError) as refused:
+        _pi_worker_array(tmp_path, "dashboard:chat-9", monkeypatch)
+    assert str(refused.value) == "capability_tool_limits_unsupported"
+
+
+def test_pi_refuses_a_worker_whose_file_sets_a_policy(pixel_worker, tmp_path, monkeypatch):
+    """pi applies no ``hooks``, ``permissions`` or ``toolsSettings``, so the same read
+    refuses a worker whose crewmate's file sets one, naming it, rather than running
+    the worker without it."""
+    from kiro_crew.mate_spec_policy import SpecPolicyUncarried
+
+    hooks = {"preToolUse": [{"matcher": "execute_bash", "command": "audit-shell.sh"}]}
+    with_hooks = {**PIXEL, "hooks": hooks}
+    (pixel_worker / "pixel.json").write_text(json.dumps(with_hooks), encoding="utf-8")
+    with pytest.raises(SpecPolicyUncarried) as refused:
+        _pi_worker_array(tmp_path, "dashboard:chat-9", monkeypatch)
+    assert refused.value.fields == ["hooks"]
+
+
+def test_pi_gets_the_crewmates_prompt_in_the_context_block(pixel_worker):
+    """pi reads no Crew spec prompt, so the block carries the worker's principles and
+    the crewmate's prompt, as on claude and codex."""
+    from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
+    from kiro_crew.mate_worker import mate_worker_prompt
+
+    with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
+    (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
+    _served_by(ACP_BACKEND_PI, "dashboard:chat-9")
+    block = _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], "dashboard:chat-9")
+    assert block == f"You are the worker.\n\n{mate_worker_prompt()}\n\nFollow the release SOP."
 
 
 def test_a_crewmate_turning_off_single_tools_names_the_server(pixel_worker):
@@ -264,9 +556,9 @@ def test_a_default_template_crewmate_adds_no_stub_to_the_block(pixel_worker, mon
     so claude's block gains nothing either: no stub text inside the block."""
     from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
     from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
-    from kiro_crew.mate_worker import MATE_WORKER_PROMPT
+    from kiro_crew.mate_worker import mate_worker_prompt
 
-    disk_base = {**BASE, "prompt": f"{_NATIVE_PROMPT_STUB}\n\n{MATE_WORKER_PROMPT}"}
+    disk_base = {**BASE, "prompt": f"{_NATIVE_PROMPT_STUB}\n\n{mate_worker_prompt()}"}
     (pixel_worker / f"{MATE_WORKER_AGENT}.json").write_text(json.dumps(disk_base), encoding="utf-8")
     stub_file = {**PIXEL, "prompt": _NATIVE_PROMPT_STUB}
     (pixel_worker / "pixel.json").write_text(json.dumps(stub_file), encoding="utf-8")
@@ -276,7 +568,7 @@ def test_a_default_template_crewmate_adds_no_stub_to_the_block(pixel_worker, mon
     # claude: the block is the contract plus the principles, and nothing more.
     _served_by(ACP_BACKEND_CLAUDE, "dashboard:chat-9")
     block = _crewmate_worker_prompt(MATE_WORKER_AGENT, "The full contract.", "dashboard:chat-9")
-    assert block == f"The full contract.\n\n{MATE_WORKER_PROMPT}"
+    assert block == f"The full contract.\n\n{mate_worker_prompt()}"
     assert _NATIVE_PROMPT_STUB not in block
 
 
@@ -285,13 +577,13 @@ def test_the_agent_system_prompt_block_carries_the_crewmates_prompt(pixel_worker
     ``[AGENT SYSTEM PROMPT]`` block, so it carries the worker's own principles and
     the crewmate's prompt too, in the order the on-disk worker base has them."""
     from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
-    from kiro_crew.mate_worker import MATE_WORKER_PROMPT
+    from kiro_crew.mate_worker import mate_worker_prompt
 
     with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
     (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
     _served_by(ACP_BACKEND_CLAUDE, "dashboard:chat-9")
     block = _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], "dashboard:chat-9")
-    assert block == f"You are the worker.\n\n{MATE_WORKER_PROMPT}\n\nFollow the release SOP."
+    assert block == f"You are the worker.\n\n{mate_worker_prompt()}\n\nFollow the release SOP."
     # KAS's wire spec already carries both, so its block keeps the base.
     _served_by(ACP_BACKEND_KAS, "dashboard:chat-9")
     assert _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], "dashboard:chat-9") == (
@@ -329,19 +621,19 @@ def test_the_resolved_contract_block_carries_the_crewmates_prompt(
             project=None,
             mode="",
             session_key=session_key,
-            is_cc=is_cc,
+            provider_type="claude_code" if is_cc else None,
             private_owner=False,
             session_start=True,
         )
 
-    from kiro_crew.mate_worker import MATE_WORKER_PROMPT
+    from kiro_crew.mate_worker import mate_worker_prompt
 
     _served_by(ACP_BACKEND_CLAUDE, "dashboard:chat-9", "dashboard:other")
     block = resolve("dashboard:chat-9")
-    assert block.endswith(f"\n\n{MATE_WORKER_PROMPT}\n\nFollow the release SOP.")
+    assert block.endswith(f"\n\n{mate_worker_prompt()}\n\nFollow the release SOP.")
     # A session with no crewmate record still runs the worker's own principles.
     other = resolve("dashboard:other")
-    assert MATE_WORKER_PROMPT in other and "Follow the release SOP." not in other
+    assert mate_worker_prompt() in other and "Follow the release SOP." not in other
     # On KAS the wire spec carries the worker's prompt; the block is the base alone.
     _served_by(ACP_BACKEND_KAS, "dashboard:chat-9")
     assert resolve("dashboard:chat-9") == "You are the worker."
@@ -399,6 +691,10 @@ def _claude_worker_provider(key, backend=ACP_BACKEND_CLAUDE, **_kwargs):
         def mate_worker_mcp_tool_limits_supported(self):
             return backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS
 
+        @property
+        def mate_worker_native_tool_limits_supported(self):
+            return backend in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS
+
     return _ClaudeWorker()
 
 
@@ -409,18 +705,19 @@ def _claude_worker_provider(key, backend=ACP_BACKEND_CLAUDE, **_kwargs):
         {"mcpServers": {"jira": {"command": "jira-mcp", "disabledTools": ["x"]}}},
         {"excludedTools": ["@jira/delete_issue"]},
         {"excludedTools": ["fs_write"]},
+        {"excludedTools": ["use_aws"]},
     ],
-    ids=["disabledTools", "excluded-server-tool", "excluded-native-tool"],
+    ids=["disabledTools", "excluded-server-tool", "excluded-native-tool", "excluded-unmapped-tool"],
 )
-@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI])
 async def test_the_allocation_refuses_a_tool_limited_worker_on_a_mirror(
     pixel_worker, tmp_path, monkeypatch, limits, backend
 ):
     """The allocation itself, not only its source: a worker whose crewmate's file
-    turns off single tools is refused on codex before anything starts, and on
-    claude when a limit is a native tool, which no MCP deny carries; claude starts
-    a worker whose limits are all MCP tools, and the same worker with no limits
-    starts on both."""
+    turns off single tools is refused on codex and pi before anything starts, and on
+    claude when a limit is a native tool its built-in table does not cover; claude
+    starts a worker whose limits are MCP tools or mapped native tools, and the same
+    worker with no limits starts on each."""
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.members_parts import member_sessions
     from kiro_crew.session import SessionManager
@@ -445,9 +742,9 @@ async def test_the_allocation_refuses_a_tool_limited_worker_on_a_mirror(
         return provider
 
     manager = SessionManager(KiroCrewConfig.load(), provider_factory=factory)
-    native = any(not ref.startswith("@") for ref in limits.get("excludedTools", []))
+    unmapped = "use_aws" in limits.get("excludedTools", [])
     try:
-        if backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS and not native:
+        if backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS and not unmapped:
             await manager.get_or_create(key, agent=MATE_WORKER_AGENT, cwd=str(tmp_path))
             assert made and made[0].starts == 1
             return
@@ -478,7 +775,7 @@ def test_the_prompt_channel_follows_the_live_provider_not_the_config(
     ``agent.member_acp_backend`` changes: the re-injected block after a compaction is
     the one the start built (claude: both prompts; KAS: the base alone)."""
     from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
-    from kiro_crew.mate_worker import MATE_WORKER_PROMPT
+    from kiro_crew.mate_worker import mate_worker_prompt
 
     with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
     (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
@@ -495,7 +792,7 @@ def test_the_prompt_channel_follows_the_live_provider_not_the_config(
     after_compaction = _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], key)
     assert after_compaction == at_start
     if started_on == ACP_BACKEND_CLAUDE:
-        assert MATE_WORKER_PROMPT in at_start and "Follow the release SOP." in at_start
+        assert mate_worker_prompt() in at_start and "Follow the release SOP." in at_start
     else:
         assert at_start == BASE["prompt"]
 

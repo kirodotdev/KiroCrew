@@ -3,12 +3,13 @@ import {
   PINNED_VIEWS, takePlainPanelShow,
   type usePanelTabs, type ViewKind,
 } from '../../hooks/usePanelTabs'
+import { pinnedEditionPanelTabs } from '../../hooks/panelTabRegistry'
 import './pinnedViews.css'
 
 /** Summary, pinned ahead of the permanent block by Pin Summary. A module
  *  constant, so the reconcile effect sees the same array on every render. */
 const SUMMARY_FIRST: readonly ViewKind[] = ['summary']
-/** an Ultra Mode chat pins its Crew tab first. */
+/** a conductor mode chat pins its Crew tab first. */
 const CREW_FIRST: readonly ViewKind[] = ['workers']
 const CREW_AND_SUMMARY_FIRST: readonly ViewKind[] = ['workers', 'summary']
 const NONE_FIRST: readonly ViewKind[] = []
@@ -42,9 +43,9 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   /** Session summaries are on for this chat; `undefined` until the read answers. */
   summaryOn: boolean | undefined
   summaryWithheld: boolean
-  /** an Ultra Mode chat (root or crew member): Crew pinned first. */
+  /** a conductor mode chat (root or crew member): Crew pinned first. */
   crewFirst?: boolean
-}): { pinnedViews: readonly ViewKind[]; summaryPinned: boolean } {
+}): { pinnedViews: readonly string[]; summaryPinned: boolean } {
   const { tabs, syncPinned, openView } = tabsCtl
   const pinAllowed = pinSummary && !summaryWithheld
   // Summary ahead of the block is the shape only a reconcile that pinned it
@@ -60,6 +61,10 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   useEffect(() => {
     if (shownSlot && landsOnSummary && takePlainPanelShow(shownSlot)) openView('summary', { automatic: true })
   }, [shownSlot, landsOnSummary, openView])
-  const pinnedViews = useMemo(() => [...leading, ...PINNED_VIEWS], [leading])
+  // Pinned edition tabs (`registerPanelTabs`) follow the block; `syncPinned` keeps them there.
+  const pinnedViews = useMemo<readonly string[]>(
+    () => [...leading, ...PINNED_VIEWS, ...pinnedEditionPanelTabs().map(d => d.kind)],
+    [leading],
+  )
   return { pinnedViews, summaryPinned }
 }

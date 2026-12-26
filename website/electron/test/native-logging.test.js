@@ -16,11 +16,13 @@ const {
   tightenLogMode,
   openRegularFile,
   NATIVE_LOG_BASENAME,
+  NATIVE_LOG_OFF_CAUSES,
   NATIVE_LOG_PREVIOUS_BASENAME,
   SECRET_FILE_MODE,
   MAX_REDACT_BYTES,
   REDACT_CHUNK_BYTES,
 } = require("../native-logging");
+const { fakeFs } = require("./native-logging-test-helpers");
 
 // Reference grammar for the byte matcher, kept in the test as an oracle: the
 // module ships only the byte form, and this regex is what it must agree with.
@@ -31,191 +33,6 @@ function redactTokensInText(text) {
 
 const LIVE = path.join("/logs", NATIVE_LOG_BASENAME);
 const PREV = path.join("/logs", NATIVE_LOG_PREVIOUS_BASENAME);
-
-/**
- * fs double over an in-memory file set, recording renames.
- * `present` lists paths that exist; `throwOn` makes renameSync fail.
- *
- * Also models the things the credential-hygiene path needs: file CONTENT (so a
- * redaction can be observed), file MODE (so a tightening can be), `wx` create
- * semantics on BOTH `openSync` and `writeFileSync` (so "must not truncate an
- * existing log" and "must not follow a planted temp path" are testable),
- * DESCRIPTORS with per-fd read positions (so the streaming pass and
- * `fchmodSync` can be driven), and SYMLINKS via `links` — an entry there is
- * visible to `lstatSync` as a non-regular file, which is what the symlink guard
- * has to reject. Every write is recorded in `writes` with its flag, so the
- * exclusive-create contract can be asserted directly rather than inferred.
- * `contents` seeds bodies for paths in `present`; `throwReadOn` makes a read of
- * that path fail, which is the fail-soft case.
- */
-function fakeFs({
-  present = [],
-  throwOn = null,
-  contents = {},
-  throwReadOn = null,
-  throwWriteOn = null,
-  links = {},
-  shortWriteTo = null,
-} = {}) {
-  const files = new Set(present);
-  const renames = [];
-  const unlinked = [];
-  const writes = [];
-  const body = new Map(Object.entries(contents));
-  const modes = new Map();
-  const symlinks = new Map(Object.entries(links));
-  const inos = new Map();
-  const handles = new Map();
-  let nextIno = 1;
-  let nextFd = 10;
-  for (const p of present) modes.set(p, 0o644); // what Chromium's umask leaves
-  for (const p of present) inos.set(p, nextIno++);
-  for (const p of symlinks.keys()) files.add(p);
-
-  const enoent = (p) => {
-    const err = new Error(`ENOENT: no such file or directory, open '${p}'`);
-    err.code = "ENOENT";
-    return err;
-  };
-  const statFor = (p, isFile) => ({
-    size: Buffer.byteLength(body.get(p) || "", "latin1"),
-    ino: inos.get(p) || 0,
-    isFile: () => isFile,
-    isSymbolicLink: () => !isFile,
-  });
-
-  const api = {
-    files,
-    renames,
-    unlinked,
-    writes,
-    body,
-    modes,
-    symlinks,
-    inos,
-    handles,
-    existsSync: (p) => files.has(p),
-    renameSync(from, to) {
-      if (throwOn) throw new Error(throwOn);
-      renames.push({ from, to });
-      files.delete(from);
-      files.add(to);
-      for (const map of [body, modes, inos]) {
-        if (map.has(from)) {
-          map.set(to, map.get(from));
-          map.delete(from);
-        }
-      }
-      // A rename MOVES a symlink rather than resolving it, which is exactly how a
-      // planted live-log link becomes the retained generation.
-      if (symlinks.has(from)) {
-        symlinks.set(to, symlinks.get(from));
-        symlinks.delete(from);
-      }
-    },
-    unlinkSync(p) {
-      unlinked.push(p);
-      files.delete(p);
-      body.delete(p);
-      modes.delete(p);
-      inos.delete(p);
-      symlinks.delete(p);
-    },
-    openSync(p, flag, mode) {
-      const f = String(flag);
-      const creating = f.includes("w") || f.includes("a") || f.includes("x");
-      if (f.includes("x") && files.has(p)) {
-        const err = new Error(`EEXIST: file already exists, open '${p}'`);
-        err.code = "EEXIST";
-        throw err;
-      }
-      if (!creating && !files.has(p)) throw enoent(p);
-      if (creating) {
-        files.add(p);
-        body.set(p, "");
-        if (!inos.has(p)) inos.set(p, nextIno++);
-        if (mode !== undefined) modes.set(p, mode);
-      }
-      const fd = nextFd++;
-      handles.set(fd, { path: p, pos: 0, buf: Buffer.from(body.get(p) || "", "latin1") });
-      return fd;
-    },
-    closeSync(fd) {
-      handles.delete(fd);
-    },
-    lstatSync(p) {
-      if (symlinks.has(p)) return statFor(p, false);
-      if (!files.has(p)) throw enoent(p);
-      return statFor(p, true);
-    },
-    statSync(p) {
-      if (!files.has(p) && !symlinks.has(p)) throw enoent(p);
-      return statFor(p, true);
-    },
-    fstatSync(fd) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      return statFor(h.path, true);
-    },
-    fchmodSync(fd, mode) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      modes.set(h.path, mode);
-    },
-    readSync(fd, buffer, offset, length) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      if (throwReadOn && h.path === throwReadOn) throw new Error("EIO");
-      const n = h.buf.copy(buffer, offset, h.pos, Math.min(h.pos + length, h.buf.length));
-      h.pos += n;
-      return n;
-    },
-    writeSync(fd, data, offset, length) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      if (throwWriteOn && h.path === throwWriteOn) throw new Error("ENOSPC");
-      // Mirrors the real signature: a Buffer plus an offset/length window, and a
-      // return count that MAY be short. `shortWriteTo` makes it short on purpose.
-      let text;
-      let count;
-      if (Buffer.isBuffer(data)) {
-        const start = offset || 0;
-        const span = length === undefined ? data.length - start : length;
-        const allowed = shortWriteTo === h.path ? Math.max(1, Math.floor(span / 2)) : span;
-        // latin1 throughout the double, so every byte maps 1:1 to one code unit and
-        // a non-UTF-8 byte survives the in-memory representation unchanged. A utf8
-        // round-trip here would corrupt exactly what the byte-exactness test checks.
-        text = data.subarray(start, start + allowed).toString("latin1");
-        count = allowed;
-      } else {
-        text = String(data);
-        count = Buffer.byteLength(text, "latin1");
-      }
-      writes.push({ path: h.path, flag: "fd", mode: modes.get(h.path), bytes: count });
-      body.set(h.path, (body.get(h.path) || "") + text);
-      return count;
-    },
-    readFileSync(p) {
-      if (throwReadOn && p === throwReadOn) throw new Error("EIO");
-      return body.get(p) || "";
-    },
-    writeFileSync(p, data, opts) {
-      if (throwWriteOn && p === throwWriteOn) throw new Error("ENOSPC");
-      const flag = opts && opts.flag !== undefined ? String(opts.flag) : "w";
-      writes.push({ path: p, flag, mode: opts && opts.mode });
-      if (flag.includes("x") && files.has(p)) {
-        const err = new Error(`EEXIST: file already exists, open '${p}'`);
-        err.code = "EEXIST";
-        throw err;
-      }
-      files.add(p);
-      body.set(p, Buffer.isBuffer(data) ? data.toString("latin1") : String(data));
-      if (!inos.has(p)) inos.set(p, nextIno++);
-      if (opts && opts.mode !== undefined && !modes.has(p)) modes.set(p, opts.mode);
-    },
-  };
-  return api;
-}
 
 /**
  * Make a double report an over-cap size on the DESCRIPTOR, which is where the
@@ -318,10 +135,148 @@ describe("rotateNativeLog", () => {
       blocked: true,
       previousPath: null,
       redacted: true,
+      // The fake's error carries no errno code, so the cause falls back to
+      // the catch-all code.
+      cause: "other",
     });
     assert.equal(fs.files.has(LIVE), true, "the live log must survive a failed rotate");
     assert.equal(lines.length, 1);
     assert.match(lines[0], /EPERM/);
+  });
+});
+
+// On Windows another program's handle on a file refuses every rename of it or
+// onto it with EPERM or EBUSY until it closes. That hold is usually brief, so
+// one attempt must not cost the whole launch its log, and a hold that outlasts
+// the retry must read as "in use", not as a folder the app may not write.
+describe("rotateNativeLog while another program holds a log open", () => {
+  const PROBE = `${LIVE}.probe.tmp`;
+  // The holder has `held` open for the first `releaseAfter` renames that touch it.
+  const heldFs = (code, { held = PREV, releaseAfter = Infinity, body = "evidence\n" } = {}) => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: body } });
+    const rename = fs.renameSync;
+    fs.attempts = 0;
+    fs.renameSync = (from, to) => {
+      if (from === held || to === held) {
+        fs.attempts += 1;
+        if (fs.attempts <= releaseAfter) {
+          const err = new Error(`${code}: rename '${from}' -> '${to}'`);
+          err.code = code;
+          throw err;
+        }
+      }
+      return rename(from, to);
+    };
+    return fs;
+  };
+  const rotate = (fs, platform) => {
+    const sleeps = [];
+    const out = rotateNativeLog(LIVE, { fs, platform, sleep: (ms) => sleeps.push(ms) });
+    return { out, sleeps };
+  };
+
+  it("retries a brief Windows hold and rotates once it is released", () => {
+    for (const code of ["EPERM", "EBUSY"]) {
+      const fs = heldFs(code, { releaseAfter: 2 });
+      const { out, sleeps } = rotate(fs, "win32");
+      assert.equal(out.rotated, true, code);
+      assert.equal(out.blocked, false, code);
+      assert.equal(fs.attempts, 3, code);
+      assert.deepEqual(sleeps, [50, 50], code);
+    }
+  });
+
+  it("rotates on the first attempt with no wait when nothing holds the log", () => {
+    const fs = heldFs("EPERM", { releaseAfter: 0 });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.rotated, true);
+    assert.equal(fs.attempts, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  it("blocks after the bounded retry and names a held file as in use", () => {
+    const fs = heldFs("EPERM");
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.blocked, true);
+    assert.equal(out.cause, "in_use");
+    assert.equal(fs.attempts, 10);
+    assert.equal(sleeps.length, 9);
+    assert.equal(fs.files.has(LIVE), true, "the live log must survive a failed rotate");
+    assert.equal(fs.files.has(PROBE), false, "the folder probe must not be left behind");
+  });
+
+  it("keeps no_access for a Windows EPERM in a folder that refuses a new file", () => {
+    const fs = heldFs("EPERM");
+    const open = fs.openSync;
+    fs.openSync = (p, flag, mode) => {
+      if (p === PROBE) {
+        const err = new Error(`EPERM: open '${p}'`);
+        err.code = "EPERM";
+        throw err;
+      }
+      return open(p, flag, mode);
+    };
+    assert.equal(rotate(fs, "win32").out.cause, "no_access");
+  });
+
+  it("does not let a probe file left by an earlier launch answer no_access", () => {
+    const fs = heldFs("EPERM");
+    fs.files.add(PROBE);
+    assert.equal(rotate(fs, "win32").out.cause, "in_use");
+    assert.equal(fs.files.has(PROBE), false);
+  });
+
+  it("does not retry EACCES or EROFS, nor EPERM off Windows", () => {
+    for (const [code, platform] of [
+      ["EACCES", "win32"],
+      ["EROFS", "win32"],
+      ["EPERM", "linux"],
+      ["EPERM", "darwin"],
+    ]) {
+      const fs = heldFs(code);
+      const { out, sleeps } = rotate(fs, platform);
+      assert.equal(out.blocked, true, `${code} on ${platform}`);
+      assert.equal(out.cause, "no_access", `${code} on ${platform}`);
+      assert.equal(fs.attempts, 1, `${code} on ${platform}`);
+      assert.deepEqual(sleeps, [], `${code} on ${platform}`);
+    }
+  });
+
+  // A log that carries a token is redacted through a temp file renamed onto
+  // chromium.log before the rotation, so a holder on chromium.log refuses that
+  // rename first.
+  it("retries redaction's rename onto a held chromium.log, then rotates the clean copy", () => {
+    const fs = heldFs("EPERM", { held: LIVE, releaseAfter: 2, body: TOKENED_LINE });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.rotated, true);
+    assert.equal(fs.attempts, 4, "three onto chromium.log, then one rotation");
+    assert.deepEqual(sleeps, [50, 50]);
+    assert.match(fs.body.get(PREV), /token=\[REDACTED\]/);
+  });
+
+  it("keeps a chromium.log held through the retry untouched and names it in use", () => {
+    const fs = heldFs("EPERM", { held: LIVE, body: TOKENED_LINE });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.blocked, true);
+    assert.equal(out.cause, "in_use");
+    assert.equal(fs.attempts, 10);
+    assert.equal(sleeps.length, 9);
+    assert.equal(fs.body.get(LIVE), TOKENED_LINE, "the un-rotated evidence must survive verbatim");
+    assert.equal(fs.files.has(`${LIVE}.redact.tmp`), false);
+    assert.equal(fs.files.has(PROBE), false);
+  });
+
+  // Windows refuses to replace a read-only file with the same EPERM a holder
+  // gives, and closing programs never clears that one.
+  it("names a read-only destination no_access, not in use, for either rename", () => {
+    const previous = heldFs("EPERM");
+    previous.files.add(PREV);
+    previous.modes.set(PREV, 0o444);
+    assert.equal(rotate(previous, "win32").out.cause, "no_access", "chromium.previous.log read-only");
+
+    const live = heldFs("EPERM", { held: LIVE, body: TOKENED_LINE });
+    live.modes.set(LIVE, 0o444);
+    assert.equal(rotate(live, "win32").out.cause, "no_access", "chromium.log read-only");
   });
 });
 
@@ -681,6 +636,64 @@ describe("redactTokensInBuffer on log lines", () => {
   });
 });
 
+// `<redacted>` is the placeholder the app writes itself in place of a token
+// (`frame-load-log.js`, `src/lib/paneLog.ts`), and `[REDACTED]` is this module's
+// own marker. Neither is a credential, so a pass must leave both alone.
+describe("already-redacted values", () => {
+  const run = (text) => {
+    const input = Buffer.from(text, "latin1");
+    return { input, result: redactTokensInBuffer(input) };
+  };
+
+  for (const text of [
+    'src=http://h/?token=<redacted>" x',
+    "src=http://h/?token=[REDACTED] x",
+    "x?a=1&token=<redacted>&sid=1",
+    "x?access_token=[REDACTED] y",
+  ]) {
+    it(`leaves ${JSON.stringify(text)} as the very same buffer`, () => {
+      const { input, result } = run(text);
+      assert.equal(result.changed, false);
+      assert.equal(result.out, input, "nothing to redact must return the original buffer");
+    });
+  }
+
+  for (const [label, text] of [
+    ["a plain token", "src=http://h/?token=abc123 x"],
+    ["a Chromium console line", TOKENED_LINE],
+  ]) {
+    it(`changes nothing on a second pass over ${label}`, () => {
+      const first = redactTokensInBuffer(Buffer.from(text, "latin1"));
+      assert.equal(first.changed, true);
+      const second = redactTokensInBuffer(first.out);
+      assert.equal(second.changed, false);
+      assert.equal(second.out.toString("latin1"), first.out.toString("latin1"));
+    });
+  }
+
+  it("still redacts a value that only starts like a placeholder", () => {
+    const { result } = run("x?token=<redacted>abc y");
+    assert.equal(result.changed, true);
+    assert.equal(result.out.toString("latin1"), "x?token=[REDACTED] y");
+  });
+
+  it("stops an already-damaged marker from growing", () => {
+    const { input, result } = run("x?token=[REDACTED]] y");
+    assert.equal(result.changed, false);
+    assert.equal(result.out, input);
+  });
+
+  it("reports a placeholder at the end of the buffer as an open value", () => {
+    const { input, result } = run("x?token=<redacted>");
+    assert.deepEqual(result, { out: input, changed: false, endsInValue: true });
+  });
+
+  it("reports the marker at the end of the buffer as a closed value", () => {
+    const { input, result } = run("x?token=[REDACTED]");
+    assert.deepEqual(result, { out: input, changed: false, endsInValue: false });
+  });
+});
+
 describe("redactNativeLogSecrets", () => {
   const TMP = `${PREV}.redact.tmp`;
 
@@ -717,6 +730,26 @@ describe("redactNativeLogSecrets", () => {
     assert.deepEqual(fs.renames, [], "nothing may be renamed over the original");
     assert.ok(lines.some((l) => /not applied/.test(l)));
   });
+
+  // Windows refuses (EPERM) to rename over a file this process holds open; the
+  // fake models that, so the read descriptor must be closed first, exactly once.
+  for (const strategy of ["whole-file", "streaming"]) {
+    it(`closes its read descriptor once, before the replace (${strategy})`, () => {
+      const fs = fakeFs({ present: [PREV], contents: { [PREV]: TOKENED_LINE } });
+      if (strategy === "streaming") forceOverCap(fs);
+      const closes = [];
+      const realClose = fs.closeSync.bind(fs);
+      fs.closeSync = (fd) => {
+        closes.push(fd);
+        realClose(fd);
+      };
+      const out = redactNativeLogSecrets(PREV, { fs });
+      assert.deepEqual(out, { scanned: true, redacted: true, skipped: null });
+      assert.deepEqual(fs.renames, [{ from: TMP, to: PREV }]);
+      assert.match(fs.body.get(PREV), /token=\[REDACTED\]/);
+      assert.equal(new Set(closes).size, closes.length, "no descriptor may be closed twice");
+    });
+  }
 
   it("cleans up the temp when the rename fails", () => {
     const fs = fakeFs({
@@ -867,6 +900,22 @@ describe("redactNativeLogSecrets", () => {
       assert.match(outBody, /\?token=\[REDACTED\]&n=1b/);
     });
 
+    it("drops the rest of a value cut right after a placeholder", () => {
+      // `"?token=<redacted>".length === 17`, so the cut lands at the placeholder's
+      // end and the next piece opens with `SECRET`, the rest of that value.
+      const head = "a".repeat(CUT - 17);
+      const fs = fakeFs({
+        present: [PREV],
+        contents: { [PREV]: `${head}?token=<redacted>SECRET&n=1${tail}` },
+      });
+      forceOverCap(fs);
+
+      redactNativeLogSecrets(PREV, { fs });
+      const outBody = fs.body.get(PREV);
+      assert.doesNotMatch(outBody, /SECRET/, "no part of the value may survive the cut");
+      assert.ok(outBody.includes("?token=<redacted>&n=1b"));
+    });
+
     it("keeps every byte of a clean over-long line", () => {
       const clean = `${"a".repeat(CUT - 4)}?tokenless=1${tail}`;
       const fs = fakeFs({ present: [PREV], contents: { [PREV]: clean } });
@@ -875,6 +924,29 @@ describe("redactNativeLogSecrets", () => {
       assert.equal(redactNativeLogSecrets(PREV, { fs }).redacted, false);
       assert.equal(fs.body.get(PREV), clean);
     });
+  });
+
+  describe("a log holding only placeholders", () => {
+    const placeholderLog =
+      '[123:1113/033742.1:INFO:CONSOLE:0] "msg", source: http://127.0.0.1:5476/chat/gateway?token=<redacted> (0)\n' +
+      '[123:1113/033742.2:INFO:CONSOLE:0] "msg", source: http://127.0.0.1:5476/chat/gateway?token=[REDACTED]&sid=1 (0)\n';
+
+    for (const [label, overCap] of [
+      ["whole-file", false],
+      ["streaming", true],
+    ]) {
+      it(`is not rewritten on the ${label} path`, () => {
+        const fs = fakeFs({ present: [PREV], contents: { [PREV]: placeholderLog } });
+        if (overCap) forceOverCap(fs);
+        assert.deepEqual(redactNativeLogSecrets(PREV, { fs }), {
+          scanned: true,
+          redacted: false,
+          skipped: null,
+        });
+        assert.equal(fs.body.get(PREV), placeholderLog);
+        assert.deepEqual(fs.renames, [], "nothing may be renamed over a log with no credential");
+      });
+    }
   });
 
   // Same "do not rewrite what is already clean" property the whole-file path has:
@@ -1251,6 +1323,103 @@ describe("initNativeLogging verdict line", () => {
     assert.match(verdictOf(fs), /kept=none/);
   });
 });
+
+// The crash notice reads `fileLogOffCause` to tell the user the chromium.log
+// they attach is from an earlier session. It crosses into the renderer, so it is
+// a code from a closed set, never a sentence, a path or an fs error's message.
+describe("initNativeLogging fileLogOffCause", () => {
+  // Pinned off Windows: there an EPERM rename is retried and the folder probed,
+  // which the describe block above covers.
+  const init = (fs) => initNativeLogging({ logsDir: "/logs", appendSwitch: () => {}, fs, platform: "linux" });
+  const failingRename = (code) => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: "evidence\n" } });
+    fs.renameSync = () => {
+      const err = new Error(`${code}: rename '${LIVE}' token=abc.def`);
+      err.code = code;
+      throw err;
+    };
+    return fs;
+  };
+
+  it("is null when the sink is armed", () => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: TOKENED_LINE } });
+    assert.equal(init(fs).fileLogOffCause, null);
+    assert.equal(init(fakeFs({ present: [] })).fileLogOffCause, null);
+  });
+
+  it("is a closed-set code when redaction aborted the rotation", () => {
+    const fs = fakeFs({
+      present: [LIVE],
+      contents: { [LIVE]: TOKENED_LINE },
+      throwWriteOn: `${LIVE}.redact.tmp`,
+    });
+    assert.equal(init(fs).fileLogOffCause, "other", "no errno code came back, so the cause is unknown");
+  });
+
+  // A tokened log, the normal case, is redacted through a temp write before any
+  // rename, so on a full disk or a read-only directory THAT write is what fails.
+  const failingTempWrite = (code) => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: TOKENED_LINE } });
+    fs.writeFileSync = () => {
+      const err = new Error(`${code}: write '${LIVE}.redact.tmp'`);
+      err.code = code;
+      throw err;
+    };
+    return fs;
+  };
+
+  it("maps a failed redaction temp write's errno code like a failed rename", () => {
+    assert.equal(init(failingTempWrite("ENOSPC")).fileLogOffCause, "disk_full");
+    assert.equal(init(failingTempWrite("EDQUOT")).fileLogOffCause, "disk_full");
+    assert.equal(init(failingTempWrite("EROFS")).fileLogOffCause, "no_access");
+    assert.equal(init(failingTempWrite("EACCES")).fileLogOffCause, "no_access");
+    assert.equal(init(failingTempWrite("EIO")).fileLogOffCause, "other");
+  });
+
+  it("maps a failed streaming redaction write's errno code too", () => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: TOKENED_LINE } });
+    const fstat = fs.fstatSync;
+    // Over the whole-file bound, so the streaming pass runs.
+    fs.fstatSync = (fd) => ({ ...fstat(fd), size: MAX_REDACT_BYTES + 1 });
+    fs.writeSync = () => {
+      const err = new Error(`ENOSPC: write '${LIVE}.redact.tmp'`);
+      err.code = "ENOSPC";
+      throw err;
+    };
+    assert.equal(init(fs).fileLogOffCause, "disk_full");
+  });
+
+  it("is unreadable when the previous log cannot be opened", () => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: TOKENED_LINE } });
+    const open = fs.openSync;
+    fs.openSync = (p, flag, mode) => {
+      if (p === LIVE && String(flag) === "r") {
+        const err = new Error(`EACCES: open '${LIVE}'`);
+        err.code = "EACCES";
+        throw err;
+      }
+      return open(p, flag, mode);
+    };
+    assert.equal(init(fs).fileLogOffCause, "unreadable");
+  });
+
+  it("maps a failed rename's errno code to a cause, never its message or path", () => {
+    assert.equal(init(failingRename("ENOSPC")).fileLogOffCause, "disk_full");
+    assert.equal(init(failingRename("EDQUOT")).fileLogOffCause, "disk_full");
+    assert.equal(init(failingRename("EACCES")).fileLogOffCause, "no_access");
+    assert.equal(init(failingRename("EPERM")).fileLogOffCause, "no_access");
+    assert.equal(init(failingRename("EROFS")).fileLogOffCause, "no_access");
+    assert.equal(init(failingRename("EBUSY")).fileLogOffCause, "in_use");
+    assert.equal(init(failingRename("EIO")).fileLogOffCause, "other");
+    assert.equal(init(failingRename("/home/someone/secret")).fileLogOffCause, "other");
+  });
+
+  it("only ever yields a code from NATIVE_LOG_OFF_CAUSES", () => {
+    for (const code of ["ENOSPC", "EACCES", "EBUSY", "EIO", "x"]) {
+      assert.ok(NATIVE_LOG_OFF_CAUSES.includes(init(failingRename(code)).fileLogOffCause));
+    }
+  });
+});
 });
 
 // main.js is not loadable under the unit runner (it requires `electron`), so the
@@ -1301,6 +1470,15 @@ describe("main.js call-site ordering", () => {
       arm < ready,
       "initNativeLogging must be called BEFORE app.whenReady(), or Chromium " +
         "ignores the logging switches"
+    );
+  });
+
+  // The crash notice learns that the file log is off only through this getter;
+  // without it the registrar sees no status and the notice never says so.
+  it("hands this launch's logging result to the IPC registrar", () => {
+    assert.ok(
+      mainSrc.includes("nativeLoggingStatus: () => nativeLogging,"),
+      "expected createIpcRegistrar to get nativeLoggingStatus: () => nativeLogging"
     );
   });
 });

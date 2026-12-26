@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox, sandbox_plan, sandbox_seatbelt
+from kiro_crew import agent, sandbox, sandbox_plan, sandbox_seatbelt
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -88,9 +88,7 @@ def _probe(path: str, *, is_dir: bool = True, canonical: str | None = None) -> C
     return CarveoutProbe(raw=path, lexical=path, canonical=canonical or path, is_dir=is_dir)
 
 
-# --------------------------------------------------------------------------- #
 # The tier and the mask sources.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -161,9 +159,7 @@ def test_the_sensitive_files_carry_every_mask_so_the_child_classifies_each() -> 
     assert plan.sensitive_files[: len(plan.files)] == plan.files
 
 
-# --------------------------------------------------------------------------- #
 # The read-only seals hold whatever extra_visible_dirs says.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
@@ -244,9 +240,7 @@ def test_a_mask_seals_nothing_by_default() -> None:
     assert sandbox_plan.namespace_payload(plan)["seal_windowless_masks"] == []
 
 
-# --------------------------------------------------------------------------- #
 # The places the two backends differ, as declared capabilities.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_capabilities_are_declared_per_renderer() -> None:
@@ -281,8 +275,10 @@ def test_seatbelt_cc_profile_denies_aws_except_config() -> None:
     assert read_rule in profile.splitlines()
     assert f'(deny file-link (subpath "{aws}"))' in profile.splitlines()
     assert f'(deny file-read* (subpath "{aws}"))' not in profile
-    # The only exception under ~/.aws is config itself.
-    assert profile.count("require-not") == 1
+    # The only exception under ~/.aws is config itself. ``_host`` exempts no tier entry from
+    # the unlink deny, whose rule repeats the read rule's predicate, so count read rules.
+    exceptions = [line for line in profile.splitlines() if "require-not" in line]
+    assert [line for line in exceptions if "(deny file-read*" in line] == [read_rule]
     # A literal exception: nothing beneath a ``config`` directory or link name opens.
     assert f'(require-not (subpath "{aws}/config"))' not in profile
     for leaf in ("credentials", "sso/cache/abc123.json", "cli/cache/x.json", "config.bak"):
@@ -357,6 +353,24 @@ def test_seatbelt_keeps_a_window_over_a_lift_and_never_lifts_the_voice_runtime()
     assert linux.windows == ()
 
 
+def test_seatbelt_records_the_directories_realpath_stats_to_reach_an_exposed_file() -> None:
+    """A file carved out of a Seatbelt mask is reached through the masked directories
+    above it, and ``realpath`` stats each one: a launch config staged in a masked tree is
+    unopenable by a CLI that canonicalizes its path unless they are recorded."""
+    staging = f"{CREW}/auth-store-staging"
+    exposed = f"{staging}/sub/strands-mcp-1-x.json"
+    macos = _plan(
+        "standard", BACKEND_SEATBELT, extra_hidden_dirs=(staging,), extra_expose_files=(exposed,)
+    )
+    [caller] = [m for m in macos.masks if m.path == staging]
+    assert caller.exposed == (exposed,)
+    assert caller.exposed_ancestors == (f"{staging}/sub", staging)
+    aws = {m.path: m for m in _plan("cc", BACKEND_SEATBELT).masks}[f"{HOME}/.aws"]
+    assert aws.exposed_ancestors == (f"{HOME}/.aws",)
+    unexposed = {m.path: m for m in _plan("strict", BACKEND_SEATBELT).masks}[f"{HOME}/.aws"]
+    assert unexposed.exposed_ancestors == ()
+
+
 def test_only_the_namespace_launcher_folds_crew_home_aliases() -> None:
     alias = (f"{HOME}/.kiro/crew", "/real/crew", 1, 2)
     request = {"crew_home_aliases": (alias,), "extra_hidden_dirs": (f"{CREW}/apps",)}
@@ -378,9 +392,117 @@ def test_seatbelt_write_seals_the_trees_whose_writes_matter() -> None:
     assert not by_path[f"{HOME}/.aws"].write_sealed
 
 
-# --------------------------------------------------------------------------- #
+def test_seatbelt_guards_every_ancestor_of_a_caller_mask_against_rename() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    host = _host(caller_ancestor_guards=(f"{HOME}/data/store", f"{HOME}/data", HOME, "/other"))
+    profile = sandbox_seatbelt.render_seatbelt_profile(
+        _plan("strict", BACKEND_SEATBELT, host=host, extra_hidden_dirs=(mask,))
+    )
+    for ancestor in (f"{HOME}/data/store", f"{HOME}/data", HOME):
+        assert f'(deny file-write* (literal "{ancestor}"))' in profile
+    # Only the ancestors of a live mask: an unrelated guard the host listed is dropped.
+    assert '(literal "/other")' not in profile
+    namespace = _plan("strict", host=host, extra_hidden_dirs=(mask,))
+    assert f"{HOME}/data/store" in namespace.runtime_ancestor_guards
+
+
+def test_namespace_guards_every_ancestor_of_a_caller_mask_against_rename() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    guards = (f"{HOME}/data/store", f"{HOME}/data", HOME, "/other")
+    plan = _plan("strict", host=_host(caller_ancestor_guards=guards), extra_hidden_dirs=(mask,))
+    for ancestor in (f"{HOME}/data/store", f"{HOME}/data", HOME):
+        assert ancestor in plan.runtime_ancestor_guards
+    # Only the ancestors of a live mask: an unrelated guard the host listed is dropped.
+    assert "/other" not in plan.runtime_ancestor_guards
+    assert plan.runtime_ancestor_guards == _plan("strict", host=_host()).runtime_ancestor_guards + (
+        f"{HOME}/data/store",
+        f"{HOME}/data",
+        HOME,
+    )
+
+
+def test_a_caller_mask_file_is_sealed_and_its_parent_guarded_on_both_backends() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    host = _host(caller_ancestor_guards=(f"{HOME}/data/store", f"{HOME}/data", HOME))
+    macos = _plan("strict", BACKEND_SEATBELT, host=host, extra_hidden_dirs=(mask,))
+    profile = sandbox_seatbelt.render_seatbelt_profile(macos)
+    assert f'(deny file-write* (literal "{mask}"))' in profile
+    assert f'(deny file-write* (literal "{HOME}/data/store"))' in profile
+    linux = _plan("strict", host=host, extra_hidden_dirs=(mask,))
+    assert mask in [m.path for m in linux.masks]
+    assert f"{HOME}/data/store" in linux.runtime_ancestor_guards
+    # The built-in paths plan the same with and without a caller entry.
+    base = _host()
+    assert (
+        _plan("strict", host=base, extra_hidden_dirs=(mask,)).runtime_ancestor_guards
+        == _plan("strict", host=base).runtime_ancestor_guards
+    )
+
+
+def test_live_host_guards_only_the_caller_ancestors_that_exist(
+    live_host: Path, tmp_path: Path
+) -> None:
+    present = tmp_path / "present"
+    present.mkdir()
+    request = SandboxRequest(
+        tier="strict",
+        backend=BACKEND_SEATBELT,
+        extra_hidden_dirs=(str(present / "item.bin"), str(tmp_path / "absent" / "item.bin")),
+    )
+    for backend in (BACKEND_SEATBELT, BACKEND_NAMESPACE):
+        guards = sandbox._live_plan_host(replace(request, backend=backend)).caller_ancestor_guards
+        assert str(present) in guards
+        assert str(tmp_path) in guards
+        assert str(tmp_path / "absent") not in guards
+
+
+def _namespace_host(request: SandboxRequest) -> PlanHost:
+    return sandbox._live_plan_host(replace(request, backend=BACKEND_NAMESPACE))
+
+
+def test_live_host_filters_caller_parents_by_what_this_uid_can_rename(
+    live_host: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    seen: list[int] = []
+
+    def _can_rename(path: str, uid: int) -> bool:
+        seen.append(uid)
+        return path != str(parent)
+
+    monkeypatch.setattr(sandbox, "_caller_can_rename", _can_rename)
+    request = SandboxRequest(
+        tier="strict", backend=BACKEND_NAMESPACE, extra_hidden_dirs=(str(parent / "item.bin"),)
+    )
+    guards = _namespace_host(request).caller_ancestor_guards
+    assert str(parent) not in guards
+    assert str(tmp_path) in guards
+    assert set(seen) == {os.getuid()}
+
+
+def test_live_host_pins_a_caller_parent_that_is_an_app_folder_after_the_masks(
+    live_host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = live_host / ".kiro" / "crew" / "apps" / "demo"
+    data = app_dir / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(
+        sandbox, "_app_declared_leaves", lambda: ("apps/demo/data/tokens/oauth.json",)
+    )
+    request = SandboxRequest(
+        tier="strict", backend=BACKEND_NAMESPACE, extra_hidden_dirs=(str(data / "item.bin"),)
+    )
+    host = _namespace_host(request)
+    assert str(app_dir) not in host.caller_ancestor_guards
+    assert str(app_dir) not in host.readonly_ancestor_guards
+    assert str(app_dir) in host.mask_parent_pins
+    # Every other folder above the entry stays pinned before the masks.
+    assert str(data) in host.caller_ancestor_guards
+    assert str(app_dir.parent) in host.caller_ancestor_guards
+
+
 # Write carve-outs.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_carve_out_inside_the_runtime_parent_is_approved_in_both_spellings() -> None:
@@ -446,9 +568,7 @@ def test_the_carve_out_candidates_are_the_spellings_the_plan_validates() -> None
     assert sandbox_plan.carveout_candidates(seatbelt) == (PROBE,)
 
 
-# --------------------------------------------------------------------------- #
 # The environment scrub and the namespace identities.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -540,9 +660,7 @@ def test_the_stand_in_roots_lead_with_the_durable_one_without_a_user_manager(
     assert sandbox_plan.namespace_payload(plan)["stand_in_roots"] == expected
 
 
-# --------------------------------------------------------------------------- #
 # The planner is pure.
-# --------------------------------------------------------------------------- #
 
 
 _REQUEST = {
@@ -604,17 +722,18 @@ def test_an_unknown_backend_is_a_key_error() -> None:
         _plan("strict", "windows-job-object")
 
 
-# --------------------------------------------------------------------------- #
-# The Seatbelt renderer: one golden.
-# --------------------------------------------------------------------------- #
+# The Seatbelt renderer: one golden. ``_host`` exempts no tier entry from the unlink deny
+# (``PlanHost.unlink_exempt_dirs``), so ``.aws`` takes one here; the live host exempts it.
 
 
 _SEATBELT_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "/srv/u/.aws"))
+(deny file-write-unlink (subpath "/srv/u/.aws"))
 (deny file-link (subpath "/srv/u/.aws"))
 (deny file-read* (subpath "/srv/u/.gnupg"))
+(deny file-write-unlink (subpath "/srv/u/.gnupg"))
 (deny file-link (subpath "/srv/u/.gnupg"))
 (deny file-write* (subpath "/srv/u/.kiro/crew/policy_cache"))
 (deny file-link (subpath "/srv/u/.kiro/crew/policy_cache"))
@@ -645,8 +764,10 @@ _SEATBELT_GOLDEN = """\
 (deny file-write* (subpath "/srv/u/.kiro/agents"))
 (deny file-link (subpath "/srv/u/.kiro/agents"))
 (deny file-read* (literal "/srv/u/.netrc"))
+(deny file-write-unlink (literal "/srv/u/.netrc"))
 (deny file-link (literal "/srv/u/.netrc"))
 (deny file-read* (literal "/srv/u/.kiro/crew/.env"))
+(deny file-write-unlink (literal "/srv/u/.kiro/crew/.env"))
 (deny file-link (literal "/srv/u/.kiro/crew/.env"))
 (deny file-read* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
 (deny file-write* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
@@ -659,6 +780,7 @@ _SEATBELT_GOLDEN = """\
 (deny file-read* (literal "/work/relative/hidden"))
 (deny file-write* (literal "/work/relative/hidden"))
 (deny file-link (literal "/work/relative/hidden"))
+(allow file-read-metadata (literal "/work/relative/hidden"))
 (deny file-read* (require-all (subpath "/srv/u/.ssh") (require-not (literal "/srv/u/.ssh/known_hosts"))))
 (deny file-write* (subpath "/srv/u/.ssh"))
 (deny file-link (subpath "/srv/u/.ssh"))
@@ -673,9 +795,7 @@ def test_the_seatbelt_renderer_spells_the_plan_as_rules() -> None:
     assert sandbox_seatbelt.render_seatbelt_profile(plan) == _SEATBELT_GOLDEN
 
 
-# --------------------------------------------------------------------------- #
 # The live host adapter.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -686,10 +806,13 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     crew.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
-    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
+    # ``XDG_DATA_HOME`` and ``ZDOTDIR`` too: a host that sets one would add its run-later
+    # folders or its zsh start files to the targets.
+    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME", "XDG_DATA_HOME", "ZDOTDIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
+    monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
     run = crew / "run"
     voice = run / "voice-runtime"
     monkeypatch.setattr(
@@ -699,6 +822,13 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: False)
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: False)
+    # The tier lists below are the policy's own; a built-in's ``credentialMasks`` would add
+    # to them, so this host reads no shipped declaration.
+    from kiro_crew.apps import credential_masks
+
+    monkeypatch.setattr(credential_masks, "_builtin_manifests", lambda: [])
+    monkeypatch.setattr(credential_masks, "_frozen_builtin_declarations", lambda _kind: [])
+    credential_masks.clear_cache()
     return home
 
 
@@ -712,7 +842,29 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
     assert host.uid == os.getuid() and host.gid == os.getgid()
     assert host.tier_dirs == tuple(sandbox._sandbox_policy().strict_dirs())
     assert host.voice_runtime_roots == (str(crew / "run" / "voice-runtime"),)
-    assert host.kiro_agents_targets == (str(live_host / ".kiro" / "agents"),)
+    # The run-later folders follow kiro-cli's files, under ``$HOME`` and under the
+    # suite's redirected ``$XDG_CONFIG_HOME`` (``test_sandbox_run_later_seal``).
+    xdg = os.path.normpath(os.environ["XDG_CONFIG_HOME"])
+    assert host.kiro_agents_targets == (
+        str(live_host / ".kiro" / "agents"),
+        str(live_host / ".kiro" / "settings" / "mcp.json"),
+        str(live_host / ".kiro" / "hooks"),
+        str(live_host / ".config" / "systemd"),
+        str(live_host / ".local" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "dbus-1"),
+        str(live_host / ".config" / "autostart"),
+        str(live_host / ".config" / "environment.d"),
+        str(live_host / ".config" / "user-tmpfiles.d"),
+        str(live_host / ".local" / "share" / "user-tmpfiles.d"),
+        os.path.join(xdg, "systemd"),
+        os.path.join(xdg, "autostart"),
+        os.path.join(xdg, "environment.d"),
+        os.path.join(xdg, "user-tmpfiles.d"),
+        # Flatpak's exports folder, named outright (absent here, so nothing is sealed).
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "dbus-1"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "user-tmpfiles.d"),
+    )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False
     assert host.cwd == os.sep  # every request path that needs a cwd is absolute
@@ -906,9 +1058,7 @@ def test_the_spawn_plan_logs_each_refusal_under_the_sandbox_logger(
     )
 
 
-# --------------------------------------------------------------------------- #
 # Host UNIX sockets the agent must not connect to (Seatbelt only).
-# --------------------------------------------------------------------------- #
 
 _MCS = sandbox_plan.MCS_SOCKETS
 _SOCKET_DENY = (_MCS, rf"^{RUN}/tunnel-sidecar-[^/]*\.sock$")
@@ -1155,3 +1305,53 @@ def test_the_kernel_refuses_connecting_renaming_and_linking_a_credential_agent_s
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+
+def test_the_kernel_lets_realpath_reach_an_exposed_file_and_keeps_its_siblings_hidden(
+    tmp_path: Path,
+) -> None:
+    """A file carved out of a Seatbelt mask canonicalizes inside the sandbox, as a Node
+    CLI's ``realpath`` of its ``--mcp-config`` does at boot, while the masked directory
+    stays unlistable and a sibling in it stays unreadable."""
+    _require_unsandboxed_seatbelt()
+    base = os.path.realpath(tmp_path)
+    masked = os.path.join(base, "auth-store-staging")
+    sub = os.path.join(masked, "sub")
+    os.makedirs(sub)
+    exposed = os.path.join(sub, "strands-mcp-1-x.json")
+    sibling = os.path.join(masked, "token_signing.key")
+    for path in (exposed, sibling):
+        Path(path).write_text("{}", encoding="utf-8")
+    request = SandboxRequest(
+        tier="standard",
+        backend=BACKEND_SEATBELT,
+        extra_hidden_dirs=(masked,),
+        extra_expose_files=(exposed,),
+    )
+    profile = sandbox_seatbelt.render_seatbelt_profile(
+        plan_confinement(request, PlanHost(home=base))
+    )
+    child = (
+        "import os, sys\n"
+        "exposed, masked, sibling = sys.argv[1:]\n"
+        "def attempt(f, *a):\n"
+        "    try:\n"
+        "        f(*a); return 'ok'\n"
+        "    except OSError as e:\n"
+        "        return str(e.errno)\n"
+        "print(attempt(lambda p: os.path.realpath(p, strict=True), exposed))\n"
+        "print(attempt(lambda p: open(p).read(), exposed))\n"
+        "print(attempt(os.listdir, masked))\n"
+        "print(attempt(lambda p: open(p).read(), sibling))\n"
+    )
+    result = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "-I", "-c", child]
+        + [exposed, masked, sibling],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    realpath, read, listing, sibling_read = result.stdout.split()
+    assert (realpath, read) == ("ok", "ok")
+    assert listing != "ok" and sibling_read != "ok"

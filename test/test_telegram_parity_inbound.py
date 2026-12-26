@@ -19,6 +19,8 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _drain_offset_writes,
     _drop_live_config_snapshot,
@@ -285,6 +287,45 @@ class TestPollingLoopAck:
         client._dispatch({"update_id": 2, "poll_answer": {}})
         assert client._in_flight == set()
         assert client._persistable_offset() == 3
+
+    @pytest.mark.asyncio
+    async def test_a_press_with_null_fields_still_reaches_the_handler(self, tmp_path: Any) -> None:
+        # A JSON null where an object belongs must read as absent, as the message
+        # branch already treats it; raising would drop the press unanswered.
+        client = TelegramClient(token="t:1", offset_path=tmp_path / "offset.json")
+        seen: list[Any] = []
+
+        async def _cb(callback: Any) -> None:
+            seen.append(callback)
+
+        client._on_callback = _cb  # type: ignore[assignment]
+        client._dispatch(
+            {
+                "update_id": 5,
+                "callback_query": {
+                    "id": "q",
+                    "from": {"id": 7},
+                    "message": {
+                        "message_id": 9,
+                        "chat": {"id": 7, "type": "private"},
+                        "reply_markup": None,
+                    },
+                    "data": "a:1:1",
+                },
+            }
+        )
+        # A null identity reads as absent too, so the dispatcher refuses it rather
+        # than the poll dropping it.
+        client._dispatch(
+            {"update_id": 6, "callback_query": {"id": "r", "from": None, "message": None}}
+        )
+        await async_wait_until(
+            lambda: len(seen) == 2, describe=lambda: "both presses reaching the handler"
+        )
+        by_id = {cb.callback_query_id: cb for cb in seen}
+        assert by_id["q"].data == "a:1:1" and by_id["q"].user_id == 7
+        assert by_id["q"].chat_id == 7
+        assert by_id["r"].user_id == 0 and by_id["r"].chat_id == 0
 
 
 class TestCursorWriteOrdering:
@@ -801,6 +842,36 @@ class TestWidgetPressBypassesActivation:
         assert getattr(msg, "from_widget", False) is True
         assert kwargs["interpret_commands"] is False
         assert kwargs["origin_tag"] == tag
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("quick_prompt_cr")
+    async def test_an_options_press_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        """A label the model wrote never loads a quick prompt; the same text typed does."""
+        from kiro_crew.messaging.renderer import session_provenance_tag
+        from kiro_crew.messaging.transport import InboundMessage
+
+        d, _client, _ = _dispatcher({7})
+        builder = recording_builder(tmp_path)
+        d.ctx_builder = builder  # type: ignore[assignment]
+        tag = session_provenance_tag(d._session_key(("direct", "7")))
+        await d.on_callback(
+            SimpleNamespace(
+                callback_query_id="q",
+                user_id=7,
+                chat_id=7,
+                chat_type="private",
+                message_id=101,
+                data=f"opt:0:{tag}",
+                label=LABEL,
+                message_thread_id=None,
+            )
+        )
+        assert builder.requests() == [LABEL]
+
+        await d.handle_message(
+            InboundMessage(channel_type="telegram", user_id="7", conversation_id="7", text=LABEL)
+        )
+        assert BODY in builder.built[-1]
 
 
 async def _done_none() -> None:

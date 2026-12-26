@@ -26,6 +26,7 @@ import {
   type UiSelectionId,
 } from '../uiLocations/conditions'
 import { readPreviewFlag } from '../utils/previewFlags'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type PredicateState = 'met' | 'unmet' | 'unknown'
 
@@ -38,6 +39,13 @@ export type SelectionState = 'selected' | 'none' | 'empty' | 'unknown'
 
 const facts = new Map<string, Map<symbol, boolean>>()
 const selections = new Map<string, Map<symbol, { selected: boolean; available: boolean; name?: string; aliases?: readonly string[]; identity?: string }>>()
+
+/** Test seam: no predicate or selection reported, as at load. */
+function __resetGuidePredicatesForTests(): void {
+  facts.clear()
+  selections.clear()
+}
+registerModuleStateReset(__resetGuidePredicatesForTests)
 
 function reported(id: string): boolean | null {
   const held = facts.get(id)
@@ -66,11 +74,14 @@ export const GUIDE_PREDICATE_EVALUATORS: Record<UiRuntimePredicateId, () => bool
   phone_connect_available: () => reported('phone_connect_available'),
   goal_loop_running: () => reported('goal_loop_running'),
   monitor_running: () => reported('monitor_running'),
+  // Reported by the bell (`WithNotificationInbox`), which follows the setting.
+  smart_notification_on: () => reported('smart_notification_on'),
 }
 
 /** One evaluator per gate, like predicates; a preview flag is read from storage directly. */
 export const GUIDE_GATE_EVALUATORS: Record<UiGateId, () => boolean | null> = {
   terminal_enabled: () => reported('terminal_enabled'),
+  topbar_search_shown: () => reported('topbar_search_shown'),
 }
 
 const KNOWN: ReadonlySet<string> = new Set(UI_RUNTIME_PREDICATES)
@@ -280,6 +291,7 @@ export const GUIDE_PREDICATE_TEXT_KEYS: Record<UiRuntimePredicateId, string> = {
   phone_connect_available: 'components.guideLayer.predicate_phone_connect_available',
   goal_loop_running: 'components.guideLayer.predicate_goal_loop_running',
   monitor_running: 'components.guideLayer.predicate_monitor_running',
+  smart_notification_on: 'components.guideLayer.predicate_smart_notification_on',
 }
 
 /**
@@ -301,4 +313,5 @@ export const GUIDE_SELECTION_TEXT_KEYS: Record<typeof UI_SELECTION_SCOPES[UiSele
 /** A gate with no setting to name says what it needs in its own words. */
 export const GUIDE_GATE_TEXT_KEYS: Record<UiGateId, string> = {
   terminal_enabled: 'components.guideLayer.gate_terminal_enabled',
+  topbar_search_shown: 'components.guideLayer.gate_topbar_search_shown',
 }

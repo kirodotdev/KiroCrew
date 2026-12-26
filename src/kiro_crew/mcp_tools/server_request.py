@@ -1,7 +1,11 @@
-"""``request_server``: any template-based session asks the user for an MCP server it lacks.
+"""``request_server``: a session asks the user to add, change or remove an MCP server.
 
-The tool names a server and where it comes from; it never carries a launch line,
-a session or a template. The gateway resolves the calling session from its
+Agents cannot write the MCP config files, so this is how one asks. A server for
+the agent's own template names the server and where it comes from and carries no
+launch line; a server on the MCP page (``source`` ``custom``, or ``action``
+``change`` / ``remove``) carries its whole entry, which the card shows in full
+(``dashboard.handlers.request_server_page``). It never carries a session or a
+template. The gateway resolves the calling session from its
 attested key (``POST /api/cards/agent/request-server``), works out the agent
 template that session runs on, builds the server entry from a server this
 gateway already runs or the official registry's install plan, and raises a
@@ -17,51 +21,26 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
-
-REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
-
-#: Which sessions get a refusal rather than a card, said up front so the agent
-#: does not try from a turn nobody sees.
-_DESCRIPTION = (
-    "Ask the user to add one MCP server to the agent you run on, when the work needs "
-    "a tool you do not have. Name the server: source 'gateway' for a server this "
-    "Kiro Crew already runs (its name on the MCP page), or source 'registry' with "
-    "the official MCP registry id. You never give a command or a URL; Kiro Crew "
-    "builds the server entry. The user sees a card listing every agent and open "
-    "session the server reaches and decides. The card adds no tool approval. "
-    "Use this instead of starting a server's program from the shell. Only "
-    "a message the user sent in the dashboard can raise the card: a schedule, a "
-    "subagent, a messaging channel or a patrol wake is refused with the reason. "
-    "Nothing changes when you call this; the outcome reaches you on your next turn."
+from kiro_crew.mcp_tools.catalog.server_request import (  # noqa: F401
+    _DESCRIPTION,
+    schemas,
 )
 
+REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
+REQUEST_HOOK_PATH = "/api/cards/agent/request-hook"
 
-def schemas() -> list[dict[str, Any]]:
-    return [
-        {
-            "name": "request_server",
-            "description": _DESCRIPTION,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "server": {
-                        "type": "string",
-                        "maxLength": 128,
-                        "description": "The server's name on this gateway (source 'gateway').",
-                    },
-                    "source": {"type": "string", "enum": ["gateway", "registry"]},
-                    "registry_id": {
-                        "type": "string",
-                        "maxLength": 200,
-                        "description": "The official MCP registry id (source 'registry').",
-                    },
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["source"],
-                "additionalProperties": False,
-            },
-        }
-    ]
+
+def _lost_reply(result: dict[str, Any]) -> str:
+    """A reply lost after the request may have reached the gateway: the card can be shown.
+
+    A plain error, or "No card was shown", would make the agent ask again and give
+    the user a second card for the same ask.
+    """
+    return (
+        f"Error: {result.get('error')}. The outcome is unknown: the card may be in this "
+        "chat. Look at this chat for the card before you ask again; if it is there, do "
+        "not propose it again."
+    )
 
 
 def request_server(name: str, args: dict[str, Any]) -> str:
@@ -70,10 +49,22 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     )
     if not session:
         return refusal
-    body = {k: args[k] for k in ("server", "source", "registry_id", "reason") if k in args}
+    keys = (
+        "action",
+        "server",
+        "source",
+        "registry_id",
+        "entry",
+        "uses_chat_folder",
+        "target",
+        "reason",
+    )
+    body = {k: args[k] for k in keys if k in args}
     result = mcp_core._post(REQUEST_SERVER_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
     if result.get("error"):
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "")
@@ -85,6 +76,34 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     return json.dumps({"card": card}, ensure_ascii=False)
 
 
+def propose_hook(name: str, args: dict[str, Any]) -> str:
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: propose_hook needs an identified session"
+    )
+    if not session:
+        return refusal
+    keys = ("name", "does", "matcher", "command", "block_message", "reason")
+    body = {k: args[k] for k in keys if k in args}
+    result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
+    if not isinstance(result, dict):
+        return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
+    if result.get("error"):
+        code = result.get("code")
+        return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."
+    card = {k: result[k] for k in ("id", "status", "title", "risk") if k in result}
+    return json.dumps(
+        {
+            "card": card,
+            "next": "The card is in this chat. The user picks where the hook runs and "
+            "presses Create; refer to the card once and end your turn.",
+        },
+        ensure_ascii=False,
+    )
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "request_server": request_server,
+    "propose_hook": propose_hook,
 }

@@ -1,39 +1,45 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
-import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
-import { RefreshCw, Scale, CheckCircle2, AlertCircle, Bug, GitBranch, GitCommitHorizontal, ExternalLink, ArrowUp, History, Download, Copy } from 'lucide-react'
-import { SettingsLink } from '../../components/SettingsLink'
+import { RefreshCw, Scale, CheckCircle2, AlertCircle, Bug, GitBranch, GitCommitHorizontal, ExternalLink, ArrowUp, Download, Copy } from 'lucide-react'
 import { Progress } from '@/components/ui/progress'
 import { Card, CardTitle, Btn } from '../../components/ui'
-import { SettingsToggle } from '../../components/settings'
 import { useBranding } from '../../hooks/useBranding'
 import { useAppSelector } from '../../store'
 import { codeBrowserBranchUrl, codeBrowserCommitUrl } from '../../lib/codeBrowser'
 import SegmentedControl from '../../components/SegmentedControl'
 import ReportProblemCard from './ReportProblemCard'
-import { ARM_POLL_FAILURE_THRESHOLD, AGENT_REQUEST_POLL_MS, AgentUpdateRequestCard, copyCommand } from './AboutPanelUpdateFlow'
-import { AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, useAboutPanelGatewayUpdate } from './AboutPanelGatewayUpdate'
+import { AGENT_REQUEST_POLL_MS, AgentUpdateRequestCard, copyCommand, useArmPollFailing } from './AboutPanelUpdateFlow'
+import {
+  AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, offeredGatewayTarget, useAboutPanelGatewayUpdate, useInstalledAndWaiting,
+} from './AboutPanelGatewayUpdate'
+import { DesktopGatewayRestartRow, useDesktopGatewayRestart } from './DesktopGatewayRestartRow'
+import { GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
+import { AboutPanelUpcomingUpdate } from './AboutPanelUpcomingUpdate'
+import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
+import ReleasesPanel from './ReleasesPanel'
 import { api } from '../../api/client'
-import { gatewayAutoUpdateCopy, useGatewayAutoUpdateEffect, useIsPolicyGoverned, useUpdateSwitchesShown } from '../../utils/updateSwitches'
-import { useGatewayAutoUpdate, type SwitchState } from '../../hooks/useGatewayAutoUpdate'
-import { useAppAutoDownload } from '../../hooks/useAppAutoDownload'
+import { AppUpdatesSection } from './AppUpdatesSection'
+import { useIsPolicyGoverned, useUpdateSwitchesShown } from '../../utils/updateSwitches'
 import { storeAnsweredUpdateInfo, updateInfoQuery } from '../../api/updateInfoQuery'
 import { fmtSpeed } from '../../api/helpers'
 import { failedWithNoData } from '../../api/queryState'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
+import { reportForError } from '../../utils/errorReport'
 import { LockedByPolicyBadge } from '../../components/settingRef/LockedByPolicyBadge'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 
 import { i18nT } from '../../i18n/t'
-import { fmtDateTimeNumeric, fmtList, fmtPercent } from '../../i18n/format'
+import { fmtDateTimeNumeric, fmtList, fmtPercent, fmtRelative } from '../../i18n/format'
 import { feedbackTracker } from '../../feedbackTracker'
 import type { UpdateState } from '../../hooks/useUpdateSubscription'
 import { gatewayStopCommand } from '../../hooks/useUpdateSubscription'
 import { useInstallDispatch } from '../../hooks/useInstallDispatch'
-import { foldStableStamp, sameBuildVersion } from '../../utils/displayVersion'
+import { agentInstallDispatchQuery, agentInstallLatchQuery, armAgentInstall, releaseAgentInstall } from '../../hooks/useAgentInstallLatch'
+import { editionBuildVersion, foldStableStamp, sameBuildVersion } from '../../utils/displayVersion'
 import { bytesAreTheStableRelease as followedLanePublishesRunningBytes } from '../../utils/laneMembership'
+import { compareVersions } from '../../utils/releaseVersion'
 
 /** Transfer rate for the progress label, in the active locale (`fmtSpeed`). */
 function formatRate(bps: number): string {
@@ -71,6 +77,19 @@ const UPDATE_ERROR_KEYS = {
   installUnknown: 'pages.settings.aboutPanel.update_error_install_unknown',
   gatewayStillRunning: 'pages.settings.aboutPanel.update_error_gateway_still_running',
 } as const
+
+/** The line for one stage of a quit-time install (feed-lane.js emitInstalling). */
+function installStageLine(stage: UpdateState['stage'], version: string): string {
+  switch (stage) {
+    case 'stopping': return i18nT('pages.settings.aboutPanel.install_stage_stopping')
+    case 'preparing': return i18nT('pages.settings.aboutPanel.install_stage_preparing')
+    case 'closing': return i18nT('pages.settings.aboutPanel.install_stage_closing')
+    case 'checking': return i18nT('pages.settings.aboutPanel.install_stage_checking', { version })
+    // No stage: the managed lane (its update command runs no freshness check)
+    // and an older shell. The plain line claims no stage.
+    default: return i18nT('pages.settings.aboutPanel.installing_version', { version })
+  }
+}
 
 function updateErrorText(st: UpdateState | null | undefined): string {
   switch (st?.code) {
@@ -146,12 +165,12 @@ const reportIssueUrl = (): string => feedbackTracker().issueUrl
  * broken — the user most likely to have something worth reporting.
  *
  * Mirrors auto-update.js channelForVersion's rule as far as it needs to: a bare
- * semver is stable, ANY prerelease suffix (-insider.N, -nightly.<stamp>, -rc.N)
- * is not. It deliberately does not try to name WHICH lane, because the copy no
- * longer interpolates the channel.
+ * semver and an edition's `-N` build (`editionBuildVersion`) are stable, ANY
+ * other prerelease suffix (-insider.N, -nightly.<stamp>, -rc.N) is not. It
+ * deliberately does not name WHICH lane: the copy no longer interpolates it.
  */
 function versionLooksPrerelease(version: string | undefined): boolean {
-  return !!version && version.includes('-')
+  return !!version && version.includes('-') && editionBuildVersion(version) === null
 }
 
 /** Row: label on the left, value on the right. */
@@ -172,143 +191,7 @@ export {
   resolveUnarmedPhase,
 } from './AboutPanelUpdateFlow'
 
-/**
- * A switch row's notices: the saved value could not be read (the switch then
- * shows its default), a read failed while the switch shows a value known
- * otherwise (the last value read, or a save's answer), or the write failed or
- * was refused. askAgent on: the switch shows the value still
- * in effect, so nothing is lost by leaving.
- */
-function SwitchNotices({ state, unreadable, testIdPrefix, onHandoff }: {
-  state: SwitchState
-  /** Omitted where another notice on the page already reports the read. */
-  unreadable?: string
-  testIdPrefix: string
-  onHandoff?: () => void
-}) {
-  return (
-    <>
-      {unreadable && state.readFailed && (
-        <ErrorNotice variant="inline" message={unreadable} askAgent onHandoff={onHandoff}
-          testId={`${testIdPrefix}-read-error`} />
-      )}
-      {state.refreshFailed && (
-        <ErrorNotice variant="inline" message={state.refreshFailed}
-          askAgent onHandoff={onHandoff} testId={`${testIdPrefix}-refresh-error`} />
-      )}
-      {state.saveError && (
-        <ErrorNotice variant="inline" message={state.saveError} askAgent onHandoff={onHandoff}
-          testId={`${testIdPrefix}-save-error`} />
-      )}
-    </>
-  )
-}
-
-/**
- * The desktop app updater's auto-download opt-out, which is ON by default.
- * Shared with the What's-new modal; where each surface draws it is
- * `utils/updateSwitches`. Held at the shell's default, on, until the
- * updater's getInfo() answers.
- */
-export function AppAutoDownloadSwitch({ unreadable, anchor = true, onHandoff }: {
-  /** The read-failure copy; omitted where the page already reports it. */
-  unreadable?: string
-  /** `false` for a copy outside Settings, so deep links land on About's row. */
-  anchor?: boolean
-  onHandoff?: () => void
-}) {
-  const app = useAppAutoDownload()
-  return (
-    <div className="pt-1 border-t border-border">
-      <SettingsToggle
-        label={i18nT('pages.settings.aboutPanel.install_app_updates_automatically')}
-        description={i18nT('pages.settings.aboutPanel.install_app_updates_automatically_hint')}
-        checked={app.checked}
-        disabled={app.held}
-        onChange={app.set}
-        anchor={anchor}
-      />
-      <SwitchNotices state={app} testIdPrefix="auto-download" onHandoff={onHandoff} unreadable={unreadable} />
-    </div>
-  )
-}
-
-/**
- * The gateway's `auto_update` switch, shared with the What's-new modal. One
- * row in every state: what changes with the gateway's `update_auto_effect` is
- * whether the switch can be flipped and the note under it
- * (`gatewayAutoUpdateCopy`), so a verdict that arrives while the row is on
- * screen never swaps it for another element. Held at the schema default, on,
- * until the saved value has been read. Where config.local.json sets the key,
- * a note says so (the Privacy tab's pin note); the switch stays usable, since
- * a click is how a removed override is noticed.
- */
-export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, onHandoff, contextNote, sectionHeading }: {
-  /** `false` for a copy outside Settings, so deep links land on About's row. */
-  anchor?: boolean
-  /** Re-read the saved value on every mount, not only once it is 30 s old. */
-  readOnMount?: boolean
-  onHandoff?: () => void
-  /** Optional sub-heading rendered inside the gateway section (below the divider),
-   *  before the context note and toggle. Makes the gateway controls visually
-   *  separate from the app's own update card above. */
-  sectionHeading?: string
-  /** Optional context note rendered below the section heading, before the toggle. */
-  contextNote?: string
-
-}) {
-  const canApply = useAppSelector(s => s.dashboard.status?.update_can_apply) === true
-  const copy = gatewayAutoUpdateCopy(useGatewayAutoUpdateEffect(), { canApply })
-  const gw = useGatewayAutoUpdate({ readOnMount })
-  const reduceMotion = useReducedMotion()
-  const noteId = useId()
-  const pinNoteId = useId()
-  // A refusal already says the same thing, through its notice.
-  const showPinNote = gw.overlayPinned && !gw.saveError
-  const describedBy = [copy.hint ? noteId : '', showPinNote ? pinNoteId : ''].filter(Boolean).join(' ') || undefined
-  return (
-    <div className="pt-2.5 border-t border-border">
-      {sectionHeading && (
-        <p className="text-[13px] font-semibold text-text mb-0.5">{sectionHeading}</p>
-      )}
-      {contextNote && (
-        <p className="text-[13px] text-muted mb-2">{contextNote}</p>
-      )}
-      <SettingsToggle
-        label={i18nT('pages.settings.aboutPanel.automatic_updates')}
-        description={i18nT('pages.settings.aboutPanel.gateway_auto_update_description')}
-        checked={gw.checked}
-        disabled={copy.disabled || gw.held || gw.overlayPinned}
-        onChange={gw.set}
-        configKey="auto_update"
-        describedBy={describedBy}
-        anchor={anchor}
-      />
-      <AnimatePresence initial={false}>
-        {copy.hint && (
-          <motion.p
-            key="note"
-            id={noteId}
-            className="text-[12px] text-muted overflow-hidden"
-            initial={reduceMotion ? false : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={reduceMotion ? undefined : { opacity: 0, height: 0 }}
-            data-testid="auto-update-note"
-          >
-            {copy.hint}
-          </motion.p>
-        )}
-      </AnimatePresence>
-      {showPinNote && (
-        <p id={pinNoteId} className="text-[12px] text-muted mt-1" data-testid="auto-update-pin-note">
-          {i18nT('pages.settings.privacyPanel.recordMetricsOverlayPinned')}
-        </p>
-      )}
-      <SwitchNotices state={gw} testIdPrefix="auto-update" onHandoff={onHandoff}
-        unreadable={i18nT('pages.settings.aboutPanel.auto_update_setting_unavailable')} />
-    </div>
-  )
-}
+export { GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
 
 export function AboutPanel() {
   const { botName, avatar } = useBranding()
@@ -324,9 +207,8 @@ export function AboutPanel() {
   // The background check's own verdict + command, so the 12-hourly check that
   // lights the nav badge lands the user on something actionable instead of an
   // Update button that 409s.
-  const statusChecked = useAppSelector(
-    s => s.dashboard.status?.update_check_status
-  ) === 'succeeded'
+  const statusCheckStatus = useAppSelector(s => s.dashboard.status?.update_check_status)
+  const statusChecked = statusCheckStatus === 'succeeded'
   const statusCommand = useAppSelector(s => s.dashboard.status?.update_command) || ''
   // The background check's commit distance, from the status push. What lets
   // the hero badge tell a diverged checkout from a current one on first
@@ -334,10 +216,10 @@ export function AboutPanel() {
   const statusAhead = useAppSelector(s => s.dashboard.status?.update_commits_ahead) || 0
   const statusBehind = useAppSelector(s => s.dashboard.status?.update_commits_behind) || 0
   const lastCheckedAt = useAppSelector(s => s.dashboard.status?.update_last_checked_at) ?? null
-  const checkIntervalSecs = useAppSelector(s => s.dashboard.status?.update_check_interval_secs) ?? 43200
   const queryClient = useQueryClient()
   const desktopApi = getUpdateApi()
   const isDesktop = !!desktopApi
+  const desktopRestart = useDesktopGatewayRestart()
 
   // Desktop (Electron) app info (version, channel, platform)
   const infoQuery = useQuery({ ...updateInfoQuery, enabled: isDesktop })
@@ -346,6 +228,13 @@ export function AboutPanel() {
   // rejection, since the version, channel and auto-download rows all need it.
   // The last settled read, so the notice holds through a retry.
   const infoError = failedWithNoData(infoQuery) || (isDesktop && info === null)
+  // Only while it is still newer than this app: a later update clears it.
+  const overnightFailed = isDesktop && info?.overnightFailed && info.version
+    && compareVersions(info.overnightFailed, info.version) === 1 ? info.overnightFailed : ''
+  // macOS: an install that did not land and was tried again at start, without
+  // success. The main process names it only while this app still runs the
+  // version it left.
+  const installRetryFailed = isDesktop && info?.installRetryFailed ? info.installRetryFailed : ''
   // A re-read rejected over cached info: the rows shown are the last ones read.
   const infoRefreshFailed = info !== undefined && infoQuery.isError
 
@@ -361,14 +250,28 @@ export function AboutPanel() {
   // Desktop manual check action
   const checkMutation = useMutation({
     mutationFn: () => desktopApi!.check(),
-    onMutate: () => queryClient.setQueryData(['update-state'], null),
+    // A running install keeps its state: clearing it would drop the install
+    // card until the next stage event.
+    onMutate: () => {
+      if (queryClient.getQueryData<UpdateState | null>(['update-state'])?.state !== 'installing') {
+        queryClient.setQueryData(['update-state'], null)
+      }
+    },
   })
   // Explicit consent actions (macOS Software Update semantics): downloading
   // and installing each happen only when the user clicks.
   const downloadMutation = useMutation({ mutationFn: () => desktopApi!.download!() })
   // Install-and-restart, with its one-way latch and the reset for a refused or
   // aborted handoff (see useInstallDispatch).
-  const { installMutation, dispatched: installDispatched, dispatchInstall } = useInstallDispatch(updateState)
+  const {
+    installMutation, dispatched: ownInstallDispatched, dispatchInstall,
+    armed: updateArmed, canArmOnQuit, canRestartNow, restartNow, restartNowPending, restartNowFailed,
+  } = useInstallDispatch(updateState)
+  // The install an agent request's click dispatches when its download lands
+  // runs in useAgentInstallLatch; the panel shows it as its own.
+  const { data: agentInstallDispatch } = useQuery(agentInstallDispatchQuery)
+  const installDispatched = ownInstallDispatched || !!agentInstallDispatch?.dispatched
+  const installRefused = installMutation.isError || !!agentInstallDispatch?.failed
   // An agent's pending request for THIS packaged install. Polled while on
   // desktop; the poll is also how the card leaves — a decline, an expiry, or
   // the install itself (which quits the app under this tab) all end it.
@@ -378,6 +281,7 @@ export function AboutPanel() {
     enabled: isDesktop,
     refetchInterval: AGENT_REQUEST_POLL_MS.value,
   })
+  const agentRequestPollFailing = useArmPollFailing(agentRequest)
   const pendingAgentRequest = agentRequest.data?.armed === true && agentRequest.data.managed_by === 'electron'
     ? agentRequest.data
     : null
@@ -387,14 +291,10 @@ export function AboutPanel() {
   // ordinary card uses. With a stage already present, install; otherwise
   // download and let the `downloaded` state's Install button (or the
   // deferred-on-quit install) finish it — exactly as a manual click would.
-  const [agentInstallArmed, setAgentInstallArmed] = useState(false)
-  const agentInstallArmedRef = useRef(false)
-  // The armed click has seen its download START (`downloading`, which the main
-  // process emits at once for a click it re-checks). What makes a later
-  // `checking` or `not-available` mean "that download was dropped" rather than
-  // the state the click was made from (see agentDownloadDropped).
-  const [agentArmSawDownload, setAgentArmSawDownload] = useState(false)
-  const agentArmSawDownloadRef = useRef(false)
+  // The click armed for a download is held app-wide and finished by
+  // useAgentInstallLatch (shell/appShell.tsx), so it survives leaving this tab.
+  const { data: agentInstallLatch } = useQuery(agentInstallLatchQuery)
+  const agentInstallArmed = !!agentInstallLatch
   // Before dispatching the install, retire the request by the id the card
   // showed. The install quits the app; on relaunch into the new version, a
   // request left on disk would put the card straight back up asking for a
@@ -412,88 +312,30 @@ export function AboutPanel() {
       retireAgentRequest()
       dispatchInstall()
     } else {
-      agentArmSawDownloadRef.current = false
-      agentInstallArmedRef.current = true
-      setAgentArmSawDownload(false)
-      setAgentInstallArmed(true)
+      armAgentInstall(queryClient, pendingAgentRequest?.request_id)
       downloadMutation.mutate()
     }
   }
-  // Query-cache listeners run for every updater payload, before React Query
-  // batches observer renders. The refs preserve the event order for one armed
-  // click even when `downloading` and its cancellation share a render.
-  useEffect(() => queryClient.getQueryCache().subscribe(event => {
-    if (event.type !== 'updated'
-      || event.query.queryKey.length !== 1
-      || event.query.queryKey[0] !== 'update-state') return
-    const pushed = event.query.state.data as UpdateState | null | undefined
-    if (!agentInstallArmedRef.current) return
-    if (pushed?.state === 'downloading') {
-      agentArmSawDownloadRef.current = true
-      setAgentArmSawDownload(true)
-    } else if (agentArmSawDownloadRef.current
-      && (pushed?.state === 'not-available' || pushed?.state === 'checking')) {
-      agentInstallArmedRef.current = false
-      agentArmSawDownloadRef.current = false
-      setAgentInstallArmed(false)
-      setAgentArmSawDownload(false)
-    }
-  }), [queryClient])
-  const agentDownloadLanded = agentInstallArmed && updateState?.state === 'downloaded'
-  useEffect(() => {
-    // The download the request card started has landed: finish it. One shot —
-    // `agentInstallArmed` is cleared so a later, unrelated download does not
-    // ride this click.
-    if (!agentDownloadLanded || installDispatched) return
-    agentInstallArmedRef.current = false
-    agentArmSawDownloadRef.current = false
-    setAgentInstallArmed(false)
-    setAgentArmSawDownload(false)
-    retireAgentRequest()
-    dispatchInstall()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentDownloadLanded, installDispatched])
   // A download the card started that then FAILED — the updater's own
   // download-phase error, or the IPC rejecting — must release the click, or
-  // both request actions stay disabled with no way forward.
+  // both request actions stay disabled with no way forward. The IPC is this
+  // panel's own mutation, so its release is here; the rest is the latch's.
   const agentDownloadFailed = agentInstallArmed
     && (downloadMutation.isError || (updateState?.state === 'error' && updateState.phase === 'download'))
-  // A download the card asked for that the main process then DROPS must release the
-  // click too: it re-checks the feed first, and a retraction (`not-available`) or a
-  // channel switch (a fresh `checking`) ends that click without an error. A click
-  // left armed keeps both request actions disabled and installs the next build that
-  // downloads, hours later, with nobody clicking.
-  //
-  // Only AFTER the click's `downloading`: both states are also ones a click is made
-  // FROM (the card stays enabled through them), and from there the main process
-  // discovers first and then downloads. Read off the current state alone, that
-  // click would be released on the next render and its download would land with
-  // nothing left to install it.
   useEffect(() => {
-    if (!agentInstallArmed || updateState?.state !== 'downloading') return
-    agentArmSawDownloadRef.current = true
-    setAgentArmSawDownload(true)
-  }, [agentInstallArmed, updateState?.state])
-  const agentDownloadDropped = agentInstallArmed && agentArmSawDownload
-    && (updateState?.state === 'not-available' || updateState?.state === 'checking')
-  const agentDownloadEnded = agentDownloadFailed || agentDownloadDropped
-  useEffect(() => {
-    if (!agentDownloadEnded) return
-    agentInstallArmedRef.current = false
-    agentArmSawDownloadRef.current = false
-    setAgentInstallArmed(false)
-    setAgentArmSawDownload(false)
-  }, [agentDownloadEnded])
+    if (agentInstallArmed && downloadMutation.isError) releaseAgentInstall(queryClient)
+  }, [agentInstallArmed, downloadMutation.isError, queryClient])
   // Failures the request card must SHOW (errors-use-error-notice): a poll that
   // keeps failing means an approval could land unseen; a refused download means
   // the click did nothing. The poll uses the same consecutive-failure threshold
   // InAppUpdateFlow uses for the same reason — one blip is left to the next
-  // interval.
-  const agentRequestPanelError = agentRequest.failureCount >= ARM_POLL_FAILURE_THRESHOLD
-    ? i18nT('pages.settings.aboutPanel.arm_status_poll_failing')
+  // interval. The report reads `error`, which React Query keeps until the next
+  // answer; `failureReason` is cleared when each poll starts.
+  const agentRequestPanelError = agentRequestPollFailing
+    ? { message: i18nT('pages.settings.aboutPanel.arm_status_poll_failing'), report: reportForError(agentRequest.error) }
     : agentDownloadFailed
-      ? `${i18nT('pages.settings.aboutPanel.download_failed')}: ${updateState?.state === 'error' ? updateErrorText(updateState) : i18nT(UPDATE_ERROR_KEYS.unknown)}`
-      : ''
+      ? { message: i18nT('pages.settings.aboutPanel.download_failed_reason', { reason: updateState?.state === 'error' ? updateErrorText(updateState) : i18nT(UPDATE_ERROR_KEYS.unknown) }) }
+      : undefined
   // While a request is live, its card owns the one Install control. Rendering
   // the ordinary card's "Download & Install" beneath it shows two buttons for
   // one update and the reader cannot tell whether they differ. The ordinary
@@ -634,6 +476,9 @@ export function AboutPanel() {
   // promoted stable release keeps its candidate's `rc` stamp, that comparison
   // reported "mid-switch" permanently for every promoted-stable install.
   const gwChannelMovePending = useAppSelector(s => s.dashboard.status?.update_channel_move_pending) === true
+  // The read-only channel rows print the channel id; `lts` (the LTS
+  // edition's own lane, RFC D11) gets a translated label like the switcher's.
+  const channelLabel = (c: string | undefined) => (c === 'lts' ? i18nT('pages.settings.aboutPanel.lts') : c)
   // Running prerelease bytes? See `isPrerelease` below — computed after the
   // gateway check state it consults, and rendered from JSX, so the ordering is
   // free.
@@ -652,7 +497,7 @@ export function AboutPanel() {
     status = (
       <ErrorNotice
         variant="inline"
-        message={`${i18nT('pages.settings.aboutPanel.couldn_t_check_for_updates')}: ${updateErrorText(updateState)}`}
+        message={i18nT('pages.settings.aboutPanel.couldn_t_check_for_updates_reason', { reason: updateErrorText(updateState) })}
         askAgent
       />
     )
@@ -662,7 +507,7 @@ export function AboutPanel() {
     status = (
       <ErrorNotice
         variant="inline"
-        message={`${i18nT('pages.settings.aboutPanel.couldn_t_check_for_updates')}: ${i18nT(UPDATE_ERROR_KEYS.unknown)}`}
+        message={i18nT('pages.settings.aboutPanel.couldn_t_check_for_updates_reason', { reason: i18nT(UPDATE_ERROR_KEYS.unknown) })}
         askAgent
         testId="check-request-failed"
       />
@@ -684,7 +529,10 @@ export function AboutPanel() {
   // An install refused because the gateway kept running: the error text ends
   // by pointing at the command that stops it, rendered right under it.
   const refusedStopCommand = cardInstallFailed ? gatewayStopCommand(updateState) : null
-  const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardFailed)
+  // The quit-time install keeps the card: the person sees each real stage until
+  // the app quits, which takes the card with it.
+  const cardInstalling = cardState === 'installing'
+  const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardInstalling || cardFailed)
   const cardBusy = cardState === 'available' || cardState === 'downloading'
   const cardReady = cardState === 'downloaded'
   const showsWindowsInstaller = updateState?.installHandoff === 'windows-installer'
@@ -700,6 +548,13 @@ export function AboutPanel() {
   // reports its darwin default everywhere.
   const manualUrl = info?.downloadUrl || null
   const showManualFallback = !!manualUrl && (cardReady || cardFailed)
+  // Whether the running bytes are the followed lane's stable release, so the
+  // release-list fallback keeps or drops the running release's own section.
+  const desktopBytesAreStable = followedLanePublishesRunningBytes({
+    followedChannel: info?.channel,
+    laneAnswered: runningAheadOfLane === true || runningAheadOfLane === false,
+    runningAheadOfLane: runningAheadOfLane === true,
+  })
   const updateCard: React.ReactNode = showUpdateCard ? (
     <div className="p-3 bg-bg rounded-lg border border-border flex flex-col gap-2" data-testid="update-card">
       <div className="flex items-start justify-between gap-3">
@@ -714,12 +569,22 @@ export function AboutPanel() {
           </span>
         </div>
         <div className="shrink-0">
-          {ctaOwnedByRequest ? null : cardReady ? (
-            <Btn primary onClick={dispatchInstall} disabled={installDispatched}>
-              <RefreshCw size={13} className={`lucide-inline ${installDispatched ? 'animate-spin' : ''}`} /> {installMutation.isSuccess
-                ? i18nT('pages.settings.aboutPanel.restarting')
-                : i18nT('pages.settings.aboutPanel.install_update_restart_app')}
-            </Btn>
+          {ctaOwnedByRequest || cardInstalling ? null : cardReady ? (
+            // Armed: the click is done and nothing restarts by itself, so the
+            // control is the plain Restart now (a quit whose install runs).
+            updateArmed ? (
+              canRestartNow && (
+                <Btn primary onClick={restartNow} disabled={restartNowPending} data-testid="update-restart-now">
+                  <RefreshCw size={13} className={`lucide-inline ${restartNowPending ? 'animate-spin' : ''}`} /> {restartNowPending
+                    ? i18nT('pages.settings.aboutPanel.restarting')
+                    : i18nT('components.updateModal.restart_now')}
+                </Btn>
+              )
+            ) : canArmOnQuit && (
+              <Btn primary onClick={dispatchInstall} disabled={installDispatched}>
+                <RefreshCw size={13} className={`lucide-inline ${installDispatched ? 'animate-spin' : ''}`} /> {i18nT('components.updateModal.install_on_quit')}
+              </Btn>
+            )
           ) : (
             <Btn primary onClick={() => downloadMutation.mutate()} disabled={cardBusy || downloadMutation.isPending}>
               {cardBusy || downloadMutation.isPending
@@ -745,12 +610,21 @@ export function AboutPanel() {
           </span>
         </>
       )}
+      {cardInstalling && (
+        <span className="text-[12px] text-muted flex items-start gap-1.5" data-testid="update-install-stage">
+          <RefreshCw size={13} className="lucide-inline animate-spin shrink-0 mt-0.5" />
+          <span>{installStageLine(updateState?.stage, updateState?.version || '')}</span>
+          {/* One line per step; what happens next sits in the info button
+              (docs/decisions/2026-11-26-the-update-panel-is-one-line-and-one-button-per-step.md). */}
+          {updateState?.reopens && <InfoTip text={i18nT('pages.settings.aboutPanel.install_reopens')} />}
+        </span>
+      )}
       {/* askAgent on: the card is the retry surface (Retry / manual link stay
           siblings), and a download holds no user input to lose. */}
       {cardFailed && (
         <ErrorNotice
           variant="inline"
-          message={`${i18nT(cardInstallFailed ? 'pages.settings.aboutPanel.install_failed' : 'pages.settings.aboutPanel.download_failed')}: ${updateErrorText(updateState)}`}
+          message={i18nT(cardInstallFailed ? 'pages.settings.aboutPanel.install_failed_reason' : 'pages.settings.aboutPanel.download_failed_reason', { reason: updateErrorText(updateState) })}
           askAgent
           testId="update-download-error"
         />
@@ -765,29 +639,40 @@ export function AboutPanel() {
       {!cardFailed && downloadMutation.isError && (
         <ErrorNotice
           variant="inline"
-          message={`${i18nT('pages.settings.aboutPanel.download_failed')}: ${i18nT(UPDATE_ERROR_KEYS.unknown)}`}
+          message={i18nT('pages.settings.aboutPanel.download_failed_reason', { reason: i18nT(UPDATE_ERROR_KEYS.unknown) })}
           askAgent
           testId="update-download-request-error"
         />
       )}
-      {!cardFailed && installMutation.isError && (
+      {!cardFailed && installRefused && (
         <ErrorNotice
           variant="inline"
-          message={`${i18nT('pages.settings.aboutPanel.install_failed')}: ${i18nT(UPDATE_ERROR_KEYS.installUnknown)}`}
+          message={i18nT('pages.settings.aboutPanel.install_failed_reason', { reason: i18nT(UPDATE_ERROR_KEYS.installUnknown) })}
           askAgent
           testId="update-install-request-error"
         />
       )}
-      {cardReady && (
-        <span className="text-[12px] text-muted">
-          {/* Once dispatched, the gateway goes down ON PURPOSE and the dashboard
-              disconnects during the platform installer handoff. This line is the
-              last thing the card says, so it must explain what happens next. */}
-          {installDispatched
-            ? i18nT('pages.settings.aboutPanel.installing_quiet_note')
-            : i18nT('pages.settings.aboutPanel.downloaded_and_verified_the_app_restarts_to_fini')}
-          {showsWindowsInstaller && ` ${i18nT('components.updateModal.windows_installer_handoff')}`}
+      {/* A request card that owns the install control hides this card's
+          Install when I quit button, so the note that names it is left out. */}
+      {cardReady && (updateArmed || !canArmOnQuit || !ctaOwnedByRequest) && (
+        <span className="text-[12px] text-muted" data-testid="update-ready-note">
+          {/* Install only arms: nothing goes down or restarts until the user
+              quits, so the line says when it installs, not that it is installing. */}
+          {updateArmed
+            ? i18nT('components.updateModal.armed_installs_on_quit', { version: updateState?.version || '' })
+            : canArmOnQuit
+              ? i18nT('pages.settings.aboutPanel.downloaded_and_verified_installs_on_quit')
+              : i18nT('components.updateModal.armed_app_too_old')}
+          {showsWindowsInstaller && !updateArmed && ` ${i18nT('components.updateModal.windows_installer_handoff')}`}
         </span>
+      )}
+      {cardReady && updateArmed && restartNowFailed && (
+        <ErrorNotice
+          variant="inline"
+          message={i18nT('components.updateModal.restart_now_failed')}
+          askAgent
+          testId="update-restart-error"
+        />
       )}
       {showManualFallback && (
         <span className="text-[12px] text-muted flex items-start gap-1.5 pt-0.5 border-t border-border" data-testid="update-manual-fallback">
@@ -812,9 +697,7 @@ export function AboutPanel() {
           </span>
         </span>
       )}
-      {updateState?.notes ? (
-        <div className="p-2.5 bg-card rounded-md border border-border max-h-40 overflow-y-auto text-[12px] text-text whitespace-pre-wrap">{updateState.notes}</div>
-      ) : null}
+      <AboutPanelUpdateChanges notes={updateState?.notes || ''} version={updateState?.version || ''} runningVersion={info?.version || ''} bytesAreStable={desktopBytesAreStable} desktopLts={info?.channel === 'lts'} />
     </div>
   ) : null
 
@@ -827,11 +710,12 @@ export function AboutPanel() {
   // inside the Electron shell. "Check for updates" flips to "Update to vX" when
   // status.update_available is set; the update itself is gated behind a
   // changelog confirm because applying restarts the gateway.
-  const gwUpdate = useAboutPanelGatewayUpdate(queryClient)
+  const gwUpdate = useAboutPanelGatewayUpdate(queryClient, { checkedAt: lastCheckedAt, status: statusCheckStatus })
+  const gwOfferInstalled = useInstalledAndWaiting(offeredGatewayTarget(gwUpdate, gwStatusLatest))
   const {
-    gwTargetDisplay, gwFound, gwAhead, gwBehind, gwChecked, gwSelfUpdatable, gwChannel,
-    gwChannelError, gwCommand, showConfirm, setShowConfirm, restarting, gwCheck, gwApply,
-    gwChannelMutation,
+    gwTargetDisplay, gwFound, gwAhead, gwBehind, gwSelfUpdatable, gwChannel,
+    gwChannelError, gwCommand, showConfirm, gwCheck,
+    gwChannelMutation, newestIsLocal, newestCheckSucceeded,
   } = gwUpdate
   // Diverged: local commits on top of a moved upstream. `update_available` is
   // false there BY DESIGN (the apply path is a destructive reset), so this is
@@ -839,12 +723,11 @@ export function AboutPanel() {
   // third verdict between "update available" and "up to date". Both counts come
   // from the SAME check response, so this can never mix two checks' answers.
   const gwDiverged = gwAhead > 0 && gwBehind > 0
-  // The badge's diverged verdict: a manual check's counts win once one has
-  // run (they are the newer read of the same backend cache); before that, the
-  // background check's counts from the status push carry the same fact, so a
-  // fresh visit to a diverged install is told the truth without clicking
-  // anything.
-  const heroDiverged = gwChecked ? gwDiverged : statusAhead > 0 && statusBehind > 0
+  // The badge's diverged verdict comes from the newest answer: this tab's own
+  // check while it is the newest, else the background check's counts from the
+  // status push, so a fresh visit to a diverged install is told the truth
+  // without clicking anything, and a later background check is not hidden.
+  const heroDiverged = newestIsLocal ? gwDiverged : statusAhead > 0 && statusBehind > 0
   // Running prerelease bytes? The question is about the BYTES, so it keys on the
   // build's own stamp (`stampedChannel` on desktop, the gateway's
   // version-derived `release_channel`) — a user who just opted INTO insider is
@@ -884,17 +767,15 @@ export function AboutPanel() {
   const isPrerelease = stampedLane === undefined
     ? !!info?.packaged && versionLooksPrerelease(info?.version)
     : !!stampedLane && stampedLane !== 'stable' && !bytesAreTheStableRelease
-  // Update is available if either the redux status flag or the latest check
-  // response says so — EXCEPT when the latest check said diverged. The redux
-  // flag refreshes on the slower WS status push, so for up to one push interval
-  // it can still carry `true` from a check that ran before the checkout gained
-  // local commits; letting it win would offer an Update button whose backend
-  // path is a bare `git pull` — a silent merge into the user's branch. A fresh
-  // diverged verdict therefore outranks the stale flag (fail-safe: withholding
-  // the button is recoverable, a surprise merge is not). `gwFound` needs no
-  // such guard: it is set from the same response as the counts, and a diverged
-  // check reports `update_available: false`.
-  const showUpdate = (updateAvailable && !gwDiverged) || gwFound
+  // Update is available when the NEWEST answer says so: this tab's own check
+  // while it is the newest, else the redux status flag. Never when that answer
+  // is diverged: an Update button there POSTs a bare `git pull` — a silent
+  // merge into the user's branch (fail-safe: withholding the button is
+  // recoverable, a surprise merge is not). `gwFound` is set from the same
+  // response as the counts, and a diverged check reports `update_available:
+  // false`, so the guard only ever bites on the status side.
+  const newestUpdateAvailable = newestIsLocal ? gwFound : updateAvailable
+  const showUpdate = newestUpdateAvailable && !heroDiverged
   // Shared by the check-result line and the confirm modal, so the two surfaces
   // cannot drift while describing the same verdict.
   const gwDivergedText = gwDiverged
@@ -924,7 +805,10 @@ export function AboutPanel() {
   // A manual check's / switch's answer wins; otherwise the background check's,
   // shipped in status. Empty means this layout has no channel to switch.
   const effectiveGwChannel = gwChannel || statusUpdateChannel
-  const showGwChannelSwitcher = !isDesktop && !!effectiveGwChannel
+  // `lts` is the LTS edition's own lane (RFC D11): the backend holds it
+  // there and refuses every switch, and no segment names it. Show it read-only.
+  const gwLtsLane = !isDesktop && effectiveGwChannel === 'lts'
+  const showGwChannelSwitcher = !isDesktop && !!effectiveGwChannel && !gwLtsLane
   // Nightly is not an OFFERABLE destination on any surface. Its builds are
   // untested `main` HEAD, so following that lane is a deliberate install
   // (`cli.sh --channel nightly`), never a one-click flip from a control that
@@ -964,15 +848,6 @@ export function AboutPanel() {
   // the card's notice must say it instead.
   const showInfoError = infoError || (infoRefreshFailed && !updateSwitches.app)
 
-  // Escape closes the confirm dialog (unless an apply/restart is in flight).
-  useEffect(() => {
-    if (!showConfirm) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !gwApply.isPending && !restarting) setShowConfirm(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [showConfirm, gwApply.isPending, restarting, setShowConfirm])
 
   // Gateway-stamped build chips. Hoisted because they render in one of two
   // places: beside the license chip when the lanes agree, or on the gateway's
@@ -992,6 +867,16 @@ export function AboutPanel() {
     </a>
   )
 
+  // Desktop channel controls: shown for an install with a lane its owner reads.
+  const desktopChannelShown = isDesktop && !!channel && !isExternallyManaged && !isGatewayPolicyManaged
+  const desktopChannelSwitchable = !!info?.channelSwitchable && !!desktopApi?.setChannel
+  // Check for updates, wherever the install can check for itself: the desktop
+  // updater's own lane, or a gateway with no update or channel move on screen
+  // (that state offers the update instead).
+  const showCheckButton = isDesktop
+    ? !isExternallyManaged && !updatesDisabled && !isGatewayPolicyManaged
+    : !(showUpdate || channelMovePending)
+
   return (
     <>
       <Card style={HERO_BG}>
@@ -1010,7 +895,7 @@ export function AboutPanel() {
               <span className="text-[19px] font-extrabold tracking-tight text-text-strong">{botName || 'Kiro Crew'}</span>
               <span className="text-[12px] font-mono font-semibold text-accent rounded-full px-2.5 py-0.5 border" style={ACCENT_TINT}
                     title={versionLanesDiffer ? i18nT('pages.settings.aboutPanel.app_lane_title') : undefined}
-                    data-testid="about-version">
+                    data-testid="about-version" data-setting-label={i18nT('pages.settings.aboutPanel.version_label')}>
                 {versionLanesDiffer && (
                   <span className="font-sans font-medium text-muted mr-1" data-testid="about-version-lane">{i18nT('pages.settings.aboutPanel.app_lane_label')}</span>
                 )}
@@ -1021,15 +906,26 @@ export function AboutPanel() {
                 // stale `true` from a check that predates the local commits
                 // must not paint "Update available" beside the divergence
                 // warning below — the exact half-truth the neutral branch's
-                // comment forbids. A manual check's counts win once one has
-                // run; the status push's counts cover the first visit.
+                // comment forbids. The counts come from the newest answer,
+                // this tab's check or the status push.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-diverged">
                     <GitBranch size={11} className="lucide-inline" aria-hidden /> {i18nT('pages.settings.aboutPanel.diverged')}</span>
-                : updateAvailable
+                // The offered version is installed or armed and waits for a restart:
+                // the same status fact the Updates card reads, worded as the header
+                // pill words each state.
+                : newestUpdateAvailable && gwOfferInstalled
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}>
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    data-testid={gwOfferInstalled === 'armed' ? 'hero-update-armed' : 'hero-update-ready'}>
+                    <RefreshCw size={11} className="lucide-inline" aria-hidden /> {i18nT(gwOfferInstalled === 'armed'
+                      ? 'components.updatePill.update_when_i_restart'
+                      : 'components.updatePill.update_ready')}</span>
+                : newestUpdateAvailable
+                ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    data-testid="hero-update-available">
                     <ArrowUp size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.update_available')}</span>
                 // The followed lane has never published these bytes, so this
                 // install is not on it yet. Outranks "Up to date", which is what
@@ -1044,18 +940,22 @@ export function AboutPanel() {
                 // "not on stable" reads as an upgrade already under way. Same
                 // warn pill (it IS an attention state), non-directional icon.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-channel-move-pending">
                     <AlertCircle size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.not_on_channel_yet', { channel: effectiveGwChannel })}</span>
-                : (gwChecked || statusChecked)
+                : newestCheckSucceeded
                   ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                      style={{ color: 'var(--ok)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
+                      style={{ color: 'var(--ok-text)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
                       data-testid="hero-up-to-date">
                     <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: 'var(--ok)' }} /> {i18nT('pages.settings.aboutPanel.up_to_date')}</span>
-                  // No verdict yet (never checked, or the check failed). A green
-                  // "Up to date" here is the same half-truth the check contract
-                  // kills: it would sit beside a red "Couldn't check for updates"
-                  // on this very screen. Stay neutral until something is known.
+                  // No verdict yet. A green "Up to date" here is the same
+                  // half-truth the check contract kills: it would sit beside a
+                  // red "Couldn't check for updates" on this very screen. "Not
+                  // checked yet" only while no check has run: the backend stamps
+                  // `update_last_checked_at` on a failed check too, and the card
+                  // below shows that failure, so the pill must not deny it ran.
+                  : lastCheckedAt
+                  ? null
                   : <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5 text-muted bg-bg-accent"
                       data-testid="hero-not-checked">
                     <span className="w-1.5 h-1.5 rounded-full inline-block bg-muted" /> {i18nT('pages.settings.aboutPanel.not_checked_yet')}</span>
@@ -1102,8 +1002,100 @@ export function AboutPanel() {
           </span>
         </div>
 
-        {isDesktop && channel && !isExternallyManaged && !isGatewayPolicyManaged && (
-          info?.channelSwitchable && desktopApi?.setChannel ? (
+        {/* The read-only channel and the Check button sit with the version they
+            describe. The Updates card below holds what changes it: the channel
+            switcher, the update itself and the auto-update switch. */}
+        {desktopChannelShown && !desktopChannelSwitchable && (
+          <Row label={i18nT('pages.settings.aboutPanel.update_channel')}>
+              {info?.channelLockedByPolicy ? (
+                <span className="inline-flex items-center gap-2">
+                  {channelLabel(channel)}
+                  {/* A build that cannot follow the required channel names both:
+                      the lane it is on, and the one the policy requires. */}
+                  {info.requiredChannel && info.requiredChannel !== channel && (
+                    <span className="text-muted" data-testid="channel-requires">
+                      {i18nT('pages.settings.aboutPanel.update_channel_requires', { channel: info.requiredChannel })}
+                    </span>
+                  )}
+                  {/* Only an LTS build requires a channel, and no policy moves it. */}
+                  <LockedByPolicyBadge setByEdition />
+                </span>
+              ) : channel}
+          </Row>
+        )}
+        {gwLtsLane && (
+          <div data-testid="gateway-channel-locked">
+            <Row label={i18nT('pages.settings.aboutPanel.update_channel')}>
+              <span className="inline-flex items-center gap-2">
+                {channelLabel(effectiveGwChannel)}
+                {/* `lts` is the edition's own channel; no policy moves it. */}
+                <LockedByPolicyBadge setByEdition />
+              </span>
+            </Row>
+          </div>
+        )}
+        {showCheckButton && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Btn
+              primary={isDesktop}
+              onClick={() => (isDesktop ? checkMutation.mutate() : gwUpdate.gwCheck.mutate())}
+              disabled={isDesktop ? checking || cardInstalling : gwUpdate.gwCheck.isPending}
+              data-testid="about-check-for-updates"
+            >
+              <RefreshCw size={13} className={`lucide-inline ${(isDesktop ? checking : gwUpdate.gwCheck.isPending) ? 'animate-spin' : ''}`} /> {i18nT('pages.settings.aboutPanel.check_for_updates')}
+            </Btn>
+            {/* The gateway's check time, so only where this button checks the gateway. */}
+            {!isDesktop && lastCheckedAt ? (
+              <span className="text-[12px] text-muted" data-testid="about-last-checked">
+                {i18nT('pages.settings.aboutPanel.last_checked_ago', { ago: fmtRelative(lastCheckedAt * 1000) })}
+              </span>
+            ) : null}
+          </div>
+        )}
+        {isPrerelease && (
+          // NOT behind the disclosure: a user already running prerelease bytes
+          // is exactly who must see the ask, and hiding it behind a click means
+          // the people whose bug reports matter most never read it.
+          //
+          // NOT gated on `isDesktop` either, which is what it used to be: a
+          // wheel install is a first-class insider/nightly lane (release.yml
+          // publishes to cli/<channel>/), and gating on the desktop shell meant
+          // every CLI prerelease user — the ones with no updater and no app
+          // menu — saw nothing here at all.
+          // Deliberately NOT warn-tinted with an alert triangle: a first-time
+          // reader took that as "something is wrong with my installation" and
+          // was reluctant to click a link inside it. This is a request for help,
+          // so it speaks in the app's own accent voice, and the anchor names
+          // GitHub because the destination is a new-issue form — a surprise
+          // worth spending four words to avoid.
+          <div className="mt-3 flex items-start gap-2 p-2.5 rounded-lg border border-border bg-[var(--accent-subtle)] text-[12px]"
+               data-testid="prerelease-report-note">
+            <Bug size={13} className="lucide-inline shrink-0 mt-0.5 text-accent" />
+            <span className="text-text leading-relaxed">
+              {/* ONE catalog string carrying the anchor: splitting it into
+                  fragments around the link would lock every language into
+                  English clause order. `Trans` (not a hand-rolled split on a
+                  mustache literal) is what lets the translator move the anchor
+                  to wherever the target grammar needs it. */}
+              <Trans
+                i18nKey="pages.settings.aboutPanel.prerelease_report_prompt"
+                components={{
+                  // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                  report: <a href={reportIssueUrl()} target="_blank" rel="noreferrer" className="text-accent hover:underline" />,
+                }}
+              />
+            </span>
+          </div>
+        )}
+        {isDesktop && info?.platform && <Row label={i18nT('pages.settings.aboutPanel.platform')}>{info.platform}</Row>}
+      </Card>
+
+      <Card>
+        <CardTitle><RefreshCw size={15} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.updates')}</CardTitle>
+        {/* The channel controls open the card: switching lanes is how the next
+            update is chosen, and the pending-move note below them points at the
+            installer command further down this card. */}
+        {desktopChannelShown && desktopChannelSwitchable && (
             <div className="flex flex-col" data-testid="channel-switcher" data-setting-label={i18nT('pages.settings.aboutPanel.update_channel')}>
               <div className="flex items-center justify-between py-1.5 text-sm gap-3">
                 <div className="flex flex-col items-start min-w-0">
@@ -1129,9 +1121,10 @@ export function AboutPanel() {
                 <div className="shrink-0 flex items-center gap-2">
                   {channelMutation.isPending && <RefreshCw size={13} className="lucide-inline animate-spin text-muted" />}
                   <SegmentedControl
-                    segments={[{ key: 'stable', label: i18nT('pages.settings.aboutPanel.stable') }, { key: 'insider', label: i18nT('pages.settings.aboutPanel.insider') }]}
+                    // No channel move while an install runs: the move re-checks the feed.
+                    segments={[{ key: 'stable', label: i18nT('pages.settings.aboutPanel.stable'), disabled: cardInstalling }, { key: 'insider', label: i18nT('pages.settings.aboutPanel.insider'), disabled: cardInstalling }]}
                     value={channel === 'insider' ? 'insider' : 'stable'}
-                    onChange={next => { if (next !== channel && !channelMutation.isPending) channelMutation.mutate(next) }}
+                    onChange={next => { if (next !== channel && !channelMutation.isPending && !cardInstalling) channelMutation.mutate(next) }}
                     layoutId="update-channel"
                     // Both lanes stay visible: the wrapper is shrink-0 (so the
                     // responsive measurement would be circular) and Card's
@@ -1174,23 +1167,6 @@ export function AboutPanel() {
                 />
               )}
             </div>
-          ) : (
-            <Row label={i18nT('pages.settings.aboutPanel.update_channel')}>
-              {info?.channelLockedByPolicy ? (
-                <span className="inline-flex items-center gap-2">
-                  {channel}
-                  {/* A build that cannot follow the required channel names both:
-                      the lane it is on, and the one the policy requires. */}
-                  {info.requiredChannel && info.requiredChannel !== channel && (
-                    <span className="text-muted" data-testid="channel-requires">
-                      {i18nT('pages.settings.aboutPanel.update_channel_requires', { channel: info.requiredChannel })}
-                    </span>
-                  )}
-                  <LockedByPolicyBadge />
-                </span>
-              ) : channel}
-            </Row>
-          )
         )}
         {showGwChannelSwitcher && (
           // Gateway (CLI / wheel / cloud source) channel switcher: the same two
@@ -1321,52 +1297,12 @@ export function AboutPanel() {
                 <AlertCircle size={13} className="lucide-inline shrink-0 text-warn" />
                 <span>{i18nT('pages.settings.aboutPanel.channel_explainer_gateway_switch_note_version', {
                   channel: effectiveGwChannel,
-                  version: gwTargetDisplay || gwStatusLatestDisplay,
+                  version: (newestIsLocal ? gwTargetDisplay : '') || gwStatusLatestDisplay,
                 })}</span>
               </span>
             )}
           </div>
         )}
-        {isPrerelease && (
-          // NOT behind the disclosure: a user already running prerelease bytes
-          // is exactly who must see the ask, and hiding it behind a click means
-          // the people whose bug reports matter most never read it.
-          //
-          // NOT gated on `isDesktop` either, which is what it used to be: a
-          // wheel install is a first-class insider/nightly lane (release.yml
-          // publishes to cli/<channel>/), and gating on the desktop shell meant
-          // every CLI prerelease user — the ones with no updater and no app
-          // menu — saw nothing here at all.
-          // Deliberately NOT warn-tinted with an alert triangle: a first-time
-          // reader took that as "something is wrong with my installation" and
-          // was reluctant to click a link inside it. This is a request for help,
-          // so it speaks in the app's own accent voice, and the anchor names
-          // GitHub because the destination is a new-issue form — a surprise
-          // worth spending four words to avoid.
-          <div className="flex items-start gap-2 p-2.5 rounded-lg border border-border bg-[var(--accent-subtle)] text-[12px]"
-               data-testid="prerelease-report-note">
-            <Bug size={13} className="lucide-inline shrink-0 mt-0.5 text-accent" />
-            <span className="text-text leading-relaxed">
-              {/* ONE catalog string carrying the anchor: splitting it into
-                  fragments around the link would lock every language into
-                  English clause order. `Trans` (not a hand-rolled split on a
-                  mustache literal) is what lets the translator move the anchor
-                  to wherever the target grammar needs it. */}
-              <Trans
-                i18nKey="pages.settings.aboutPanel.prerelease_report_prompt"
-                components={{
-                  // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
-                  report: <a href={reportIssueUrl()} target="_blank" rel="noreferrer" className="text-accent hover:underline" />,
-                }}
-              />
-            </span>
-          </div>
-        )}
-        {isDesktop && info?.platform && <Row label={i18nT('pages.settings.aboutPanel.platform')}>{info.platform}</Row>}
-      </Card>
-
-      <Card>
-        <CardTitle><RefreshCw size={15} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.updates')}</CardTitle>
         {isDesktop ? (<>
           {isExternallyManaged ? (
             // The marker's owner (a distro/enterprise package manager) replaces
@@ -1455,10 +1391,9 @@ export function AboutPanel() {
                   runningVersion={gatewayVersion}
                   gwDiverged={gwDiverged}
                   gwDivergedText={gwDivergedText}
-                  lastCheckedAt={lastCheckedAt}
-                  checkIntervalSecs={checkIntervalSecs}
                   botName={botName}
                   autoUpdateSwitch={null}
+                  restartControls={!desktopRestart.available}
                 />
               )}
             </>
@@ -1502,14 +1437,6 @@ export function AboutPanel() {
                   </div>
                 </div>
               )}
-              <p className="text-sm text-muted">
-                {botName || 'Kiro Crew'} {i18nT('pages.settings.aboutPanel.checks_for_updates_automatically_you_can_also_ch')}
-              </p>
-              <div>
-                <Btn primary onClick={() => checkMutation.mutate()} disabled={checking}>
-                  <RefreshCw size={13} className={`lucide-inline ${checking ? 'animate-spin' : ''}`} /> {i18nT('pages.settings.aboutPanel.check_for_updates')}
-                </Btn>
-              </div>
               {status && <div className="text-[13px]">{status}</div>}
               {/* The followed lane has never published these bytes (the running
                   build is ahead of its feed), so "up to date" above is about the
@@ -1552,23 +1479,24 @@ export function AboutPanel() {
                 <AgentUpdateRequestCard
                   request={pendingAgentRequest}
                   foundVersion={updateState?.version}
-                  busy={agentInstallArmed || cardBusy || installDispatched}
+                  busy={agentInstallArmed || cardBusy || installDispatched || cardInstalling}
                   panelError={agentRequestPanelError}
                   onInstall={installFromAgentRequest}
                   onDeclined={() => agentRequest.refetch()}
                 />
               )}
               {updateCard}
-              {/* The card's update-info notice already reports a failed read. */}
-              {updateSwitches.app && <AppAutoDownloadSwitch />}
+              {/* The one overnight switch: the app's own updater reads the same
+                  key, so where it owns this install the row is drawn here. With
+                  the gateway's row drawn below as well, that one is it. */}
+              {updateSwitches.app && !updateSwitches.gateway && <GatewayAutoUpdateSwitch desktopOwned />}
             </div>
           )}
           {/* Outside the app updater's branches on purpose: a gateway the app
               does not own (a reused cli.sh service, an SSH-forwarded one)
               installs on its own switch whatever this build's updater says.
-              On a policy-governed install the switch still controls whether
-              the provider's apply command runs unattended, as the existing
-              WhatsNewAutoUpdateToggle comment documents. */}
+              On a policy-governed install the switch is still drawn, so the
+              person sees what the overnight update does there. */}
           {updateSwitches.gateway && (
             <GatewayAutoUpdateSwitch
               sectionHeading={isDesktop && !isGatewayPolicyManaged
@@ -1579,6 +1507,46 @@ export function AboutPanel() {
                 : undefined}
             />
           )}
+          {/* The one notice of an overnight install that did not come in, so the
+              person learns why here; the next night tries it again. */}
+          {overnightFailed && (
+            <ErrorNotice
+              variant="inline"
+              message={i18nT('pages.settings.aboutPanel.overnight_update_did_not_come_in', { version: overnightFailed })}
+              askAgent
+              testId="overnight-update-failed"
+            />
+          )}
+          {installRetryFailed && (
+            // One line and the one way forward: Install again runs the same
+            // check Check for updates does, which brings the update card back.
+            // Install again shows only where Check for updates would (an
+            // updater that can check); the notice and the hand-off stay either way.
+            <ErrorNotice
+              message={i18nT('pages.settings.aboutPanel.install_retry_failed', { version: installRetryFailed })}
+              testId="update-install-retry-failed"
+              askAgent
+              actions={showCheckButton && (
+                <Btn
+                  className="whitespace-nowrap"
+                  disabled={checking || cardInstalling}
+                  onClick={() => checkMutation.mutate()}
+                  data-testid="update-install-again"
+                >
+                  {i18nT('pages.settings.aboutPanel.install_again')}
+                </Btn>
+              )}
+            />
+          )}
+          {/* Last of the update switches, in every desktop window: the
+              reminders exist whichever updater owns the install. */}
+          <UpdateRemindersSwitch />
+          {/* Outside the updater branches for the same reason: restarting is
+              not updating, so an externally managed or dev build gets it too.
+              Where it shows, the gateway-update body above draws no restart of
+              its own, so the card has one; where the app does not run the
+              gateway (an adopted one), that body keeps its own. */}
+          <DesktopGatewayRestartRow state={desktopRestart} disabled={cardInstalling} />
         </>) : (
           <AboutPanelGatewayUpdates
             gwUpdate={gwUpdate}
@@ -1595,33 +1563,26 @@ export function AboutPanel() {
             runningVersion={gatewayVersion}
             gwDiverged={gwDiverged}
             gwDivergedText={gwDivergedText}
-            lastCheckedAt={lastCheckedAt}
-            checkIntervalSecs={checkIntervalSecs}
             botName={botName}
-            autoUpdateSwitch={<GatewayAutoUpdateSwitch />}
+            autoUpdateSwitch={<><GatewayAutoUpdateSwitch /><UpdateRemindersSwitch /></>}
           />
         )}
 
-        {/* The full changelog used to be inlined here, open by default. It grows
-            without bound while this card's job -- stating the identity of this
-            install -- is bounded to one screen forever, so the archive moved to
-            its own Releases panel and this is the link to it. See
-            pages/settings/ReleasesPanel.tsx. */}
-        <div className="mt-3 pt-3 border-t border-border">
-          <SettingsLink
-            tab="releases"
-            className="text-[13px] text-accent hover:underline inline-flex items-center gap-1.5"
-          >
-            <History size={13} className="lucide-inline" aria-hidden="true" />
-            {i18nT('pages.settings.aboutPanel.view_all_releases')}
-          </SettingsLink>
-        </div>
+        {/* Directly under the update controls, never a pop-up. */}
+        <AboutPanelUpcomingUpdate />
       </Card>
+
+      {/* Installed apps' own updates, beside the gateway's: same page a user
+          opens to decide how this install stays current. */}
+      <AppUpdatesSection />
 
       {/* Web update confirm — shows the changelog, then applies (which restarts the gateway). */}
       {showConfirm && (
         <AboutPanelUpdateConfirm gwUpdate={gwUpdate} gwDiverged={gwDiverged} gwDivergedText={gwDivergedText} runningVersion={gatewayVersion} />
       )}
+
+      {/* The running release's notes, then a capped list of earlier ones. */}
+      <ReleasesPanel />
 
       <ReportProblemCard />
     </>

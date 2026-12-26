@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
@@ -51,14 +52,6 @@ _MATERIALIZED_AGENTS_READY = False
 # INSTALLED snapshot, which a later partial scan may have replaced since the
 # refresh that called it scanned (see :func:`reset_dangling_default_agent`).
 _MATERIALIZED_COMPLETE = False
-
-# The stems of the user-level specs the installed snapshot's scan skipped because
-# they did not parse, an empty set for a complete scan. ``None`` before any
-# snapshot lands, when that scan failed to list or read a user-level spec or to
-# read every crewmate spec, so what it skipped may change without an edit, and
-# when it skipped more than ``_MATERIALIZED_SEEN_MAX`` specs.
-# Published with the snapshot, under the same lock.
-_MATERIALIZED_SKIPPED: frozenset[str] | None = None
 
 # Every name a landed snapshot or a publish has let a binding dispatch in this
 # process: declared names and the file names mapped to one. Updated in place,
@@ -108,6 +101,24 @@ _MATERIALIZED_REFRESH_APPLIED = 0
 # for a lookup: the read path stays lock-free, which is the whole point of the
 # snapshot.
 _MATERIALIZED_AGENTS_LOCK = threading.Lock()
+# The memo of :func:`refresh_materialized_agents`: the pinned revision of both
+# agents directories and the publish count a scan read, with the ticket of the
+# snapshot that scan installed. A call whose key and installed ticket both still
+# match skips its scan. The ticket is ``None`` when that scan could not be
+# reused, so the reason is logged once per key rather than once per call.
+# ``None`` until a scan lands under a provable key.
+_MemoKey = tuple[str, bytes, str, bytes, int]
+_MATERIALIZED_MEMO: tuple[_MemoKey, int | None] | None = None
+# Held across the memo check and the scan, never across the heal. A second
+# caller waits for the scan in flight and then reuses it when nothing it reads
+# moved; callers whose inputs keep moving scan one after another. Readers of the
+# snapshot take only _MATERIALIZED_AGENTS_LOCK, so they never wait on a scan.
+# Reentrant, so a refresh reached from inside a scan on the same thread (a lazy
+# build) does not deadlock; the refresh tickets then discard the older view.
+_MATERIALIZED_REFRESH_FLIGHT = threading.RLock()
+# Refreshes that reused the installed snapshot, and those that scanned. Updated
+# in place under _MATERIALIZED_AGENTS_LOCK.
+_MATERIALIZED_SCAN_COUNTS: dict[str, int] = {"hits": 0, "misses": 0}
 
 
 def _report_dropped(what: str, dropped: int, *, scope: str = "") -> None:
@@ -241,7 +252,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             # runs off the loop and reads every spec, and the bounded gate would
             # send each one to the resolver pool again.
             data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
-        except (ValueError, OSError) as exc:
+        except (ValueError, RecursionError, OSError) as exc:
             # Its agent may be one this scan now leaves out; the scan is partial.
             _SCAN_STATE.complete = False
             skipped.append(af.stem)
@@ -251,8 +262,8 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
         # Skip stray non-object JSON a user may have dropped in the dir. The
         # filename stem is only trusted AFTER the file parses as an agent config:
         # naming an unparseable file dispatchable would hand kiro-cli a name it
-        # cannot load, and it would fall back to its own default silently — the
-        # same invisible mismatch this whole change removes.
+        # cannot load, and it would fall back to its own default silently, an
+        # invisible mismatch.
         if not isinstance(data, dict):
             continue
         # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
@@ -290,7 +301,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             dropped += 1
             continue
         kept[stem] = name
-    # Scoped by the directory scanned: ``refresh_materialized_agents`` now scans
+    # Scoped by the directory scanned: ``refresh_materialized_agents`` scans
     # TWO directories (user-level, then the mate scope) per refresh, each with
     # its own independent bound/drop count. Without this scope, the two scans'
     # reports would clobber one shared dedup slot and an unchanged user-level
@@ -325,18 +336,130 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
     missing from that snapshot while its file is still on disk.
 
     Consequence worth stating plainly: editing an existing config IN PLACE — say
-    renaming its ``name`` field by hand — refreshes nothing, so that new name
-    stays undispatchable until the next registration or gateway boot. Hand-editing
-    is not how an app agent is meant to appear (``_register_agents`` is), and the
-    alternative is filesystem work on the loop, so the staleness is accepted
-    rather than papered over with a per-file stat.
+    renaming its ``name`` field by hand — refreshes nothing by itself, so that new
+    name stays undispatchable until the next refresh (a registration, a catalog
+    fetch, a pick that misses: :func:`rescan_before_refusal`) or gateway boot.
+    Hand-editing is not how an app agent is meant to appear (``_register_agents``
+    is), and the alternative is filesystem work on the loop, so the staleness is
+    accepted rather than papered over with a per-file stat.
 
-    Returns ``True`` when this scan's snapshot was installed, ``False`` when the
-    scan raised or a refresh that started later had already landed.
+    The scan is skipped while nothing it reads has moved: both directories'
+    :func:`agents_dir_revision` and the publish count are the same as when the
+    installed snapshot's own scan read them (:func:`_refresh_or_reuse`). Every
+    caller shares that memo, and the heal runs on a reuse as on a scan.
+
+    Returns ``True`` when this call's snapshot was installed or the installed one
+    was reused, ``False`` when the scan raised or a refresh that started later
+    had already landed.
+    """
+    with _MATERIALIZED_REFRESH_FLIGHT:
+        landed, complete = _refresh_or_reuse()
+    # Only a snapshot that read every spec may heal: one that skipped a file it
+    # could not read or parse is missing that file's agent while the file is
+    # still there, and the reset it would make is durable. Outside the flight
+    # lock, because the reset writes config.json and a lazy build can wait on the
+    # flight lock while holding the config lock.
+    if heal_default and complete:
+        reset_dangling_default_agent()
+    return landed
+
+
+def _memo_key(*, fresh: bool = False) -> _MemoKey | None:
+    """What a scan reads, pinned: both directories' revisions and the publish count.
+
+    ``None`` when a revision cannot be proved (the memo is off, a symlinked spec,
+    too many young entries, an unlistable directory), so the scan always runs.
+    Never raises: the refresh it keys never does, and an unprovable key costs
+    only the scan.
+
+    The key read before a scan is the revision shared with every other holder, or on
+    Windows the latest walk's while the listing still matches it
+    (:func:`~kiro_crew.agent_discovery.recent_agents_dir_revision`); the one read
+    after it is *fresh*, so a write during the scan moves it.
+    """
+    # Deferred: agent_discovery imports the config package.
+    from kiro_crew.agent_discovery import (
+        _revision_pin,
+        fresh_agents_dir_revision,
+        recent_agents_dir_revision,
+    )
+
+    revision = fresh_agents_dir_revision if fresh else recent_agents_dir_revision
+    try:
+        user_dir, mate_dir = kiro_agents_dir(), mate_agents_dir()
+        user = revision(user_dir)
+        mate = revision(mate_dir)
+    except Exception:  # noqa: BLE001 -- an unprovable key scans, as before the memo
+        logger.debug("agent snapshot memo key unavailable", exc_info=True)
+        return None
+    if user is None or mate is None:
+        return None
+    return (
+        str(user_dir),
+        _revision_pin(user),
+        str(mate_dir),
+        _revision_pin(mate),
+        _MATERIALIZED_AGENTS_GENERATION,
+    )
+
+
+def _refresh_or_reuse() -> tuple[bool, bool]:
+    """One refresh under the flight lock: ``(landed or reused, snapshot complete)``.
+
+    Reuses the installed snapshot when the key matches the one its scan was
+    memoized under and no other scan has landed since. Otherwise scans, and
+    memoizes the result only when the key was the same before and after the
+    scan (no write landed meanwhile) and nothing the scan skipped can change
+    without an edit: a spec that did not parse fails the same way on the same
+    bytes, while a failed read or listing can pass a moment later.
+    """
+    global _MATERIALIZED_MEMO
+    key = _memo_key()
+    with _MATERIALIZED_AGENTS_LOCK:
+        if key is not None and _MATERIALIZED_MEMO == (key, _MATERIALIZED_REFRESH_APPLIED):
+            _MATERIALIZED_SCAN_COUNTS["hits"] += 1
+            return True, _MATERIALIZED_COMPLETE
+        _MATERIALIZED_SCAN_COUNTS["misses"] += 1
+    started = time.perf_counter()
+    landed, complete, reusable, ticket = _scan_and_install()
+    logger.debug(
+        "agent snapshot scan took %.1f ms (landed=%s, hits=%d, misses=%d)",
+        (time.perf_counter() - started) * 1000,
+        landed,
+        _MATERIALIZED_SCAN_COUNTS["hits"],
+        _MATERIALIZED_SCAN_COUNTS["misses"],
+    )
+    if not landed:
+        # The installed snapshot is the one before this call, or a later scan's,
+        # and the memo still describes it.
+        return False, False
+    after = _memo_key(fresh=True) if key is not None else None
+    with _MATERIALIZED_AGENTS_LOCK:
+        memoize = reusable and after == key and ticket == _MATERIALIZED_REFRESH_APPLIED
+        declined = key is not None and not memoize and _MATERIALIZED_MEMO != (key, None)
+        if key is None:
+            _MATERIALIZED_MEMO = None
+        else:
+            _MATERIALIZED_MEMO = (key, ticket if memoize else None)
+    if declined:
+        logger.info(
+            "agent snapshot scan not memoized (reusable=%s, inputs moved=%s)",
+            reusable,
+            after != key,
+        )
+    return True, complete
+
+
+def _scan_and_install() -> tuple[bool, bool, bool, int]:
+    """Scan both agents directories and install the snapshot.
+
+    Returns ``(landed, complete, reusable, ticket)``: whether the snapshot was
+    installed, whether its user-level scan read every spec, whether every spec
+    either scan skipped was one that did not parse (so the same bytes skip it
+    again), and this scan's ticket.
     """
     global _MATERIALIZED_AGENTS, _MATERIALIZED_AGENTS_READY, _MATERIALIZED_REFRESH_ISSUED
     global _MATERIALIZED_REFRESH_APPLIED, _MATERIALIZED_COMPLETE, _MATERIALIZED_MATE_ONLY
-    global _MATERIALIZED_SKIPPED
     with _MATERIALIZED_AGENTS_LOCK:
         generation_at_start = _MATERIALIZED_AGENTS_GENERATION
         _MATERIALIZED_REFRESH_ISSUED += 1
@@ -367,6 +490,8 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
         _SCAN_STATE.complete = True
         mate_names, mate_stems = _scan_materialized_index(mate_agents_dir())
         mate_complete = bool(getattr(_SCAN_STATE, "complete", True))
+        mate_listed = getattr(_SCAN_STATE, "skipped", None) is not None
+        mate_read_failed = bool(getattr(_SCAN_STATE, "read_failed", False))
         _SCAN_STATE.complete = complete_after_user
         # The mate conductor and worker live in that folder too
         # (``agent_files.MATE_SERVICE_AGENT_FILENAMES``): declared agents, never a
@@ -378,9 +503,15 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
         snapshot = frozenset(snapshot | mate_names)
         stems = {**mate_stems, **stems}
         scan_complete = complete_after_user
+        reusable = (
+            skipped_user is not None
+            and not user_read_failed
+            and mate_listed
+            and not mate_read_failed
+        )
     except Exception:  # noqa: BLE001 — a refresh failure only costs a fallback
         logger.debug("Failed to refresh materialized agent names", exc_info=True)
-        return False
+        return False, False, False, my_ticket
     with _MATERIALIZED_AGENTS_LOCK:
         if my_ticket < _MATERIALIZED_REFRESH_APPLIED:
             # A refresh that started AFTER this one already applied, so this view
@@ -388,7 +519,7 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
             # scan — resurrecting an agent deleted in between, whose config is gone
             # from disk. Drop it; the newer snapshot already reflects reality.
             logger.debug("Discarding out-of-order materialized agent refresh")
-            return False
+            return False, False, False, my_ticket
         if _MATERIALIZED_AGENTS_GENERATION != generation_at_start:
             # A registration published while this scan was in flight, so the scan
             # may have globbed the directory before that write landed. Replacing
@@ -441,23 +572,6 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
         # once for the whole of what it declares.
         _remember_seen([*snapshot, *stems])
         _MATERIALIZED_COMPLETE = scan_complete
-        # Bounded like the other retained maps: past the bound the set is not
-        # kept at all (``None``, so no caller memoizes on it), never truncated,
-        # because a truncated set would compare equal across different skips.
-        skipped_over = (
-            len(skipped_user) - _MATERIALIZED_SEEN_MAX
-            if skipped_user is not None and len(skipped_user) > _MATERIALIZED_SEEN_MAX
-            else 0
-        )
-        _report_dropped("skipped spec stem(s)", skipped_over)
-        _MATERIALIZED_SKIPPED = (
-            frozenset(skipped_user)
-            if skipped_user is not None
-            and not skipped_over
-            and not user_read_failed
-            and mate_complete
-            else None
-        )
         _MATERIALIZED_AGENTS_READY = True
         _MATERIALIZED_REFRESH_APPLIED = my_ticket
     # An app install/upgrade that rewrote agent JSON just landed in the snapshot;
@@ -470,12 +584,7 @@ def refresh_materialized_agents(*, heal_default: bool = False) -> bool:
         invalidate_include_crew_context_cache()
     except Exception:  # noqa: BLE001 — best-effort; a stale flag is not fatal
         logger.debug("Failed to invalidate includeCrewContext cache", exc_info=True)
-    # Only a scan that read every spec may heal: one that skipped a file it could
-    # not read or parse is missing that file's agent while the file is still
-    # there, and the reset it would make is durable.
-    if heal_default and scan_complete:
-        reset_dangling_default_agent()
-    return True
+    return True, scan_complete, reusable, my_ticket
 
 
 def _removal_evidence() -> tuple[frozenset[str] | None, frozenset[str], bool]:
@@ -497,39 +606,32 @@ def materialized_snapshot_complete() -> bool:
 
     A pure in-memory read, safe on the event loop. ``False`` before the first
     refresh lands, and after one that skipped a spec it could not read: a name
-    missing then may still have its file on disk, so a caller about to fail a
-    turn on that miss rescans once off the loop first (``_turn_admit``).
+    missing then may still have its file on disk.
     """
     return _MATERIALIZED_COMPLETE
 
 
-def materialized_agents_generation() -> int:
-    """How many publishes have landed in the snapshot, a pure in-memory read.
+async def rescan_before_refusal() -> bool:
+    """Refresh the snapshot once off the loop before refusing an agent that did not resolve.
 
-    A publish adds names without a scan, so a caller that skips a rescan while
-    the agents directories are unchanged also compares this.
+    A spec written outside the in-process writers (by hand, by kiro-cli) is on disk
+    but not in a warm snapshot, and the first scan in a process keeps no name for
+    a spec it could not read. The refresh reuses the snapshot while nothing it
+    reads has moved, so a miss with no new file costs a listing of the agents
+    directories and a stat per spec; a revision it cannot prove scans, as a
+    catalog fetch does. ``True`` when the refresh ran, so the caller resolves
+    again. Never raises: a failed rescan leaves the caller's refusal in place.
     """
-    return _MATERIALIZED_AGENTS_GENERATION
+    from kiro_crew.executors import discovery_executor
 
-
-def materialized_refresh_ticket() -> int:
-    """The ticket of the refresh whose scan the installed snapshot came from.
-
-    Every scan that lands moves it, whoever called the refresh, so with the
-    publish count it names the installed snapshot. A pure in-memory read.
-    """
-    return _MATERIALIZED_REFRESH_APPLIED
-
-
-def materialized_skipped_stems() -> frozenset[str] | None:
-    """The user-level spec stems the installed snapshot's scan skipped.
-
-    Empty for a complete scan. ``None`` when no snapshot has landed, when its
-    scan failed a listing or a read (only a spec that did not parse is named),
-    did not read every crewmate spec, or skipped more than
-    ``_MATERIALIZED_SEEN_MAX`` specs. A pure in-memory read.
-    """
-    return _MATERIALIZED_SKIPPED
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), refresh_materialized_agents
+        )
+    except Exception:  # noqa: BLE001 -- the caller refuses as it would without the scan
+        logger.warning("agent snapshot rescan before a refusal failed", exc_info=True)
+        return False
+    return True
 
 
 def reset_dangling_default_agent() -> bool:
@@ -826,6 +928,20 @@ def publish_mate_agents(names: Iterable[str]) -> None:
         _MATERIALIZED_AGENTS = frozenset(_MATERIALIZED_AGENTS | fresh)
         _remember_seen(fresh)
         _MATERIALIZED_AGENTS_READY = True
+        _MATERIALIZED_AGENTS_GENERATION += 1
+
+
+def retract_mate_agent(name: str) -> None:
+    """Undo :func:`publish_mate_agents` for *name*, whose crewmate file was removed.
+
+    Only a crewmate-only entry is dropped; a name the user level declares stays.
+    """
+    global _MATERIALIZED_AGENTS, _MATERIALIZED_AGENTS_GENERATION, _MATERIALIZED_MATE_ONLY
+    with _MATERIALIZED_AGENTS_LOCK:
+        if name not in _MATERIALIZED_MATE_ONLY:
+            return
+        _MATERIALIZED_MATE_ONLY = _MATERIALIZED_MATE_ONLY - {name}
+        _MATERIALIZED_AGENTS = _MATERIALIZED_AGENTS - {name}
         _MATERIALIZED_AGENTS_GENERATION += 1
 
 
@@ -1171,9 +1287,10 @@ def published_autocompact_pct() -> float:
 # :meth:`KiroCrewConfig.load`, for the same reason as the three snapshots above:
 # its read path runs on the event loop. ``kiro_crew.cron._job_tz`` is reached
 # from ``CronService._on_timer``'s due-scan for EVERY cron-expression job that
-# does not carry its own zone -- so a config stat/read/validate here was a
-# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), paid
-# again by ``get_local_tz`` on the prompt-assembly and dashboard-handler paths.
+# does not carry its own zone -- so a config stat/read/validate here would be a
+# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), and
+# ``get_local_tz`` would pay it again on the prompt-assembly and dashboard-handler
+# paths.
 #
 # Ordered by ticket, like the compaction threshold and unlike the alias table:
 # this value decides WHEN a job fires, so an out-of-order publish leaving an

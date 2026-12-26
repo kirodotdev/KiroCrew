@@ -8,11 +8,11 @@ or deleted when its segment is sealed. Each function here whose first parameter 
 :mod:`kiro_crew.telegram.renderer`, which keeps the renderer's state, so
 ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
 method defined in the class body. They read ``_buf``, ``_chat_id``, ``_client``,
-``_frame_lock``, ``_last_edit``, ``_pending_chip``, ``_reply_to``, ``_shown``,
-``_steer_texts``, ``_stream_mid``, ``_thread_id`` and ``_tool``, and write ``_buf``,
-``_last_edit``, ``_pending_chip``, ``_reply_to``, ``_shown``, ``_shown_stall``,
-``_stream_mid`` and ``_tool``. New live-frame work goes here; sealing stays in
-:mod:`kiro_crew.telegram.renderer`.
+``_frame_lock``, ``_held_chips``, ``_last_edit``, ``_pending_chip``, ``_reply_to``,
+``_shown``, ``_steer_texts``, ``_stream_mid``, ``_thread_id`` and ``_tool``, and write
+``_buf``, ``_held_chips``, ``_last_edit``, ``_pending_chip``, ``_reply_to``, ``_shown``,
+``_shown_stall``, ``_stream_mid`` and ``_tool``. New live-frame work goes here; sealing
+stays in :mod:`kiro_crew.telegram.renderer`.
 """
 
 from __future__ import annotations
@@ -22,13 +22,15 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew.constants import strip_control_comments
+from kiro_crew.messaging.renderer import take_back_buffered
+from kiro_crew.messaging.steer_ack import find_steering_acks
 from kiro_crew.telegram.renderer_display import (
-    _STEER_MARKER_RE,
-    _STEER_SUMMARY_RE,
     _extract_options,
     _neutralize_md,
     _strip_hr,
     _strip_steering,
+    _utf16_cut,
+    _utf16_len,
 )
 
 if TYPE_CHECKING:
@@ -58,14 +60,36 @@ async def on_text_chunk(self: TelegramRenderer, text: str) -> None:
     await self._stream_live()
 
 
+async def on_refusal_hop(self: TelegramRenderer, text: str) -> bool:
+    """Take the refused text off the live segment; the next frame or seal shows the rest.
+
+    Only while it is all in the open segment: a run a rotation already sealed is on
+    a message of its own and stays.
+    """
+    if not take_back_buffered(self._buf, text):
+        return False
+    await self._stream_live(force=True)
+    return True
+
+
 def _materialize_chip(self: TelegramRenderer) -> None:
-    """Prepend the pending steer chip to the segment — but only when the
+    """Prepend the held steer chips to the segment — but only when the
     segment carries real text. Keeps an end-of-stream marker from ever
-    posting a chip-only ack bubble."""
-    if self._pending_chip and self._segment_text().strip():
-        body = "".join(self._buf).lstrip("\n")
-        self._buf = [f"{self._pending_chip}\n\n{body}"]
+    posting a chip-only ack bubble.
+
+    A chip whose segment has no text yet is set aside, because the next
+    rotation replaces ``_pending_chip`` (two steers read in one step, or a
+    tool ran between them) while that steer is still answered in the segment
+    it opens: its line heads that segment, above the newer one."""
+    # Per renderer, so per turn; the chips not yet shown, oldest first.
+    held: list[str] = self.__dict__.setdefault("_held_chips", [])
+    if self._pending_chip:
+        held.append(self._pending_chip)
         self._pending_chip = ""
+    if held and self._segment_text().strip():
+        body = "".join(self._buf).lstrip("\n")
+        self._buf = ["\n".join(held) + f"\n\n{body}"]
+        held.clear()
 
 
 async def _rotate_at_markers(self: TelegramRenderer) -> None:
@@ -73,14 +97,15 @@ async def _rotate_at_markers(self: TelegramRenderer) -> None:
     while True:
         self._materialize_chip()
         raw = "".join(self._buf)
-        marker = _STEER_MARKER_RE.search(raw)
-        if marker is None:
+        # Balanced frames only: a rotation is for good, and an earlier "]" may
+        # close a link whose frame is still arriving.
+        acks = find_steering_acks(raw, unbalanced=False)
+        if not acks:
             return
-        self._buf = [raw[: marker.start()]]
-        summary_match = _STEER_SUMMARY_RE.match(raw, marker.start())
-        summary = _neutralize_md(summary_match.group(1)) if summary_match else ""
-        await self.on_steer_consumed(summary)
-        self._buf = [raw[marker.end() :]]
+        marker = acks[0]
+        self._buf = [raw[: marker.start]]
+        await self.on_steer_consumed(_neutralize_md(marker.summary))
+        self._buf = [raw[marker.end :]]
 
 
 def _open_new_message(self: TelegramRenderer) -> None:
@@ -142,10 +167,10 @@ async def _stream_live_locked(self: TelegramRenderer, *, force: bool) -> None:
     footer = f"🔧 {self._tool}…" if self._tool else stall
     if footer:
         # Keep the footer visible even when it must displace body tail chars.
-        room = self._limit() - len(footer) - 2
-        text = f"{body[:room]}\n\n{footer}".strip() if room > 0 else footer
+        room = self._limit() - _utf16_len(footer) - 2
+        text = f"{body[:_utf16_cut(body, room)]}\n\n{footer}".strip() if room > 0 else footer
     else:
-        text = body[: self._limit()]
+        text = body[: _utf16_cut(body, self._limit())]
     # Recorded BEFORE the suppression check: when the frame is unchanged there
     # is nothing to send, but the typing tick compares against this to decide
     # whether to try at all — leaving it stale makes it retry every tick for

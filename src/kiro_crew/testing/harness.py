@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Iterator, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.dashboard.crash_dump_store import dump_replay_lines, newest_dump_with_stacks
 from kiro_crew.kiro_prerequisite import FAKE_ACP_TEST_MODE_ENV
 from kiro_crew.testing import fake_acp_backend
@@ -324,7 +324,7 @@ class _StdoutPump:
         return b"".join(self._tail).decode("utf-8", errors="replace")
 
 
-def fake_acp_backend_launcher(directory: Path) -> Path:
+def fake_acp_backend_launcher(directory: Path, *, resume: bool = False) -> Path:
     """The path to hand ``KIROCREW_KIRO_BIN`` so the gateway spawns the packaged
     fake ACP backend, on every platform.
 
@@ -346,8 +346,12 @@ def fake_acp_backend_launcher(directory: Path) -> Path:
     ``%``; a caller that needs one must not use this shim.
 
     Written in the console's OEM code page, the one cmd.exe decodes a ``.cmd`` in.
+
+    ``resume=True`` hands out ``fake_acp_backend_resume`` instead: the same
+    backend with session resume on (see its module docstring).
     """
-    backend = Path(str(fake_acp_backend.__file__))
+    module = "fake_acp_backend_resume" if resume else "fake_acp_backend"
+    backend = Path(str(fake_acp_backend.__file__)).with_name(f"{module}.py")
     if not platform_compat.IS_WINDOWS:
         return backend
     exe = str(sys.executable)
@@ -359,7 +363,7 @@ def fake_acp_backend_launcher(directory: Path) -> Path:
         )
     launcher = Path(directory) / "kiro-backend.cmd"
     launcher.write_text(
-        "@echo off\r\n" f'"{exe.replace("%", "%%")}" -m kiro_crew.testing.fake_acp_backend %*\r\n',
+        "@echo off\r\n" f'"{exe.replace("%", "%%")}" -m kiro_crew.testing.{module} %*\r\n',
         encoding=SHIM_ENCODING,
     )
     return launcher
@@ -815,23 +819,24 @@ def _sigkill_if_identity_matches(pid: int, token: str) -> None:
 def _pidfd_sigkill_if_identity_matches(pid: int, token: str) -> bool:
     """Pinned half of :func:`_sigkill_if_identity_matches`; False if no pidfd.
 
-    False means this host cannot pin (no wrapper, an old kernel answering
+    False means this host cannot pin (not Linux, an old kernel answering
     ENOSYS, a sandbox answering EPERM) and the caller falls back. True means the
-    pid was handled here: signalled, spared on a mismatch, or already gone.
+    pid was handled here: signalled, spared on a mismatch, or already gone. Once
+    the pidfd opens, a refused send raises: a kill by number is not pinned.
     """
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if pidfd_open is None or pidfd_send_signal is None:
+    if not platform_compat.IS_LINUX:
         return False
     try:
-        fd = pidfd_open(pid)
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return True
     except OSError:
         return False
     try:
         if platform_compat.process_start_time(pid) == token:
-            pidfd_send_signal(fd, platform_compat.SIGKILL)
+            _process_group_supervisor._pidfd_send_signal(fd, platform_compat.SIGKILL)
+    except ProcessLookupError:
+        return True
     finally:
         os.close(fd)
     return True
@@ -869,7 +874,13 @@ def _end_escaped_descendants(escaped: dict[int, str]) -> bool:
 
 
 def _launch_gateway(
-    home: Path, env: dict[str, str], *, fixture: str | None, approval: str, crons: bool
+    home: Path,
+    env: dict[str, str],
+    *,
+    fixture: str | None,
+    approval: str,
+    crons: bool,
+    headless: bool = False,
 ) -> subprocess.Popen:
     """Launch only our test gateway; no caller-supplied executable or argv."""
     cmd = platform_compat.isolated_python_argv(
@@ -885,6 +896,8 @@ def _launch_gateway(
     cmd.extend(["--approval", approval])
     if not crons:
         cmd.append("--no-crons")
+    if headless:
+        cmd.append("--headless")
     return subprocess.Popen(
         cmd,
         # Seeding replaces home atomically; do not keep cwd on its old inode.
@@ -895,6 +908,43 @@ def _launch_gateway(
         start_new_session=platform_compat.IS_POSIX,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
     )
+
+
+#: What a running gateway exports to the sessions and tools it starts, each naming
+#: that gateway: its port, its checkout, its interpreter, its data home. A test run
+#: from inside such a session inherits them, and a harness gateway that kept them
+#: would take that instance's checkout and port as its own: with
+#: ``KIROCREW_PROJECT_DIR`` it runs that checkout's ``ensure-node.sh`` at boot
+#: (``cli._ensure_node``).
+_RUNNING_INSTANCE_ENV = (
+    "KIROCREW_PORT",
+    "KIROCREW_BOUND_PORT",
+    "KIROCREW_BOUND_HOST",
+    "KIROCREW_PROJECT_DIR",
+    "KIROCREW_RUNTIME_PYTHON",
+    "KIROCREW_SPAWN_HOME",
+    "KIROCREW_SPAWN_INSTANCE",
+)
+
+
+def harness_workspace_root(home: Path) -> Path:
+    """The workspace root a harness gateway on *home* writes its chat and task folders to.
+
+    A sibling of *home*, not a folder inside it: the essential-context guard
+    refuses every path under ``KIROCREW_HOME`` outside a memory workspace as
+    managed state, so a chat folder inside the home fails each turn's project
+    resources. ``spawn_feature_gateway`` removes it with *home*.
+    """
+    return home.with_name(f"{home.name}-workspace")
+
+
+def harness_fake_kas_engine_dir(home: Path) -> Path:
+    """Where a harness gateway's fake KAS engine root lives: beside its home.
+
+    Not inside it: ``kirocrew gateway --seed`` refuses a home that is not empty.
+    Removed with the home.
+    """
+    return home.with_name(home.name + "-kas-engine")
 
 
 def harness_environment(
@@ -921,6 +971,13 @@ def harness_environment(
         # ``<home>/kiro/agents`` is exactly ``isolated_agents_dir(<home>)``, which
         # the guard lets this instance own, and is removed with ``home``.
         "KIRO_HOME": str(home / "kiro"),
+        # And the workspace root. ``workspace_root()`` does not derive it from
+        # ``KIROCREW_HOME``: a fresh home has no saved ``workspace_dir``, so it
+        # falls back to the platform default under the real ``HOME``
+        # (``~/workplace/kirocrew-workspace``), and every chat and task run of this
+        # gateway would write its folders there. Pinned over an inherited value,
+        # which names another instance's workspace (a pod session exports its own).
+        "KIROCREW_WORKSPACE": str(harness_workspace_root(home)),
         # Marks a test rig; grants no launch privilege (the fake backend is
         # exec'd by the ordinary in-place path).
         FAKE_ACP_TEST_MODE_ENV: "1",
@@ -935,7 +992,24 @@ def harness_environment(
         # from GitHub; absent means empty. Spelled literally
         # (``apps.builtin_adoption_pins.HARNESS_PINS_ENV``).
         "KIROCREW_HARNESS_ADOPTION_PINS": str(home / "harness-adoption-pins.json"),
+        # No KAS engine download (about 55 MB) at each fresh-home boot. Spelled
+        # literally (``acp.kas_engine_startup.SKIP_ENGINE_INSTALL_ENV``).
+        "KIROCREW_SKIP_KAS_ENGINE_INSTALL": "1",
+        # Nor a usearch install into the interpreter running the tests: the memory
+        # index is on by default. A probe that measures the real first start
+        # exports "0" before it spawns. Spelled literally
+        # (``dashboard.memory_index_install.SKIP_INSTALL_ENV``).
+        "KIROCREW_SKIP_MEMORY_INDEX_INSTALL": os.environ.get(
+            "KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "1"
+        ),
+        # The gateway imports this checkout but is not installed from it: without
+        # the pin every update surface judges the checkout a git install, fetches
+        # its upstream, and opens "Update available" over the dashboard once that
+        # branch moves. Spelled literally (``update_capability.NO_CHECKOUT_ROOT_ENV``).
+        "KIROCREW_UPDATE_NO_CHECKOUT_ROOT": "1",
     }
+    for name in _RUNNING_INSTANCE_ENV:
+        env.pop(name, None)
     if skip_model_download:
         # Embeddings are default-on; never let a harness-spawned gateway
         # kick the 610MB embedding-model download during a test run.
@@ -952,10 +1026,13 @@ def spawn_feature_gateway(
     approval: str = "reads",
     *,
     crons: bool = False,
+    headless: bool = False,
     timeout: Optional[float] = None,
     kiro_bin: Optional[str | Path] = None,
     before_spawn: Optional[Callable[[dict[str, str], Path], None]] = None,
     skip_model_download: bool = True,
+    fake_kas_engine: bool = True,
+    kas_backend: Optional[str | Path] = None,
 ) -> Iterator[GatewayHandle]:
     """Spin up an isolated gateway from the current workspace checkout.
 
@@ -974,6 +1051,8 @@ def spawn_feature_gateway(
         crons: ``False`` (default) passes ``--no-crons``, since stray cron
             fires pollute unrelated tests' state. ``True`` keeps the scheduler
             alive for end-to-end ``cron_add`` tests.
+        headless: ``True`` passes ``--headless``: the gateway serves its HTTP
+            API with no dashboard and binds 127.0.0.1.
         timeout: Override the ready-line timeout in seconds. Falls back to
             ``KIROCREW_HARNESS_READY_TIMEOUT`` env var, then to
             ``DEFAULT_READY_TIMEOUT``.
@@ -993,6 +1072,14 @@ def spawn_feature_gateway(
             ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` so no harness gateway fetches
             the 610MB embedding model. ``False`` arms the download for THIS
             gateway only; see :func:`harness_environment`.
+        fake_kas_engine: ``True`` (default) points the gateway at a fake KAS
+            engine root that runs the packaged fake ACP backend
+            (``testing.fake_kas_engine``), so no KAS chat downloads or runs the
+            real engine. A real-service run passes ``False`` and gets the
+            gateway's own engine resolution.
+        kas_backend: The program the fake engine's launcher starts instead of
+            the packaged fake ACP backend, for a test whose turns need that
+            backend wrapped. Requires ``fake_kas_engine=True``.
 
     Yields:
         ``GatewayHandle`` once the gateway has bound its dashboard port
@@ -1017,7 +1104,17 @@ def spawn_feature_gateway(
             env_timeout = os.environ.get("KIROCREW_HARNESS_READY_TIMEOUT")
             timeout = float(env_timeout) if env_timeout else DEFAULT_READY_TIMEOUT
 
+        if kas_backend is not None and not fake_kas_engine:
+            raise ValueError("kas_backend needs fake_kas_engine=True")
         env = harness_environment(home, src, skip_model_download=skip_model_download)
+        # Every KAS chat runs Kiro Crew's own engine; this one is the packaged fake
+        # ACP backend behind the engine's install record, so no chat downloads or
+        # runs the real engine (``testing.fake_kas_engine``).
+        if fake_kas_engine:
+            from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
+
+            backend = None if kas_backend is None else Path(kas_backend)
+            env.update(fake_kas_engine_env(harness_fake_kas_engine_dir(home), backend))
         if kiro_bin is not None:
             env["KIROCREW_KIRO_BIN"] = str(kiro_bin)
             from kiro_crew.agent import _resolve_kirocrew_bin
@@ -1063,6 +1160,7 @@ def spawn_feature_gateway(
             fixture=None if before_spawn is not None else fixture,
             approval=approval,
             crons=crons,
+            headless=headless,
         )
 
         # Drain stderr asynchronously into a list so the buffer can't fill
@@ -1142,7 +1240,9 @@ def spawn_feature_gateway(
                 elif skip_model_download is False:
                     env.pop("KIROCREW_SKIP_MODEL_DOWNLOAD", None)
                 # No seed on restart: persisted bindings and payloads are the input.
-                proc = _launch_gateway(home, env, fixture=None, approval=approval, crons=crons)
+                proc = _launch_gateway(
+                    home, env, fixture=None, approval=approval, crons=crons, headless=headless
+                )
                 running = True
                 known_descendants = {}
                 stderr_buffer = []
@@ -1212,6 +1312,8 @@ def spawn_feature_gateway(
         # handles on macOS and the harness shouldn't fail teardown on stale FDs.
         if exited:
             shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(harness_workspace_root(home), ignore_errors=True)
+            shutil.rmtree(harness_fake_kas_engine_dir(home), ignore_errors=True)
         else:
             _LOGGER.error(
                 "gateway pid %d did not exit within %ss of teardown; leaving its "

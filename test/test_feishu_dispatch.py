@@ -11,11 +11,13 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.feishu.client import LarkInbound
 from kiro_crew.feishu.transport_dispatch import FeishuDispatcher
 from kiro_crew.messaging.attachments import Attachment
+from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_REPLY_ZH
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import (
     CHAT_TYPE_DIRECT,
@@ -48,7 +50,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self.active_turn
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 
@@ -132,6 +134,13 @@ class FakeSessions:
     async def try_acquire(self, key) -> bool:
         self.acquired.append(key)
         return self._acquire
+
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
 
     def has_session(self, key) -> bool:
         return self._has_session
@@ -501,10 +510,13 @@ class TestTurn:
 
             await d.handle_message(_inbound("one", message_id="m1"))
 
-            # Backdate the recorded activity past the idle window; the next inbound
-            # must land on a NEW generation rather than resuming the stale one.
+            # Backdate the recorded activity and the turn's end past the idle window;
+            # the next inbound must land on a NEW generation rather than resuming the
+            # stale one.
             route = d._route(_inbound("two", message_id="m2"))
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
 
             await d.handle_message(_inbound("two", message_id="m2"))
 
@@ -559,7 +571,9 @@ class TestTurn:
 
             # Idle-eligible AND busy: the busy branch must win, leaving the
             # generation untouched so the steer reaches the running turn.
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
             sessions._busy = True
             await d.handle_message(_inbound("two", message_id="m2"))
 
@@ -662,7 +676,9 @@ class TestTurn:
         chart.write_bytes(_PNG)
         provider = FakeProvider(
             [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Plotted.\n\n![chart]({chart})"),
+                AcpEvent(
+                    kind=EVENT_TEXT_CHUNK, text=f"Plotted.\n\n![chart]({md_image_dest(chart)})"
+                ),
                 AcpEvent(kind=EVENT_COMPLETE),
             ]
         )
@@ -678,7 +694,7 @@ class TestTurn:
             assert ("m1", "Plotted.") in client.replies
             assert client.images == [("m1", _PNG)]
         else:
-            assert ("m1", f"Plotted.\n\n![chart]({chart})") in client.replies
+            assert ("m1", f"Plotted.\n\n![chart]({md_image_dest(chart)})") in client.replies
             assert client.images == []
 
     @pytest.mark.asyncio
@@ -960,6 +976,22 @@ class TestCommands:
         assert client.replies == [("msg1", "⏳ 正在处理上一条消息，请稍后再试 /compact。")]
 
     @pytest.mark.asyncio
+    async def test_compact_on_a_flagged_session_says_the_account_changed(self) -> None:
+        # The Kiro account check flagged the session without retiring it: try_acquire
+        # refuses it while has_session still answers True, and no reply is running.
+        provider = FakeProvider([])
+        sessions = FakeSessions(provider, acquire=False, has_session=True)
+        sessions.retiring = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+
+        await d.handle_message(_inbound("/compact"))
+
+        assert provider.compacted is False
+        assert sessions.released == []
+        assert client.replies == [("msg1", COMPACT_ACCOUNT_CHANGED_REPLY_ZH)]
+
+    @pytest.mark.asyncio
     async def test_compact_without_active_session(self) -> None:
         sessions = FakeSessions(None, acquire=False, has_session=False)
         client = FakeClient()
@@ -1056,12 +1088,43 @@ class TestStopCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("outcome", "reply"),
-        [("error", "⚠ 停止失败，请重试。"), ("no_turn", "ℹ 当前没有正在生成的回复。")],
+        [("error", "⚠ 停止失败，请重试。")],
     )
     async def test_stop_reports_the_returned_cancel_outcome(self, outcome, reply) -> None:
         provider = CancellableProvider(outcome)
         sessions = FakeSessions(provider)
         sessions._busy = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+
+        await d.handle_message(_inbound("/stop"))
+
+        assert client.replies == [("msg1", reply)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("still_held", "reply"),
+        [
+            # A turn still building its prompt holds the session with no provider
+            # turn; the recorded Stop ends it before the prompt goes out.
+            (True, "⏹ 正在停止当前回复…"),
+            # The turn finished during the cancel and gave the session back.
+            (False, "ℹ 当前没有正在生成的回复。"),
+        ],
+    )
+    async def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+        self, still_held, reply
+    ) -> None:
+        provider = CancellableProvider("no_turn")
+        sessions = FakeSessions(provider)
+        sessions._busy = True
+
+        async def cancel(wait_ack_timeout: float = 0.0) -> str:
+            provider.cancels.append(wait_ack_timeout)
+            sessions._busy = still_held
+            return "no_turn"
+
+        provider.cancel = cancel
         client = FakeClient()
         d = _dispatcher(sessions, FakeCtx(), client)
 
@@ -1359,7 +1422,7 @@ class TestInboundFiles:
         )
         log = ConversationLog(base_dir=tmp_path / "sessions")
         d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient(), conv_log=log)
-        inbound = dataclasses.replace(_image_inbound(), text=f"![mine]({typed})")
+        inbound = dataclasses.replace(_image_inbound(), text=f"![mine]({md_image_dest(typed)})")
 
         await d.handle_message(inbound)
 
@@ -1370,7 +1433,10 @@ class TestInboundFiles:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == [f"![mine]({typed})", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == [
+            f"![mine]({md_image_dest(typed)})",
+            f"![image]({md_image_dest(stored_dest)})",
+        ]
 
     @pytest.mark.asyncio
     async def test_a_governance_deny_fetches_nothing(self, monkeypatch) -> None:
@@ -1525,7 +1591,14 @@ class TestRestartSeeding:
 class TestSharedSessionContext:
     """A group session is shared, so private context must not be assembled
     into a reply the whole group reads. `_route` isolates the turn HISTORY;
-    `minimal_context` is what withholds memory / lessons / skills."""
+    `minimal_context` is what withholds memory / lessons / skills. The dashboard
+    tab reads the same answer from the session key."""
+
+    @staticmethod
+    def _tab_is_shared(d, inbound) -> bool:
+        from kiro_crew.messaging.dispatch import is_shared_session_key
+
+        return is_shared_session_key(d._session_key(d._route(inbound)))
 
     @pytest.mark.asyncio
     async def test_group_turn_withholds_private_context(self) -> None:
@@ -1539,11 +1612,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [True], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is True
 
     @pytest.mark.asyncio
     async def test_dm_turn_keeps_full_context(self) -> None:
@@ -1559,11 +1632,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [False], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is False
 
 
 # Tests: the /compact capability gate

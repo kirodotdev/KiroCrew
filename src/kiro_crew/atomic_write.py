@@ -15,6 +15,8 @@ import io
 import json
 import logging
 import os
+import secrets
+import stat
 import sys
 import tempfile
 import threading
@@ -252,8 +254,8 @@ _REPLACE_BUDGET_MAX_BACKOFF_SECONDS = 0.40
 #: up. The live holder and its hold time are unmeasured; a harness held a real
 #: transcript for 2.0 s and reproduced the fault, so this sits above that with
 #: margin while bounding how long the session lock is held when a reader never
-#: closes. The rewrite call sites pass it; every other ``replace_with_retry``
-#: caller leaves ``budget_s`` unset and keeps the count-based loop.
+#: closes. The rewrite call sites pass it; the AutoNudge store passes its own
+#: budget, and a caller that leaves ``budget_s`` unset keeps the count-based loop.
 TRANSCRIPT_REPLACE_BUDGET_SECONDS = 3.0
 
 
@@ -289,6 +291,17 @@ def _encode(content: str | bytes, *, newline: str | None) -> bytes:
     return buffer.getvalue()
 
 
+def text_bytes(content: str) -> bytes:
+    """The exact bytes :func:`atomic_write` puts on disk for text *content* on this platform.
+
+    For a writer that must also keep a copy of what it published (the keystone endorsed
+    copies, ``config.loosening_provenance``): encode once with this and hand
+    :func:`atomic_write` the same ``bytes``, so the copy equals the file on Windows too,
+    where text mode writes ``\\r\\n``.
+    """
+    return _encode(content, newline=None)
+
+
 def _write_all(fd: int, data: bytes, path: Path) -> None:
     """Write every byte of *data* to *fd*, or raise.
 
@@ -318,6 +331,7 @@ def append_line(
     *,
     fsync: bool = False,
     opener: Callable[[str, int], int] | None = None,
+    check_tail: bool = True,
 ) -> None:
     """Append *line* and a line ending to *path*, or leave the file as it was.
 
@@ -336,18 +350,26 @@ def append_line(
     (each caller holds a per-file lock), because the truncate would otherwise
     cut a row a concurrent writer appended. *opener* replaces ``os.open`` the
     way ``open(..., opener=)`` does; without it a new file gets ``0o666``
-    masked by the umask, as the builtin gives it.
+    masked by the umask, as the builtin gives it. ``check_tail=False`` skips
+    the one-byte tail read, for a caller that knows the file ends in a newline
+    because it wrote that end itself and the file is unchanged since.
     """
     target = Path(path)
     data = _encode(line + "\n", newline=None)
-    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_APPEND
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)  # 0 where os.O_NOFOLLOW does not exist
+    )
     if opener is not None:
         fd = opener(os.fspath(target), flags)
     else:
         fd = os.open(target, flags, 0o666)
     try:
         size = os.fstat(fd).st_size
-        if size:
+        if size and check_tail:
             os.lseek(fd, size - 1, os.SEEK_SET)
             if os.read(fd, 1) != b"\n":
                 data = _encode("\n", newline=None) + data
@@ -401,6 +423,37 @@ def _mkstemp_at(dir_fd: int) -> tuple[int, str]:
     raise OSError(  # pragma: no cover - 100 consecutive collisions is not reachable
         errno.EEXIST, "could not create a unique temp file under the pinned parent"
     )
+
+
+#: ``tempfile.mkstemp``'s name alphabet. The by-name temp below keeps mkstemp's
+#: ``tmp`` + eight of these + ``.tmp`` shape, because the crash-residue sweepers
+#: match exactly that (``session_staging_sweep._DEFAULT_PREFIX_TEMP_RE``,
+#: ``agents_janitor._TEMP_PATTERNS``).
+_MKSTEMP_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+
+
+def _mkstemp_by_name(directory: str) -> tuple[int, str]:
+    """``tempfile.mkstemp(dir=directory, suffix=".tmp")`` with a bounded retry.
+
+    Windows only. CPython 3.12's mkstemp retries a ``PermissionError`` there
+    whenever ``os.access(dir, os.W_OK)`` is true, up to ``os.TMP_MAX`` (2**31 - 1)
+    times. ``os.access`` on Windows checks only the read-only attribute, so a
+    process the DACL or the integrity label refuses (a Low-integrity sandboxed
+    child writing ``%USERPROFILE%``) spins at full CPU instead of raising.
+    This loop retries only a name collision, like :func:`_mkstemp_at`, so a
+    refused create raises at once. The access mode and ``O_BINARY`` match mkstemp.
+    """
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    directory = os.path.abspath(directory)
+    for _ in range(_PINNED_TMP_MAX_ATTEMPTS):
+        token = "".join(secrets.choice(_MKSTEMP_NAME_CHARS) for _ in range(8))
+        name = os.path.join(directory, f"tmp{token}.tmp")
+        try:
+            fd = os.open(name, flags, 0o600)
+        except FileExistsError:
+            continue
+        return fd, name
+    raise FileExistsError(errno.EEXIST, "could not create a unique temp file", directory)
 
 
 def on_event_loop() -> bool:
@@ -457,8 +510,9 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     here, any budget of 1 or less simply degrades to a plain ``os.replace``.
 
     *budget_s* changes what "bounded" means WITHOUT changing anything else. Left
-    unset (the default, every caller but the transcript rewrites), the loop is
-    the count-based heuristic above: ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
+    unset (the default, every caller but the transcript rewrites and the
+    AutoNudge store), the loop is the count-based heuristic above:
+    ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
     ``_REPLACE_BACKOFF_SECONDS`` each, then the final attempt. Set, the sleep
     doubles from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` up to
     ``_REPLACE_BUDGET_MAX_BACKOFF_SECONDS`` and the loop runs until
@@ -466,17 +520,17 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     This arm exists because a transcript rewrite loses the rename to a READER
     that holds the file for as long as it parses, not to a scanner's momentary
     touch, so an elapsed-time bound covers it where an attempt count cannot. On
-    exhaustion the budget arm logs one WARNING with the path, the attempts made
-    and the elapsed time (the count arm stays silent, as before, since its
-    callers' comments already own that trade-off). The POSIX and on-loop
-    re-raises are unchanged: both arms re-raise at once there, so neither waits
-    for a budget on a path where a ``PermissionError`` is genuine or the single
-    loop must not sleep.
+    exhaustion the budget arm logs one WARNING with the path, the destination's
+    size, the attempts made and the elapsed time (the count arm stays silent,
+    as before, since its callers' comments already own that trade-off). The
+    POSIX and on-loop re-raises are unchanged: both arms re-raise at once
+    there, so neither waits for a budget on a path where a ``PermissionError``
+    is genuine or the single loop must not sleep.
     """
     if budget_s is not None:
         _replace_with_budget(src, dst, budget_s)
         return
-    _retry_sharing_window(os.replace, src, dst)
+    _retry_sharing_window(os.replace, src, dst, clear_read_only=True)
 
 
 def replace_with_retry_checked(
@@ -497,24 +551,65 @@ def replace_with_retry_checked(
         before_each()
         os.replace(source, target)
 
-    _retry_sharing_window(_checked_replace, src, dst)
+    _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
-def rename_with_retry(src: Path | str, dst: Path | str) -> None:
+def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | None = None) -> None:
     """``os.rename(src, dst)``, retrying the same window as :func:`replace_with_retry`.
 
     For a move that must never overwrite: on Windows ``os.rename`` refuses an
     existing *dst* with ``FileExistsError``, which is not retried. The retry
     budget, the Windows-only gate, the no-sleep-on-the-event-loop rule and the
     final attempt outside the loop are the count arm's, shared through one loop.
+    A *budget_s* uses the elapsed-time arm instead, as ``replace_with_retry`` does.
     """
+    if budget_s is not None:
+        _replace_with_budget(src, dst, budget_s, rename=os.rename)
+        return
     _retry_sharing_window(os.rename, src, dst)
 
 
+def _clear_read_only_destination(dst: Path | str) -> bool:
+    """Clear the Windows read-only attribute on the file at *dst*; True if it was set.
+
+    Windows refuses to replace a file that carries the read-only attribute
+    (``WinError 5``), and no retry clears it, so the rename would sleep through its
+    whole budget and fail. POSIX replaces such a file, since the rename needs
+    write access to the folder only, so clearing it here gives a replace the same
+    result on both. On Windows ``st_mode`` lacks ``S_IWRITE`` exactly when the
+    attribute is set, and ``os.chmod`` only toggles that attribute, so the file's
+    ACL is untouched and a refusal the ACL makes still fails the next attempt.
+    A link or other name surrogate is left alone, as ``rmtree_force`` leaves it.
+    """
+    try:
+        info = os.lstat(dst)
+        if (
+            stat.S_ISREG(info.st_mode)
+            and not info.st_mode & stat.S_IWRITE
+            and not platform_compat.lstat_is_name_surrogate(info)
+        ):
+            os.chmod(dst, stat.S_IMODE(info.st_mode) | stat.S_IWRITE)
+            # The path stays out: a caller's path can name a secret (a token file).
+            logger.info("cleared the read-only attribute on a destination to replace it")
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _retry_sharing_window(
-    rename: Callable[[str, str], None], src: Path | str, dst: Path | str
+    rename: Callable[[str, str], None],
+    src: Path | str,
+    dst: Path | str,
+    *,
+    clear_read_only: bool = False,
 ) -> None:
-    """The count arm of :func:`replace_with_retry`, for any by-name rename."""
+    """The count arm of :func:`replace_with_retry`, for any by-name rename.
+
+    *clear_read_only* is for a rename that replaces: a refused attempt over a
+    read-only destination clears the attribute and tries again at once (see
+    :func:`_clear_read_only_destination`). A no-overwrite rename leaves it unset.
+    """
     for attempt in range(_REPLACE_MAX_ATTEMPTS - 1):
         try:
             rename(str(src), str(dst))
@@ -522,6 +617,8 @@ def _retry_sharing_window(
         except PermissionError:
             if not platform_compat.IS_WINDOWS:
                 raise
+            if clear_read_only and _clear_read_only_destination(dst):
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
@@ -539,8 +636,15 @@ def _retry_sharing_window(
     rename(str(src), str(dst))
 
 
-def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> None:
-    """The elapsed-time arm of :func:`replace_with_retry`.
+def _replace_with_budget(
+    src: Path | str,
+    dst: Path | str,
+    budget_s: float,
+    *,
+    rename: Callable[[str, str], None] | None = None,
+) -> None:
+    """The elapsed-time arm of :func:`replace_with_retry` (and of a budgeted
+    :func:`rename_with_retry`, which passes ``os.rename`` as *rename*).
 
     Retries ``os.replace`` while a reader holds the destination, doubling the
     sleep from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` to
@@ -549,17 +653,23 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     plain ``os.replace`` rather than renaming nothing. POSIX and the event loop
     re-raise on the first fault exactly as the count arm does.
     """
+    move = rename if rename is not None else os.replace
     started = time.monotonic()
     backoff = _REPLACE_BUDGET_MIN_BACKOFF_SECONDS
     attempts = 0
+    cleared = False
     while True:
         try:
-            os.replace(str(src), str(dst))
+            move(str(src), str(dst))
             return
         except PermissionError:
             attempts += 1
             if not platform_compat.IS_WINDOWS:
                 raise
+            # Once: a cleared attribute that comes back is left to the budget.
+            if not cleared and _clear_read_only_destination(dst):
+                cleared = True
+                continue
             if on_event_loop():
                 logger.debug(
                     "atomic rename contended at %s on the event loop; "
@@ -583,11 +693,18 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
             time.sleep(min(backoff, max(0.0, budget_s - elapsed)))
             backoff = min(backoff * 2, _REPLACE_BUDGET_MAX_BACKOFF_SECONDS)
     try:
-        os.replace(str(src), str(dst))
+        move(str(src), str(dst))
     except PermissionError:
+        # The size records how big the file was when a reader outlasted the
+        # budget, so later sightings show whether long holds follow its size.
+        try:
+            size = f"{os.stat(dst).st_size} bytes"
+        except OSError:
+            size = "size unknown"
         logger.warning(
-            "atomic rename at %s still contended after %.2fs and %d attempts; giving up",
+            "atomic rename at %s (%s) still contended after %.2fs and %d attempts; giving up",
             dst,
+            size,
             time.monotonic() - started,
             attempts + 1,
         )
@@ -1007,6 +1124,7 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
     """
     roots = _owned_roots()
     if not roots:
+        logger.debug("link anchor not found: roots=0")
         return None
     lexical = parent if parent.is_absolute() else Path(os.path.abspath(parent))
     resolved = _resolved_or_none(lexical)
@@ -1024,6 +1142,10 @@ def _link_trust_anchor(parent: Path) -> tuple[Path, tuple[str, ...]] | None:
         names = lexical.parts[len(lexical.parts) - best :] if best else ()
         anchor = lexical.parents[best - 1] if best else lexical
         return anchor, names
+    # A count and a boolean only, never the path. Both containment tests failed
+    # to get here; ``resolved`` tells an unresolvable parent from one that
+    # resolved outside every root.
+    logger.debug("link anchor not found: roots=%d resolved=%s", len(roots), resolved is not None)
     return None
 
 
@@ -1032,8 +1154,8 @@ def refuse_linked_parent(path: Path | str) -> None:
 
     ``atomic_write(restrict_to_owner=True)`` applies this automatically, and
     that chokepoint is where the guard normally lives. A secret writer that
-    must stage its temp OUTSIDE the target's parent (md-notebook's masked
-    top-level staging directory) cannot route through ``atomic_write`` itself, so it
+    must stage its temp OUTSIDE the target's parent (a masked staging
+    directory beside the target's) cannot route through ``atomic_write`` itself, so it
     calls this on the same paths its ``mkdir``/``mkstemp``/``replace`` will
     walk — BEFORE the mkdirs, which follow a planted link and would build the
     tree under its target. Raises ``OSError`` on refusal, like the private
@@ -1141,7 +1263,11 @@ def _refuse_linked_parent(path: Path) -> None:
             "the write cannot be shown to land where it was named."
         )
     expected = anchor_resolved.joinpath(*names)
-    if resolved_parent != expected:
+    # ntpath.realpath keeps the \\?\ prefix on a missing directory when its
+    # re-probe fails with a different winerror, which a concurrent mkdir of the
+    # same chain causes; the prefixed and plain spellings name one directory.
+    strip = platform_compat.strip_extended_length_prefix
+    if strip(resolved_parent) != strip(expected):
         raise OSError(
             f"refusing to write {path}: its parent resolves to {resolved_parent} "
             f"rather than {expected}, so the write would land somewhere it was "
@@ -1526,6 +1652,16 @@ def _unlink_temp(tmp: str, pin: int | None, *, acl_carried: bool = False) -> Non
         pass
 
 
+def _make_parent(parent: Path, *, in_data_home: bool) -> None:
+    """Create *parent* and its missing ancestors."""
+    if in_data_home:
+        # Every directory this creates inside the data home is born 0700;
+        # Path.mkdir(parents=True) would create the intermediate ones 0755.
+        mkdirs_owner_only(parent)
+    else:
+        parent.mkdir(parents=True, exist_ok=True)
+
+
 def _stage_temp(
     path: Path,
     content: str | bytes,
@@ -1553,13 +1689,11 @@ def _stage_temp(
     receives the name of a complete, closed file.
     """
     if pin is None:
-        if in_data_home:
-            # Every directory this creates inside the data home is born 0700;
-            # Path.mkdir(parents=True) would create the intermediate ones 0755.
-            mkdirs_owner_only(path.parent)
+        _make_parent(path.parent, in_data_home=in_data_home)
+        if platform_compat.IS_WINDOWS:
+            fd, tmp = _mkstemp_by_name(str(path.parent))
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+            fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     else:
         fd, tmp = _mkstemp_at(pin)
     try:
@@ -1582,7 +1716,7 @@ def _stage_temp(
                 # cannot act on; the destination is the file whose permissions
                 # they need to check.
                 logger.warning(
-                    "atomic_write: could not apply owner-only permissions to %s; "
+                    "SECURITY: atomic_write: could not apply owner-only permissions to %s; "
                     "writing it anyway per restrict_on_error='warn' — the file "
                     "may be readable by other users",
                     path,
@@ -1613,11 +1747,10 @@ def _stage_temp(
         fd, open_fd = -1, fd
         os.close(open_fd)
     except BaseException:
-        # BaseException, not Exception. Three of the hand-rolled writers this
-        # helper replaces already cleaned up under ``except BaseException``:
-        # ``webhooks.write_json_atomic`` and both md_notebook temp writers. So
-        # catching only ``Exception`` would leave a temp file behind on Ctrl-C
-        # where the original removed it.
+        # BaseException, not Exception. Hand-rolled writers this helper
+        # replaced (``webhooks.write_json_atomic`` among them) already cleaned
+        # up under ``except BaseException``, so catching only ``Exception``
+        # would leave a temp file behind on Ctrl-C where the original removed it.
         #
         # Propagation is unchanged: the exception is re-raised untouched, so
         # KeyboardInterrupt and SystemExit still reach the caller. A close of
@@ -1633,7 +1766,13 @@ def _stage_temp(
     return tmp
 
 
-def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | None = None) -> str:
+def stage_replacement(
+    path: Path | str,
+    content: str | bytes,
+    *,
+    mode: int | None = None,
+    on_staged: Callable[[int], None] | None = None,
+) -> str:
     """Write *content* to a new, synced temp file beside *path*; return its name.
 
     The staging half of ``atomic_write(path, content, fsync=True)`` on its default
@@ -1644,15 +1783,27 @@ def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | Non
     :func:`publish_replacement` or :func:`discard_replacement`, always one of them.
     On any failure here, the close included, the temp file is removed and the
     error raised. An explicit *mode* wins over the default, as in ``atomic_write``.
+    *on_staged* gets the open descriptor after *content* is written and may
+    append more bytes; the one ``fsync`` runs after it.
     """
     path = Path(path)
     in_data_home = is_owner_only_target(path)
     if mode is None:
         mode = OWNER_ONLY_FILE_MODE if in_data_home else _get_default_mode()
+    then_sync: Callable[[int], None] | None = None
+    if on_staged is not None:
+        extend = on_staged
+
+        def extend_then_sync(fd: int) -> None:
+            extend(fd)
+            os.fsync(fd)
+
+        then_sync = extend_then_sync
     return _stage_temp(
         path,
         content,
-        fsync=True,
+        fsync=on_staged is None,
+        on_staged=then_sync,
         mode=mode,
         newline=None,
         in_data_home=in_data_home,
@@ -1668,16 +1819,44 @@ def publish_replacement(staged: str, path: Path | str, *, budget_s: float | None
     """Rename a staged file over *path* (the retrying rename).
 
     ``atomic_write``'s by-name route publishes through here too. A failed rename
-    removes the staged file before raising. *budget_s* is forwarded to
-    :func:`replace_with_retry`: unset keeps the count-based Windows retry, set
-    gives the rename the elapsed-time budget a transcript rewrite needs against a
-    held reader.
+    removes the staged file, or on Windows on the event loop schedules that, before
+    raising (:func:`_unlink_held_staged`). *budget_s* is forwarded to :func:`replace_with_retry`:
+    unset keeps the count-based Windows retry, set gives the rename the elapsed-time
+    budget a transcript rewrite needs against a held reader.
     """
     try:
         replace_with_retry(staged, path, budget_s=budget_s)
     except BaseException:
-        _unlink_temp(staged, None)
+        _unlink_held_staged(staged)
         raise
+
+
+def _unlink_held_staged(staged: str) -> None:
+    """Remove a failed rename's staged file, retrying the count arm's Windows window.
+
+    One unlink meets the hold that refused the rename. On the event loop the retry runs on
+    the default executor (as in ``history_locks``), or is one plain try once that executor is
+    shut down; a copy still held after the window gets a pathless warning.
+    """
+
+    def remove() -> None:
+        try:  # dst only labels the debug lines, so the path stays out of the log
+            _retry_sharing_window(lambda tmp, _: os.unlink(tmp), staged, "a staged temp file")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("could not remove a failed publish's staged temp file; left in place")
+
+    if not platform_compat.IS_WINDOWS:
+        _unlink_temp(staged, None)
+    elif not on_event_loop():
+        remove()
+    else:
+        try:  # a shut-down executor raises: never let that replace the caller's error
+            fut = asyncio.get_running_loop().run_in_executor(None, remove)
+            fut.add_done_callback(lambda f: f.exception())
+        except RuntimeError:
+            _unlink_temp(staged, None)
 
 
 def discard_replacement(staged: str) -> None:
@@ -1688,7 +1867,7 @@ def discard_replacement(staged: str) -> None:
 def atomic_write_at(
     dir_fd: int,
     name: str,
-    content: str,
+    content: str | bytes,
     *,
     fsync: bool = False,
     mode: int | None = None,
@@ -1726,3 +1905,92 @@ def atomic_write_at(
         except OSError:
             pass
         raise
+
+
+def rewrite_in_place(
+    path: Path | str, content: str | bytes, *, restrict_to_owner: bool = False
+) -> None:
+    """Write *content* into the file at *path*, keeping its inode. Owner-only (0600).
+
+    For a record a running Linux sandbox bind-mounts read-only: a rename over a
+    mount point in another namespace detaches the mount there, so
+    :func:`atomic_write` would leave the new file writable inside that sandbox.
+    An absent record is created with ``O_EXCL`` and written the same way, so a
+    name created first is opened, never renamed over. A symlink, reparse point or
+    hard-linked record is refused, never followed. *restrict_to_owner* is
+    ``atomic_write``'s: a linked parent is refused and the fail-loud lockdown (the
+    Windows DACL) lands before any content does. A write that fails tries to put
+    the previous bytes back before the error propagates; a record it created goes
+    back to ``{}``. A created record is never removed again: a sandbox spawned
+    meanwhile may already have sealed it.
+
+    Not crash-atomic: a reader racing the write, or a crash inside it, can see a
+    torn record (empty, for a record one ``write`` holds). Only a store whose reader
+    fails soft to its narrow answer may use it, and the caller serializes its own
+    writes.
+    """
+    path = Path(path)
+    data = _encode(content, newline=None)
+    if restrict_to_owner:
+        _refuse_linked_parent(path)
+    _make_parent(path.parent, in_data_home=is_owner_only_target(path))
+    base = os.O_RDWR | getattr(os, "O_BINARY", 0)
+    base |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    created = False
+    try:
+        fd = os.open(path, base | os.O_CREAT | os.O_EXCL, OWNER_ONLY_FILE_MODE)
+        created = True
+    except FileExistsError:
+        named = os.lstat(path)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if stat.S_ISLNK(named.st_mode) or (getattr(named, "st_file_attributes", 0) & reparse):
+            raise OSError(
+                f"refusing to rewrite {path.name}: it is a link; replace it with a regular file"
+            ) from None
+        if not stat.S_ISREG(named.st_mode):  # a FIFO or device is never opened
+            raise OSError(f"refusing to rewrite {path.name}: not a regular file") from None
+        fd = os.open(path, base)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(
+                f"refusing to rewrite {path.name}: not a single-link regular file; remove "
+                "its other hard links (a hard-link backup, or a leftover temp file beside it)"
+            )
+        named = os.lstat(path)
+        if (named.st_dev, named.st_ino) != (st.st_dev, st.st_ino):
+            raise OSError(f"refusing to rewrite {path.name}: it changed while opening")
+        if platform_compat.IS_POSIX:
+            os.fchmod(fd, OWNER_ONLY_FILE_MODE)  # fail-loud, and on the open inode
+        elif restrict_to_owner:
+            platform_compat.restrict_to_owner(path)
+        # A record this call created rolls back to the document a sandbox spawn
+        # pre-creates, which every caller reads as absent; zero bytes would read as
+        # corrupt and refuse the next save.
+        # shortcut: a literal, right for the three JSON switches using this writer;
+        # take it as an argument when a store with another absent document adopts it.
+        previous = b"{}\n" if created else b""
+        while len(previous) < st.st_size:
+            chunk = os.read(fd, st.st_size - len(previous))
+            if not chunk:
+                break
+            previous += chunk
+        try:
+            _overwrite(fd, data, path)
+            os.fsync(fd)
+        except BaseException:
+            try:
+                _overwrite(fd, previous, path)
+                os.fsync(fd)
+            except OSError:
+                pass  # the error that started the rollback is the one to report
+            raise
+    finally:
+        os.close(fd)
+
+
+def _overwrite(fd: int, data: bytes, path: Path) -> None:
+    """Replace the whole content of the open file *fd* with *data*."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    _write_all(fd, data, path)

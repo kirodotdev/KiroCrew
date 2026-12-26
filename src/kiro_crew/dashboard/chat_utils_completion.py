@@ -9,14 +9,17 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from typing import Any
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_DELIVERY_KINDS,
+    signout_hold_active,
     teardown_hold_active,
 )
-from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_session_key
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
@@ -24,6 +27,9 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
 
 #: The generation every chat_chunk of this process carries (see chunk_generation).
 _CHUNK_GENERATION: str = uuid.uuid4().hex[:8]
+
+#: The wall clock a loop's ``next_due_ts`` is read against; tests freeze it here.
+_wall_clock = time.time
 
 
 def chunk_generation() -> str:
@@ -235,10 +241,16 @@ async def background_wake_pending(state: DashboardState, slot: _ChatSlot, operat
     A probe failure RAISES rather than answering False: each caller decides
     which way unknown activity must fail.
     """
-    if slot._pending_synthesis:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # After a person's Stop the tab's children and the synthesis they arm wait for the
+    # person's next turn: neither starts one.
+    held = stop_report_hold.holds(slot)
+    if slot._pending_synthesis and not held:
         return True
     session_key = effective_session_key(slot)
-    if await subagents_attached_async(state, slot, session_key, operation):
+    if not held and await subagents_attached_async(state, slot, session_key, operation):
         return True
     workflows = getattr(state, "workflow_service", None)
     if workflows is not None and workflows.registry.has_pending_work_for(session_key):
@@ -257,7 +269,8 @@ async def background_wake_absent(state: DashboardState, slot: _ChatSlot) -> bool
     For a caller about to tell the person nothing will wake the session. On top
     of :func:`background_wake_pending` it counts a sub-agent result being
     delivered and any entry waiting in the slot queue, in-memory sub-agent work still
-    owed to this session (a pending follow-up watcher) and an enabled scheduled job this
+    owed to this session (a pending follow-up watcher), an MCP resource subscription
+    this session holds and an enabled scheduled job this
     session created or whose runs land in this session: a cron job is not "continuing" work for the completion
     sound, but it is a wake. A probe that fails answers False, so an unknown
     state never becomes that claim.
@@ -278,6 +291,13 @@ async def background_wake_absent(state: DashboardState, slot: _ChatSlot) -> bool
         if subs is not None and (
             subs.has_in_memory_pending_work_for(effective_session_key(slot)) is not False
         ):
+            return False
+        # An MCP resource subscription wakes this session when its resource
+        # changes; a subscribed set that cannot be read is not a definite "none".
+        from kiro_crew.dashboard.slot_retention import resource_subscribed_slot_keys
+
+        subscribed = await resource_subscribed_slot_keys()
+        if subscribed is None or slot.key in subscribed:
             return False
         crons = getattr(state, "crons", None)
         if crons is None:
@@ -357,7 +377,7 @@ async def chat_done_payload(
                 slot.queue_depth
                 and not queue_held
                 and not only_restored_cards
-                and not slot._last_turn_auth_required
+                and not signout_hold_active(slot)
                 and not teardown_hold_active(state, slot)
             )
             or await background_wake_pending(state, slot, "completion_sound")
@@ -381,9 +401,10 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
 
     The manager cannot see the dashboard's sub-agent registry or slots, so the
     predicate is built here, over :func:`subagents_attached_async`, and
-    installed via ``set_subagent_probe``. The slot is resolved through
-    :func:`dashboard_slot_key` (the same mapping the recycle notice uses); a
-    session with no open tab passes ``None``, which the predicate accepts.
+    installed via ``set_subagent_probe``. The slot is the open tab showing the
+    session (``_displaying_slot``, so a Task Runner result chat and a workflow
+    result tab are found); a session with no open tab passes ``None``, which the
+    predicate accepts.
 
     A COROUTINE predicate: the RSS sweep that consults it runs on the gateway
     loop, and the queued half of the guard reads the task store. The manager
@@ -392,8 +413,9 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
     """
 
     async def _probe(session_key: str) -> bool:
-        slot_key = dashboard_slot_key(session_key)
-        slot = state.get_slot(slot_key) if slot_key else None
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(state, session_key)
         return await subagents_attached_async(state, slot, session_key, "rss_recycle")
 
     state.sessions.set_subagent_probe(_probe)
@@ -402,7 +424,9 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
     wire_session_idle_compaction_probe(state)
 
 
-def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | None:
+def idle_compaction_blocker(
+    state: DashboardState, session_key: str, cache_left_secs: float | None = None
+) -> str | None:
     """What keeps *session_key*'s chat from being idle, or ``None`` when nothing does.
 
     The dashboard half of the ``session.idle_compaction`` check: the manager
@@ -410,10 +434,12 @@ def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | No
     for the signals only the dashboard holds. Synchronous and in-memory, because
     the manager reads it in the step it commits the compaction. A session with no
     open tab is refused too: no one is about to return to it through the
-    dashboard.
+    dashboard. *cache_left_secs* is how long the prompt cache still lives
+    (``None`` when unknown); an active loop refuses only when it fires within it.
     """
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return "no_slot"
     if slot.running:
@@ -425,7 +451,16 @@ def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | No
         return "slot_queue"
     if slot._question_pending:
         return "question"
-    if slot._compacting or slot._pending_synthesis or slot._subagent_deliveries_inflight:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # A synthesis a person's Stop or a Pause all keeps armed waits for them, not this check.
+    _synthesis = (
+        slot._pending_synthesis
+        and not stop_report_hold.holds(slot)
+        and not crew_pause.holds_slot(slot)
+    )
+    if slot._compacting or _synthesis or slot._subagent_deliveries_inflight:
         return "slot_activity"
     approvals = getattr(state, "_pending_approvals", {}) or {}
     if any(record.get("slot") == slot.key for record in approvals.values()):
@@ -440,9 +475,25 @@ def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | No
 
     service = get_instance()
     loop = service.get_by_slot(slot.key) if service is not None else None
-    if loop is not None and loop.active:
+    if loop is not None and loop.active and _loop_fires_before(loop, cache_left_secs):
         return "monitor_loop"
     return None
+
+
+def _loop_fires_before(loop: Any, cache_left_secs: float | None) -> bool:
+    """Whether *loop*'s next fire can come while the prompt cache still lives.
+
+    A tick inside the cache lifetime reuses the warm cache, so compacting first
+    would only add a model call. A tick after it starts cold either way, so the
+    chat may compact between ticks. A loop with no deadline (``next_due_ts`` 0:
+    a fire in flight, or a countdown not yet started) or an unknown lifetime
+    counts as firing soon. ``next_due_ts`` is wall-clock and the cache time is
+    measured on the monotonic clock, so only the two durations are compared,
+    never the two timestamps.
+    """
+    if cache_left_secs is None or loop.next_due_ts <= 0:
+        return True
+    return bool(loop.next_due_ts - _wall_clock() <= cache_left_secs)
 
 
 def wire_session_idle_compaction_probe(state: DashboardState) -> None:
@@ -453,4 +504,4 @@ def wire_session_idle_compaction_probe(state: DashboardState) -> None:
     """
     setter = getattr(state.sessions, "set_idle_compaction_probe", None)
     if callable(setter):
-        setter(lambda session_key: idle_compaction_blocker(state, session_key))
+        setter(lambda session_key, left: idle_compaction_blocker(state, session_key, left))

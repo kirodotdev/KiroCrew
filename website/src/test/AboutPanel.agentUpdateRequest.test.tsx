@@ -9,12 +9,13 @@
 // - the card names version and requester, and says when the feed's version
 //   differs from the one requested
 // - Install with nothing staged calls download; with a stage present it calls
-//   install; a download the card started finishes with install, once
+//   install; a download the card started finishes with install, once, even
+//   after the user leaves About
 // - Decline reaches the gateway and never touches the desktop bridge
 // - a managed-venv arm does NOT summon the card (that lane prints a command)
 // - a shell with no desktop bridge renders nothing
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest'
+import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react'
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -22,6 +23,10 @@ import { store } from '../store'
 import { sseStatus } from '../store/dashboardSlice'
 import { AboutPanel, AgentUpdateRequestCard, AGENT_REQUEST_POLL_MS } from '../pages/settings/AboutPanel'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
+import { newQueryClient } from '../api/queryClient'
+import { agentInstallDispatchQuery, useAgentInstallLatch } from '../hooks/useAgentInstallLatch'
+import { __resetErrorJournalForTests, consumeChatHandoff } from '../utils/errorReport'
 
 const BLANK_STATUS = {
   uptime: '1m', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0,
@@ -33,30 +38,56 @@ const REQUEST = {
   armed_at: Date.now() / 1000 - 30, expires_in: 305,
 }
 
-function desktopBridge() {
+/** A gateway refusal as the transport receives it: `text` carries the JSON body. */
+function jsonAnswer(status: number, body: unknown) {
+  const text = JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(text),
+    text: async () => text,
+    headers: new Headers({ 'content-type': 'application/json' }),
+  }
+}
+
+function desktopBridge(info: object = {}) {
   return {
     onState: vi.fn(() => () => {}),
     check: vi.fn(async () => ({ ok: true })),
     download: vi.fn(async () => ({ ok: true })),
+    armsOnQuit: true,
     install: vi.fn(async () => ({ ok: true })),
-    getInfo: vi.fn(async () => ({ version: '0.5.0', channel: 'stable', packaged: true, platform: 'darwin-arm64' })),
+    getInfo: vi.fn(async () => ({ version: '0.5.0', channel: 'stable', packaged: true, platform: 'darwin-arm64', ...info })),
   }
 }
 
-function renderPanel(client: QueryClient) {
-  return render(
+/** The panel inside the app-wide host that finishes its armed click (shell/appShell.tsx). */
+function Shell({ onAbout }: { onAbout: boolean }) {
+  useAgentInstallLatch()
+  return onAbout ? <AboutPanel /> : null
+}
+
+function tree(client: QueryClient, onAbout = true) {
+  return (
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/settings/about']}>
-          <AboutPanel />
+          <Shell onAbout={onAbout} />
         </MemoryRouter>
       </QueryClientProvider>
-    </Provider>,
+    </Provider>
   )
 }
 
+function renderPanel(client: QueryClient) {
+  return render(tree(client))
+}
+
 describe('AgentUpdateRequestCard', () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
 
   function renderCard(props: Partial<React.ComponentProps<typeof AgentUpdateRequestCard>> = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -91,7 +122,7 @@ describe('AgentUpdateRequestCard', () => {
   })
 
   it('a panel-owned failure renders through ErrorNotice', () => {
-    renderCard({ panelError: 'the request poll keeps failing' })
+    renderCard({ panelError: { message: 'the request poll keeps failing' } })
     expect(screen.getByTestId('agent-update-request-panel-error').textContent).toContain('keeps failing')
     // And the controls stay live: an error must not strand the user.
     expect(screen.getByTestId('agent-update-request-install')).not.toBeDisabled()
@@ -135,6 +166,20 @@ describe('AgentUpdateRequestCard', () => {
     expect(screen.getByTestId('agent-update-request-install')).not.toBeDisabled()
     spy.mockRestore()
   })
+
+  it('a failed decline hands the agent the request\'s report', async () => {
+    // The notice words the failure from the catalog, while the transport files
+    // the report under the gateway's message, so the notice carries the report.
+    __resetErrorJournalForTests()
+    vi.stubGlobal('fetch', vi.fn(async () => jsonAnswer(400, { error: 'request_id is required', code: 'invalid_request_id' })))
+    renderCard()
+    fireEvent.click(screen.getByTestId('agent-update-request-decline'))
+    const err = await screen.findByTestId('agent-update-request-error')
+    fireEvent.click(within(err).getByRole('button', { name: 'Ask the agent' }))
+    const prompt = consumeChatHandoff() ?? ''
+    expect(prompt).toContain('HTTP 400')
+    expect(prompt).toContain('invalid_request_id')
+  })
 })
 
 describe('AboutPanel with a pending agent request', () => {
@@ -147,6 +192,7 @@ describe('AboutPanel with a pending agent request', () => {
     cleanup()
     delete (window as { updateAPI?: unknown }).updateAPI
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     notifyManager.setScheduler(defaultScheduler)
   })
 
@@ -155,15 +201,15 @@ describe('AboutPanel with a pending agent request', () => {
     await act(async () => { client.setQueryData(['update-state'], next) })
   }
 
-  function setup(status: object, updateState: object | null = null) {
-    const bridge = desktopBridge()
+  function setup(status: object, updateState: object | null = null, info: object = {}) {
+    const bridge = desktopBridge(info)
     ;(window as { updateAPI?: unknown }).updateAPI = bridge
     store.dispatch(sseStatus(BLANK_STATUS as never))
     vi.spyOn(api, 'armStatus').mockResolvedValue(status as never)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     if (updateState) client.setQueryData(['update-state'], updateState)
-    renderPanel(client)
-    return { bridge, client }
+    const view = renderPanel(client)
+    return { bridge, client, view }
   }
 
   it('shows the card for a packaged-lane request', async () => {
@@ -292,8 +338,9 @@ describe('AboutPanel with a pending agent request', () => {
   for (const start of [{ state: 'not-available' }, { state: 'checking' }] as const) {
     it(`a click made while the state is ${start.state} still installs the download it starts`, async () => {
       // The card stays enabled through both states, and from either the main
-      // process discovers (or joins the running check) and then downloads. The
-      // state the click was made FROM is not a dropped download.
+      // process discovers (or joins the running check) and then, with
+      // auto-download on (this bridge reports no preference, so the default),
+      // downloads. The state the click was made FROM is not a dropped download.
       vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
       const { bridge, client } = setup(REQUEST, start)
       fireEvent.click(await screen.findByTestId('agent-update-request-install'))
@@ -316,6 +363,101 @@ describe('AboutPanel with a pending agent request', () => {
     })
   }
 
+  const DOWNLOAD_FAILED = { state: 'error', phase: 'download', code: 'network', message: 'connection reset', version: '0.6.0' }
+
+  it('a Retry click made from a failed download still installs the download it starts', async () => {
+    // A failed download keeps the card, and while a request is live its Install
+    // is the only Retry: the failure the click was made FROM does not end it.
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = setup(REQUEST, DOWNLOAD_FAILED)
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await act(async () => { await bridge.download.mock.results[0].value })
+    expect(screen.getByTestId('agent-update-request-install')).toBeDisabled()
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('a download the click started that then fails releases the click', async () => {
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = setup(REQUEST, { state: 'found', version: '0.6.0' })
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    await pushUpdateState(client, DOWNLOAD_FAILED)
+    expect(screen.getByTestId('agent-update-request-install')).not.toBeDisabled()
+    expect(screen.getByTestId('agent-update-request-decline')).not.toBeDisabled()
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  /**
+   * Click Install with nothing found, let the click's IPC answer, and push the
+   * check the main process runs for it first.
+   */
+  async function clickWithNothingFound(info: object = {}) {
+    const ctx = setup(REQUEST, { state: 'not-available' }, info)
+    await waitFor(() => expect(ctx.client.getQueryData(['update-info'])).toMatchObject(info))
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(ctx.bridge.download).toHaveBeenCalledTimes(1))
+    await act(async () => { await ctx.bridge.download.mock.results[0].value })
+    await pushUpdateState(ctx.client, { state: 'checking' })
+    expect(screen.getByTestId('agent-update-request-install')).toBeDisabled()
+    return ctx
+  }
+
+  for (const [label, info, end] of [
+    ['finds nothing', {}, { state: 'not-available' }],
+    ['fails', {}, { state: 'error', phase: 'check', code: 'network', message: 'feed unreachable' }],
+    // With auto-download off the feed lane stops at `found` and waits for a
+    // Download click, so no `downloading` follows.
+    ['stops at found with auto-download off', { autoDownload: false }, { state: 'found', version: '0.6.0' }],
+  ] as const) {
+    it(`a click made with nothing found is released when its check ${label}`, async () => {
+      const { bridge, client } = await clickWithNothingFound(info)
+      await pushUpdateState(client, end)
+      expect(screen.getByTestId('agent-update-request-install')).not.toBeDisabled()
+      expect(screen.getByTestId('agent-update-request-decline')).not.toBeDisabled()
+      // Not still armed: a download started later is not this click's to install.
+      await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+      await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+      expect(bridge.install).not.toHaveBeenCalled()
+    })
+  }
+
+  it('the updater\'s own auto-download answer on found outranks a stale cached preference', async () => {
+    // Another window turned auto-download off after this one cached it on: the
+    // feed lane stops at `found`, and says so on it.
+    const { bridge, client } = await clickWithNothingFound({ autoDownload: true })
+    await pushUpdateState(client, { state: 'found', version: '0.6.0', autoDownload: false })
+    expect(screen.getByTestId('agent-update-request-install')).not.toBeDisabled()
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('a found that says a download follows keeps the click armed, whatever the cache says', async () => {
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = await clickWithNothingFound({ autoDownload: false })
+    await pushUpdateState(client, { state: 'found', version: '0.6.0', autoDownload: true })
+    expect(screen.getByTestId('agent-update-request-install')).toBeDisabled()
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('on the managed lane, a click that passes found installs the download that follows', async () => {
+    // The managed lane reports `downloaded` straight after `found`, with no
+    // `downloading` between, whatever the auto-download preference says.
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = await clickWithNothingFound({ autoDownload: false, updateCommand: 'pkg upgrade kiro-crew' })
+    await pushUpdateState(client, { state: 'found', version: '0.6.0' })
+    expect(screen.getByTestId('agent-update-request-install')).toBeDisabled()
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+  })
+
   it('a poll that keeps failing is surfaced, and the card stays up', async () => {
     const bridgeApi = desktopBridge()
     ;(window as { updateAPI?: unknown }).updateAPI = bridgeApi
@@ -324,7 +466,7 @@ describe('AboutPanel with a pending agent request', () => {
     vi.spyOn(api, 'armStatus').mockImplementation(async () => {
       calls += 1
       if (calls === 1) return REQUEST as never
-      throw new Error('gateway away')
+      throw new ApiError(503, 'update state unavailable')
     })
     // A tiny poll interval stands in for the 5 s one so three consecutive
     // failures land inside the test's budget; the threshold under test is the
@@ -332,11 +474,10 @@ describe('AboutPanel with a pending agent request', () => {
     const saved = AGENT_REQUEST_POLL_MS.value
     AGENT_REQUEST_POLL_MS.value = 20
     try {
-      // React Query resets `failureCount` at the START of each fetch, so it only
-      // reaches the threshold through RETRIES within one poll — which is what
-      // production has (the default retry is 3). Keep retries on here, with no
-      // delay, or the threshold can never be crossed.
-      const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 1 } } })
+      // The app's own client, so the poll runs production's retry policy (one
+      // retry for a 503); only the retry delay is shortened.
+      const client = newQueryClient()
+      client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 1 } })
       renderPanel(client)
       await screen.findByTestId('agent-update-request')
       await screen.findByTestId('agent-update-request-panel-error', {}, { timeout: 4000 })
@@ -349,6 +490,38 @@ describe('AboutPanel with a pending agent request', () => {
     }
   })
 
+  it('a poll that keeps failing hands the agent the failed request\'s report, also while the next poll is out', async () => {
+    __resetErrorJournalForTests()
+    ;(window as { updateAPI?: unknown }).updateAPI = desktopBridge()
+    store.dispatch(sseStatus(BLANK_STATUS as never))
+    // Three polls of one read plus one retry are refused; the fourth poll's read
+    // never answers, and React Query clears `failureReason` when a poll starts.
+    let reads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (!String(input).includes('/api/update/arm') || (init?.method ?? 'GET') !== 'GET') return jsonAnswer(200, {})
+      reads += 1
+      if (reads > 6) return new Promise(() => {})
+      return jsonAnswer(503, { error: 'update state unavailable', code: 'update_state_unavailable' })
+    }))
+    const saved = AGENT_REQUEST_POLL_MS.value
+    AGENT_REQUEST_POLL_MS.value = 20
+    try {
+      const client = newQueryClient()
+      client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 1 } })
+      client.setQueryData(['update-arm-status'], REQUEST)
+      renderPanel(client)
+      await waitFor(() => expect(reads).toBe(7), { timeout: 4000 })
+      expect(client.getQueryState(['update-arm-status'])?.fetchFailureReason).toBeNull()
+      const err = await screen.findByTestId('agent-update-request-panel-error')
+      fireEvent.click(within(err).getByRole('button', { name: 'Ask the agent' }))
+      const prompt = consumeChatHandoff() ?? ''
+      expect(prompt).toContain('HTTP 503')
+      expect(prompt).toContain('update_state_unavailable')
+    } finally {
+      AGENT_REQUEST_POLL_MS.value = saved
+    }
+  })
+
   it('the ordinary card yields its Install control while a request is live', async () => {
     setup(REQUEST, { state: 'found', version: '0.7.0' })
     await screen.findByTestId('agent-update-request')
@@ -356,6 +529,14 @@ describe('AboutPanel with a pending agent request', () => {
     // One CTA for one update: the request card's, which names the version.
     expect(ordinary.querySelector('button')).toBeNull()
     expect(screen.getByTestId('agent-update-request-install').textContent).toContain('0.7.0')
+  })
+
+  it('with a stage present, the ordinary card does not name the Install control it yields', async () => {
+    setup(REQUEST, { state: 'downloaded', version: '0.6.0' })
+    await screen.findByTestId('agent-update-request')
+    expect(screen.getByTestId('update-card').querySelector('button')).toBeNull()
+    // Its pre-arm note tells the reader to choose Install when I quit, a button not on screen here.
+    expect(screen.queryByTestId('update-ready-note')).toBeNull()
   })
 
   it('a download the card started finishes with install, once', async () => {
@@ -374,5 +555,63 @@ describe('AboutPanel with a pending agent request', () => {
     expect(install.textContent).toContain('0.7.0')
     expect(install).not.toBeDisabled()
     expect(bridge.install).toHaveBeenCalledTimes(1)
+  })
+
+  it('a download the card started still installs, once, after the user leaves About', async () => {
+    // The panel mounts only on the About tab; the click it armed is the app's,
+    // so switching tabs mid-download must not drop the install or leave the
+    // request armed on the gateway.
+    const spy = vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client, view } = setup(REQUEST)
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    view.rerender(tree(client, false))
+    expect(screen.queryByTestId('agent-update-request')).toBeNull()
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith('r1')
+  })
+
+  it('the install a landed download dispatches shows on the panel: in flight, then refused', async () => {
+    // The app-wide latch dispatches through its own install mutation; the panel
+    // shows it as its own, so the request's actions wait on it and a refusal is said.
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = setup(REQUEST)
+    let refuse: (e: Error) => void = () => {}
+    bridge.install.mockImplementation(() => new Promise((_, reject) => { refuse = reject }))
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByTestId('agent-update-request-install')).toBeDisabled())
+    await act(async () => { refuse(new Error('arm record unwritable')) })
+    expect(await screen.findByTestId('update-install-request-error')).toBeTruthy()
+  })
+
+  it('an install refused while About is closed still shows on return, however long away', async () => {
+    // Only the panel observes the dispatch entry, and the shell writes it once per
+    // change: collected while the tab is closed, the refusal would be lost.
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client, view } = setup(REQUEST)
+    let refuse: (e: Error) => void = () => {}
+    bridge.install.mockImplementation(() => new Promise((_, reject) => { refuse = reject }))
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0' })
+    // Faked before leaving, so the collection timer the unmount schedules runs on it.
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    view.rerender(tree(client, false))
+    await pushUpdateState(client, { state: 'downloaded', version: '0.6.0' })
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+    await act(async () => { refuse(new Error('arm record unwritable')) })
+    expect(client.getQueryData(agentInstallDispatchQuery.queryKey)).toMatchObject({ failed: true })
+    // Past React Query's default 5-minute gcTime.
+    await act(async () => { vi.advanceTimersByTime(5 * 60_000 + 1) })
+    vi.useRealTimers()
+    view.rerender(tree(client, true))
+    expect(await screen.findByTestId('update-install-request-error')).toBeTruthy()
   })
 })

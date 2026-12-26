@@ -116,12 +116,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_audited_identity_probe": (
         "function",
         True,
-        "(self, executable: 'str', *, isolate_home: 'bool' = True, first_party_fixed_argv: 'bool' = False) -> 'ProcessResult'",
+        "(self, executable: 'str', *, isolate_home: 'bool' = True, first_party_fixed_argv: 'bool' = False, skip_on_claude_backend: 'bool' = False) -> 'ProcessResult'",
     ),
     "_audited_probe": (
         "function",
         True,
-        "(self, action: 'str', executable: 'str', args: 'list[str]', *, first_party_fixed_argv: 'bool' = False) -> 'ProcessResult'",
+        "(self, action: 'str', executable: 'str', args: 'list[str]', *, first_party_fixed_argv: 'bool' = False, signed_in: 'bool' = False) -> 'ProcessResult'",
     ),
     "_dashboard_snapshot": ("function", True, "(self) -> 'dict[str, Any]'"),
     "_kas_bundle_route": ("staticmethod", False, "() -> 'bool'"),
@@ -131,7 +131,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_probe": (
         "function",
         True,
-        "(self, *, force: 'bool' = False, login_only: 'bool' = False) -> 'PrerequisiteStatus'",
+        "(self, *, force: 'bool' = False, login_only: 'bool' = False, skip_whoami_on_claude: 'bool' = False) -> 'PrerequisiteStatus'",
     ),
     "_probe_acp_support": ("function", True, "(self, executable: 'str') -> 'bool'"),
     "_probe_kas_spec_loading": ("function", True, "(self) -> 'tuple[list[str], str]'"),
@@ -156,6 +156,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_stamp_probe": ("function", False, "(self, identity: 'str') -> 'None'"),
     "authenticated": ("property", False, "(self) -> 'bool'"),
     "boot_login_status": ("function", True, "(self) -> 'PrerequisiteStatus'"),
+    "cli_too_old": ("property", False, "(self) -> 'bool'"),
     "close": ("function", True, "(self) -> 'None'"),
     "current_identity_fingerprint": (
         "function",
@@ -169,9 +170,20 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "identity_changed_since_sessions": ("function", True, "(self) -> 'tuple[bool, str]'"),
     "identity_component_dropped": ("function", False, "(self, live: 'str') -> 'bool'"),
     "identity_observation_generation": ("property", False, "(self) -> 'int'"),
+    "identity_read_generation": ("property", False, "(self) -> 'int'"),
+    "identity_read_other_than": (
+        "function",
+        False,
+        "(self, fingerprint: 'str', *, since: 'int') -> 'bool'",
+    ),
     "initial_setup_complete": ("property", False, "(self) -> 'bool'"),
     "login_verified": ("function", True, "(self, *, max_age_secs: 'float') -> 'bool'"),
     "mark_signed_out": ("function", False, "(self) -> 'None'"),
+    "mark_cli_too_old": (
+        "function",
+        False,
+        "(self, stamp: 'tuple[object, ...] | None' = None) -> 'bool'",
+    ),
     "note_absence_swept": ("function", False, "(self, run: 'int') -> 'None'"),
     "note_sessions_reconciled": (
         "function",
@@ -215,6 +227,7 @@ _BOUND: dict[str, str] = {
     "identity_changed_since_probe": "kiro_crew.kiro_prerequisite_identity_tracking",
     "identity_changed_since_sessions": "kiro_crew.kiro_prerequisite_identity_tracking",
     "note_absence_swept": "kiro_crew.kiro_prerequisite_identity_tracking",
+    "identity_read_other_than": "kiro_crew.kiro_prerequisite_identity_tracking",
     "note_sessions_reconciled": "kiro_crew.kiro_prerequisite_identity_tracking",
     "read_spawn_identity": "kiro_crew.kiro_prerequisite_identity_tracking",
     "repair_agent_specs": "kiro_crew.kiro_prerequisite_agent_specs",
@@ -251,9 +264,7 @@ def _member(cls: type, name: str) -> tuple[str, object]:
     return type(raw).__name__, None
 
 
-# --------------------------------------------------------------------------- #
 # The facade
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_serves_a_mirror_over_every_sibling_owner() -> None:
@@ -318,9 +329,7 @@ def test_every_served_import_is_named_for_type_checkers() -> None:
     assert sorted(named - served_imports) == []
 
 
-# --------------------------------------------------------------------------- #
 # The class
-# --------------------------------------------------------------------------- #
 
 
 def test_the_class_keeps_every_base_member_with_its_kind_and_signature() -> None:
@@ -408,9 +417,7 @@ def test_the_class_body_check_finds_each_shape() -> None:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
@@ -448,9 +455,7 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
     }
 
 
-# --------------------------------------------------------------------------- #
 # The config-set hints in the owner snapshot
-# --------------------------------------------------------------------------- #
 
 
 def _assume_ready_service(tmp_path: Path) -> KiroPrerequisiteService:

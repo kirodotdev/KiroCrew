@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from chat_test_helpers import _make_state
+from real_data_home import refuse_real_home
 
 from kiro_crew.config.loader import config_path
 from kiro_crew.history_projection import METADATA_LINE_READABLE
@@ -24,7 +25,9 @@ def dashboard_state_fixture(tmp_path: Any) -> Any:
 
 def _write_config(section: str, folder: str) -> None:
     """Point ``<section>.session_folder`` at *folder* in the test's config.json."""
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({section: {"session_folder": folder}}), encoding="utf-8")
 
@@ -43,6 +46,9 @@ class _FakeLog:
 
     def list_sessions(self) -> list[dict[str, Any]]:
         return [{"key": k, "title": "", "modified": 0.0} for k in self._keys]
+
+    def list_sessions_indexed(self) -> list[dict[str, Any]]:
+        return self.list_sessions()
 
     def list_sessions_status(self) -> tuple[list[dict[str, Any]], bool]:
         # Routed through list_sessions so the subclass override below still

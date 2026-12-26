@@ -29,9 +29,7 @@ def _runner(**kw) -> WorkflowRunner:
     return WorkflowRunner(**kw)
 
 
-# --------------------------------------------------------------------------- #
 # Layer 1: ctx.phase() returns a context manager — runtime works
-# --------------------------------------------------------------------------- #
 
 SCRIPT_WITH_PHASE_CM = (
     'META = {"name": "phase-cm", "description": "tests with ctx.phase"}\n'
@@ -84,9 +82,7 @@ async def test_with_ctx_log_runs_successfully() -> None:
     assert res.result == "echo:work"
 
 
-# --------------------------------------------------------------------------- #
 # Layer 2: validation rejects invalid with-blocks
-# --------------------------------------------------------------------------- #
 
 
 def test_validate_rejects_with_ctx_agent() -> None:
@@ -154,9 +150,7 @@ def test_validate_allows_bare_ctx_phase() -> None:
     assert result.ok, f"unexpected errors: {result.errors}"
 
 
-# --------------------------------------------------------------------------- #
 # Layer 3: e2e smoke — author + run a hello-world workflow
-# --------------------------------------------------------------------------- #
 
 
 HELLO_WORLD_SCRIPT = (
@@ -171,11 +165,9 @@ HELLO_WORLD_SCRIPT = (
 @pytest.mark.asyncio
 async def test_hello_world_e2e_through_runner() -> None:
     """Full e2e: validate + exec a hello-world workflow with ctx.phase CM."""
-    # Validate first
     vr = validate(HELLO_WORLD_SCRIPT)
     assert vr.ok, f"validation failed: {vr.errors}"
 
-    # Run through the runner
     res = await _runner().run(HELLO_WORLD_SCRIPT, run_id="hello_e2e", now=NOW)
     assert res.ok, f"run failed: {res.error}"
     assert res.result == {"greeting": "echo:say hello"}

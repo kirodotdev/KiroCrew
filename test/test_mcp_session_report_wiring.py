@@ -28,6 +28,7 @@ from kiro_crew.dashboard.chat_runner import (
     _record_session_mcp_event,
     _session_mcp_report,
 )
+from kiro_crew.dashboard.chat_turn.mcp_session import _watch_session_mcp_report
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.testing.clock import ManualClock
 
@@ -131,8 +132,14 @@ class TestAcpClientCapture:
                 "ready": ["a"],
                 "failed": [],
                 "awaiting_auth": [],
+                "states": {},
+                "states_omitted": 0,
                 "failures": {},
                 "restart_to_load": [],
+                "reload_pending": [],
+                "withheld": {},
+                "withheld_omitted": 0,
+                "sign_in_suspected": [],
             }
         )
 
@@ -238,6 +245,59 @@ class TestPublish:
         acp.mcp_session_report.return_value = {"ready": ["a"]}
         assert _session_mcp_report(acp) is None
 
+    @pytest.mark.parametrize(
+        ("starts", "stamped"),
+        [(True, True), (False, False), (RuntimeError("boom"), False)],
+    )
+    def test_says_when_naming_a_waiting_server_starts_its_sign_in(self, starts, stamped):
+        # The chat's MCP view offers Sign in on a server waiting for a
+        # sign-in only where the message it sends starts one (a KAS session).
+        slot = _ChatSlot("s1")
+        report = McpSessionReport()
+        report.record_frame(_ready_frame("a"), owned=True)
+        acp = MagicMock()
+        acp.mcp_session_report.return_value = report
+        if isinstance(starts, Exception):
+            acp.starts_mcp_sign_in_when_named.side_effect = starts
+        else:
+            acp.starts_mcp_sign_in_when_named.return_value = starts
+
+        _publish_session_mcp_report(MagicMock(), slot, acp)
+
+        payload = slot.mcp_report_payload()
+        assert payload is not None
+        assert ("sign_in_by_name" in payload) is stamped
+        if stamped:
+            assert payload["sign_in_by_name"] is True
+
+    def test_a_provider_without_the_answer_is_not_stamped(self):
+        slot = _ChatSlot("s1")
+        report = McpSessionReport()
+        report.record_frame(_ready_frame("a"), owned=True)
+        provider = SimpleNamespace(mcp_session_report=lambda: report)
+
+        _publish_session_mcp_report(MagicMock(), slot, provider)
+
+        assert slot.mcp_report_payload() == report.payload()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_the_shared_runtime_session_starts_a_named_sign_in_only_on_a_live_host(live):
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp import AcpProvider
+    from kiro_crew.providers.base import LLMProvider
+
+    session = SimpleNamespace(_runtime=SimpleNamespace(reattempts_mcp_servers=live))
+    assert AcpSessionProvider.starts_mcp_sign_in_when_named(session) is live  # type: ignore[arg-type]
+    wrapped = AcpProvider.__new__(AcpProvider)
+    wrapped._client = MagicMock(spec=AcpSessionProvider)
+    wrapped._client.starts_mcp_sign_in_when_named.return_value = live
+    assert wrapped.starts_mcp_sign_in_when_named() is live
+    # The dedicated client and every other provider start no named sign-in.
+    wrapped._client = MagicMock(spec=AcpClient)
+    assert wrapped.starts_mcp_sign_in_when_named() is False
+    assert LLMProvider.starts_mcp_sign_in_when_named(MagicMock()) is False
+
 
 class TestLiveEvents:
     def test_late_initialized_event_moves_a_failed_server(self):
@@ -306,6 +366,103 @@ class TestLiveEvents:
         assert payload is not None
         assert payload["ready"] == ["a"]
 
+    def test_an_event_whose_frame_was_folded_on_arrival_still_reaches_the_slot(self):
+        # The transport folds a frame into the report as it arrives, before the
+        # turn yields the event for it. The event then changes nothing in the
+        # report, and the slot's copy must move all the same.
+        slot = _ChatSlot("s1")
+        state = MagicMock()
+        report = McpSessionReport(folded_on_arrival=True)
+        acp = MagicMock()
+        acp.mcp_session_report.return_value = report
+        slot._acp_client = acp
+        _publish_session_mcp_report(state, slot, acp)
+        state.broadcast_ws.reset_mock()
+        report.fold_frame(_ready_frame("slack-mcp"))
+
+        _record_session_mcp_event(state, slot, acp, EVENT_MCP_SERVER_INITIALIZED, "slack-mcp")
+
+        payload = slot.mcp_report_payload()
+        assert payload is not None
+        assert payload["ready"] == ["slack-mcp"]
+        state.broadcast_ws.assert_called_once_with(
+            "mcp_report_update", {"slot": "s1", "mcp_report": payload}
+        )
+
+    def test_a_queued_older_event_does_not_overwrite_a_newer_folded_frame(self):
+        # The server connected, then failed; both frames were folded as they
+        # arrived. The turn then yields the event for the OLDER one.
+        slot = _ChatSlot("s1")
+        state = MagicMock()
+        report = McpSessionReport(folded_on_arrival=True)
+        report.fold_frame(_ready_frame("slack-mcp"))
+        report.fold_frame(_failed_frame("slack-mcp", "died later"))
+        acp = MagicMock()
+        acp.mcp_session_report.return_value = report
+        slot._acp_client = acp
+
+        _record_session_mcp_event(state, slot, acp, EVENT_MCP_SERVER_INITIALIZED, "slack-mcp")
+
+        payload = slot.mcp_report_payload()
+        assert payload is not None
+        assert payload["ready"] == []
+        assert payload["failed"] == ["slack-mcp"]
+        assert payload["failures"] == {"slack-mcp": "died later"}
+
+
+class TestChangeHookPublishes:
+    """The chat's copy follows the report with no turn event to carry the change."""
+
+    @staticmethod
+    def _watched(session_id: str = "sess-1"):
+        slot = _ChatSlot("s1")
+        state = MagicMock()
+        report = McpSessionReport(folded_on_arrival=True)
+        report.begin_session([])
+        acp = MagicMock()
+        acp.session_id = session_id
+        acp.mcp_session_report.return_value = report
+        acp.set_mcp_report_changed_hook.side_effect = lambda hook: setattr(
+            report, "on_change", hook
+        )
+        slot._acp_client = acp
+        _publish_session_mcp_report(state, slot, acp)
+        _watch_session_mcp_report(state, slot, acp)
+        state.broadcast_ws.reset_mock()
+        return slot, state, report, acp
+
+    def test_a_server_that_connects_between_turns_reaches_the_slot(self):
+        slot, state, report, _ = self._watched()
+
+        report.fold_frame(_ready_frame("slack-mcp"))
+
+        payload = slot.mcp_report_payload()
+        assert payload is not None
+        assert payload["ready"] == ["slack-mcp"]
+        state.broadcast_ws.assert_called_once_with(
+            "mcp_report_update", {"slot": "s1", "mcp_report": payload}
+        )
+
+    def test_a_frame_after_the_slot_was_reset_brings_nothing_back(self):
+        slot, state, report, _ = self._watched()
+        slot.clear_mcp_report()
+
+        report.fold_frame(_ready_frame("slack-mcp"))
+
+        assert slot.mcp_report_payload() is None
+        state.broadcast_ws.assert_not_called()
+
+    def test_a_frame_for_a_session_the_slot_no_longer_shows_is_not_published(self):
+        slot, state, report, acp = self._watched()
+        acp.session_id = "sess-2"
+
+        report.fold_frame(_ready_frame("slack-mcp"))
+
+        payload = slot.mcp_report_payload()
+        assert payload is not None
+        assert payload["ready"] == []
+        state.broadcast_ws.assert_not_called()
+
 
 class TestResetInvalidation:
     """A report must never outlive the session it describes."""
@@ -314,7 +471,9 @@ class TestResetInvalidation:
     def _state(reset_result: bool) -> MagicMock:
         state = MagicMock()
 
-        async def _reset(_key: str, *, skip_if_busy: bool = False) -> bool:
+        async def _reset(
+            _key: str, *, skip_if_busy: bool = False, forget_unused_start: bool = False
+        ) -> bool:
             return reset_result
 
         state.sessions.reset = _reset
@@ -365,10 +524,10 @@ class TestLiveEventOwnershipIsWired:
 
         report = McpSessionReport()
         slot = _ChatSlot("s1")
-        # The PROVIDER carries the accessor, per the LLMProvider contract. The
-        # earlier shape reached `slot._acp_client` — the provider's INNER client
-        # — which the shared runtime's provider does not have, so the report went
-        # missing on that transport while a test built this way stayed green.
+        # The PROVIDER carries the accessor, per the LLMProvider contract.
+        # Reading `slot._acp_client` (the provider's INNER client) would miss the
+        # shared runtime's provider, which has none, and this fixture would still
+        # stay green.
         provider = SimpleNamespace(mcp_session_report=lambda: report)
         return slot, provider, report
 

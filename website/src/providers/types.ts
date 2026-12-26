@@ -1,4 +1,7 @@
-// KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
+import type { PlanLimits } from '../api/planLimits'
+import type { ChatSlot } from '../types'
+
+// Kiro Crew is KiroACP-only — ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
 export type ProviderId = 'acp'
@@ -45,12 +48,19 @@ export interface NormalizedUsage {
     thisMonth: UsagePeriod
     avgMsgsPerSession: number
     /**
-     * Transcripts the path validator refused while scanning the sessions dir
-     * (#6733). On a Windows roaming-profile (UNC) home every transcript is
-     * refused, so a `total` of 0 with a positive count here is the silent
-     * failure the usage page must not render as a confident zero.
+     * Transcript files that did not load while scanning the sessions dirs: the
+     * path validator refused them, or they could not be stat'd or read. A
+     * positive count means the totals are incomplete by that many chats.
      */
     refusedTranscripts: number
+    /**
+     * Session directories that did not load: refused by the path validator or
+     * not listable. On a Windows roaming-profile (UNC) home both session
+     * directories are refused, so a `total` of 0 with a positive count here is
+     * the silent failure the usage page must not render as a confident zero.
+     * The transcripts inside were never counted, so the page states no number.
+     */
+    unreadableSessionDirs: number
     dailyHistory: {
       date: string
       sessions: number
@@ -58,6 +68,8 @@ export interface NormalizedUsage {
       toolCalls: number
       /** Credits billed that local day; absent when the provider does not report per-day spend. */
       credits?: number
+      /** Dollars a dollar-billed harness reported that local day; absent when there were none. */
+      costUsd?: number
     }[]
   }
   billing: {
@@ -86,6 +98,10 @@ export interface NormalizedUsage {
   tokenProviders?: string[]
   tokenModels?: string[]
   tokenProviderModels?: Record<string, string[]>
+  /** The gateway's local calendar day (`YYYY-MM-DD`), the key `tokenDailyHistory` files days under. */
+  localDay?: string
+  /** The plan windows Codex reports for its account; absent when the route sends none. */
+  planLimits?: PlanLimits
 }
 
 export interface NormalizedProviderHook {
@@ -161,6 +177,23 @@ export interface ModelInfo {
    * is absent.
    */
   rateMultiplier?: number
+  /**
+   * The account hid this model from its Kiro model picker (on Kiro Web or in
+   * the Kiro CLI), as the KAS engine states it (`hidden_by_account` on the
+   * `GET /api/models` row). The chat picker leaves such a model out, on top of
+   * Crew's own hidden list; the Bot and role model pickers keep it, since hiding
+   * is a view preference and the model stays usable. Absent when the engine
+   * states no list, or on another harness.
+   */
+  hiddenByAccount?: boolean
+  /**
+   * `false` when the wake judge's model pin (`decisions.nudge_wake.llm_model`)
+   * refuses this id at save, as `judge_pinnable: false` on the `GET /api/models`
+   * row states it: the gateway asks the pin's own Settings rule, so the grammar
+   * lives there and nowhere here. The Decisions card's judge picker leaves such a
+   * model out; every other picker lists it. Absent on every other row.
+   */
+  judgePinnable?: boolean
 }
 
 export interface PermissionMode {
@@ -180,15 +213,13 @@ export interface ProviderAdapter {
    *  backend picks). Takes a KiroCrew agent name, not a kiro agent template:
    *  the per-agent default is stored per agent, and several agents can share
    *  one template. `app` is the app that owns the session, when one does: its
-   *  own model setting is then part of the answer. */
-  resolveModel(agentName: string, app?: string): Promise<string>
+   *  own model setting is then part of the answer. `kind` is the namespace the
+   *  session was stamped in (its slot's `agent_kind`), so a template chat named
+   *  like a Bot resolves the template its turns run. */
+  resolveModel(agentName: string, app?: string, kind?: ChatSlot['agent_kind']): Promise<string>
   /** The provider-level default model for NEW sessions ('' when none is set).
    *  Distinct from resolveModel, which resolves a specific agent template. */
   resolveDefaultModel(): Promise<string>
-  /** The provider-level default reasoning effort for NEW sessions ('' = none,
-   *  i.e. let the model choose). A per-session override always outranks it.
-   *  `readConfig` supplies the gateway config body from a shared query cache. */
-  resolveDefaultEffort(readConfig: () => Promise<unknown>): Promise<string>
 
   fetchUsage(): Promise<NormalizedUsage>
 
@@ -209,6 +240,16 @@ export interface ProviderAdapter {
 
   /** The configured backend's model list, or `backend`'s own when a session runs another harness. */
   fetchAvailableModels(backend?: string): Promise<ModelInfo[]>
+  /** The configured list this browser saved from its last live answer under the
+   *  harness and engine `config` (`GET /api/config/kirocrew`) names, or, before
+   *  the config is read, the ones its config last named; shown while the live
+   *  list loads; null when none is usable. Optional: a provider that saves
+   *  nothing shows `auto` until its first answer. */
+  savedAvailableModels?(config?: unknown): ModelInfo[] | null
+  /** Tell the provider the config its configured list answers for, so a list it
+   *  saves is keyed to that harness and engine. */
+  noteModelsConfig?(config: unknown): void
+  /** The model's context window in tokens, or 0 when no source knows it. */
   getContextWindow(model: string): number
   getDefaultModel(): string
   getPermissionModes(): PermissionMode[]

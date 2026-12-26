@@ -39,6 +39,8 @@ import os
 import platform
 import sys
 import tempfile
+import time
+import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +51,7 @@ from kiro_crew.stt.models import (
     ModelDownloadError,
     _sha256_file,
     models_dir,
+    remove_stale_staging,
     stream_pinned_payload,
 )
 
@@ -158,6 +161,15 @@ RETIRED_FILENAMES: tuple[str, ...] = (
     "ffmpeg-linux-x86_64-v7.0.2",
     "ffmpeg-linux-aarch64-v7.0.2",
     "ffmpeg-win-x86_64-v7.1.exe",
+)
+
+#: The imageio-ffmpeg wheels those releases streamed into the store to extract the
+#: executables from, each staged as ``<wheel>.<random>.part`` like the executables.
+_RETIRED_WHEEL_FILENAMES: tuple[str, ...] = (
+    "imageio_ffmpeg-0.6.0-py3-none-macosx_11_0_arm64.whl",
+    "imageio_ffmpeg-0.6.0-py3-none-manylinux2014_x86_64.whl",
+    "imageio_ffmpeg-0.6.0-py3-none-manylinux2014_aarch64.whl",
+    "imageio_ffmpeg-0.6.0-py3-none-win_amd64.whl",
 )
 
 #: Filename to ``(size, sha256)``, the form the runtime authenticates against.
@@ -313,6 +325,7 @@ def _download_into(
     """
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / artifact.filename
+    remove_stale_staging(target_dir, (artifact.filename,), _STAGING_SUFFIX)
     staging_fd, staging_name = tempfile.mkstemp(
         dir=target_dir, prefix=f"{artifact.filename}.", suffix=_STAGING_SUFFIX
     )
@@ -323,6 +336,8 @@ def _download_into(
         # PATH, so an exception raised before the adoption leaks one descriptor per
         # attempt and (on Windows) strands the partial file with it.
         with os.fdopen(staging_fd, "wb") as handle:
+            # The lock `remove_stale_staging` probes for; see its docstring.
+            platform_compat.try_acquire_lock(handle.fileno(), exclusive=True)
             stream_pinned_payload(
                 artifact.url,
                 label=artifact.filename,
@@ -468,6 +483,10 @@ class DecoderStore:
             return None
         if not await self._verified_on_disk(artifact):
             return None
+        # For the reason models.ModelStore._accept_existing sweeps, and the retired pins'
+        # names too: an install already on the current pin may never fetch again.
+        names = (artifact.filename, *RETIRED_FILENAMES, *_RETIRED_WHEEL_FILENAMES)
+        await asyncio.to_thread(remove_stale_staging, store_dir(), names, _STAGING_SUFFIX)
         self._set(
             stage=STAGE_READY,
             artifact=artifact.filename,
@@ -565,13 +584,14 @@ def has_retired_decoder() -> bool:
 
 
 def _remove_retired() -> None:
-    """Delete retired-name decoders from the store. Best effort, never raises."""
+    """Delete retired-name decoders and sweep their staging names. Best effort, never raises."""
     root = store_dir()
     for name in RETIRED_FILENAMES:
         try:
             (root / name).unlink(missing_ok=True)
         except OSError:
             logger.debug("Could not remove retired decoder %s", name, exc_info=True)
+    remove_stale_staging(root, RETIRED_FILENAMES + _RETIRED_WHEEL_FILENAMES, _STAGING_SUFFIX)
 
 
 async def _join_migration(task: asyncio.Task[Path | None]) -> Path | None:
@@ -644,6 +664,44 @@ async def maybe_autofetch() -> None:
     await store().ensure()
 
 
+#: Seconds slept before each retry of the build's decoder download. Five tries
+#: in all; the release host answers 5xx and timeouts in bursts that pass.
+_INSTALL_RETRY_DELAYS_SECS = (2, 4, 8, 16)
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """Whether *exc* is a network failure worth another try.
+
+    An HTTP 5xx or 429, a timeout, a dropped or refused connection, or an
+    unreachable host. A 4xx and a refused payload (wrong size or digest) are
+    final: retrying cannot change the answer.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code == 429
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def _install_with_retry(artifact: DecoderArtifact, target_dir: Path) -> Path:
+    """:func:`_download_into` for the build, retrying transient network errors.
+
+    Each try re-streams from scratch into a fresh staging file, and the size and
+    digest checks run on every try, so a retry never weakens the pin. The last
+    error propagates unchanged.
+    """
+    for delay in _INSTALL_RETRY_DELAYS_SECS:
+        try:
+            return _download_into(artifact, target_dir)
+        except OSError as exc:
+            if not _is_transient(exc):
+                raise
+            print(
+                f"decoder download attempt failed ({exc}); retrying in {delay}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    return _download_into(artifact, target_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     """``python -m kiro_crew.stt.decoder --install-into DIR [--platform KEY]``.
 
@@ -661,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no pinned decoder for {args.platform or platform_key() or 'this host'}")
         return 3
     try:
-        path = _download_into(artifact, args.install_into)
+        path = _install_with_retry(artifact, args.install_into)
     except (ModelDownloadError, OSError) as exc:
         # OSError covers the transport too (urllib's errors subclass it), so an
         # unreachable host fails the build with this line, not a traceback.

@@ -7,7 +7,6 @@ decision model's release.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -182,13 +181,12 @@ async def _stt_startup_prewarm() -> None:
     # memory-capped container `/proc/meminfo` reports the host, so a 1.6 GB model can
     # clear a host-wide check and then be OOM-killed against the cgroup limit -- and
     # because this runs on every boot, that is a crash loop no config change escapes.
-    # `subagent._available_memory_gb` already takes the minimum of the host reading
-    # and the tightest visible cgroup headroom on every platform, so it answers the
-    # question this gate is actually asking; `resource_status` reuses it the same way
-    # and for the same reason.
-    from kiro_crew.subagent import _available_memory_gb
+    # `subagent._gateway_available_memory_gb` takes the minimum of the host reading
+    # and the tightest visible cgroup headroom of this process on every platform, so
+    # it answers the question this gate is actually asking: the model loads in-process.
+    from kiro_crew.subagent import _gateway_available_memory_gb
 
-    available_gb = await asyncio.to_thread(_available_memory_gb)
+    available_gb = await asyncio.to_thread(_gateway_available_memory_gb)
     available_mib = int(available_gb * 1024) if available_gb > 0 else 0
     # A custom model carries no pinned size, so `model.size_bytes` is 0 and a guard
     # keyed on it is dead -- it would admit an arbitrarily large local file into the
@@ -232,8 +230,8 @@ async def _stt_startup_prewarm() -> None:
         # a real session) report it against a user who is actually asking.
         logger.debug("Boot prewarm of the speech model did not complete: %s", result.detail)
         return
-    # Off the loop: `capabilities` reads the build (a native call) behind its
-    # preflight gate, which can spawn the probe child if the wheel changed.
+    # Off the loop: `capabilities` asks the preflight gate, which can spawn the
+    # probe child if the wheel changed.
     backend = (await asyncio.to_thread(engine.WhisperEngine.capabilities)).backend
     logger.info(
         "Speech model %s warmed in the background %.1fs after boot (backend=%s); "
@@ -271,8 +269,13 @@ def _register_stt_hooks(app: web.Application) -> None:
             if task is None:
                 continue
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            try:
                 await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+                # The prewarm's own failure was already logged by its done callback.
+                logger.debug("speech task %s ended with an error", key, exc_info=True)
         # Gated on the engine module having been imported AT ALL, which is the cheap
         # and exact test for "could a model be resident". `stt.close()` resolves
         # through `stt.session`, which imports numpy at module scope and whose
@@ -283,7 +286,10 @@ def _register_stt_hooks(app: web.Application) -> None:
             return
         from kiro_crew import stt
 
-        await stt.close()
+        try:
+            await stt.close()
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Speech model release failed during shutdown", exc_info=True)
 
     app.on_startup.append(_stt_startup)
     app.on_cleanup.append(_stt_shutdown)
@@ -297,7 +303,10 @@ def _register_stt_hooks(app: web.Application) -> None:
             return
         from kiro_crew.decisions import local_runtime
 
-        await asyncio.to_thread(local_runtime.get_runtime().deactivate, wait=True)
+        try:
+            await asyncio.to_thread(local_runtime.get_runtime().deactivate, wait=True)
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Local decision model stop failed during shutdown", exc_info=True)
 
     app.on_cleanup.append(_local_decision_model_shutdown)
 
@@ -309,6 +318,9 @@ def _register_stt_hooks(app: web.Application) -> None:
             return
         from kiro_crew.decisions import impl_systemone
 
-        await impl_systemone.close_sessions()
+        try:
+            await impl_systemone.close_sessions()
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Decision HTTP session close failed during shutdown", exc_info=True)
 
     app.on_cleanup.append(_decision_http_shutdown)

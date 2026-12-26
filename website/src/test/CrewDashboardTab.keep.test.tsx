@@ -9,7 +9,7 @@
  */
 import { Suspense } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router-dom'
@@ -21,15 +21,21 @@ import CrewDashboardTab from '../pages/members/CrewDashboardTab'
 import { isDashboardPreview, withoutDashboardPreview } from '../pages/members/dashboardPreview'
 
 /** The mint, held: `hold` keeps the last url on screen and reports a pending mint,
- *  which is what the real hook does while a newer document is being minted. */
-const mint = vi.hoisted(() => ({ hold: false, last: null as string | null }))
+ *  which is what the real hook does while a newer document is being minted.
+ *  `asked` is the last document the page asked for, so a test can wait for a read
+ *  to reach the page before it releases the hold. */
+const mint = vi.hoisted(() => ({ hold: false, last: null as string | null, asked: null as string | null }))
 
 vi.mock('../hooks/useSandboxDoc', () => ({
   useSandboxDoc: (srcdoc: string | null) => {
+    // The dashboard calls this hook twice per render: for its page, then for the
+    // probation candidate, which is null here. That null call must not write `last`,
+    // or a held mint hands the page a null url and the frame unmounts instead of
+    // keeping the earlier document on screen.
+    if (!srcdoc) return { url: null, pending: false, failed: false, stalled: false, retry: vi.fn() }
+    mint.asked = srcdoc
     if (mint.hold) return { url: mint.last, pending: true, failed: false, stalled: false, retry: vi.fn() }
-    const url = srcdoc
-      ? '/sandbox-doc/' + (srcdoc.includes('kept') ? 'kept' : srcdoc.includes('restaged') ? 'restaged' : 'staged')
-      : null
+    const url = '/sandbox-doc/' + (srcdoc.includes('kept') ? 'kept' : srcdoc.includes('restaged') ? 'restaged' : 'staged')
     mint.last = url
     return { url, pending: false, failed: false, stalled: false, retry: vi.fn() }
   },
@@ -85,6 +91,23 @@ async function drawFrame() {
   window.dispatchEvent(new MessageEvent('message', { data: { type: 'kirocrew-dashboard:ready' }, source: frame.contentWindow }))
 }
 
+/** A newer document loads in the OFF-SCREEN frame and replaces the one on screen
+ *  only once it has loaded and sent its ready beacon (or after the component's
+ *  `READY_TIMEOUT_MS` wait, longer than `LAZY`), so a test that waits for it on
+ *  screen draws it there first. The frame is in the DOM in the same commit that
+ *  attaches its listeners. */
+async function drawSwap(src: string) {
+  const swap = await waitFor(() => {
+    const el = document.querySelector('[data-testid="crew-dashboard-swap"]')
+    expect(el?.getAttribute('src')).toBe(src)
+    return el as HTMLIFrameElement
+  }, LAZY)
+  fireEvent.load(swap)
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'kirocrew-dashboard:ready' }, source: swap.contentWindow }))
+  })
+}
+
 const NO_PREVIEW = () => new ApiError(404, 'nothing is staged to preview', JSON.stringify({ error: 'nothing is staged to preview', code: 'no_preview' }))
 
 /** The tab as MembersPage drives it: `preview` from the URL, `onLeavePreview` dropping it. */
@@ -135,6 +158,7 @@ describe('CrewDashboardTab on a preview link', () => {
     vi.restoreAllMocks()
     mint.hold = false
     mint.last = null
+    mint.asked = null
     nav.hold = null
   })
 
@@ -151,13 +175,18 @@ describe('CrewDashboardTab on a preview link', () => {
     mint.hold = true
     restaged = true
     await queryClient.invalidateQueries({ queryKey: ['member-dashboard', 'atlas'] })
+    // B has reached the page: its document is what the page asks the mint for. A
+    // disabled Keep alone does not say so, since any held render disables it.
+    await waitFor(() => expect(mint.asked).toContain('restaged'), LAZY)
     await waitFor(() => expect(keep).toBeDisabled(), LAZY)
+    expect(frameSrc()).toBe('/sandbox-doc/staged')
     expect(screen.getByTestId('dashboard-preview-discard')).toBeDisabled()
     fireEvent.click(keep)
     expect(apply).not.toHaveBeenCalled()
-    // B lands in the frame: now Keep names B.
+    // B is minted, loads off screen and replaces A: now Keep names B.
     mint.hold = false
     await queryClient.invalidateQueries({ queryKey: ['member-dashboard', 'atlas'] })
+    await drawSwap('/sandbox-doc/restaged')
     await waitFor(() => expect(frameSrc()).toBe('/sandbox-doc/restaged'), LAZY)
     await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
     fireEvent.click(keep)
@@ -225,7 +254,7 @@ describe('CrewDashboardTab on a preview link', () => {
     const read = vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
       if (preview) {
         if (kept) throw NO_PREVIEW()
-        return body('staged', { preview: true, staged_ms: STAGED_MS, structure_locked: false })
+        return body('staged', { preview: true, staged_ms: STAGED_MS })
       }
       return body(kept ? 'kept' : 'staged')
     })
@@ -252,6 +281,32 @@ describe('CrewDashboardTab on a preview link', () => {
     expect(screen.queryByTestId('dashboard-preview-badge')).toBeNull()
   })
 
+  it.each([
+    ['says so when its refresh jobs were not cleaned up', { error: 'the cron store is busy' }],
+    ['says nothing more when they were', {}],
+  ])('a Keep %s', async (_name, refresh) => {
+    let kept = false
+    vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
+      if (preview) {
+        if (kept) throw NO_PREVIEW()
+        return body('staged', { preview: true, staged_ms: STAGED_MS })
+      }
+      return body(kept ? 'kept' : 'staged')
+    })
+    vi.spyOn(api, 'memberDashboardPreviewApply').mockImplementation(async () => {
+      kept = true
+      return { ok: true, instance_version: 4, template_id: 'project-report', refresh }
+    })
+    renderHost()
+    const keep = await screen.findByTestId('dashboard-preview-keep', undefined, LAZY)
+    await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
+    fireEvent.click(keep)
+    expect(await screen.findByTestId('dashboard-preview-outcome', undefined, LAZY)).toHaveAttribute('data-outcome', 'kept')
+    const warning = screen.queryByTestId('dashboard-preview-refresh-failed')
+    if ('error' in refresh) expect(warning).toHaveTextContent('Restart Kiro Crew to finish cleaning up')
+    else expect(warning).toBeNull()
+  })
+
   it("hands over to the live page when the agent's dashboard_apply took the staged page", async () => {
     // The agent applied it: the preview read now answers 404 `no_preview`.
     const read = vi.spyOn(api, 'memberDashboard').mockImplementation(async (_s, _m, _l, preview) => {
@@ -264,23 +319,6 @@ describe('CrewDashboardTab on a preview link', () => {
     await waitFor(() => expect(read.mock.calls.some(([, , , preview]) => !preview)).toBe(true))
     await waitFor(() => expect(frameSrc()).toBe('/sandbox-doc/kept'), LAZY)
     expect(screen.queryByTestId('crew-dashboard-preview-gone')).toBeNull()
-  })
-
-  it('stays on the preview and says locked when the gateway refuses with dashboard_locked', async () => {
-    vi.spyOn(api, 'memberDashboard').mockResolvedValue(body('staged', { preview: true, staged_ms: STAGED_MS, structure_locked: false }))
-    vi.spyOn(api, 'memberDashboardPreviewApply').mockRejectedValue(
-      new ApiError(423, 'locked', JSON.stringify({ error: 'locked', code: 'dashboard_locked' })),
-    )
-    renderHost()
-    const keep = await screen.findByTestId('dashboard-preview-keep', undefined, LAZY)
-    await waitFor(async () => { await drawFrame(); expect(keep).not.toBeDisabled() }, LAZY)
-    fireEvent.click(keep)
-    const refused = await screen.findByTestId('dashboard-preview-problem')
-    expect(refused).toHaveTextContent('Layout locked — unlock on Profile')
-    // The server's refusal is an error, through the shared error surface.
-    expect(refused.closest('[role="alert"]')).not.toBeNull()
-    expect(screen.getByTestId('url').textContent).toContain('dashboard=preview')
-    expect(screen.queryByTestId('dashboard-preview-outcome')).toBeNull()
   })
 
   it('a Keep that fails stays on the preview and says so through the shared error surface', async () => {

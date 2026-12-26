@@ -228,6 +228,10 @@ async def _continue_turn_of_target(
     (``"resumed"`` or ``"continued"``). *operation* names the verb on every audit
     line and on the gate's refusals.
     """
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    # Read before the first await, so no later turn of the caller's answers for this one.
+    outside = sender_is_outside(state, caller_session_key)
     # Both verbs re-read the target's last turn: a target restored as a
     # sidebar row loads its window first, ahead of the prewarm below.
     await load_target_window(state, target)
@@ -293,6 +297,8 @@ async def _continue_turn_of_target(
                 # An agent asked for this, not the person at the keyboard: the
                 # turn must not gain the authenticated-human flag.
                 directive_user_origin=False,
+                # A turn that takes no chat mode cannot have the target's take one.
+                directive_owner_origin=False if outside else None,
                 via="session_control",
                 require_interrupted=require_interrupted,
                 before_dispatch=_reassert_reachable,
@@ -720,6 +726,11 @@ async def close_target(
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
 
+    # A background job of the target ends with its session (KAS stops it as
+    # ``session_close``); the reply names how many ran when the close passed its
+    # point of no return, so a conductor closing a worker learns what that cost.
+    running_jobs = [0]
+
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
         # SYNCHRONOUSLY, so there is NO event-loop suspension between it and the
@@ -769,27 +780,44 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
+        from kiro_crew.agent_sdk.background_tasks import STORE as _jobs
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        running_jobs[0] = _jobs.running_for_key(effective_session_key(slot))
 
     try:
-        await close_slot(state, slot, slot_key, pre_pop_check=_reassert_closeable)
+        # ``closed_by_self`` comes from the caller the gate above already resolved,
+        # never from the request: it records that the close ended the caller's own
+        # turn, so ``session_status`` can read the finished worker as ``closed``.
+        await close_slot(
+            state,
+            slot,
+            slot_key,
+            pre_pop_check=_reassert_closeable,
+            closed_by_self=slot_key == caller_key,
+        )
     except SlotCloseError as exc:
         # The close path already rolled back every partial step and logged the
         # cause; re-raise it as the surface's own error so the caller sees the
         # specific reason (write-in-flight/nudge/app/history) rather than a bare
         # failure. Audited as a denied operation so the trail shows the close was
-        # attempted and did not take.
+        # attempted and did not take. A target replaced mid-close answers with this
+        # surface's own code for it, whichever check saw it first.
+        code = "target_replaced" if exc.code == "slot_replaced" else exc.code
         _audit(
             caller_session_key=caller_session_key,
             operation="close",
             slot_key=slot_key,
             outcome="denied",
-            detail={"code": exc.code},
+            detail={"code": code},
         )
-        raise SessionControlError(exc.message, status=exc.status, code=exc.code) from exc
+        raise SessionControlError(exc.message, status=exc.status, code=code) from exc
     _audit(
         caller_session_key=caller_session_key,
         operation="close",
         slot_key=slot_key,
         outcome="allowed",
     )
+    if running_jobs[0]:
+        return {"ok": True, "target": slot_key, "background_jobs_running": running_jobs[0]}
     return {"ok": True, "target": slot_key}

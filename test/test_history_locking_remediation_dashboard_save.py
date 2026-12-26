@@ -12,6 +12,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from image_destination_helpers import md_image_dest
+
 from kiro_crew.history import ConversationLog
 
 
@@ -176,8 +178,8 @@ class TestDashboardSaveHoldsLock:
 
         # Saves #2, #3, #4: disk is byte-identical to save #1's output and the
         # window is still [m1, m2], so each hits the frozen-prefix fast path.
-        # Before the fix these dropped cron-m3; now the cached foreign line is
-        # re-emitted verbatim on every fast-path save.
+        # The cached foreign line (cron-m3) must be re-emitted verbatim on
+        # every fast-path save, never dropped.
         for _ in range(3):
             _save_slot_to_history(state, slot, force=True)
 
@@ -257,7 +259,7 @@ class TestDashboardSaveHoldsLock:
             # the window re-serializes it.
             json.dumps({"role": "assistant", "content": "windowed", "ts": "T2"}),
             # A genuinely DISTINCT event with identical (role, content) but a
-            # different ts — the GPT 5.6 HIGH data-loss case. With the window's
+            # different ts — a data-loss case. With the window's
             # single "windowed" budget already spent by the ts-match above, this
             # MUST be preserved as foreign, not collapsed.
             json.dumps({"role": "assistant", "content": "windowed", "ts": "TX"}),
@@ -289,7 +291,7 @@ class TestDashboardSaveHoldsLock:
         assert foreign_contents.count("windowed") == 1, (
             "distinct same-content foreign event collapsed — the (role, content) "
             "dedup must be count-bounded/timestamp-first so two real events are "
-            "not folded into one (GPT 5.6 HIGH data-loss finding)"
+            "not folded into one (that is data loss)"
         )
         # No-duplication: the append_if_absent fresh-ts copy is folded once into
         # the window (its own budget absorbs it) and NOT re-appended as foreign.
@@ -546,6 +548,112 @@ class TestForeignFoldMidIdentity:
         )
         assert dedup_dropped == []
 
+    def _save_after_same_tick_append(self, tmp_path, monkeypatch, name, role, mid=None):
+        """An id-less append and a new window row in one clock tick, then a save.
+
+        Returns the rows a fresh reader gets after the slot save.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
+        from kiro_crew.dashboard.chat_utils import _history_key_for
+
+        state = self._make_state(tmp_path)
+        slot = state.get_or_create_slot(name)
+        slot.append("user", "hi")
+        slot.drain()
+        history_key = _history_key_for(slot.key)
+        _save_slot_to_history(state, slot, force=True)
+
+        state.conversation_log.append(history_key, "assistant", "workflow result", mid=mid)
+        ts = state.conversation_log._read_messages(history_key)[-1]["ts"]
+        # One clock tick for both rows, as a coarse clock gives.
+        slot.append(role, "window row", ts=ts)
+        slot.drain()
+        _save_slot_to_history(state, slot, force=True)
+        return ConversationLog(base_dir=tmp_path)._read_messages(history_key)
+
+    def test_idless_append_sharing_ts_with_new_window_row_survives(self, tmp_path, monkeypatch):
+        """Same ``ts``, same role: the appended row is not read as an edit of the new row."""
+        rows = self._save_after_same_tick_append(tmp_path, monkeypatch, "tsrole", "assistant")
+        contents = [m.get("content") for m in rows]
+        assert sorted(contents) == ["hi", "window row", "workflow result"], contents
+
+    def test_idless_append_sharing_ts_with_other_role_survives(self, tmp_path, monkeypatch):
+        rows = self._save_after_same_tick_append(tmp_path, monkeypatch, "tsuser", "user")
+        contents = [m.get("content") for m in rows]
+        assert sorted(contents) == ["hi", "window row", "workflow result"], contents
+
+    def test_append_with_an_id_sharing_ts_with_new_window_row_survives(self, tmp_path, monkeypatch):
+        rows = self._save_after_same_tick_append(
+            tmp_path, monkeypatch, "tsappid", "assistant", mid="m-theirs"
+        )
+        contents = [m.get("content") for m in rows]
+        assert sorted(contents) == ["hi", "window row", "workflow result"], contents
+
+    def test_idless_line_is_not_an_edit_of_an_id_carrying_window_row(self, tmp_path, monkeypatch):
+        """A row the save wrote carries its id on disk, so an id-less line is another row."""
+        import json
+
+        _prefix, foreign, dedup_dropped = self._fold(
+            tmp_path,
+            monkeypatch,
+            "tsmid",
+            disk_entries=[{"role": "assistant", "content": "theirs", "ts": "T"}],
+            window_entries=[
+                {"role": "assistant", "content": "mine", "ts": "T", "meta": {"mid": "m-1"}}
+            ],
+        )
+        assert [json.loads(ln)["content"] for ln in foreign] == ["theirs"]
+        assert dedup_dropped == []
+
+    def test_idless_line_is_not_an_edit_of_a_row_with_another_role(self, tmp_path, monkeypatch):
+        import json
+
+        _prefix, foreign, dedup_dropped = self._fold(
+            tmp_path,
+            monkeypatch,
+            "tsotherrole",
+            disk_entries=[{"role": "assistant", "content": "theirs", "ts": "T"}],
+            window_entries=[{"role": "user", "content": "mine", "ts": "T"}],
+        )
+        assert [json.loads(ln)["content"] for ln in foreign] == ["theirs"]
+        assert dedup_dropped == []
+
+    def test_edit_of_an_idless_restored_row_still_folds(self, tmp_path, monkeypatch):
+        """A restored pre-id row (no ``mid``) edited in place: same ``ts`` and role, new text."""
+        _prefix, foreign, dedup_dropped = self._fold(
+            tmp_path,
+            monkeypatch,
+            "tsedit",
+            disk_entries=[{"role": "assistant", "content": "old text", "ts": "T"}],
+            window_entries=[{"role": "assistant", "content": "new text", "ts": "T"}],
+        )
+        assert foreign == [] and dedup_dropped == []
+
+    def test_edit_of_a_saved_row_does_not_duplicate_it(self, tmp_path, monkeypatch):
+        """A window row edited in place after a save is written once, with the new text."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
+        from kiro_crew.dashboard.chat_utils import _history_key_for
+
+        state = self._make_state(tmp_path)
+        slot = state.get_or_create_slot("tssavededit")
+        slot.append("user", "hi")
+        row = slot.append("assistant", "draft")
+        slot.drain()
+        history_key = _history_key_for(slot.key)
+        _save_slot_to_history(state, slot, force=True)
+        # Another writer's append makes the next save scan the file.
+        state.conversation_log.append(history_key, "assistant", "workflow result")
+        row["content"] = "final"
+        slot._dirty = True
+        _save_slot_to_history(state, slot, force=True)
+
+        contents = [
+            m.get("content") for m in ConversationLog(base_dir=tmp_path)._read_messages(history_key)
+        ]
+        assert sorted(contents) == ["final", "hi", "workflow result"], contents
+
     def test_reused_mid_with_distinct_body_falls_back_conservatively(self, tmp_path, monkeypatch):
         """An id match backed by neither body nor ``ts`` does not consume the window entry.
 
@@ -644,7 +752,7 @@ class TestForeignFoldMidIdentity:
         disk_entries = [
             {
                 "role": "assistant",
-                "content": f"see ![shot]({stored})",
+                "content": f"see ![shot]({md_image_dest(stored)})",
                 "ts": "TY",
                 "meta": {"mid": "m-img"},
             }
@@ -656,7 +764,7 @@ class TestForeignFoldMidIdentity:
         window_entries = [
             {
                 "role": "assistant",
-                "content": f"see ![shot]({scratch})",
+                "content": f"see ![shot]({md_image_dest(scratch)})",
                 "ts": "TZ",
                 "meta": {"mid": "m-img"},
             }
@@ -671,7 +779,7 @@ class TestForeignFoldMidIdentity:
         # The allowance is for preserved images only: a same-id line whose TEXT
         # differs is still uncorroborated and still preserved.
         slot._frozen_prefix_cache = None
-        window_entries[0]["content"] = f"look ![shot]({scratch})"
+        window_entries[0]["content"] = f"look ![shot]({md_image_dest(scratch)})"
         _prefix, foreign, _dropped = _frozen_prefix_and_foreign_appends(
             slot, path, 0, window_entries, archive_dedup=lambda lines: None
         )

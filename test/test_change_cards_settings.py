@@ -205,6 +205,21 @@ def test_check_setting_value_takes_only_a_list_of_strings_for_str_list():
         assert exc.value.code == "invalid_value", bad
 
 
+def test_check_setting_value_takes_auto_where_the_route_does():
+    """The idle-unload key is ``int | str``: a card may set a number or put "auto" back."""
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["memory.embedding_idle_evict_secs"]
+    cards.check_setting_value(spec, "auto")
+    cards.check_setting_value(spec, 900)
+    for bad in ("soon", -1, True):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.check_setting_value(spec, bad)
+        assert exc.value.code == "invalid_value", bad
+    with pytest.raises(catalog.CardCatalogError):
+        cards.check_setting_value(_EDITABLE_CONFIG["session.pool_size"], "auto")
+
+
 def test_check_setting_value_runs_a_normalized_settings_own_normalizer():
     # The route's spec for these keys, so a card is refused with the same reason
     # the PATCH route would give, before anyone is asked to approve it.
@@ -237,6 +252,19 @@ def test_check_setting_value_holds_a_str_list_to_its_bounds():
         assert reason in str(exc.value), bad
 
 
+def test_check_setting_value_holds_each_str_list_item_to_the_routes_item_pattern():
+    """A list setting whose route checks each item's shape refuses a bad item up front."""
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["dashboard.browser_local_origins"]
+    cards.check_setting_value(spec, ["localhost:5173", "127.0.0.1:8080"])
+    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["169.254.169.254:80"]):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.check_setting_value(spec, bad)
+        assert exc.value.code == "invalid_value", bad
+        assert "wrong shape" in str(exc.value), bad
+
+
 def test_a_list_value_stays_refused_on_a_card_for_the_extra_paths():
     """Pin: a card's value is scalar, so the list setting stays out of a card's reach.
 
@@ -249,15 +277,18 @@ def test_a_list_value_stays_refused_on_a_card_for_the_extra_paths():
         assert exc.value.code == "invalid_param"
 
 
-def test_a_scalar_or_a_list_op_is_refused_for_the_extra_paths():
-    target = cards.resolve_setting({"path": _EXTRA_PATHS})
-    assert target["spec"] == _EXTRA_PATHS_SPEC
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"value": "/a"})
-    assert exc.value.code == "invalid_value"
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"op": "add", "item": "/a"})
-    assert exc.value.code == "not_a_list"
+def test_no_card_target_resolves_for_the_extra_paths_and_find_setting_says_so(monkeypatch):
+    # Either route is refused before any value or op is read, pointing at the
+    # Settings page, and find_setting answers not writable, so an agent offers
+    # that page instead of trying card shapes that all fail.
+    for params in ({"path": _EXTRA_PATHS}, {"setting_id": "skills.extra-skill-paths"}):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.resolve_setting(params)
+        assert exc.value.code == "no_write_path" and "settings.show" in exc.value.message
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    rows = {r["setting_id"]: r for r in cards.find_settings("extra skill paths")}
+    row = rows["skills.extra-skill-paths"]
+    assert row["writable"] is False and "value_type" not in row and "ops" not in row
     # The catalog refuses the op on its own too, without the gateway's pre-check.
     p = catalog.validate_params("setting.change", {"path": _EXTRA_PATHS, "op": "add", "item": "/a"})
     with pytest.raises(catalog.CardCatalogError) as exc:
@@ -282,8 +313,14 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("how do I change the verbosity", "chat.response-verbosity"),
         ("when does auto compact kick in", "chat.auto-compact-threshold"),
         ("how do I restore my sessions on startup", "chat.restore-sessions"),
-        ("how do I turn off automatic updates", "about.update-the-gateway-automatically"),
+        # The About page's two update settings: the gateway's is named for
+        # when it updates, the apps' for what it updates.
+        ("how do I turn off the overnight update", "about.update-overnight"),
+        ("how do I turn off automatic app updates", "about.update-apps-automatically"),
         ("verbosity", "chat.response-verbosity"),
+        # Settings > Agent's Subagent Settings rows, which the dashboard draws from
+        # raw inputs and lists through hand-written registry entries.
+        ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )
 def test_find_setting_ranks_the_setting_a_plain_question_is_about_first(monkeypatch, query, top):
@@ -467,7 +504,10 @@ def test_shim_routes_find_setting(monkeypatch):
     )
     out = json.loads(mcp_guide._call_tool_inner("find_setting", {"query": "shorter replies"}))
     assert sent == ["/api/cards/agent/settings?q=shorter+replies"]
-    assert out == {"settings": [{"a": 1}]}
+    assert out["settings"] == [{"a": 1}]
+    # Not every answer is a setting: the result points at search_docs, so a
+    # question like "stop asking for this MCP tool" reaches the docs page.
+    assert "search_docs" in out["next"]
 
 
 # ── settings diagnosis ──

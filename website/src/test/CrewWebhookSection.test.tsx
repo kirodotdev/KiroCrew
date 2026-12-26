@@ -10,7 +10,7 @@
  *    that line would overstate what can actually call in.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, renderHook } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, renderHook } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -40,12 +40,19 @@ function view(tokens: unknown[], over: Record<string, unknown> = {}) {
   return { enabled: true, switch_on: true, has_tokens: tokens.length > 0, tokens, ...over }
 }
 
-function renderPane(crew = 'oncall') {
+// A crew with no memory of its own on the `oncall` template: the binding a
+// token pinned to `oncall` runs as.
+const ONCALL = { name: 'pager', slug: 'pager', kiro_agent: 'oncall', memory_store: 'default' }
+
+function renderPane(
+  crew: { name: string; slug?: string; kiro_agent: string; memory_store: string } = ONCALL,
+  onNavigateAway?: (to: string) => void,
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
-        <CrewWebhookSection crew={crew} />
+        <CrewWebhookSection crew={{ slug: crew.name, ...crew }} onNavigateAway={onNavigateAway} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -61,7 +68,7 @@ describe('crew webhook pane — lists only this crew\'s bindings', () => {
       token({ label: 'CI runner', agent: 'oncall' }),
       token({ label: 'Deploy bot', agent: 'deploy' }),
     ]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByText('CI runner')).toBeInTheDocument())
     expect(screen.queryByText('Deploy bot')).not.toBeInTheDocument()
     expect(screen.getAllByTestId('crew-webhook-row')).toHaveLength(1)
@@ -71,15 +78,84 @@ describe('crew webhook pane — lists only this crew\'s bindings', () => {
     mockApi.webhooks.mockResolvedValue(view([
       token({ agent: 'oncall', require_signature: true }),
     ]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByText(/kc_whk_4f2b…9c1d/)).toBeInTheDocument())
     expect(screen.getByText('Signed')).toBeInTheDocument()
     expect(screen.getByText(/never used/)).toBeInTheDocument()
   })
 
+  it('lists a token pinned to the template the default crew runs', async () => {
+    // A token can pin only an agent template, and its call runs that template on
+    // the shared memory: the built-in `default` crew on `kirocrew` is that run.
+    mockApi.webhooks.mockResolvedValue(view([token({ label: 'Poller', agent: 'kirocrew' })]))
+    renderPane({ name: 'default', kiro_agent: 'kirocrew', memory_store: 'default' })
+    await waitFor(() => expect(screen.getByText('Poller')).toBeInTheDocument())
+  })
+
+  it('still lists a token on its template for a crew with its own memory', async () => {
+    // A hook this crew registers keeps its own memory, and a token on its template
+    // can deliver to that hook: hiding the token would hide real access.
+    mockApi.webhooks.mockResolvedValue(view([token({ label: 'Poller', agent: 'kirocrew' })]))
+    renderPane({ name: 'radar', kiro_agent: 'kirocrew', memory_store: 'radar' })
+    await waitFor(() => expect(screen.getByText('Poller')).toBeInTheDocument())
+  })
+
+  it('lists a token pinned to another agent once a hook is registered on this crew\'s memory', async () => {
+    // A token pinned to any agent can deliver to the hook, and that turn runs on
+    // the store the registration recorded. A V1 store keeps the bare hook id.
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'review-pr-123', store_id: 'radar' }] },
+    ))
+    renderPane({ name: 'radar', kiro_agent: 'kirocrew', memory_store: 'radar' })
+    await waitFor(() => expect(screen.getByText('Deploy bot')).toBeInTheDocument())
+  })
+
+  it('does not list it for a hook registered on another crew\'s memory, whatever its id says', async () => {
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'radar:review-pr-123', store_id: 'radarx' }] },
+    ))
+    renderPane({ name: 'radar', kiro_agent: 'kirocrew', memory_store: 'radar' })
+    await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
+  })
+
+  it('does not list it for a crew on the shared memory when a Global chat registered a hook', async () => {
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'review-pr-123', store_id: 'default' }] },
+    ))
+    renderPane()
+    await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
+  })
+
+  it('lists a token pinned to the declared name a file-name binding runs', async () => {
+    // An older row stores the template's file name; dispatch runs the name the
+    // file declares, which is the crew's own name here and what the token pins.
+    mockApi.webhooks.mockResolvedValue(view([token({ label: 'Pager', agent: 'captain' })]))
+    renderPane({ name: 'captain', kiro_agent: 'KiroPkg-captain', memory_store: 'default' })
+    await waitFor(() => expect(screen.getByText('Pager')).toBeInTheDocument())
+  })
+
+  it('lists a connection by the Bot\'s id, whatever name it carries', async () => {
+    const target = (kind: string, id: string, label: string) => ({ target: { kind, id, label } })
+    mockApi.webhooks.mockResolvedValue(view([
+      token({ label: 'Nightly build', ...target('bot', 'crew-1a2b', 'Xiao Ming') }),
+      token({ label: 'Same name', ...target('bot', 'other', 'crew-name') }),
+      token({ label: 'A chat', ...target('chat', 'crew-1a2b', 'crew-name') }),
+    ]))
+    const leave = vi.fn()
+    renderPane({ name: 'crew-name', slug: 'crew-1a2b', kiro_agent: 'kirocrew', memory_store: 'default' }, leave)
+    await waitFor(() => expect(screen.getByText('Nightly build')).toBeInTheDocument())
+    expect(screen.getAllByTestId('crew-webhook-row')).toHaveLength(1)
+    // Settings > Webhooks lists connections; the Advanced page leaves them out.
+    fireEvent.click(screen.getByRole('button', { name: 'Open Webhooks' }))
+    expect(leave).toHaveBeenCalledWith('/settings/webhooks')
+  })
+
   it('states the empty case in words when nothing is bound', async () => {
     mockApi.webhooks.mockResolvedValue(view([]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
   })
 })
@@ -87,14 +163,14 @@ describe('crew webhook pane — lists only this crew\'s bindings', () => {
 describe('crew webhook pane — honesty rules', () => {
   it('reports a failed fetch as unknown, never as "nothing wakes this crew"', async () => {
     mockApi.webhooks.mockRejectedValue(new Error('boom'))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
     expect(screen.queryByTestId('crew-webhook-empty')).not.toBeInTheDocument()
   })
 
   it('discloses unbound tokens beside the empty state — they can wake this crew too', async () => {
     mockApi.webhooks.mockResolvedValue(view([token({ agent: '' })]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
     expect(screen.getByTestId('crew-webhook-unbound-note').textContent).toContain('1 token')
     // Not listed as a row: it is not bound to this crew, it merely can reach it.
@@ -105,7 +181,7 @@ describe('crew webhook pane — honesty rules', () => {
     mockApi.webhooks.mockResolvedValue(view(
       [token({ agent: 'oncall' })], { switch_on: false },
     ))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByTestId('crew-webhook-switch-off')).toBeInTheDocument())
     // The list still renders — the tokens exist — the line qualifies them, and
     // the rows dim the same way a per-token Off does, so a user scanning for
@@ -125,14 +201,24 @@ describe('crew webhook pane — a disabled binding is visible but not live', () 
     mockApi.webhooks.mockResolvedValue(view([
       token({ label: 'CI runner', agent: 'oncall', enabled: false }),
     ]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByText('CI runner')).toBeInTheDocument())
     expect(screen.getByTestId('crew-webhook-row-off')).toBeInTheDocument()
   })
 
+  it('marks a connection whose time has ended, which can no longer call in', async () => {
+    mockApi.webhooks.mockResolvedValue(view([
+      token({ label: 'Ended', agent: 'oncall', expires_at: 1_700_000_100 }),
+      token({ label: 'Running', agent: 'oncall', expires_at: null }),
+    ]))
+    renderPane()
+    await waitFor(() => expect(screen.getByText('Ended')).toBeInTheDocument())
+    expect(screen.getAllByTestId('crew-webhook-row-expired')).toHaveLength(1)
+  })
+
   it('excludes a disabled unbound token from the any-crew disclosure', async () => {
     mockApi.webhooks.mockResolvedValue(view([token({ agent: '', enabled: false })]))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
     expect(screen.queryByTestId('crew-webhook-unbound-note')).not.toBeInTheDocument()
   })
@@ -143,7 +229,7 @@ describe('crew webhook pane — a disabled binding is visible but not live', () 
     mockApi.webhooks.mockResolvedValue(view(
       [token({ agent: '' })], { switch_on: false },
     ))
-    renderPane('oncall')
+    renderPane()
     await waitFor(() => expect(screen.getByTestId('crew-webhook-switch-off')).toBeInTheDocument())
     expect(screen.queryByTestId('crew-webhook-unbound-note')).not.toBeInTheDocument()
   })

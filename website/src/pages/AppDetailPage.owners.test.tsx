@@ -49,6 +49,12 @@ describe('AppDetailPage module boundary', () => {
   it('names its owners', () => {
     expect(OWNERS).toEqual([
       'AppDetailPageArt.tsx',
+      'AppDetailPageGitMissingNotice.tsx',
+      'AppDetailPageLocalOnlyNotice.tsx',
+      'AppDetailPageMcpServers.tsx',
+      'appDetailPageLabels.ts',
+      'appDetailPageLocalSwitch.ts',
+      'appDetailPageStagedGrants.ts',
       'appDetailPageTypes.ts',
     ])
   })

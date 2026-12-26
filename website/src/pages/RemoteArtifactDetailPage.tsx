@@ -24,6 +24,7 @@ import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 
 /** The selection an open comment composer annotates, resolved while it was
@@ -196,8 +197,8 @@ export default function RemoteArtifactDetailPage() {
     setOrphanedPostError(null)
     postMut.reset(); replyMut.reset(); markReviewMut.reset(); deleteMut.reset()
   }, [postMut, replyMut, markReviewMut, deleteMut])
-  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); postMut.mutate({ text }) }, [postMut])
-  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); replyMut.mutate({ parentId, text }) }, [replyMut])
+  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); return postMut.mutateAsync({ text }).then(() => true, () => false) }, [postMut])
+  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); return replyMut.mutateAsync({ parentId, text }).then(() => true, () => false) }, [replyMut])
   const onMarkReview = useCallback((id: string) => { setOrphanedPostError(null); markReviewMut.mutate(id) }, [markReviewMut])
   const onDelete = useCallback((id: string) => { setOrphanedPostError(null); deleteMut.mutate(id) }, [deleteMut])
   const noop = useCallback(() => {}, [])
@@ -261,7 +262,7 @@ export default function RemoteArtifactDetailPage() {
   const isHtml = ctype.includes('html')
   const isMarkdown = ctype.includes('markdown') || ctype.includes('text/md')
   const srcdoc = useMemo(
-    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true, linkBridge: true }) : null),
+    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true, linkBridge: true, aliveReply: true }) : null),
     [isHtml, art?.content, themeVars, theme],
   )
   // A gateway-served document, not a `blob:` URL — the same reason the artifact
@@ -270,6 +271,9 @@ export default function RemoteArtifactDetailPage() {
   const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (AGENT_PAGE_SANDBOX grants scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retry)
   // Links in a shared page open through the host after a real click in this
   // frame (the frame itself grants no popups), or through the button it returns.
   const linkChip = useFrameLinkBridge([iframeRef])
@@ -353,7 +357,7 @@ export default function RemoteArtifactDetailPage() {
       <>
         <div className="sticky top-0 z-10 bg-bg border-b border-border">
           <PageHeader title={i18nT('pages.remoteArtifactDetailPage.remote_artifact')} subtitle={externalId} />
-          <div className="px-4 md:px-6 py-2 flex flex-wrap items-center gap-2">
+          <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 py-2 flex flex-wrap items-center gap-2">
             <Btn onClick={() => navigate('/artifacts')} className="flex items-center gap-1">
               <ArrowLeft size={13} /> {i18nT('pages.remoteArtifactDetailPage.back')}
             </Btn>
@@ -396,7 +400,7 @@ export default function RemoteArtifactDetailPage() {
     <>
       <div className="sticky top-0 z-10 bg-bg border-b border-border">
         <PageHeader title={title} subtitle={i18nT('pages.remoteArtifactDetailPage.remote_artifact_2', { provider })} />
-        <div className="px-4 md:px-6 py-2 flex flex-wrap items-center gap-2">
+        <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 py-2 flex flex-wrap items-center gap-2">
           <Btn onClick={goBack} className="flex items-center gap-1">
             <ArrowLeft size={13} /> {i18nT('pages.remoteArtifactDetailPage.back')}
           </Btn>
@@ -430,11 +434,16 @@ export default function RemoteArtifactDetailPage() {
                 <ExternalLink size={13} /> {i18nT('pages.remoteArtifactDetailPage.open_original')}
               </Btn>
             )}
+            {/* aria-disabled, not disabled: a disabled button leaves the tab
+                order, so a keyboard Fork would drop focus to the page while
+                it runs and stay lost on a refused fork. The classes repeat a
+                disabled primary's look. */}
             <Btn
               type="button"
               primary
-              onClick={handleFork}
-              disabled={forking}
+              onClick={() => { if (!forking) handleFork() }}
+              aria-disabled={forking || undefined}
+              className="aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
               title={i18nT('pages.remoteArtifactDetailPage.fork_into_your_local_artifacts_editable_copy')}
             >
               {forking ? <Loader2 size={13} className="animate-spin" /> : <GitFork size={13} />} {i18nT('pages.remoteArtifactDetailPage.fork')}
@@ -505,7 +514,17 @@ export default function RemoteArtifactDetailPage() {
                 ) : failed ? (
                   <div className="p-6 flex items-center gap-3 text-text">
                     <span>{i18nT('components.artifactBody.could_not_render')}</span>
-                    <Btn onClick={retry} disabled={pending} className="flex items-center gap-1">
+                    {/* aria-disabled + aria-busy, not native disabled: a disabled
+                        button leaves the tab order, so a keyboard Retry would drop
+                        focus to the page while the re-mint runs. The guard ignores
+                        a second press; the classes repeat the default disabled
+                        look so busy looks unchanged. */}
+                    <Btn
+                      onClick={() => { if (!pending) retry() }}
+                      aria-disabled={pending || undefined}
+                      aria-busy={pending || undefined}
+                      className="flex items-center gap-1 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+                    >
                       <RotateCw className="lucide-inline" />
                       {i18nT('components.artifactBody.retry')}
                     </Btn>
@@ -559,7 +578,15 @@ export default function RemoteArtifactDetailPage() {
                           : 'components.artifactBody.no_longer_showing')}
                       </span>
                     )}
-                    <Btn onClick={retry} disabled={pending} className="flex items-center gap-1">
+                    {/* aria-disabled + aria-busy, not native disabled: see the
+                        in-flow Retry above. Keeps the button focusable while the
+                        re-mint runs and ignores a second press. */}
+                    <Btn
+                      onClick={() => { if (!pending) retry() }}
+                      aria-disabled={pending || undefined}
+                      aria-busy={pending || undefined}
+                      className="flex items-center gap-1 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+                    >
                       {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
                       {i18nT(failed
                         ? 'components.artifactBody.retry'
@@ -571,7 +598,7 @@ export default function RemoteArtifactDetailPage() {
             ) : (
               <div ref={mdScrollerRef} className="relative rounded-xl border border-border bg-card overflow-auto p-5" style={{ minHeight: 480, height: 'calc(100vh - 240px)' }}>
                 {isMarkdown
-                  ? <div ref={mdPreviewRef} className="msg-content text-sm leading-relaxed"><MarkdownRenderer content={art.content ?? ''} /></div>
+                  ? <div ref={mdPreviewRef} data-hl-scope="" className="msg-content text-sm leading-relaxed"><MarkdownRenderer content={art.content ?? ''} /></div>
                   : <pre className="text-[13px] text-text whitespace-pre-wrap break-words font-mono">{art.content ?? ''}</pre>}
                 {isMarkdown && comments.length > 0 && (
                   <InlineCommentOverlay
@@ -599,6 +626,8 @@ export default function RemoteArtifactDetailPage() {
 
           {sidebarOpen && (
             <CommentsSidebar
+              // Per artifact, like the toolbars above: a box left open on A must not post to B.
+              key={`${provider}/${externalId}`}
               comments={comments}
               loading={commentsQuery.isFetching}
               remoteSyncError={remoteSyncError}

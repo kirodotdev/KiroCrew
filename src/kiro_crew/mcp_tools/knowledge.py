@@ -21,11 +21,14 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.knowledge import audience as knowledge_audience
 from kiro_crew.knowledge import store as knowledge_store
+from kiro_crew.mcp_tools.catalog.knowledge import schemas  # noqa: F401
 from kiro_crew.validation import (
     KNOWLEDGE_ADD_DOCUMENT_SCHEMA,
     KNOWLEDGE_DEDUP_SCHEMA,
     KNOWLEDGE_LIST_SOURCES_SCHEMA,
+    KNOWLEDGE_REMOVE_SOURCE_SCHEMA,
     LOCAL_KNOWLEDGE_SEARCH_SCHEMA,
     validate_tool_args,
 )
@@ -58,165 +61,39 @@ def _fetch_remote_results(query: str, limit: int, source_id: str | None) -> list
     return [r for r in results if isinstance(r, dict)] if isinstance(results, list) else []
 
 
-def schemas() -> list[dict[str, Any]]:
-    """Descriptors for the knowledge tools."""
-    return [
-        {
-            "name": "local_knowledge_search",
-            "description": (
-                "Search the user's knowledge library. Call ONLY when the user's "
-                "message contains one of these explicit signals:\n"
-                "- Asks 'what do we know about X' or 'check knowledge for X'\n"
-                "- References a specific document, wiki, or stored content by name\n"
-                "- Says 'in my docs', 'in my notes', 'according to our knowledge'\n"
-                "- Asks a factual question AND mentions a topic you know is in "
-                "their knowledge base\n\n"
-                "Do NOT call for: general coding questions, file operations, "
-                "debugging, or any task you can answer from context alone."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Search query to find relevant knowledge chunks",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": (
-                            "Max results to return (default 3, max 5). One extra "
-                            "result may be appended when an exact-keyword match "
-                            "would otherwise be dropped."
-                        ),
-                        "default": 3,
-                    },
-                    "source_id": {
-                        "type": "string",
-                        "description": (
-                            "Optional source ID to scope keyword/vector seeding "
-                            "to one knowledge source (graph traversal still "
-                            "surfaces cross-source connections). Discover valid "
-                            "IDs with knowledge_list_sources."
-                        ),
-                    },
-                    "namespace": {
-                        "type": "string",
-                        "description": (
-                            "Optional namespace to scope keyword/vector seeding "
-                            "to documents filed under one organisational label "
-                            "(graph traversal still surfaces cross-namespace "
-                            "connections). This is a relevance filter, not a "
-                            "security boundary. Discover namespaces in the "
-                            "dashboard Knowledge panel; composes with source_id."
-                        ),
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-        {
-            "name": "knowledge_list_sources",
-            "description": (
-                "Read-only counts for the user's knowledge library: how many "
-                "sources, documents and items it holds in total, then one "
-                "'name — id (N items)' line per source. Use it to answer 'how "
-                "much is in my knowledge base', and to discover a valid "
-                "source_id before scoping local_knowledge_search to a single "
-                "source. It only counts -- it never rebuilds, repairs or "
-                "flushes anything."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-            },
-        },
-        {
-            "name": "knowledge_add_document",
-            "description": (
-                "Add a document you have READ during this task to the user's "
-                "knowledge library, so it stays searchable later. Use it for a "
-                "document that turned out to be load-bearing -- a design doc, "
-                "spec, RFC, runbook, or wiki page that explains intent, a "
-                "decision, or how something works, and that you would want to "
-                "find again in a future session.\n\n"
-                "It works only when the operator turned on "
-                "knowledge.auto_add_documents (off by default). A refusal naming "
-                "that key means it is off: tell the user, do not retry.\n\n"
-                "Pass the document TEXT you already have as `content` -- this tool "
-                "never opens files, so read the document with your own tools first, "
-                "then hand over the text. Also pass where it came from as "
-                "`source_uri` (the path or URL you read it from): that is what tells "
-                'two documents apart, so a second "README" does not silently '
-                "replace the first. Adding the same document twice is harmless: "
-                "identical content is refused, not duplicated.\n\n"
-                "Do NOT add: source code, agent instruction files (AGENTS.md, "
-                "SKILL.md), generated or machine-readable files, chat transcripts, "
-                "your own notes and summaries, or a page you only skimmed. When in "
-                "doubt, skip it -- a polluted library makes every future search "
-                "worse."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": (
-                            "Human-readable document title, as the user would " "recognise it."
-                        ),
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "The document text, as you already have it.",
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": (
-                            "One line on why this document is worth keeping. "
-                            "Recorded in the audit trail."
-                        ),
-                    },
-                    "source_uri": {
-                        "type": "string",
-                        "description": (
-                            "Where you read this document from -- a file path, "
-                            "URL, or any stable handle. This is the document's "
-                            "identity: re-adding the same source_uri replaces that "
-                            "document, and two documents with different URIs stay "
-                            "separate even when their titles match. Nothing here "
-                            "is opened or fetched -- it is only stored as a label. "
-                            "Required: without it two documents sharing a title "
-                            "would overwrite each other."
-                        ),
-                    },
-                },
-                "required": ["title", "content", "source_uri"],
-            },
-        },
-        {
-            "name": "knowledge_dedup",
-            "description": (
-                "Find and collapse cross-source duplicate documents in the Knowledge "
-                "Base (e.g. the same file uploaded directly AND synced via a folder). "
-                "Defaults to a DRY-RUN preview that lists which duplicate would be "
-                "deleted and which copy is kept, changing nothing. Pass apply=true to "
-                "perform the hard deletes. Use when the user asks to de-duplicate, "
-                "clean up, or preview duplicates in their knowledge base."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "apply": {
-                        "type": "boolean",
-                        "description": (
-                            "false (default) = dry-run preview, no changes. "
-                            "true = perform the hard deletes."
-                        ),
-                        "default": False,
-                    },
-                },
-            },
-        },
-    ]
+def _caller_scope(db: Any) -> knowledge_audience.Scope:
+    """What this caller may not read: every leg of its search, and its counts.
+
+    The gateway names the calling bot from the session it can vouch for
+    (``GET /api/knowledge/agent-scope``), never from an argument. A library
+    where no source is for one bot yet does not ask: the caller reads Global
+    only, which is all such a library holds, and a source made for any bot a
+    moment later is then hidden from it too. When the gateway cannot answer, the
+    caller reads Global only. Each statement of the search reads the hidden
+    sources itself (``knowledge/audience.py``).
+    """
+    if not knowledge_audience.any_bot_source(db):
+        return knowledge_audience.scope_for(knowledge_audience.GLOBAL_ONLY)
+    member = None
+    try:
+        payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
+    except Exception:
+        payload = None
+    if isinstance(payload, dict) and not payload.get("error"):
+        named = payload.get("member")
+        member = named if isinstance(named, str) and named else None
+    return knowledge_audience.scope_for(knowledge_audience.for_member(member))
+
+
+def _caller_may_change() -> bool:
+    """Whether the gateway says this caller may change the library (``may_change``
+    from ``GET /api/knowledge/agent-scope``). Asked on every delete, even of a
+    library with no bot's source, and false when the gateway cannot answer."""
+    try:
+        payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
+    except Exception:
+        return False
+    return isinstance(payload, dict) and payload.get("may_change") is True
 
 
 # Appended when the embedding model cannot serve this search, so the caller
@@ -228,6 +105,8 @@ _KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
 #: so it stays well under ``mcp_gateway.backend.PROGRESS_WEDGE_CEILING_SECS``
 #: (``test_mcp_gateway_inflight_report.py`` pins the relation).
 _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
+
+_MIN_CONFIDENCE_SCORE = 0.012
 
 
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
@@ -253,7 +132,19 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     # and the embedder availability probe.
     cfg_path = Path(mcp_core.config_dir()) / "config.json"
     store, embedder = mcp_core._get_knowledge_search(db_path, cfg_path)
+    try:
+        return _search(store, embedder, query, limit, source_id, namespace)
+    finally:
+        # Each call runs on a thread of its own and nothing else closes this thread's
+        # connection. The garbage collector's close keeps the -wal only where the
+        # driver has the keep_wal_on_close option; KnowledgeStore.close also keeps it
+        # on a driver without it.
+        store.close()
 
+
+def _search(
+    store: Any, embedder: Any, query: str, limit: int, source_id: str | None, namespace: str | None
+) -> str:
     # The query is caller-supplied free text and SEL is persisted and
     # dashboard-readable, so redact it before any audit write (mirrors
     # knowledge_add_document's audit_title). The search itself keeps the
@@ -261,12 +152,14 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.security import redact
 
     audit_query = redact(query)
+    scope = _caller_scope(store.db)
 
     if source_id is not None:
         # An unknown source would silently degrade the seed legs to empty; tell
-        # the caller which tool discovers valid IDs instead of raising.
+        # the caller which tool discovers valid IDs instead of raising. Another
+        # bot's source answers the same way, so its id tells nothing.
         row = store.db.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone()
-        if row is None:
+        if row is None or scope.hides_source(store.db, source_id):
             mcp_core.sel().log_tool_invocation(
                 session_key=mcp_core._resolve_session_key(),
                 source="mcp",
@@ -288,11 +181,11 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     embed_fn, embed_sig = mcp_core.vector_leg(embedder if available else None)
     retriever = mcp_core.HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
 
-    results = retriever.search(query, limit=limit, source_id=source_id, namespace=namespace)
+    results = retriever.search(
+        query, limit=limit, source_id=source_id, namespace=namespace, scope=scope
+    )
 
-    # Filter by minimum confidence score
-    min_score = 0.012
-    results = [r for r in results if r.get("score", 0) >= min_score]
+    results = [r for r in results if r.get("score", 0) >= _MIN_CONFIDENCE_SCORE]
 
     # Remote leg: registered bedrock_kb sources are queried live (they hold
     # no local items) under a hard timeout and fail OPEN -- local results
@@ -401,6 +294,20 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     return output
 
 
+def _partial_note(resp: dict[str, Any]) -> str:
+    """What an add's reply says when the stored copy lacks the document's end, else ``""``."""
+    total = resp.get("document_lines")
+    if not total:
+        return ""
+    # Whole lines only: a cut inside a line leaves that line's start stored too.
+    lines = resp.get("indexed_lines") or 0
+    kept = f"the first {lines} of its {total} lines are" if lines else "the start of its text is"
+    return (
+        f" Only {kept} stored in full; the document's end was left out and is NOT searchable. "
+        f"To cover the end, add it as separate smaller documents, each with its own source_uri."
+    )
+
+
 def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, KNOWLEDGE_ADD_DOCUMENT_SCHEMA)
     title = args["title"]
@@ -445,7 +352,7 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     if add_status == "duplicate":
         return (
             f"Already in the knowledge library, nothing added "
-            f"({resp.get('reason', 'duplicate content')})."
+            f"({resp.get('reason', 'duplicate content')}).{_partial_note(resp)}"
         )
     if add_status == "deferred":
         # The cross-file import budget refused this add, and the route reports that
@@ -463,11 +370,8 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     # enough to carry a credential, and this string is rendered into chat and
     # persisted in the transcript -- a wider audience than the audit log that
     # already takes the redacted form. Redaction is a no-op for an ordinary name.
-    return (
-        f"Added {audit_title!r} to the knowledge library "
-        f"({resp.get('items', 0)} chunk(s)). It is now searchable via "
-        f"local_knowledge_search."
-    )
+    added = f"Added {audit_title!r} to the knowledge library ({resp.get('items', 0)} chunk(s))."
+    return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
 
 
 def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
@@ -482,11 +386,26 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
             outcome="not_configured",
         )
         return "Knowledge Library is not configured. Ingest documents via the dashboard first."
+    if apply and not _caller_may_change():
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="knowledge_dedup",
+            outcome="denied",
+            metadata={"apply": True},
+        )
+        return (
+            "Not deleted -- this conversation may not change the knowledge library "
+            "(an app's grant that only reads the Bot's memory, or the gateway could "
+            "not say). Run knowledge_dedup without apply to see the duplicates."
+        )
     store = mcp_core.KnowledgeStore(str(db_path))
     try:
-        results = mcp_core.dedup_sweep(store, apply=apply)
+        # Only documents this caller may read are paired, so a bot neither
+        # names nor deletes another bot's documents.
+        results = mcp_core.dedup_sweep(store, apply=apply, scope=_caller_scope(store.db))
     finally:
-        store.db.close()
+        store.close()
     mcp_core.sel().log_tool_invocation(
         session_key=mcp_core._resolve_session_key(),
         source="mcp",
@@ -552,6 +471,10 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         # (source_locations, for items surviving a cross-source dedup collapse).
         rows = store.db.execute(_SOURCE_COUNTS_SQL).fetchall()
         stats = store.aggregate_stats()
+        scope = _caller_scope(store.db)
+        hidden = scope.source_ids(store.db)
+        readable = knowledge_audience.readable_totals(store.db, scope) if hidden else None
+        audiences = knowledge_audience.source_audiences(store.db)
     except knowledge_store.sqlite3.OperationalError as exc:
         if "no such" not in str(exc):
             raise
@@ -568,6 +491,29 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         )
     finally:
         store.db.close()
+    if hidden and readable is not None:
+        # Another bot's sources are left out, and so is their size. The totals
+        # count the items this caller may read, by holder: an item a hidden
+        # source owns but a readable source holds is in them.
+        rows = [row for row in rows if row["id"] not in hidden]
+        per_source = [
+            s for s in stats.per_source if s.source_id is not None and s.source_id not in hidden
+        ]
+        if readable["unowned_items"]:
+            per_source.append(
+                knowledge_store.SourceContentStats(
+                    source_id=None,
+                    name="(no source)",
+                    documents=readable["unowned_documents"],
+                    items=readable["unowned_items"],
+                )
+            )
+        stats = knowledge_store.ContentStats(
+            sources=len(rows),
+            documents=readable["documents"],
+            items=readable["items"],
+            per_source=tuple(per_source),
+        )
     mcp_core.sel().log_tool_invocation(
         session_key=mcp_core._resolve_session_key(),
         source="mcp",
@@ -587,7 +533,9 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         return f"{totals}\nThe knowledge library has no sources yet."
     lines = [totals, f"Sources ({len(rows)}):"]
     for row in rows:
-        lines.append(f"- {row['name']} — id: {row['id']} ({row['item_count']} item(s))")
+        # A source for one bot says so; only that bot (and the owner) sees it.
+        own = " [this bot only]" if audiences.get(row["id"]) else ""
+        lines.append(f"- {row['name']} — id: {row['id']} ({row['item_count']} item(s)){own}")
     # The lines and the total answer different questions, so each gap between
     # them is named WITH its count rather than left for the reader to guess at.
     # A per-source count is scope membership -- what a search scoped to that
@@ -615,9 +563,31 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
     return output
 
 
+def knowledge_remove_source(name: str, args: dict[str, Any]) -> str:
+    args = validate_tool_args(args, KNOWLEDGE_REMOVE_SOURCE_SCHEMA)
+    # The gateway decides, from this caller's own session, whether the source
+    # is this bot's to remove, and does the delete.
+    resp = mcp_core._post(
+        "/api/knowledge/agent-remove-source", {"source_id": args["source_id"]}, timeout=60.0
+    )
+    from kiro_crew.security import redact
+
+    error = resp.get("error") if isinstance(resp, dict) else "no answer from the gateway"
+    mcp_core.sel().log_tool_invocation(
+        session_key=mcp_core._resolve_session_key(),
+        source="mcp",
+        tool_name="knowledge_remove_source",
+        outcome="error" if error else "deleted",
+    )
+    if error:
+        return redact(f"Could not remove the source: {error}")
+    return redact(f"Removed the source {resp.get('name', '')!r} and its documents.")
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "local_knowledge_search": local_knowledge_search,
     "knowledge_add_document": knowledge_add_document,
     "knowledge_dedup": knowledge_dedup,
     "knowledge_list_sources": knowledge_list_sources,
+    "knowledge_remove_source": knowledge_remove_source,
 }

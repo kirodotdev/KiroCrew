@@ -103,6 +103,21 @@ describe('createScopedApi (via AppApiProvider) — session identity', () => {
     expect(sent.get('Content-Type')).toBe('application/json')
     expect(sent.get('X-Session-Key')).toBe('dashboard:chat-2')
   })
+
+  it('names the app on a session create, so its uninstall resets that conversation', async () => {
+    // The create carries the person's session, so the gateway learns which app's page
+    // began the conversation only from this field. No other path gets it from this client.
+    const api = getScopedApi(['/api/chat/slots'])
+    await api.post('/api/chat/slots', { name: 'test-app-abc', agent: '' })
+    await api.post('/api/chat/./slots')
+    await api.post('/api/chat/slots/test-app-abc/approve', { a: 1 })
+    const bodies = fetchMock.mock.calls.map(c => JSON.parse(String((c[1] as RequestInit).body)))
+    expect(bodies).toEqual([
+      { name: 'test-app-abc', agent: '', embed_app: 'test-app' },
+      { embed_app: 'test-app' },
+      { a: 1 },
+    ])
+  })
 })
 
 describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () => {
@@ -174,6 +189,46 @@ describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () 
     const api = getScopedApi(['/api/apps/test'])
     await expect(api.get('/api/apps/test-evil')).rejects.toThrow(/not permitted to access/)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('matches an entry marked exact on that path alone, query included', async () => {
+    const api = getScopedApi(['=/api/apps'])
+    await api.get('/api/apps')
+    await api.get('/api/apps?view=list')
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/apps', '/api/apps?view=list'])
+    for (const refused of ['/api/apps/install', '/api/apps/', '/api/appsx', '/api/apps/x/../../apps/registry']) {
+      await expect(api.get(refused)).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads no wildcard inside an entry marked exact', async () => {
+    const api = getScopedApi(['=/api/apps/*', '=/api/chat*'])
+    for (const refused of ['/api/apps', '/api/apps/x', '/api/chat', '/api/chatx']) {
+      await expect(api.get(refused)).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reads an inner `*` part as one path segment, as the gateway does', async () => {
+    const api = getScopedApi(['/api/crons/*/enable'])
+    await api.post('/api/crons/j1/enable', { enabled: true })
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/crons/j1/enable'])
+    await expect(api.del('/api/crons/j1')).rejects.toThrow(/not permitted to access/)
+    for (const refused of ['/api/crons/j1/run', '/api/crons/j1/x/enable', '/api/crons//enable', '/api/crons/enable']) {
+      await expect(api.post(refused, {})).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('lets a page that declares only the forget of its hosts forget and nothing else of a launch', async () => {
+    const api = getScopedApi(['/api/cloud/launch/*/forget'])
+    await api.post('/api/cloud/launch/0a1b2c3d4e5f/forget')
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/cloud/launch/0a1b2c3d4e5f/forget'])
+    await expect(api.post('/api/cloud/launch', {})).rejects.toThrow(/not permitted to access/)
+    await expect(api.del('/api/cloud/launch/0a1b2c3d4e5f')).rejects.toThrow(/not permitted to access/)
+    await expect(api.post('/api/cloud/launch/0a1b2c3d4e5f/cancel')).rejects.toThrow(/not permitted to access/)
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('permits a declared path and forwards the normalized path to fetch', async () => {

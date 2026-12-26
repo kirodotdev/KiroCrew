@@ -14,8 +14,8 @@
  * through React context, which crosses portals. It never opens anything.
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { GuideRevealScopeId } from '../uiLocations/guidePlans.gen'
-import { GUIDE_REVEAL_SCOPES } from '../uiLocations/guidePlans.gen'
+import type { GuideRevealScopeId } from '../uiLocations/guideIndex.gen'
+import { GUIDE_REVEAL_SCOPES } from '../uiLocations/guideIndex.gen'
 import { GuideScopeContext, useGuideRevealScopes } from './guideRevealScopeContext'
 import { dropScope, reportScope } from './liveRegistry'
 

@@ -8,6 +8,7 @@
  * that is an implementation detail and the report carries no per-store
  * breakdown, so this screen cannot accidentally surface it.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, Info, Loader2, Search } from 'lucide-react'
@@ -18,7 +19,8 @@ import { recordError, type ErrorReport } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, ContentSkeleton } from '../../components/ui'
-import { compareText, fmtBytes, fmtNumber, fmtRelative } from '../../i18n/format'
+import { usePagerFocus } from '../../hooks/usePagerFocus'
+import { compareText, fmtBytes, fmtNumber, fmtRelative, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import type {
   SessionInventoryDetail,
@@ -131,6 +133,10 @@ export default function SessionStorageScreen({ onBack }: { onBack: () => void })
 
   const invalidate = useCallback(() => {
     void qc.invalidateQueries({ queryKey: ['session-inventory'] })
+    // The Disk pane's Session storage row reads its own report and keeps it for
+    // 60s. Back to Disk remounts it, so without this it showed the store as it
+    // was before the move or restore just made here.
+    void qc.invalidateQueries({ queryKey: ['session-storage'] })
     setSelected(new Set())
   }, [qc])
 
@@ -358,6 +364,16 @@ export default function SessionStorageScreen({ onBack }: { onBack: () => void })
                 reclaimable: fmtBytes(data.reclaimable_bytes),
               })}
             </p>
+            {/* Another program's store, never part of the totals above and never
+                moved from here, so it is said beside them rather than added in. */}
+            {(data.claude_code?.sessions ?? 0) > 0 && (
+              <p className="text-[12px] text-muted mt-0.5">
+                {i18nT('pages.sessionStorage.claude_code_kept', {
+                  count: data.claude_code?.sessions ?? 0,
+                  size: fmtBytes(data.claude_code?.bytes ?? 0),
+                })}
+              </p>
+            )}
           </div>
 
           {/* Blocked reason */}
@@ -735,6 +751,7 @@ function Pager({
   to: number
   onPage: (page: number) => void
 }) {
+  const pager = usePagerFocus()
   if (pages <= 1) return null
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 py-2 border-b border-border">
@@ -746,7 +763,7 @@ function Pager({
         })}
       </span>
       <div className="flex items-center gap-2">
-        <Btn disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        <Btn ref={pager.prevRef} disabled={page <= 1} onClick={() => { onPage(page - 1); pager.pressedPrev() }}>
           {i18nT('pages.sessionStorage.prev_page')}
         </Btn>
         <span className="text-[12px] text-muted tabular-nums">
@@ -755,7 +772,7 @@ function Pager({
             pages: fmtNumber(pages),
           })}
         </span>
-        <Btn disabled={page >= pages} onClick={() => onPage(page + 1)}>
+        <Btn ref={pager.nextRef} disabled={page >= pages} onClick={() => { onPage(page + 1); pager.pressedNext() }}>
           {i18nT('pages.sessionStorage.next_page')}
         </Btn>
       </div>
@@ -1102,17 +1119,22 @@ function EmptyProgress({ job }: { job: SessionStorageEmptyJob }) {
     // every locale to say something the reasons already say.
     const reasons = [...new Set(job.skipped)]
     return (
-      <p className="px-1.5 py-2 text-[12px] text-warn" role="status">
-        {i18nT('pages.sessionStorage.empty_kept', { freed: fmtBytes(job.freed_bytes) })}
-        {' '}
-        {reasons.map(skipReason).join(' ')}
-        {/* Gated on the reason it actually describes. Only the unlisted-file case has
-            a file to name, so appending it to every code promised a log line that
-            says nothing for the others. */}
-        {reasons.includes('unlisted_files') && (
-          <> {i18nT('pages.sessionStorage.kept_next_step')}</>
-        )}
-      </p>
+      <div className="px-1.5 py-2">
+        {/* The hand-off is on: a kept batch is still listed above, untouched, and
+            this panel holds no draft. */}
+        <ErrorNotice
+          askAgent
+          testId="session-storage-empty-kept"
+          message={joinSentences([
+            i18nT('pages.sessionStorage.empty_kept', { freed: fmtBytes(job.freed_bytes) }),
+            ...reasons.map(skipReason),
+            // Gated on the reason it actually describes. Only the unlisted-file case has
+            // a file to name, so appending it to every code promised a log line that
+            // says nothing for the others.
+            reasons.includes('unlisted_files') && i18nT('pages.sessionStorage.kept_next_step'),
+          ])}
+        />
+      </div>
     )
   }
   return (
@@ -1151,6 +1173,7 @@ function TrashBatchRow({
   onConfirmEmpty: (id: string) => void
 }) {
   const isArmed = arming === batch.batch_id
+  const emptyHeld = useOwnerOnlyAction('session_trash.empty')
   // Arming and Cancel each unmount the focused button, which would drop focus
   // to the page. Move it to the control that takes its place: Cancel on arm
   // (the safe choice, in the slot the arm button vacated) and "Delete forever"
@@ -1187,7 +1210,7 @@ function TrashBatchRow({
       >
         {i18nT('pages.sessionStorage.restore')}
       </button>
-      {isArmed ? (
+      {emptyHeld ? null : isArmed ? (
         /* Cancel FIRST, so it — not the destructive confirm — occupies the slot
            the arm button just vacated. A fast double-click on "Delete forever"
            would otherwise land its second click on a confirm that appeared

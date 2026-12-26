@@ -20,7 +20,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -36,10 +36,14 @@ from kiro_crew.apps.registry import (
     _blob_cache_key,
     _context_clone_sandbox_mode,
     _entry_git_url,
+    _gh_access,
     _git_fetch_branch,
     _git_target_is_unsupported,
+    _github_https_repo,
     _loggable_git_transport_output,
+    _mkdtemp_settled,
     _owner_designated_repo_target,
+    _private_github_shaped,
     _repo_key_owner_count,
     _sel_credential_grant,
     _strip_git_target_userinfo,
@@ -48,13 +52,18 @@ from kiro_crew.apps.registry import (
     known_registry_repos,
     minimal_env,
 )
-from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
+from kiro_crew.apps.registry_pipeline.checkout import (
+    _HOOKS_NEUTRALIZER_ARGV,
+    _local_checkout,
+    _transfer_env,
+    _trusted_git,
+)
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_env,
     _proxy_env_has_credentials,
+    transfer_home,
 )
 from kiro_crew.apps.routes_static import _CONTENT_TYPES
-from kiro_crew.dashboard.conditional_get import conditional_response
+from kiro_crew.dashboard.conditional_get import conditional_response, is_not_modified
 from kiro_crew.pinned_fs import (
     PinnedPathRefusal,
     is_reparse_point,
@@ -68,6 +77,10 @@ from kiro_crew.sandbox import (
     wrap_argv_async,
 )
 from kiro_crew.sel import sel
+
+if TYPE_CHECKING:
+    # Annotation-only, so the routes facade does not serve it.
+    from collections.abc import Callable
 
 logger = logging.getLogger("kiro_crew.apps.routes")
 
@@ -109,7 +122,9 @@ def _declared_art_paths(name: str) -> set[str]:
     return declared
 
 
-def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
+def _read_declared_art(
+    name: str, file_path: str, unchanged: Callable[[str], bool] | None = None
+) -> tuple[bytes, str] | None:
     """The BYTES of *file_path* and a validator for them, or None to refuse.
 
     Returning bytes rather than a path is the security-relevant part. Validating a
@@ -129,7 +144,14 @@ def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
     One thread hop for the whole decision — manifest read, declaration check, open,
     stat and read — because every part is a blocking syscall and the gateway runs on
     one event loop (``no-blocking-call-on-event-loop``).
+
+    *unchanged* receives the validator taken from the descriptor. When it answers
+    True the client already holds these bytes, so they are not read and ``b""``
+    comes back with the validator for the caller's body-less 304.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.bounded_read import bounded_read
+
     if file_path not in _declared_art_paths(name):
         return None
     root = apps_dir() / name
@@ -231,18 +253,20 @@ def _read_declared_art(name: str, file_path: str) -> tuple[bytes, str] | None:
         # their refusal is a return value, not a raise.
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _ART_MAX_BYTES:
             return None
+        # Validator derived from the DESCRIPTOR being read, not from a second stat
+        # of the path. `no-cache` means the browser revalidates every load, and the rail
+        # renders on every load, so without a validator each one would be a full 200.
+        validator = f'"{st.st_ino:x}-{st.st_size:x}-{st.st_mtime_ns:x}"'
+        if unchanged is not None and unchanged(validator):
+            return b"", validator
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read(_ART_MAX_BYTES + 1)
+            data = bounded_read(fh, _ART_MAX_BYTES + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
     if len(data) > _ART_MAX_BYTES:
         return None
-    # Validator derived from the DESCRIPTOR we actually read, not from a second stat
-    # of the path. `no-cache` means the browser revalidates every load, and the rail
-    # renders on every load, so without a validator each one would be a full 200.
-    validator = f'"{st.st_ino:x}-{st.st_size:x}-{st.st_mtime_ns:x}"'
     return data, validator
 
 
@@ -275,7 +299,7 @@ _SAFE_SSH_URL_RE = re.compile(
 # the `.match` calls in the blob handler a value like "main\n" passes -- and this feeds
 # git argv. Same defect class as the catalog-side coordinate patterns; this is the blob
 # handler's ref instance. (The class is wider than this file: other `$`-anchored
-# request-path patterns exist elsewhere, e.g. papyrus's GIT_URL_RE.) The `path` grammar
+# request-path patterns exist elsewhere.) The `path` grammar
 # is `_SAFE_PATH_RE`, imported from the registry facade: the owner-tier prewarm applies
 # the same object to a declared path before caching it, so the two cannot drift.
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/-]+\Z")
@@ -352,7 +376,9 @@ async def handle_app_art_file(request: web.Request) -> web.Response:
             {"error": f"file type {ext!r} not allowed", "code": "art_type_not_allowed"},
             status=403,
         )
-    full_path = await asyncio.to_thread(_read_declared_art, name, file_path)
+    full_path = await asyncio.to_thread(
+        _read_declared_art, name, file_path, functools.partial(is_not_modified, request)
+    )
     if full_path is None:
         # One answer for "not declared", "outside the install dir", "not a plain
         # file", "over the size ceiling" and "missing", so a probe cannot use the
@@ -405,6 +431,7 @@ async def _fetch_git_blob(
     git_url: str,
     owner_designated: bool = False,
     credential_target: str | None = None,
+    gh_path: str = "",
 ) -> bool:
     """Fetch a single file from a registry app's git repo via a shallow clone.
 
@@ -439,6 +466,13 @@ async def _fetch_git_blob(
     The public identity and optional transport target must sanitize to the same
     URL, so the granted credentials and the repository they reach cannot
     disagree. The grant is SEL-audited against the public ``git_url``.
+
+    ``gh_path``: a private ``https://github.com/<owner>/<repo>`` source. An
+    ``owner_designated``, credential-free fetch that fails the way a private
+    repository fails asks :func:`_gh_access` and, when the host's ``gh`` can read
+    the repository, runs once more with ``gh_path`` through the split fetch, whose
+    network step alone signs in, as the manifest fetch does. A fetch that is not
+    owner-designated never reaches ``gh``.
     """
     # ``git_url`` is the caller's once-resolved public clone identity. The caller
     # already rejects an unresolvable URL (the
@@ -464,9 +498,42 @@ async def _fetch_git_blob(
         logger.warning("blob clone credential target did not match repository identity")
         return False
     credentialed_transport = credential_target != git_url
+    if gh_path and (credentialed_transport or not owner_designated):
+        raise ValueError("a gh sign-in is only for an owner-designated, credential-free URL")
     # A proxy URL holding a password is a credential too: it takes the split path,
     # so no checkout-time filter inherits it (see `_proxy_env_has_credentials`).
-    isolate_transport = credentialed_transport or _proxy_env_has_credentials(git_url)
+    # A gh sign-in takes it as well: only the network step may run the helper.
+    isolate_transport = (
+        credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
+    )
+    # Where a private-looking failure may go on to the host's gh sign-in.
+    gh_repo = (
+        _github_https_repo(git_url)
+        if owner_designated and not gh_path and not credentialed_transport
+        else ""
+    )
+
+    async def _retry_with_gh(output: str) -> bool:
+        """The blob fetched through gh; False when gh does not apply or fails.
+
+        Only :func:`handle_blob_proxy` takes ``_BLOB_FETCH_SEMAPHORE``, so this
+        second fetch runs in the caller's slot.
+        """
+        if not gh_repo or not _private_github_shaped(output):
+            return False
+        found, cause = await _gh_access(gh_repo)
+        if cause:
+            logger.debug("blob fetch through gh refused (%s)", cause)
+            return False
+        return await _fetch_git_blob(
+            repo,
+            ref,
+            file_path,
+            cache_path,
+            git_url=git_url,
+            owner_designated=True,
+            gh_path=found,
+        )
 
     # SSRF gate: a configured external registry's (untrusted) index can list an
     # app ``repo`` pointing at an internal address (e.g. ``https://127.0.0.1/x``)
@@ -478,6 +545,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
+    from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(
@@ -487,11 +555,9 @@ async def _fetch_git_blob(
         )
         return False
 
-    import tempfile
-
     tmp_root: str | None = None
     try:
-        tmp_root = await asyncio.to_thread(tempfile.mkdtemp, prefix="kirocrew-blob-")
+        tmp_root = await _mkdtemp_settled("kirocrew-blob-")
         # Credential posture for the browse-time icon/blob clone.  By default
         # this is an index-originated automatic clone, so it forces the strict
         # sandbox (~/.ssh hidden) and a credential-free env: a trusted-host repo
@@ -516,7 +582,9 @@ async def _fetch_git_blob(
             # would freeze every concurrent chat turn and the liveness heartbeat —
             # offload it, exactly like the adjacent reads.
             clone_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
-            clone_env = minimal_env()
+            # Git LFS downloads nothing before an install: an LFS-tracked image
+            # stays its pointer file.
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             # Escalating this clone from anonymous+strict to owner credentials is
             # a security-relevant permission decision — leave an SEL audit record,
             # mirroring the merged carve-out's grants at the manifest/install sites.
@@ -542,6 +610,8 @@ async def _fetch_git_blob(
                 credential_target=credential_target,
                 clone_env=clone_env,
                 sandbox_mode=clone_mode,
+                index_originated=not owner_designated,
+                gh_path=gh_path,
             )
             if fetch_error is not None:
                 logger.debug(
@@ -550,58 +620,92 @@ async def _fetch_git_blob(
                     file_path,
                     _loggable_git_transport_output("\n".join(fetch_log), credentialed=True),
                 )
-                return False
+                return await _retry_with_gh("\n".join(fetch_log))
         else:
+            git_bin = await asyncio.to_thread(_trusted_git)
+            if not git_bin:
+                return False
+            # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
+            # the owner subset when owner-designated; the LOCAL checkout below runs
+            # under the normal env so a filter-driven blob resolves.
             clone_cmd = [
-                "git",
+                git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
                 "clone",
+                "--no-checkout",
                 "--depth",
                 "1",
                 "--branch",
                 ref,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]
+            forward_applied: list[bool] = []
             sandboxed_cmd, _cleanup = await wrap_argv_async(
                 clone_cmd,
                 mode=clone_mode,
                 forward_ssh_auth_sock=owner_designated,
+                forward_ssh_auth_sock_out=forward_applied if owner_designated else None,
                 _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-            proc = await create_subprocess_limited(
-                *sandboxed_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=_git_network_env(clone_env, git_url),
+            # The ssh agent socket is kept and repaired only when the wrap applied
+            # the forward (``forward_applied``); an owner-designated branch also
+            # gets the vetted owner-config subset.
+            blob_env = await _transfer_env(
+                clone_env,
+                git_url,
+                credential_target,
+                owner_designated=owner_designated,
+                forward_applied=forward_applied,
+                git_bin=git_bin,
             )
-            try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_BLOB_FETCH_TIMEOUT)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
-                logger.warning(
-                    "git clone timed out for %s/%s",
-                    _strip_git_target_userinfo(repo),
-                    file_path,
+            # Owner-designated keeps the real HOME (credential store / .netrc);
+            # an index-chosen sibling gets the empty HOME. Config is off either way.
+            with transfer_home(owner_designated) as _home_env:
+                blob_env = {**blob_env, **_home_env}
+                proc = await create_subprocess_limited(
+                    *sandboxed_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=blob_env,
+                    # Its own group, so a timeout or a cancel ends `git` together with
+                    # the transport helper (`git remote-http`, `ssh`) holding its pipes.
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 )
-                return False
+                try:
+                    # Kills the whole group and reaps under a bound on a timeout or a cancel.
+                    _, stderr = await _communicate_with_timeout(proc, timeout=_BLOB_FETCH_TIMEOUT)
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "git clone timed out for %s/%s",
+                        _strip_git_target_userinfo(repo),
+                        file_path,
+                    )
+                    return False
 
             if proc.returncode != 0:
+                clone_output = stderr.decode(errors="replace").strip() if stderr else ""
                 logger.debug(
                     "git clone failed for %s/%s: %s",
                     _strip_git_target_userinfo(repo),
                     file_path,
-                    (
-                        _loggable_git_transport_output(
-                            stderr.decode(errors="replace").strip(),
-                            credentialed=False,
-                        )
-                        if stderr
-                        else ""
-                    ),
+                    _loggable_git_transport_output(clone_output, credentialed=False),
+                )
+                return await _retry_with_gh(clone_output)
+            # LOCAL checkout under the normal env so a filter-driven blob
+            # materialises before it is read.
+            co_code, _co_out = await _local_checkout(
+                git_bin, git_url, ref, Path(tmp_root), clone_mode, clone_env, owner_designated
+            )
+            if co_code != 0:
+                logger.debug(
+                    "blob checkout failed for %s/%s",
+                    _strip_git_target_userinfo(repo),
+                    file_path,
                 )
                 return False
 
@@ -656,7 +760,8 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
     # and the same-repo credential carve-out decision at fetch time.  The lookup
     # reads local sync caches only (never fetches), so it is cheap and safe here.
     entry = await asyncio.to_thread(get_registry_app_by_repo, repo) if repo else None
-    # Look up the registry entry's branch; fall back to query param or main
+    # A ``ref`` in the query wins; without one, the registry entry's branch, else main.
+    # Owner credentials still attach only to the entry's configured branch (below).
     ref = request.query.get("ref", "")
     if not ref:
         ref = entry.get("branch", "main") if entry else "main"
@@ -756,10 +861,23 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
         resolved_parent.relative_to(cache_root_resolved)
     except ValueError:
         return web.json_response({"error": "invalid path"}, status=400)
+    resources = f"repo={_strip_git_target_userinfo(repo)} path={file_path}"
     resolved = await asyncio.to_thread(cache_path.resolve)
     try:
         resolved.relative_to(cache_root_resolved)
+        # Case can distinguish sibling cache entries even on Windows.
+        lexical = cache_root_resolved / repo_key / ref / file_path
+        strip_prefix = platform_compat.strip_extended_length_prefix
+        if strip_prefix(str(resolved)) != strip_prefix(str(lexical)):
+            raise ValueError("redirected cache path")
     except ValueError:
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_blob_proxy",
+            outcome="denied",
+            resources=resources,
+            error="redirected_cache_path",
+        )
         return web.json_response({"error": "invalid path"}, status=400)
 
     # Safe to create directories now that path is validated
@@ -860,22 +978,40 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
         await asyncio.get_running_loop().run_in_executor(None, _touch_served_blob, cache_path)
     except (OSError, NotImplementedError):
         pass
+    # Served from this one open, never by name again: the cache tree is
+    # agent-writable, so a name swapped for a link after the checks above would
+    # otherwise be followed by a second open. `open_checked` refuses a link at the
+    # name, and a descriptor whose real path is not the checked path (a parent
+    # swapped for a link) or that has a second name (a hard link). Local import: a
+    # module-level name would be served by this module's facade.
+    from kiro_crew.dashboard.opened_file_response import OpenedFileResponse, open_checked
+
+    fobj = await asyncio.to_thread(open_checked, cache_path, resolved)
+    if fobj is None:
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_blob_proxy",
+            outcome="denied",
+            resources=resources,
+            error="descriptor_refused",
+        )
+        return web.json_response({"error": "blob not found", "code": "blob_not_found"}, status=404)
     sel().log_api_access(
         caller="dashboard",
         operation="app_blob_proxy",
         outcome="served",
-        resources=f"repo={_strip_git_target_userinfo(repo)} path={file_path}",
+        resources=resources,
     )
     # The same sandbox CSP as the app-art route above, for the same reason: these
     # bytes come from a registry author's repo, and a top-level open of a scripted
     # `.svg` would otherwise run as a document on the dashboard's own origin. It
     # does not apply when the bytes load as an `<img>`, so store rendering is
     # unchanged.
-    return web.FileResponse(  # type: ignore[return-value]
-        cache_path,
+    return OpenedFileResponse(  # type: ignore[return-value]
+        fobj,
         headers={
             "Content-Type": content_type,
-            "Cache-Control": "public, max-age=86400",  # 24h browser cache
+            "Cache-Control": f"public, max-age={24 * 60 * 60}",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )

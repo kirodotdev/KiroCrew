@@ -21,7 +21,7 @@ the ids their own account is offered.
 Never behind the owner's back
 -----------------------------
 The point runs only when the owner SELECTED it. The chat model picker carries an
-``Auto (Jev)`` entry -- drawn only while the seam is consented and the governance
+``Auto (decision model)`` entry -- drawn only while the seam is consented and the governance
 ceiling permits it -- and choosing it records :data:`~kiro_crew.dashboard.state`'s
 ``jev_route`` flag on the slot. A manual model pick clears the flag, so a concrete
 pin is never overridden by a tier: the pick IS the answer to the question this
@@ -69,7 +69,8 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew import model_registry
 from kiro_crew.decisions import log as _log
-from kiro_crew.decisions.points import build_history, history_budget, prior_turns
+from kiro_crew.decisions.points import build_history, clip_message, history_budget, prior_turns
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -499,7 +500,7 @@ def build_state(
     when there is none, the same shape rule ``skills.select`` follows, so at the
     shipped budget of 0 the request carries the message alone.
     """
-    state: dict[str, Any] = {"message": (text or "")[:MAX_MESSAGE_CHARS]}
+    state: dict[str, Any] = {"message": clip_message(text, MAX_MESSAGE_CHARS)}
     if history_rows:
         state["history"] = [dict(row) for row in history_rows]
     return state
@@ -730,8 +731,8 @@ async def routed_model(
         # The budget FIRST, off the loop: it reads the keystone as well as the
         # config, and at the shipped default of 0 there is nothing for a
         # transcript read to contribute.
-        budget = await asyncio.to_thread(history_budget)
-        rows = await asyncio.to_thread(prior_turns, history_source) if budget > 0 else []
+        budget = await off_loop(history_budget)
+        rows = await off_loop(prior_turns, history_source) if budget > 0 else []
         history_rows = build_history(rows, text, history_budget_chars=budget, trace=trace)
         state = build_state(text, history_rows)
         extra: dict[str, Any] = {
@@ -774,7 +775,7 @@ async def routed_model(
         # sweeps expired files, and THIS function runs on the event loop. Its own
         # docstring says a caller here hands it to a thread, which is what the
         # runner already does for the two error rows it writes.
-        await asyncio.to_thread(
+        await off_loop(
             record_error,
             session_key,
             turn_id=turn_id,
@@ -1028,9 +1029,8 @@ async def routed_spawn_model(
         rate_of=rate_of,
         # The task is a TOOL-CALL ARGUMENT (the agent wrote it into ``spawn_run``),
         # not text the owner typed, so it may leave the machine only under the
-        # keystone's ``tool_args`` scope -- the consent ``tool.risk`` rides for the
-        # same category -- checked by the gate against the very keystone read that
-        # authorizes the endpoint.
+        # keystone's ``tool_args`` scope, checked by the gate against the very
+        # keystone read that authorizes the endpoint.
         scopes=SPAWN_SCOPES,
     )
     if not routed:
@@ -1044,7 +1044,7 @@ async def routed_spawn_model(
         current=known_window(current_model),
         target=known_window(chosen),
     ):
-        await asyncio.to_thread(
+        await off_loop(
             record_error,
             session_key,
             turn_id=str(routed.get("turn_id") or ""),
@@ -1056,5 +1056,5 @@ async def routed_spawn_model(
         return "", tier
     outcome = dict(routed)
     outcome["model_chosen"] = chosen
-    await asyncio.to_thread(record_spawn_outcome, session_key, outcome, run_id)
+    await off_loop(record_spawn_outcome, session_key, outcome, run_id)
     return chosen, tier

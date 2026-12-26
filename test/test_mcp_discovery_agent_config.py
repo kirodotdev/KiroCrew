@@ -198,6 +198,42 @@ class TestFixStaleManagedCommand:
         assert inv.call_count == 2
         assert second["command"] == str(new_bin)
 
+    def test_an_unchanged_rewrite_is_logged_at_info_once(self, caplog):
+        """Each listing rewrites a stored spec that names another command, in
+        memory only, so the same rewrite comes back on every listing. It is said
+        at INFO the first time and again only when the rewrite changes."""
+        from kiro_crew.mcp_discovery import _fix_stale_managed_command
+
+        def rewrite(command):
+            spec = {"command": command, "args": ["-m", "other.guide"]}
+            _fix_stale_managed_command("kirocrew-guide", spec)
+            assert spec == {"command": "/bin/kirocrew", "args": ["mcp-guide"]}
+
+        def said():
+            return [
+                r.getMessage()
+                for r in caplog.records
+                if r.levelno == logging.INFO
+                and r.name == "kiro_crew.mcp_discovery"
+                and "Re-resolved kirocrew-guide invocation" in r.getMessage()
+            ]
+
+        caplog.set_level(logging.INFO, logger="kiro_crew.mcp_discovery")
+        with patch(
+            "kiro_crew.agent._kirocrew_mcp_invocation",
+            return_value=("/bin/kirocrew", ["mcp-guide"]),
+        ):
+            rewrite("/venv/bin/python")
+            rewrite("/venv/bin/python")
+            assert len(said()) == 1
+            rewrite("/other/bin/python")  # another stored command: a new line
+            assert len(said()) == 2
+            current = {"command": "/bin/kirocrew", "args": ["mcp-guide"]}
+            _fix_stale_managed_command("kirocrew-guide", current)  # nothing to rewrite
+            rewrite("/other/bin/python")  # the rewrite came back: said again
+        assert len(said()) == 3
+        assert "/other/bin/python" in said()[-1]
+
     def test_resolution_failure_leaves_spec_untouched(self):
         """If invocation resolution raises, the spec is left as-is (no crash)."""
         from kiro_crew.mcp_discovery import _fix_stale_managed_command
@@ -514,16 +550,44 @@ class TestManagedToolsInProcessNamesOnly:
     def test_core_names_are_correct_and_complete(self, monkeypatch) -> None:
         """The names returned match a full ``_list_tools`` build exactly, in order.
 
-        Every app is held enabled for the comparison: the full build omits a
-        disabled app's tools (``mcp_tools.apps.advertised``), while the names-only
-        build takes the declaration and names them all without reading enablement
-        -- the one state in which the two legitimately differ.
+        The code-channel tools are held listed too: the full build omits them while
+        ``slack.code_channels`` is off (``mcp_tools.code_channels.advertised``), and the
+        names-only build names them without reading that gate.
+        Every shipped app is held installed and enabled: the full build lists the tools of
+        the installed apps' manifests (``mcp_tools.app_tools.advertised``), while the
+        names-only build names every tool a shipped manifest declares, the deny
+        universe. Those are the states in which the two legitimately differ.
         """
         import kiro_crew.mcp_core as core
-        import kiro_crew.mcp_tools.apps as apps_tools
+        import kiro_crew.mcp_tools.app_tools as app_tools
+        import kiro_crew.mcp_tools.code_channels as code_channel_tools
+        from kiro_crew.apps import app_agent_tools
         from kiro_crew.mcp_discovery import _managed_tools_in_process
 
-        monkeypatch.setattr(apps_tools, "app_enabled_state", lambda _name: True)
+        monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
+        monkeypatch.setattr(app_agent_tools, "declared_tools", app_agent_tools.shipped_tools)
+        monkeypatch.setattr(code_channel_tools, "_toggle_on", lambda: True)
+        # The permissions tool too: the full build omits it while nobody is on the
+        # Slack shared list, and the names-only build names it without reading that.
+        import kiro_crew.mcp_tools.permissions as permission_tools
+
+        monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
+        # And the schedule tools, for the same reason.
+        import kiro_crew.mcp_tools.automation as automation_tools
+
+        monkeypatch.setattr(automation_tools, "_store_is_set", lambda: True)
+        # And the result tool: the full build never lists it (a session's policy adds
+        # it), and the names-only build names it.
+        import kiro_crew.mcp_tools.catalog.result as result_catalog
+
+        monkeypatch.setattr(result_catalog, "advertised", result_catalog.schemas)
+        # And the desktop agent's session and drawing tools, the same way: a desktop agent
+        # chat's policy adds them, and the names-only build names them.
+        import kiro_crew.mcp_tools as mcp_tools
+        import kiro_crew.mcp_tools.catalog.desktop_screen  # noqa: F401 - it reads them once
+        import kiro_crew.mcp_tools.catalog.desktop_sessions  # noqa: F401 - it reads them once
+
+        monkeypatch.setattr(mcp_tools, "GIVEN_DOMAINS", {})
         full = [t["name"] for t in core._list_tools()]
         got = _managed_tools_in_process("kirocrew-core")
         assert got == full
@@ -537,8 +601,18 @@ class TestManagedToolsInProcessNamesOnly:
         """
         import kiro_crew.mcp_tools.control as control
         import kiro_crew.mcp_tools.spawn as spawn
+        from kiro_crew.apps import app_agent_tools
         from kiro_crew.mcp_discovery import _managed_tools_in_process
+        from kiro_crew.platform import current_context
 
+        # The gateway reads these names with its platform context installed. A test
+        # process has none, and the first read of the shipped app tree would compose
+        # the default one, which loads config once; install it first, so the count
+        # below measures the description builders whatever ran earlier in the worker.
+        current_context()
+        # The app tools' deny universe is read once per process; drop that read so it
+        # is measured here too, whatever ran earlier in the worker.
+        app_agent_tools.shipped_tools.cache_clear()
         scan = MagicMock(return_value=[])
         cfg_load = MagicMock(side_effect=AssertionError("config read ran on names-only path"))
         with (

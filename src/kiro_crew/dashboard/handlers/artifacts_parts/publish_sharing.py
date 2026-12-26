@@ -8,14 +8,23 @@ and pull-latest answer a provider failure with ``_sync_error_response``.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
 from aiohttp import web
 
 from kiro_crew import publish_sync
-from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.artifacts import (
+    ArtifactError,
+    ArtifactNotFoundError,
+    ArtifactValidationError,
+    get_default_store,
+)
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _SERIALIZE_REDACTED_KEYS,
     _redact_remote_response,
@@ -25,6 +34,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _audit,
     _err,
+    _is_agent_call,
     _json_response,
     _non_owner_refusal,
     _notify_artifact_update,
@@ -35,6 +45,8 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
 )
 from kiro_crew.publish_provider import (
     DEFAULT_PROVIDER,
+    PROVIDER_DEFAULT_EXPIRY,
+    ExpiryRequest,
     KindSupport,
     NotPublishedError,
     PublishConflictError,
@@ -76,6 +88,22 @@ def _validate_sharing_body(body: dict[str, Any]) -> tuple[str, list[str]]:
     return visibility, shared_with
 
 
+def _validate_expiry_body(body: Any) -> ExpiryRequest:
+    """``expires_in_days`` from a publish body: whole days, ``null`` for no expiry, or
+    the destination's default when the key is absent. Raises ``ArtifactValidationError``
+    (→ 400) for any other shape; whether the destination offers the value is checked
+    by :func:`publish_sync.publish`.
+    """
+    if not isinstance(body, dict) or "expires_in_days" not in body:
+        return PROVIDER_DEFAULT_EXPIRY
+    value = body["expires_in_days"]
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ArtifactValidationError("expires_in_days must be a positive whole number or null")
+    return value
+
+
 def _sync_error_response(
     tool: str, request: web.Request, slug: str, exc: Exception
 ) -> web.Response:
@@ -104,12 +132,30 @@ def _sync_error_response(
     return _err(safe_msg, status=status)
 
 
+def _serialized_after_change(slug: str) -> dict[str, Any]:
+    """The answer to a publication change that completed: the artifact with its content,
+    or its record alone when the content cannot be read (blocking).
+
+    The destination already holds the change, so a content file the store refuses,
+    cannot find or cannot decode as UTF-8 must not report it as failed; the record carries
+    the new publication and shows nothing from outside the store. A missing or malformed
+    slug still raises.
+    """
+    store = get_default_store()
+    try:
+        return _serialize(store.get(slug), include_content=True)
+    except (ArtifactNotFoundError, ArtifactValidationError):
+        raise
+    except (ArtifactError, OSError, UnicodeDecodeError):
+        return _serialize(store.get_meta(slug))
+
+
 async def api_artifact_publish(request: web.Request) -> web.Response:
     """POST /api/artifacts/{slug}/publish — publish (or re-publish) to a
     registered publish destination.
 
-    Body: ``{visibility, shared_with[]}``. Returns the full serialized artifact
-    (now carrying the ``publication`` block). A side-panel file that isn't yet
+    Body: ``{visibility, shared_with[], provider?, expires_in_days?}``. Returns the full
+    serialized artifact (now carrying the ``publication`` block). A side-panel file that isn't yet
     an artifact is auto-saved first by the frontend (POST /api/artifacts), so
     this endpoint is always slug-based.
     """
@@ -130,6 +176,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     try:
         body = await _read_json_body(request)
         visibility, shared_with = _validate_sharing_body(body)
+        expires_in_days = _validate_expiry_body(body)
     except ArtifactValidationError as exc:
         return _err(str(exc))
     # Provider is validated generically (any registered provider); the share
@@ -144,12 +191,15 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     # provider, not the (default) requested one, or a re-publish with no explicit
     # provider would gate on the default provider and permit bytes to a DENIED existing
     # destination. Mirrors api_artifact_update_sharing (which gates on the
-    # existing publication's provider).
+    # existing publication's provider). publish() is handed the gated destination,
+    # so a record cleared before it takes its lock cannot redirect the upload.
     try:
         # ≤25 MiB store read — offload off the event loop.
         existing_pub = (await _run_off_loop(lambda: get_default_store().get(slug))).publication
     except ArtifactNotFoundError:
         existing_pub = None
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     # Reject an explicit provider switch on an already-published artifact rather
     # than silently ignoring it. publish() reuses the existing
     # publication's provider, so honoring a switch here would leave the original
@@ -185,15 +235,15 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
             extra={"slug": slug, "provider": effective_provider},
         )
         return _err(gov_denial, status=403)
-    is_mcp = request.headers.get("X-Internal-Secret") is not None
-    actor = "agent" if is_mcp else "user"
+    actor = "agent" if _is_agent_call(request) else "user"
     try:
         await publish_sync.publish(
             slug,
             visibility=visibility,
             shared_with=shared_with,
             actor=actor,
-            provider_name=provider_name,
+            provider_name=effective_provider,
+            expires_in_days=expires_in_days,
         )
         art = await _run_off_loop(lambda: get_default_store().get(slug))
     except Exception as exc:
@@ -204,7 +254,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility, "provider": effective_provider},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_update_sharing(request: web.Request) -> web.Response:
@@ -238,9 +288,11 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
     # to public after policy revocation. Gate on the existing publication's
     # provider (default provider when the block hasn't loaded).
     try:
-        existing_pub = (await _run_off_loop(lambda: get_default_store().get(slug))).publication
+        existing_pub = (await _run_off_loop(lambda: get_default_store().get_meta(slug))).publication
     except ArtifactNotFoundError:
         existing_pub = None
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     share_provider = (
         existing_pub.provider if existing_pub and existing_pub.provider else DEFAULT_PROVIDER
     )
@@ -256,7 +308,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         return _err(gov_denial, status=403)
     try:
         await publish_sync.update_sharing(slug, visibility=visibility, shared_with=shared_with)
-        art = await _run_off_loop(lambda: get_default_store().get(slug))
+        answer = await _run_off_loop(lambda: _serialized_after_change(slug))
     except Exception as exc:
         return _sync_error_response("artifact_update_sharing", request, slug, exc)
     _audit(
@@ -265,7 +317,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(answer)
 
 
 async def api_artifact_unpublish(request: web.Request) -> web.Response:
@@ -290,8 +342,14 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         return _err("restricted session cannot unpublish artifacts", status=403)
     slug = request.match_info.get("slug", "")
     try:
-        await publish_sync.unpublish(slug)
-        art = await _run_off_loop(lambda: get_default_store().get(slug))
+        # The publication the user confirmed: a mismatch is a 409 and nothing
+        # is removed. Absent for older clients, which keep the slug-only behaviour.
+        await publish_sync.unpublish(
+            slug,
+            expect_publication_id=request.query.get("publication_id"),
+            expect_published_at=request.query.get("published_at"),
+        )
+        answer = await _run_off_loop(lambda: _serialized_after_change(slug))
     except Exception as exc:
         return _sync_error_response("artifact_unpublish", request, slug, exc)
     _audit(
@@ -300,7 +358,7 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(answer)
 
 
 async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
@@ -355,7 +413,7 @@ async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
@@ -412,7 +470,7 @@ async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_pull_latest(request: web.Request) -> web.Response:
@@ -438,6 +496,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
         art = await _run_off_loop(lambda: store.get(slug))
     except ArtifactNotFoundError as exc:
         return _err(str(exc), status=404)
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
 
     if art.publication is None and art.fork_metadata is None:
         return _err("artifact does not track an upstream", status=400)
@@ -486,7 +546,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
     # and the other LLM-originated fields, so don't rescan ``content`` — that
     # double pass is a redundant multi-second regex scan on the event loop.
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["pull_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -498,6 +559,9 @@ async def api_artifact_upstream_status(request: web.Request) -> web.Response:
     detail page's non-blocking pull-available / conflict banner. Best-effort —
     a provider failure reports ``tracked`` with ahead/conflict defaulted False
     so opening an artifact never blocks on the network."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_upstream_status")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
@@ -577,6 +641,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
             extra={"slug": slug},
         )
         return _err(str(exc), status=404)
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     # Resolve the destination the bytes actually go to: the existing
     # publication's provider. An unpublished artifact can't be overwritten —
     # publish_sync reports that cleanly, but it must not bypass the gate, so
@@ -628,7 +694,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
         extra={"slug": slug, "overwritten": bool(result.get("overwritten"))},
     )
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["overwrite_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -645,6 +712,9 @@ def _sharing_model_dict(sm: Any) -> dict[str, Any]:
         "supports_expiration": sm.supports_expiration,
         "programmable": sm.programmable,
         "out_of_band_url": sm.out_of_band_url,
+        "expiration_choices_days": list(sm.expiration_choices_days),
+        "allows_no_expiration": sm.allows_no_expiration,
+        "default_expiration_days": sm.default_expiration_days,
     }
 
 

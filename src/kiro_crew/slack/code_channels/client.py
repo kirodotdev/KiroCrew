@@ -29,6 +29,7 @@ from typing import Any
 
 from kiro_crew.security import redact_credentials
 from kiro_crew.slack.code_channels.models import (
+    MAX_TITLE_CHARS,
     ChannelInfo,
     CodeChannelApiError,
     CodeChannelRequestError,
@@ -41,11 +42,29 @@ logger = logging.getLogger(__name__)
 ApiCall = Callable[..., Awaitable[Any]]
 
 #: Read-only methods: a transport failure on these means nothing was written.
-_READS = frozenset({"conversations.info"})
+_READS = frozenset(
+    {"conversations.info", "agents.conversations.listViews", "agents.conversations.getCanvas"}
+)
 
 #: ``agents.conversations.setView`` refuses ``content`` over this many bytes
 #: (``content_too_large``); checked here so the request never leaves.
 MAX_VIEW_CONTENT_BYTES = 1_000_000
+#: The error a write carrying the board's workers gets when its send gate refuses.
+SCOPE_REFUSED = "board_scope_refused"
+
+
+def _gate_admits(gate: Callable[[], bool]) -> bool:
+    """A send gate's answer; one that raises refuses (fails closed)."""
+    try:
+        return bool(gate())
+    except Exception:
+        return False
+
+
+#: ``agent_resource`` limits (code channel properties): url, title, the rest.
+MAX_RESOURCE_URL = 2048
+MAX_RESOURCE_TITLE = 255
+MAX_RESOURCE_FIELD = 64
 
 
 def _response_data(resp: Any) -> dict[str, Any]:
@@ -99,7 +118,12 @@ class CodeChannelsClient:
         return cls(api_call, team_for=team_for)
 
     async def _call(
-        self, method: str, body: dict[str, Any], *, query: bool = False
+        self,
+        method: str,
+        body: dict[str, Any],
+        *,
+        query: bool = False,
+        gate: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         channel = body.get("channel_id") if not query else None
         if isinstance(channel, str) and channel:
@@ -111,6 +135,11 @@ class CodeChannelsClient:
 
             if channel_refusal(channel, operation="slack.write", caller="code_channels_client"):
                 raise CodeChannelApiError(method, "channel_not_allowed_by_policy")
+        # The send gate of a write carrying the board's workers, asked last, with
+        # no await before the send: a scope that changed during any await above
+        # (a subclass's outbound check) is seen. A gate that raises refuses.
+        if gate is not None and not _gate_admits(gate):
+            raise CodeChannelApiError(method, SCOPE_REFUSED)
         try:
             if query:
                 # Read methods such as conversations.info take form/query
@@ -121,9 +150,15 @@ class CodeChannelsClient:
         except Exception as exc:
             code = _error_code(exc)
             if code:
+                from kiro_crew.slack.retry import _retry_after_secs
+
                 logger.info("%s refused: %s", method, code)
                 _report(code, method)
-                raise CodeChannelApiError(method, code) from None
+                # A rate limit's Retry-After rides on the error (the shared
+                # parser's reading), so the caller's back-off can honour it.
+                raise CodeChannelApiError(
+                    method, code, retry_after=_retry_after_secs(exc) or 0.0
+                ) from None
             logger.warning("%s did not complete: %s", method, _safe(repr(exc)))
             raise CodeChannelApiError(
                 method, "transport_error", maybe_applied=method not in _READS
@@ -154,19 +189,96 @@ class CodeChannelsClient:
     async def set_context_bar(self, channel_id: str, items: list[dict[str, str]]) -> None:
         """``agents.conversations.setProperties`` with ``code_channel.context_bar_items``.
 
-        A full replacement: the list sent is the whole bar. The caller builds
-        items within Slack's limits (at most five, unique keys, known icons).
+        A full replacement: the list sent is the whole bar. Refused locally when
+        it breaks Slack's schema (more than five, a duplicate key, a field over
+        its limit, an unknown icon, an action that also links), because Slack
+        would otherwise keep the first five or save the action as plain info.
         """
+        from kiro_crew.slack.code_channels.workspace.context_bar import MAX_ITEMS, conforms
+
         _check_id(channel_id, "channel_id")
+        keys = [i.get("key") for i in items]
+        if len(items) > MAX_ITEMS or len(set(keys)) != len(keys):
+            raise CodeChannelRequestError(f"at most {MAX_ITEMS} context-bar items, keys unique")
+        bad = [str(i.get("key"))[:64] for i in items if not conforms(i)]
+        if bad:
+            raise CodeChannelRequestError(f"context-bar items outside Slack's schema: {bad}")
         body = {"channel_id": channel_id, "code_channel": {"context_bar_items": list(items)}}
         await self._call("agents.conversations.setProperties", body)
 
+    async def set_agent_resource(
+        self, channel_id: str, *, url: str, resource_type: str, title: str, provider: str
+    ) -> None:
+        """``agents.conversations.setProperties`` with ``agent_resource``.
+
+        The external resource the channel's work centres on (its pull request).
+        Every field is checked against Slack's documented limit first.
+        """
+        _check_id(channel_id, "channel_id")
+        for value, limit, what in (
+            (url, MAX_RESOURCE_URL, "url"),
+            (resource_type, MAX_RESOURCE_FIELD, "resource_type"),
+            (title, MAX_RESOURCE_TITLE, "title"),
+            (provider, MAX_RESOURCE_FIELD, "provider"),
+        ):
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise CodeChannelRequestError(f"agent_resource {what} must be 1-{limit} characters")
+        if not url.startswith("https://"):
+            raise CodeChannelRequestError("agent_resource url must be https")
+        body = {
+            "channel_id": channel_id,
+            "agent_resource": {
+                "url": url,
+                "resource_type": resource_type,
+                "title": title,
+                "provider": provider,
+            },
+        }
+        await self._call("agents.conversations.setProperties", body)
+
+    async def set_pr_status(self, channel_id: str, value: str) -> None:
+        """``agents.conversations.setProperties`` with the channel-wide ``pr_status``.
+
+        Its own call, never batched with the context bar or ``agent_resource``,
+        so a refused value takes neither with it. *value* must be one of :data:`~.workspace.context_bar.PR_STATUS_VALUES` exactly (``""``
+        clears the status); anything else is refused before it is sent.
+        """
+        from kiro_crew.slack.code_channels.workspace.context_bar import PR_STATUS_VALUES
+
+        _check_id(channel_id, "channel_id")
+        if not isinstance(value, str) or value not in PR_STATUS_VALUES:
+            raise CodeChannelRequestError("pr_status must be one of Slack's values")
+        body = {"channel_id": channel_id, "code_channel": {"pr_status": value}}
+        await self._call("agents.conversations.setProperties", body)
+
+    async def list_views(self, channel_id: str) -> list[dict[str, Any]]:
+        """``agents.conversations.listViews``: every view of every type.
+
+        Slack lists them in ``session_views``; its older ``views`` list holds html
+        views only (no pull request, Block Kit or canvas view) and is read only
+        when the answer carries no ``session_views``.
+        """
+        _check_id(channel_id, "channel_id")
+        data = await self._call("agents.conversations.listViews", {"channel_id": channel_id})
+        views = data.get("session_views")
+        if not isinstance(views, list):
+            views = data.get("views")
+        return [v for v in views if isinstance(v, dict)] if isinstance(views, list) else []
+
     async def set_diff_view(
-        self, channel_id: str, content: str, *, base_branch: str = "", head_branch: str = ""
+        self,
+        channel_id: str,
+        content: str,
+        *,
+        base_branch: str = "",
+        head_branch: str = "",
+        gate: Callable[[], bool] | None,
     ) -> str:
         """``agents.conversations.setView`` ``type=diff`` (a per-channel singleton).
 
-        Returns the ``view_id`` Slack answers with ("" when it sent none).
+        Returns the ``view_id`` Slack answers with ("" when it sent none). *gate*
+        is required: the send gate of a diff that carries the board's workers'
+        commits (asked right before the send), ``None`` only for a diff without.
         """
         _check_id(channel_id, "channel_id")
         if len(content.encode("utf-8")) > MAX_VIEW_CONTENT_BYTES:
@@ -176,14 +288,19 @@ class CodeChannelsClient:
             body["base_branch"] = base_branch
         if head_branch:
             body["head_branch"] = head_branch
-        data = await self._call("agents.conversations.setView", body)
+        data = await self._call("agents.conversations.setView", body, gate=gate)
         return str(data.get("view_id") or "")
 
-    async def remove_view(self, channel_id: str, view_id: str) -> None:
-        """``agents.conversations.removeView`` by ``view_id``."""
+    async def remove_view(self, channel_id: str, view_id: str = "", *, view_key: str = "") -> None:
+        """``agents.conversations.removeView`` by ``view_id`` or ``view_key`` (exactly one)."""
         _check_id(channel_id, "channel_id")
-        _check_id(view_id, "view_id")
-        body = {"channel_id": channel_id, "view_id": view_id}
+        if bool(view_id) == bool(view_key):
+            raise CodeChannelRequestError("removeView takes exactly one of view_id or view_key")
+        _check_id(view_id or view_key, "view_id" if view_id else "view_key")
+        body = {
+            "channel_id": channel_id,
+            **({"view_id": view_id} if view_id else {"view_key": view_key}),
+        }
         await self._call("agents.conversations.removeView", body)
 
     # ── Recognition ──────────────────────────────────────────────────────
@@ -221,4 +338,47 @@ def parse_channel_info(channel_id: str, raw: Any) -> ChannelInfo:
         name=str(channel.get("name") or ""),
         origin_channel_id=str(origin.get("channel_id") or ""),
         origin_ts=str(origin.get("ts") or ""),
+        shared=_shared(channel),
+        archived=(
+            channel.get("is_archived") if isinstance(channel.get("is_archived"), bool) else None
+        ),
+        mpim=channel.get("is_mpim") if isinstance(channel.get("is_mpim"), bool) else None,
+        session_status=(
+            str(session.get("status"))
+            if session.get("status") in ("active", "processing", "suspended", "closed")
+            else ""
+        ),
+        session_title=str(session.get("title") or "")[:MAX_TITLE_CHARS],
     )
+
+
+#: ``conversations.info`` flags that put a channel in front of another
+#: organisation: Slack Connect (``is_ext_shared``), an invitation to it not yet
+#: accepted (``is_pending_ext_shared``), and a share on an external workspace
+#: (``is_ext_ws_shared``).
+_OUTSIDE_FLAGS = ("is_ext_shared", "is_pending_ext_shared", "is_ext_ws_shared")
+
+
+def _shared(channel: dict[str, Any]) -> bool | None:
+    """Whether the channel is shared with another organisation.
+
+    ``True``: any of :data:`_OUTSIDE_FLAGS` is set. ``False``: not shared at all
+    (``is_ext_shared`` and ``is_shared`` unset), or shared only between workspaces
+    of this Enterprise org (``is_org_shared`` set, ``is_ext_shared`` and
+    ``is_pending_ext_shared`` both unset, ``is_ext_ws_shared`` unset or absent).
+    ``None`` otherwise: ``is_shared`` alone, a flag missing or a flag that is not
+    a boolean does not say which kind of share it is.
+    """
+    if any(channel.get(flag) is True for flag in _OUTSIDE_FLAGS):
+        return True
+    if channel.get("is_ext_shared") is not False:
+        return None
+    if channel.get("is_org_shared") is True:
+        inside = (
+            channel.get("is_pending_ext_shared") is False
+            and channel.get("is_ext_ws_shared", False) is False
+        )
+        return False if inside else None
+    if channel.get("is_shared") is False:
+        return False
+    return None

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -49,7 +50,8 @@ def _catalog(monkeypatch, entries: list[dict[str, Any]], mtime: float | None = F
 
 def _external(monkeypatch, entries: list[dict[str, Any]], *, mtime: float | None = FIXED_MTIME):
     """Point the one configured registry's cache at *entries*."""
-    monkeypatch.setattr(update_status, "_effective_registries", lambda: [object()])
+    reg = SimpleNamespace(name="reg-a", repo="https://github.com/reg-a/index.git")
+    monkeypatch.setattr(update_status, "_effective_registries", lambda: [reg])
     monkeypatch.setattr(update_status, "_external_registry_cache_identity", lambda reg: "reg-a")
     monkeypatch.setattr(
         update_status, "_read_external_registry_cache", lambda name, ignore_ttl=False: entries
@@ -171,9 +173,11 @@ def _catalog_entry(name: str, version: str, *, url: str) -> dict[str, Any]:
 
 def _registries(monkeypatch, caches: dict[str, list[dict[str, Any]]]) -> None:
     """Configure one registry per key of *caches*, in order, each with its own index."""
-    regs = list(caches)
+    regs = [
+        SimpleNamespace(name=name, repo=f"https://github.com/{name}/index.git") for name in caches
+    ]
     monkeypatch.setattr(update_status, "_effective_registries", lambda: regs)
-    monkeypatch.setattr(update_status, "_external_registry_cache_identity", lambda reg: reg)
+    monkeypatch.setattr(update_status, "_external_registry_cache_identity", lambda reg: reg.name)
     monkeypatch.setattr(
         update_status,
         "_read_external_registry_cache",
@@ -254,6 +258,36 @@ class TestRecordedSource:
         )
         assert self._update_for(_installed_from(REG_B_URL, "reg-b")) is None
 
+    def test_a_move_between_pinned_registries_is_answered_from_the_new_one(
+        self, monkeypatch, no_catalog
+    ):
+        from kiro_crew.apps import registry
+
+        monkeypatch.setattr(
+            registry,
+            "_pinned_registries",
+            lambda: [
+                SimpleNamespace(name=n, repo=f"https://forge/{n}.git") for n in ("reg-a", "reg-b")
+            ],
+        )
+        _registries(
+            monkeypatch, {"reg-a": [{"name": "demo", "version": "1.1.0", "gitUrl": REG_B_URL}]}
+        )
+        update = self._update_for(_installed_from(REG_B_URL, "reg-b"))
+        assert update is not None
+        assert update["latestVersion"] == "1.1.0"
+
+    def test_a_cache_file_tag_cannot_claim_another_registry(self, monkeypatch, no_catalog):
+        _registries(monkeypatch, {"reg-a": []})
+        monkeypatch.setattr(
+            update_status,
+            "_read_external_registry_cache",
+            lambda name, ignore_ttl=False: [
+                {"name": "demo", "version": "9.0.0", "gitUrl": REG_B_URL, "_registry": "reg-b"}
+            ],
+        )
+        assert self._update_for(_installed_from(REG_B_URL, "reg-b")) is None
+
     def test_a_recorded_source_no_cache_offers_gets_no_answer(self, monkeypatch, no_catalog):
         # The update refuses here (no row matches the recorded source), so the
         # badge says nothing rather than borrowing another source's version.
@@ -261,6 +295,33 @@ class TestRecordedSource:
             monkeypatch, {"reg-a": [{"name": "demo", "version": "9.0.0", "gitUrl": REG_A_URL}]}
         )
         assert self._update_for(_installed_from(REG_B_URL, "reg-b")) is None
+
+    @pytest.mark.parametrize(
+        "listed",
+        [REG_B_URL.removesuffix(".git"), REG_B_URL + "/"],
+        ids=["suffix-dropped", "slash-added"],
+    )
+    def test_a_respelled_row_offers_no_update(self, monkeypatch, no_catalog, listed):
+        # Its Update refuses that row as another source, so the badge must not offer it.
+        _registries(
+            monkeypatch, {"reg-b": [{"name": "demo", "version": "9.0.0", "gitUrl": listed}]}
+        )
+        assert self._update_for(_installed_from(REG_B_URL, "reg-b")) is None
+
+    def test_a_seed_install_the_catalog_respelled_shows_the_catalog_version(self, monkeypatch):
+        # Installed from the bundled seed (no .git), registry "". The catalog lists
+        # the same app as .git with a newer version; the Update installs that release
+        # (via _seed_respelled_by_catalog), so the badge must show it.
+        seed_url = "https://github.com/acme/demo"
+        monkeypatch.setattr(
+            update_status, "_load_registry_file", lambda: [{"name": "demo", "gitUrl": seed_url}]
+        )
+        _catalog(monkeypatch, [_catalog_entry("demo", "2.0.0", url=seed_url + ".git")])
+        monkeypatch.setattr(update_status, "_effective_registries", lambda: [])
+        update = self._update_for(_installed_from(seed_url))
+        assert update is not None
+        assert update["available"] is True
+        assert update["latestVersion"] == "2.0.0"
 
     def test_credentials_in_the_recorded_url_do_not_break_the_match(self, monkeypatch, no_catalog):
         _registries(
@@ -373,6 +434,39 @@ class TestManifestFallback:
         _external(monkeypatch, [{"name": "demo"}])
         self._manifest(monkeypatch, tmp_path, {"name": "demo", "version": "9.9.9"})
         assert _update("demo", "0.1.0")["latestVersion"] == "1.0.0"
+
+
+class TestReadsOnlyTheStampedApps:
+    """Stamping some apps reads those apps' cached rows, however many the registry holds."""
+
+    @pytest.fixture
+    def reads(self, monkeypatch, no_catalog) -> list[str]:
+        """A registry of versionless rows; each cached app.json read is recorded by name."""
+        _external(monkeypatch, [{"name": f"app{i}"} for i in range(50)])
+        seen: list[str] = []
+
+        def manifest_version(entry: dict[str, Any]) -> tuple[Any, float | None]:
+            seen.append(entry["name"])
+            # One version per app, so an answer given to the wrong app shows.
+            return f"2.0.{entry['name'].removeprefix('app')}", FIXED_MTIME
+
+        monkeypatch.setattr(update_status, "_manifest_version", manifest_version)
+        return seen
+
+    def test_one_app_reads_its_own_row_only(self, reads):
+        assert _update("app3", "1.0.0")["latestVersion"] == "2.0.3"  # type: ignore[index]
+        assert reads == ["app3"]
+
+    def test_a_list_reads_the_listed_apps_rows_only(self, reads):
+        rows = [{"name": f"app{i}", "version": "1.0.0"} for i in (1, 4, 7)]
+        update_status.attach_updates(rows)
+        assert sorted(reads) == sorted(r["name"] for r in rows)
+
+    def test_the_answers_match_the_whole_index(self, reads):
+        rows = [{"name": f"app{i}", "version": "1.0.0"} for i in (1, 4, 7)]
+        whole = update_status.published_index(rows)
+        for row in update_status.attach_updates([dict(r) for r in rows]):
+            assert row["update"] == update_status._status_for(whole[row["name"]], "1.0.0")
 
 
 class TestPublishableVersion:
@@ -508,12 +602,12 @@ class TestCachedEntries:
 
 class TestAttach:
     def test_the_field_is_omitted_when_nothing_is_known(self, monkeypatch):
-        monkeypatch.setattr(update_status, "published_index", lambda installed=None: {})
+        monkeypatch.setattr(update_status, "published_index", lambda installed=None, names=None: {})
         detail = update_status.attach_update("demo", {"name": "demo", "version": "1.0.0"})
         assert "update" not in detail
 
     def test_the_rest_of_the_row_is_left_alone(self, monkeypatch):
-        monkeypatch.setattr(update_status, "published_index", lambda installed=None: {})
+        monkeypatch.setattr(update_status, "published_index", lambda installed=None, names=None: {})
         row = {"name": "demo", "version": "1.0.0", "enabled": True, "origin": "builtin"}
         assert update_status.attach_update("demo", dict(row)) == row
 
@@ -521,7 +615,7 @@ class TestAttach:
         monkeypatch.setattr(
             update_status,
             "published_index",
-            lambda installed=None: {"demo": ("1.1.0", FIXED_MTIME)},
+            lambda installed=None, names=None: {"demo": ("1.1.0", FIXED_MTIME)},
         )
         assert _update("demo", "1.0.0")["available"] is True  # type: ignore[index]
         assert _update("demo", "1.1.0")["available"] is False  # type: ignore[index]
@@ -571,7 +665,7 @@ class TestBothRoutesAnswerTheSame:
         _floor_monkeypatch.setattr(
             update_status,
             "published_index",
-            lambda installed=None: {"demo": ("1.1.0", FIXED_MTIME)},
+            lambda installed=None, names=None: {"demo": ("1.1.0", FIXED_MTIME)},
         )
 
     def test_the_list_carries_it(self):
@@ -596,3 +690,20 @@ class TestBothRoutesAnswerTheSame:
         request = make_mocked_request("GET", "/api/apps/nope", match_info={"name": "nope"})
         response = await routes.handle_get_app(request)
         assert response.status == 404
+
+
+class TestKiroSpaceInstall:
+    """A ``market:`` install shares only its name with a catalog row: no claim."""
+
+    def test_the_catalog_does_not_answer_for_a_market_install(self, monkeypatch):
+        _catalog(monkeypatch, [{"name": "demo", "version": "9.0.0"}])
+        record = {"name": "demo", "version": "1.0.0", "source": "market:acme/demo@2"}
+        assert update_status.attach_update("demo", dict(record)).get("update") is None
+        rows = update_status.attach_updates([dict(record), {"name": "other", "version": "1"}])
+        assert "update" not in rows[0]
+        # The same name from the catalog's own source still gets its answer.
+        assert _update("demo", "1.0.0") == {
+            "available": True,
+            "latestVersion": "9.0.0",
+            "checkedAt": FIXED_ISO,
+        }

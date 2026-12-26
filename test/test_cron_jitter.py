@@ -40,6 +40,68 @@ class TestComputeJitterAtJobs:
         assert CronService._compute_jitter(job) == 0.0
 
 
+_REMINDER_SCHEDULES = {
+    "hourly cron": CronSchedule(kind="cron", cron_expr="0 * * * *"),
+    "daily cron": CronSchedule(kind="cron", cron_expr="15 9 * * *"),
+    "weekday cron": CronSchedule(kind="cron", cron_expr="15 9 * * 1-5"),
+    "weekly cron": CronSchedule(kind="cron", cron_expr="0 9 * * 1"),
+    "hourly every": CronSchedule(kind="every", every_secs=3600),
+    "daily every": CronSchedule(kind="every", every_secs=86400),
+    "weekly every": CronSchedule(kind="every", every_secs=604800),
+}
+
+
+def _top_of_band(job: CronJob) -> float:
+    """The jitter *job* draws when ``random.uniform`` returns the top of its band."""
+    with patch("kiro_crew.cron.random.uniform", side_effect=lambda _low, high: high):
+        return CronService._compute_jitter(job)
+
+
+class TestComputeJitterReminders:
+    """A ``notify_only`` reminder starts no agent turn, so jitter spreads no load for it."""
+
+    @pytest.mark.parametrize("name", sorted(_REMINDER_SCHEDULES))
+    def test_a_recurring_reminder_gets_no_jitter(self, name):
+        job = _job(_REMINDER_SCHEDULES[name])
+        job.notify_only = True
+        assert _top_of_band(job) == 0.0
+
+    @pytest.mark.parametrize("name", sorted(_REMINDER_SCHEDULES))
+    def test_an_agent_job_on_the_same_schedule_keeps_its_band(self, name):
+        assert _top_of_band(_job(_REMINDER_SCHEDULES[name])) > 0.0
+
+    def test_a_reminder_turned_into_an_agent_job_gets_jitter_again(self):
+        job = _job(_REMINDER_SCHEDULES["daily cron"])
+        job.notify_only = True
+        assert _top_of_band(job) == 0.0
+        job.notify_only = False
+        assert _top_of_band(job) == _JITTER_DAILY_MAX
+
+    @pytest.mark.asyncio
+    async def test_a_scheduled_reminder_run_is_delivered_without_a_wait(self, tmp_path):
+        import kiro_crew.cron as cron_mod
+
+        job = _job(_REMINDER_SCHEDULES["weekday cron"])
+        job.notify_only = True
+        svc = CronService(base_dir=tmp_path, on_job=AsyncMock())
+        waits: list[float] = []
+
+        async def wait_out(seconds: float) -> None:
+            waits.append(seconds)
+
+        with (
+            patch("kiro_crew.cron.random.uniform", side_effect=lambda _low, high: high),
+            patch.object(cron_mod, "_sleep_out_jitter", wait_out),
+        ):
+            await finished(
+                svc._run_job_isolated(job, svc._claim_run(job.id, "scheduled")),
+                "the scheduled reminder run",
+            )
+
+        assert waits == []
+        svc._on_job.assert_awaited_once_with(job)
+
+
 class TestComputeJitterEveryJobs:
     def test_sub_hourly_returns_zero(self):
         """Jobs with interval < 3600s get no jitter."""
@@ -354,25 +416,33 @@ class TestJitterWaitEndsOnWallClock:
         await finished(cron_mod._sleep_out_jitter(0.05), "the jitter wait ending on its deadline")
 
     @pytest.mark.asyncio
-    async def test_no_suspend_waits_the_full_jitter(self):
+    async def test_no_suspend_waits_the_full_jitter(self, monkeypatch):
         """With no suspend and no clock step the wait is the jitter, as before.
 
-        Measured on ``perf_counter``, not ``monotonic``: on Windows
-        ``monotonic`` ticks in ~15.6 ms steps, so a wait that really lasted
-        50 ms can read as 47 ms. The helper may end on either deadline, so the
-        tolerance is one tick of the coarser of the two clocks it reads.
+        Both clocks the helper reads advance only by the seconds it sleeps, so
+        the wait is measured on the helper's own clocks, slice by slice.
         """
-        import time as time_mod
+        import types
 
-        from kiro_crew.cron import _sleep_out_jitter
+        import kiro_crew.cron as cron_mod
 
-        tick = max(
-            time_mod.get_clock_info("monotonic").resolution,
-            time_mod.get_clock_info("time").resolution,
-        )
-        start = time_mod.perf_counter()
-        await _sleep_out_jitter(0.05)
-        assert time_mod.perf_counter() - start >= 0.05 - tick
+        now = {"wall": 1_790_000_000.0, "mono": 500.0}
+        slept = []
+
+        async def fake_sleep(secs):
+            slept.append(secs)
+            now["wall"] += secs
+            now["mono"] += secs
+
+        clock = types.SimpleNamespace(time=lambda: now["wall"], monotonic=lambda: now["mono"])
+        monkeypatch.setattr(cron_mod, "time", clock)
+
+        # Two whole slices and a half one: the last sleep is the remainder.
+        piece = cron_mod._JITTER_WALL_SLICE_SECS
+        await cron_mod._sleep_out_jitter(2.5 * piece, sleep=fake_sleep)
+
+        assert slept == [piece, piece, piece / 2]
+        assert now == {"wall": 1_790_000_000.0 + 2.5 * piece, "mono": 500.0 + 2.5 * piece}
 
     @pytest.mark.asyncio
     async def test_scheduled_run_waits_through_the_wall_clock_helper(self, monkeypatch, tmp_path):

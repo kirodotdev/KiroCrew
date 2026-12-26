@@ -188,7 +188,7 @@ async def test_the_worker_run_takes_its_crewmates_backend_route(monkeypatch):
     from kiro_crew.members import is_crewmate_worker_session
 
     _home(owns_file=True)
-    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda backend: None)
+    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: None)
     sessions = _sessions()
     manager = SubagentManager(sessions=sessions, ctx_builder=None)
 
@@ -208,7 +208,7 @@ async def test_a_worker_run_records_its_activity_under_the_crewmate(monkeypatch)
     from kiro_crew import members
 
     _home(owns_file=True)
-    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda backend: None)
+    monkeypatch.setattr(mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: None)
     recorded: list[str] = []
 
     def _record(member, *args, **kwargs):
@@ -231,7 +231,7 @@ async def test_a_worker_run_records_its_activity_under_the_crewmate(monkeypatch)
 async def test_a_worker_run_on_a_backend_without_its_kit_is_refused_by_name(monkeypatch):
     _home(owns_file=True)
     monkeypatch.setattr(
-        mate_worker, "worker_kit_backend_refusal", lambda backend: "set agent.member_acp_backend"
+        mate_worker, "worker_kit_backend_refusal", lambda *_a, **_k: "set agent.member_acp_backend"
     )
     sessions = _sessions()
     manager = SubagentManager(sessions=sessions, ctx_builder=None)
@@ -259,7 +259,7 @@ def _kit_backends(monkeypatch):
     monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas", "claude"}))
     judged: list[str] = []
 
-    def _judge(backend):
+    def _judge(backend, *_args, **_kwargs):
         judged.append(backend)
         return None
 

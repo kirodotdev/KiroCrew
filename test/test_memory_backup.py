@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -251,6 +252,24 @@ class TestABackupIsConsistentUnderALiveWriter:
         before = src.stat().st_mtime_ns
         mb.backup_store(src)
         assert src.stat().st_mtime_ns == before
+
+    def test_its_read_only_uri_comes_from_the_one_shared_builder(
+        self, live_store: VectorMemoryStore
+    ) -> None:
+        """The source and the staged probe both get the UNC-aware ``sqlite_uri`` spelling.
+
+        A second builder here is how a Windows UNC data home kept failing with
+        ``invalid uri authority`` while the dashboard readers opened it.
+        """
+        from kiro_crew import sqlite_uri
+
+        src = resolve_store_path(DEFAULT_MEMORY_STORE)
+        real = sqlite_uri._with_empty_authority
+        with mock.patch.object(sqlite_uri, "_with_empty_authority", wraps=real) as spy:
+            assert mb.backup_store(src) is not None
+        seen = [call.args[0] for call in spy.call_args_list]
+        assert src.absolute().as_uri() in seen
+        assert len(seen) >= 2
 
     def test_it_is_owner_only(self, live_store: VectorMemoryStore) -> None:
         """A backup holds the same memory the store does, so it needs the same posture."""
@@ -698,6 +717,68 @@ class TestAFailedCopyIsCountedAndNotMistakenForASkip:
         assert " 0 failed;" not in out
 
 
+def _cli_backup_exit_code(**flags: object) -> int:
+    """Run ``kirocrew memory backup`` with *flags* and return its exit code."""
+    from types import SimpleNamespace
+
+    from kiro_crew.cli_commands import _memory_backup_cmd
+
+    try:
+        _memory_backup_cmd("backup", SimpleNamespace(keep=7, **flags))
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return 0
+
+
+class TestTheManualVerbBacksUpOneNamedStore:
+    """``kirocrew memory backup --store <name>`` copies that store alone.
+
+    A job that changes one store reads the exit code as that store's answer, even
+    where another store cannot be copied (a member store inside the agent sandbox).
+    """
+
+    @pytest.mark.parametrize(
+        ("failing", "code", "summary"),
+        [
+            (_FIN, 0, "Backed up 1 store(s); removed 0 old; 0 failed; 0 skipped"),
+            (DEFAULT_MEMORY_STORE, 1, "Backed up 0 store(s); removed 0 old; 1 failed; 0 skipped"),
+        ],
+    )
+    def test_the_named_store_alone_is_copied_and_decides_the_exit_code(
+        self,
+        live_store: VectorMemoryStore,
+        capsys: pytest.CaptureFixture[str],
+        failing: str,
+        code: int,
+        summary: str,
+    ) -> None:
+        real = mb.backup_store
+        broken = resolve_store_path(failing)
+
+        def copy(path: Path, *, now: datetime | None = None) -> Path | None:
+            if path == broken:
+                raise mb.MemoryBackupFailed("read-only file system")
+            return real(path, now=now)
+
+        src = resolve_store_path(DEFAULT_MEMORY_STORE)
+        with mock.patch.object(mb, "backup_store", side_effect=copy) as attempted:
+            assert _cli_backup_exit_code(store=DEFAULT_MEMORY_STORE) == code
+            assert [c.args[0] for c in attempted.call_args_list] == [src]
+            assert capsys.readouterr().out == f"{summary} (nothing to copy).\n"
+            # The whole-install verb, under the same failure, still answers for every store.
+            assert _cli_backup_exit_code() == 1
+
+    @pytest.mark.parametrize("name", ["nosuch", ""])
+    def test_an_undeclared_store_is_refused_before_anything_is_copied(
+        self, live_store: VectorMemoryStore, capsys: pytest.CaptureFixture[str], name: str
+    ) -> None:
+        """Worded as ``backups --store`` words it; an empty name is refused, not read as all."""
+        with mock.patch.object(mb, "backup_store") as attempted:
+            assert _cli_backup_exit_code(store=name) == 1
+        attempted.assert_not_called()
+        assert capsys.readouterr().out == f"{name}: not a declared memory store\n"
+
+
 class TestRetentionIsBoundedAndCannotEmptyItself:
     def test_only_the_newest_keep_survive(self, live_store: VectorMemoryStore) -> None:
         src = resolve_store_path(DEFAULT_MEMORY_STORE)
@@ -991,6 +1072,19 @@ class TestRestoreIsNonDestructive:
         assert _FIN in mb.apply_pending_member_restores()
         assert _rows(target) == 20
         assert len(live_store.get_all_semantic()) == 20
+
+    def test_a_staged_restore_carries_no_reconcile_marker(self, live_store):
+        source = resolve_store_path(DEFAULT_MEMORY_STORE)
+        snapshot = mb.backup_store(source)
+        assert snapshot is not None
+        with closing(sqlite3.connect(snapshot)) as db:
+            assert db.execute("SELECT count(*) FROM memory_reconcile_state").fetchone()[0] == 2
+
+        mb.restore_from_backup(snapshot, DEFAULT_MEMORY_STORE)
+
+        (staged,) = mb.backup_dir_for(source).glob("restore-*.db")
+        with closing(sqlite3.connect(staged)) as db:
+            assert db.execute("SELECT count(*) FROM memory_reconcile_state").fetchone()[0] == 0
 
     def test_markerless_crew_schema_restores_only_to_named_legacy_v1(self, home):
         from kiro_crew import memory_schema

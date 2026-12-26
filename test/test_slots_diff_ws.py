@@ -3,7 +3,8 @@
 End to end through ``api_ws``: a tab that declares ``slot_diff.1`` gets a numbered
 full list on the first coalesced push and ``slots_diff`` frames after it, a tab that
 declares only ``slot_patch`` keeps getting full lists, a ``slots_resync`` message is
-answered with the held list to that tab alone, and an app token that declares the
+answered with the held list to that tab alone (with a push when the tab holds no
+numbered list), and an app token that declares the
 capability is served as if it had not.
 
 The coalescing window is patched to zero, so each push broadcasts at once and a
@@ -14,13 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
+from app_token_records import mark_apps_live
 from chat_test_helpers import _make_app, _make_state
 
-from kiro_crew.dashboard import revocation_gen, token_auth
+from kiro_crew.dashboard import revocation_gen, token_auth, ws_event_scope
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_CAPABILITY
@@ -36,6 +39,7 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"slots-diff-test-signing-key")
+    mark_apps_live(monkeypatch)
     monkeypatch.setattr(token_auth, "_state", token_auth.TokenStateManager())
     monkeypatch.setattr(token_auth, "_app_perms_cache", {})
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
@@ -48,6 +52,14 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "kiro_crew.dashboard.ws.load_declared_events_for_connect",
         lambda _app: (True, frozenset({"slots", "refresh"})),
+    )
+    # The real read also primes the declared-scope cache; with it cold, the connect's
+    # live scope check starts a manifest refresh that finds no such app and narrows
+    # the socket at a time the test does not control.
+    monkeypatch.setitem(
+        ws_event_scope._declared_cache,
+        _APP,
+        (time.monotonic(), True, frozenset({"slots", "refresh"}), False, None),
     )
     st = _make_state(tmp_path)
     st._slots_broadcast_interval = 0.0
@@ -134,9 +146,12 @@ async def test_a_diff_tab_gets_deltas_and_a_patch_tab_full_lists(e2e_state):
         await diff_tab.send_json({"type": "slots_resync"})
         answer = await _next_slot_frame(diff_tab)
         assert answer["type"] == "slots" and answer["slotsSeq"] == delta["data"]["seq"]
-        # A resync from a tab without the capability is ignored: the next frame
-        # either tab gets is the next push's.
+        # A tab without the capability is answered with a push, so a tab whose connect
+        # snapshot failed gets a list on an idle gateway too.
         await patch_tab.send_json({"type": "slots_resync"})
+        answer = await finished(_next_slot_frame(patch_tab), "the push that answers arrives")
+        assert answer["type"] == "slots" and "slotsSeq" not in answer
+        assert (await _next_slot_frame(diff_tab))["type"] == "slots_diff"
         await diff_tab.send_json({"type": "slots_resync"})
         assert (await _next_slot_frame(diff_tab))["type"] == "slots"
         _push_and_fence(e2e_state)

@@ -11,6 +11,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -375,9 +376,13 @@ class TestReadFileChangeMessages:
 
         real_loads = H.json.loads
         parsed_sizes: list[int] = []
+        # ``H.json`` is the stdlib module, so both patches below reach every
+        # thread: count, and refuse, only this test's calls.
+        own_thread = threading.get_ident()
 
         def tracking_loads(value, *args, **kwargs):
-            parsed_sizes.append(len(value))
+            if threading.get_ident() == own_thread:
+                parsed_sizes.append(len(value))
             return real_loads(value, *args, **kwargs)
 
         monkeypatch.setattr(H.json, "loads", tracking_loads)
@@ -394,8 +399,10 @@ class TestReadFileChangeMessages:
         assert parsed_sizes[0] < 1_000
         assert len(log._msg_cache) == 0
 
-        def unexpected_parse(*_args, **_kwargs):
-            pytest.fail("unchanged projection should come from its lightweight cache")
+        def unexpected_parse(*args, **kwargs):
+            if threading.get_ident() == own_thread:
+                pytest.fail("unchanged projection should come from its lightweight cache")
+            return real_loads(*args, **kwargs)
 
         monkeypatch.setattr(H.json, "loads", unexpected_parse)
         assert log.read_file_change_messages("large") is rows
@@ -523,7 +530,7 @@ class TestListSessions:
             _jsonl(
                 {
                     "_type": "metadata",
-                    "created_at": "2026-01-01T00:00:00",
+                    "created_at": "2026-01-01T00:00:00+00:00",
                     "title": "Titled",
                     "agent": "kirocrew",
                     "memory_mode": "ephemeral",
@@ -537,7 +544,7 @@ class TestListSessions:
         assert row["agent"] == "kirocrew"
         assert row["memory_mode"] == "ephemeral"
         assert row["folder_id"] == "f1"
-        assert row["created"] == "2026-01-01T00:00:00"
+        assert row["created"] == "2026-01-01T00:00:00+00:00"
 
     def test_metadata_cache_hit_is_used(self, tmp_path: Path) -> None:
         log = _log(tmp_path)
@@ -922,10 +929,10 @@ class TestWriteStructuredMemory:
         assert all(call["retirement_value_json"] is None for call in calls)
         vs.embed_semantic_retirement.assert_not_called()
         # A non-lesson key ("stale") is never tier-guarded, so it still deletes --
-        # now with expect_value_json=None, since only a lesson.* key carries a
-        # body to compare-and-delete against.
+        # with expect_value_json=None and refuse_source=None, since only a lesson.*
+        # key carries a body to compare against and a writer to re-check.
         vs.delete_semantic.assert_called_once_with(
-            "stale", "consolidation:sess", expect_value_json=None
+            "stale", "consolidation:sess", expect_value_json=None, refuse_source=None
         )
         assert "2 written, 1 deleted" in caplog.text
 
@@ -1031,19 +1038,31 @@ class TestWriteStructuredMemory:
         assert f"Wrote {cap} episodic entries from consolidation" in caplog.text
         assert vs.write_episodic.call_count == cap
 
-    def test_non_list_sections_are_ignored(self) -> None:
-        vs = MagicMock()
+    def test_non_list_sections_are_ignored(self, tmp_path, opened) -> None:
+        import sqlite3
+
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        vs = opened(VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4))
+        vs.init()
         c = _consolidator(vector_store=vs)
         c._write_structured_memory({"semantic": "nope", "episodic": {"a": 1}}, "k")
-        vs.set_semantic.assert_not_called()
-        vs.write_episodic.assert_not_called()
+        with contextlib.closing(sqlite3.connect(tmp_path / "m.db")) as db:
+            rows = [
+                db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                for table in ("semantic_memory", "episodic_memories")
+            ]
+        assert rows == [0, 0]
 
 
 class TestSaveLessons:
-    def test_non_list_is_ignored(self) -> None:
-        vs = MagicMock()
+    def test_non_list_is_ignored(self, tmp_path, opened) -> None:
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        vs = opened(VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4))
+        vs.init()
         _consolidator(vector_store=vs)._save_lessons({"rule": "x"})
-        vs.write_lesson.assert_not_called()
+        assert vs.get_lessons() == []
 
     def test_caps_and_warns(self, caplog) -> None:
         vs = MagicMock()
@@ -1128,11 +1147,18 @@ class TestDedupeJudge:
     @pytest.mark.asyncio
     async def test_returns_text_and_releases_session(self) -> None:
         sessions = _fake_sessions()
+        client = MagicMock(
+            new_conversation=AsyncMock(return_value=None), swaps_conversation_in_place=True
+        )
+        sessions.get_or_create = AsyncMock(return_value=(client, False, False))
+        sessions.end_children_for = AsyncMock(return_value=None)
         c = _consolidator(sessions=sessions)
         with patch("kiro_crew.history.stream_and_collect", AsyncMock(return_value="DUP")):
             assert await c._dedupe_judge("prompt") == "DUP"
         sessions.release.assert_called_once_with(BACKGROUND_KEY)
-        sessions.recycle_background.assert_awaited_once()
+        # The judge leaves ``_bg`` on an empty conversation instead of recycling.
+        client.new_conversation.assert_awaited_once()
+        sessions.recycle_background.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_empty_text_becomes_empty_string(self) -> None:
@@ -1169,6 +1195,11 @@ class TestMergeSkillUpdate:
     @pytest.mark.asyncio
     async def test_returns_merged_body_and_prompts_with_all_inputs(self) -> None:
         sessions = _fake_sessions()
+        client = MagicMock(
+            new_conversation=AsyncMock(return_value=None), swaps_conversation_in_place=True
+        )
+        sessions.get_or_create = AsyncMock(return_value=(client, False, False))
+        sessions.end_children_for = AsyncMock(return_value=None)
         c = _consolidator(sessions=sessions)
         collector = AsyncMock(return_value="## When to use\nmerged\n")
         with patch("kiro_crew.history.stream_and_collect", collector):
@@ -1180,7 +1211,8 @@ class TestMergeSkillUpdate:
         for needle in ("EXISTING BODY", "the description", "trig1, trig2", "1. do it"):
             assert needle in prompt
         sessions.release.assert_called_once_with(BACKGROUND_KEY)
-        sessions.recycle_background.assert_awaited_once()
+        client.new_conversation.assert_awaited_once()
+        sessions.recycle_background.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_empty_text_returns_none(self) -> None:

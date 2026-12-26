@@ -22,7 +22,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 logger = logging.getLogger("kiro_crew.context")
 
@@ -71,8 +71,38 @@ _LESSON_EXPERIENCE_CAP = _budget(0.05)  # learned experience (on-demand tier)  =
 
 _SEMANTIC_MEMORY_CAP = _budget(0.077)  # semantic memory (vector)             = 7.7%
 _EPISODIC_MEMORY_CAP = _budget(0.077)  # episodic memory (vector)             = 7.7%
-_SKILLS_CAP = _budget(0.15)  # skills top-K block (lazy-loaded)     = 15%
-_STEERING_CAP = _budget(0.10)  # steering resource files              = 10%
+# Bound on the startup skill index (the ``[Skills:]`` discovery block, both the
+# ranked directory and the short ``lazy_load: false`` entry). Window-INDEPENDENT
+# and NOT a share of ``_CONTEXT_BUDGET_BASE``, for the same reason as the rule
+# allowance above: the index is the only path a skill's name and description have
+# to the model at session start, and a skill it drops is never triggered by
+# description. A 15% share of the pinned base (4,950) held about 25 rows, so a
+# library of 100+ skills lost most of its names with no notice to the user.
+# Derived like the three startup allowances above: the skills share (15%) of the
+# 165_000 reference base a 1M-window session had before the base was pinned.
+# The block is appended as authored (``ContextParts.append_authored``), so it is
+# charged to this allowance and not to the pool the memory blocks compete for;
+# a wider window does not enlarge it.
+_SKILLS_CAP = 24_750
+# The most a skill allowance an operator sets (``skills.index_budget_chars``,
+# ``skills.project_always_budget_chars`` or the policy's ``skill_budgets``) may
+# take of the model window, in the same four-characters-per-token estimate as the
+# model-safe ceiling: 200,000 characters on a 1M window, 40,000 on 200K. The
+# ceiling never falls below the allowance's default, so an unset value keeps
+# today's allowance on every window.
+_SKILL_ALLOWANCE_WINDOW_FRACTION = 0.05
+SKILL_ALLOWANCE_DEFAULT = "default"
+SKILL_ALLOWANCE_CONFIG = "config"
+SKILL_ALLOWANCE_POLICY = "policy"
+# Bound on the ``[FOLDER STEERING ...]`` section (its only reader). Window-
+# INDEPENDENT and NOT a share of ``_CONTEXT_BUDGET_BASE``, for the same reason as
+# the rule allowance above: every document it carries is an every-session
+# standing rule, and on a harness that does not load ``.kiro/steering`` itself
+# this section is the only path the global and project trees have to the model.
+# A 10% share of the pinned base (3,300) held about one small file. Derived like
+# the two startup allowances above: the steering share (10%) of the 165_000
+# reference base a 1M-window session had before the base was pinned.
+_STEERING_CAP = 16_500
 _PER_MESSAGE_CAP = 8_000  # truncate individual messages on fallback path
 # Historical char cap for the episodic-memory block injected on new sessions
 # (build_message). Bounds the top-8 episodic fragments; scaled down with the
@@ -113,7 +143,7 @@ def _prompt_build_embedding_deadline(enabled: bool, *, query: str = "") -> Itera
 
     inherited_work = embedding_work.get()
     wait = ctx._PROMPT_BUILD_EMBED_TIMEOUT_SECS
-    if query and embedding_in_flight(query):
+    if query and embedding_in_flight(query, query=True):
         wait = _startup_recall_timeout_secs() or wait
     deadline = time.monotonic() + wait
     if inherited_work is not None:
@@ -170,6 +200,8 @@ class _ResolvedCaps:
     compressed_history: int
     preamble_headroom: int
     protected_context: int
+    # A trusted project's ``always: true`` bodies (``project_body_budget``).
+    project_skill_bodies: int
 
     @property
     def max_context(self) -> int:
@@ -191,6 +223,30 @@ def _effective_window(window_tokens: int | None) -> int:
     if not window_tokens or window_tokens <= 0:
         return _REFERENCE_WINDOW_TOKENS
     return window_tokens
+
+
+_STARTUP_CONTEXT_CAP_FIELDS = (
+    "base",
+    "lessons_startup",
+    "prefs_startup",
+    "skills",
+    "project_skill_bodies",
+    "steering",
+)
+
+
+def startup_context_chars(window_tokens: int | None) -> int:
+    """Capped Crew context, in characters, admitted to a fresh session.
+
+    The projection counts ``base``, ``lessons_startup``, ``prefs_startup``,
+    ``skills``, ``project_skill_bodies`` and ``steering`` from the builder's cap
+    resolver. Fixed framing with no separate cap spends ``base``. The successor's
+    first confirmed reading covers uncapped per-turn blocks and provider overhead.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    caps = ctx._resolve_caps(window_tokens)
+    return sum(getattr(caps, field) for field in _STARTUP_CONTEXT_CAP_FIELDS)
 
 
 @functools.lru_cache(maxsize=16)
@@ -226,7 +282,109 @@ def _resolve_caps_cached(window: int) -> _ResolvedCaps:
             _PROTECTED_CONTEXT_FLOOR,
             int(window * _PROTECTED_CONTEXT_CHARS_PER_TOKEN * _PROTECTED_CONTEXT_WINDOW_FRACTION),
         ),
+        project_skill_bodies=_project_skill_body_default(),
     )
+
+
+def _project_skill_body_default() -> int:
+    """The built-in project ``always: true`` budget, owned by the skill body reader."""
+    from kiro_crew.skills_body_reads import PROJECT_SKILL_BODY_CAP
+
+    return PROJECT_SKILL_BODY_CAP
+
+
+@dataclass(frozen=True)
+class SkillAllowance:
+    """One skill allowance in characters, where it came from, and its window ceiling.
+
+    ``requested`` is the chosen value before the clamp; ``chars`` is what a session
+    gets. ``source`` is ``"policy"``, ``"config"`` or ``"default"``.
+    """
+
+    chars: int
+    requested: int
+    source: str
+    ceiling: int
+
+
+def _positive_chars(raw: object) -> int:
+    """*raw* when it is a positive whole number, else 0 (unset)."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        return 0
+    return raw
+
+
+def _configured_skill_allowances() -> tuple[int, int]:
+    """``(skills.index_budget_chars, skills.project_always_budget_chars)``; 0 is unset."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
+
+    def _derive(cfg: object) -> tuple[int, int]:
+        section = getattr(cfg, "skills", None)
+        return (
+            _positive_chars(getattr(section, "index_budget_chars", 0)),
+            _positive_chars(getattr(section, "project_always_budget_chars", 0)),
+        )
+
+    try:
+        return load_memo.memoized("skills.allowances", ctx.KiroCrewConfig.load, _derive)
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the built-in allowances
+        logger.debug("skill allowances: config unreadable; using the defaults", exc_info=True)
+        return (0, 0)
+
+
+def _policy_skill_allowances() -> tuple[int, int]:
+    """The security policy's ``skill_budgets`` pair from the installed ceiling; 0 is unset."""
+    try:
+        from kiro_crew.platform.context import current_context
+
+        governance = current_context().governance
+        return (
+            _positive_chars(getattr(governance, "skill_index_budget_chars", 0)),
+            _positive_chars(getattr(governance, "skill_project_always_budget_chars", 0)),
+        )
+    except Exception:  # noqa: BLE001 - no readable ceiling leaves the config to decide
+        logger.debug("skill allowances: security policy unreadable", exc_info=True)
+        return (0, 0)
+
+
+def _skill_allowance(default: int, policy: int, configured: int, window: int) -> SkillAllowance:
+    if policy:
+        requested, source = policy, SKILL_ALLOWANCE_POLICY
+    elif configured:
+        requested, source = configured, SKILL_ALLOWANCE_CONFIG
+    else:
+        requested, source = default, SKILL_ALLOWANCE_DEFAULT
+    ceiling = max(
+        default,
+        int(window * _PROTECTED_CONTEXT_CHARS_PER_TOKEN * _SKILL_ALLOWANCE_WINDOW_FRACTION),
+    )
+    return SkillAllowance(
+        chars=min(requested, ceiling), requested=requested, source=source, ceiling=ceiling
+    )
+
+
+def skill_allowances(window_tokens: int | None) -> tuple[SkillAllowance, SkillAllowance]:
+    """``(startup index, project always-on bodies)`` for a session on *window_tokens*.
+
+    The security policy's value wins over the config's, and the config's over the
+    built-in default; each is clamped to its window ceiling.
+    """
+    window = _effective_window(window_tokens)
+    policy = _policy_skill_allowances()
+    configured = _configured_skill_allowances()
+    return (
+        _skill_allowance(_SKILLS_CAP, policy[0], configured[0], window),
+        _skill_allowance(_project_skill_body_default(), policy[1], configured[1], window),
+    )
+
+
+def with_skill_allowances(caps: _ResolvedCaps, window_tokens: int | None) -> _ResolvedCaps:
+    """*caps* carrying the operator's skill allowances; *caps* itself when none is set."""
+    index, project = skill_allowances(window_tokens)
+    if index.chars == caps.skills and project.chars == caps.project_skill_bodies:
+        return caps
+    return replace(caps, skills=index.chars, project_skill_bodies=project.chars)
 
 
 def resolve_model_window(model: str | None) -> int | None:
@@ -260,10 +418,9 @@ def resolve_model_window(model: str | None) -> int | None:
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
     # Delegate to the central window authority: operator window > kiro-list cache >
-    # registry > [1m] heuristic > None. It already returns None (not a silent 200k) for a
+    # registry > [1m] heuristic > None. It returns None (not a silent 200k) for a
     # genuinely-unknown model, so an unrecognized id keeps the full reference
-    # budget (via _effective_window(None)) rather than being wrongly shrunk —
-    # exactly the guarantee this function existed to provide, now centralized.
+    # budget (via _effective_window(None)) rather than being wrongly shrunk.
     return ctx.model_registry.model_window(model)
 
 
@@ -317,23 +474,41 @@ class ContextParts:
     competes for the discretionary allowance in :func:`admit_background`.
 
     ``authored`` names the protected blocks that are bounded outside the pool: the
-    learned-rule tier (``_LESSONS_STARTUP_CAP``) and the preferences block (its
+    learned-rule tier (``_LESSONS_STARTUP_CAP``), the preferences block (its
     ``pref.*`` rows by ``_PREFS_STARTUP_CAP``, the whole block by the model-safe
-    ceiling). Those bounds are deliberately not shares of ``_CONTEXT_BUDGET_BASE``,
-    so the blocks do not use up its pool either.
+    ceiling) and the startup skill index (``_SKILLS_CAP``, applied by the skills
+    loader before the block is appended). Those bounds are deliberately not shares
+    of ``_CONTEXT_BUDGET_BASE``, so the blocks do not use up its pool either.
+
+    ``recalls`` says whether the session's agent has the memory tools.
     """
 
-    __slots__ = ("authored", "parts", "protected")
+    __slots__ = ("authored", "held_chars", "parts", "protected", "recalls")
 
-    def __init__(self) -> None:
+    def __init__(self, *, recalls: bool = True) -> None:
+        self.recalls = recalls
         self.parts: list[str] = []
         self.protected: set[int] = set()
         self.authored: set[int] = set()
+        self.held_chars = 0
 
     def append_required(self, text: str) -> None:
         # User rules, preferences and steering are not disposable background.
         self.protected.add(len(self.parts))
         self.parts.append(text)
+
+    def append_memory_tools(self, text: str) -> None:
+        """Append the pointer to the memory tools, for an agent that has them."""
+        if self.recalls:
+            self.append_required(text)
+
+    def charge_held(self, text: str) -> None:
+        """Charge a protected block the session head carries instead of this message.
+
+        The model still reads it, so it keeps its protected charge and memory
+        admission is the same as when the block was in the message.
+        """
+        self.held_chars += len(text)
 
     def append_authored(self, text: str) -> None:
         """Append a protected block sized by its own startup allowance, not the pool."""
@@ -359,11 +534,14 @@ def admit_background(
     truncating a safety contract.
 
     *protected_chars* is every protected character. The authored blocks
-    (``blocks.authored``: learned rules and preferences) are subtracted from it
-    before it is charged to the pool, because each has its own startup allowance;
-    the rest of the protected content (identity, safety rules, steering, the
-    activity index, skill entries) still shares the pool with the optional blocks.
+    (``blocks.authored``: learned rules, preferences and the skill index) are
+    subtracted from it before it is charged to the pool, because each has its own
+    startup allowance; the rest of the protected content (identity, safety rules,
+    steering, the activity index, pinned skill bodies) still shares the pool with
+    the optional blocks.
     """
+    from kiro_crew.messaging import split as _fences  # owners import nothing at module scope
+
     admitted: list[str] = []
     pooled_protected = max(0, protected_chars - blocks.authored_chars())
     remaining = max(0, max_context_chars - pooled_protected)
@@ -377,12 +555,14 @@ def admit_background(
             # The LLM-compressed variant is sized to the larger
             # ``compressed_history`` cap and opens with a verbatim thread
             # start; bounding it at the fallback cap would clip that head.
+            # The tail starts at a whole line, with a code block it starts
+            # inside reopened, so no later block or notice is read as code.
             thread_cap = caps.compressed_history if compressed_history else caps.history_fallback
             if len(part) > thread_cap:
                 header, body = part.split("]\n", 1)
                 marker = "[Older thread history omitted]\n"
                 room = max(0, thread_cap - len(header) - 2 - len(marker))
-                part = header + "]\n" + marker + body[-room:] if room else header + "]\n" + marker
+                part = header + "]\n" + marker + _fences.cut_tail_fence_safe(body, room)
                 omitted.add("older thread history")
             admitted.append(part)
         elif len(part) <= remaining:

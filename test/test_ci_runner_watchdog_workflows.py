@@ -107,47 +107,24 @@ def test_heal_safe_and_exempt_workflows_form_the_exact_partition() -> None:
     pull_request_only = frozenset(
         {
             "code-review.yml",
+            # Classifies commands and writes a job summary; publishes nothing.
+            "denial-differential.yml",
             "dependency-review.yml",
-            # The four read-only PR policies as one job: PR-keyed,
+            "pr-hygiene.yml",
+            # The read-only PR policies as one job: PR-keyed,
             # pull_request-only, publishes nothing.
             "pr-policy.yml",
         }
     )
-    exempt = frozenset(
-        {
-            "release.yml",
-            "pages.yml",
-            "main-ratchet-audit.yml",
-            "build-wheel.yml",
-            "dependency-vulnerability.yml",
-            # The OIDC content scan and its caller. The gate's group is keyed on
-            # `pull_request.number || sha`, so it is neither ref-keyed nor
-            # pull-request-only and cannot join either declared-safe set; a red
-            # or orphaned scan is a human's to re-run.
-            "internal-content-scan-gate.yml",
-            "internal-content-scan.yml",
-            "pr-merge-conflict-label.yml",
-            # Posts a sticky PR comment; left to a human to re-run.
-            "sensitive-change-review.yml",
-            # Publishes the required commit status and the readiness label. The
-            # sweep's hosted recompute republishes it, so no heal is needed.
-            "pr-readiness.yml",
-            # Neither declared set can hold it, so exemption is derived rather
-            # than chosen. Its group, `codeql-${{ pull_request.number ||
-            # run_id }}`, is PR-keyed on a pull request -- which the ref-keyed
-            # set rejects -- and degenerates to a per-run key on its `push`,
-            # `schedule` and `workflow_dispatch` runs, where no successor check
-            # protects a re-run; those same triggers keep it out of the
-            # pull-request-only set, which admits one trigger.
-            "codeql.yml",
-        }
-    )
     assert wd.HEAL_SAFE_WORKFLOWS == heal_safe
     assert wd.HEAL_SAFE_PULL_REQUEST_WORKFLOWS == pull_request_only
-    assert wd.heal_exempt_workflows() == exempt
-    assert heal_safe | pull_request_only | exempt == frozenset(wd.WATCHED_WORKFLOWS)
     assert not heal_safe & pull_request_only
-    assert not (heal_safe | pull_request_only) & exempt
+    assert heal_safe | pull_request_only <= frozenset(wd.WATCHED_WORKFLOWS)
+    # Derived, not listed: only a grant of recovery is pinned by name, so a workflow
+    # that joins the watch list report-only needs no edit here.
+    assert wd.heal_exempt_workflows() == (
+        frozenset(wd.WATCHED_WORKFLOWS) - heal_safe - pull_request_only
+    )
 
 
 def test_heal_safe_declared_is_per_event_for_pr_keyed_workflows() -> None:
@@ -347,7 +324,7 @@ def test_a_rate_limited_recovery_keeps_the_heal_slots_it_already_spent() -> None
     api.get = get  # type: ignore[method-assign]
     _, outcomes = _sweep(api, max_runs=5)
     assert outcomes.get(2) == wd.OUTCOME_RECOVERED
-    assert outcomes[wd.RATE_LIMIT_MARKER_ID] == wd.OUTCOME_ABORTED_RATE_LIMITED
+    assert outcomes[wd.RATE_LIMIT_MARKER_ID] == wd.OUTCOME_QUOTA_EXHAUSTED
     reruns = _posts(api, "/rerun")
     assert len(reruns) <= 5, f"the five-per-tick cap was bypassed: {reruns}"
 
@@ -449,9 +426,6 @@ def test_no_publish_pattern_chases_a_toolchain_this_repo_does_not_use() -> None:
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     ).lower()
     allowed_unmatched = {
-        # An npm/Electron app: `npx electron-builder` already runs here with
-        # `--publish never`, so dropping that flag is the whole distance to a publish.
-        r"\bnpm\s+publish\b": "npm/Electron project",
         # `docker push` matches and `publish-docker.yml` exists; buildx with --push
         # is the same route spelled in one command.
         r"\bdocker\s+buildx\s+build\b[^\n]*\s--push\b": "docker publishing exists",

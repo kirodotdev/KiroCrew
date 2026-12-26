@@ -2,9 +2,8 @@
 
 ``_shutdown`` stops the pooled MCP gateway broker on a clean exit, because
 ``gatewayd`` is spawned detached and would otherwise outlive the process that
-started it. The two exec-based restart paths -- the dashboard's
-``_restart_gateway`` and the update coordinator's ``_restart_after_update`` --
-never ran that shutdown. They relied on the successor to adopt or replace the
+started it. The exec-based restart path -- the dashboard's
+``_restart_gateway`` -- never runs that shutdown. It relied on the successor to adopt or replace the
 survivor, and the successor can do that only when the daemon's recorded owner
 pid is its own (an ``os.execv`` that kept the pid) or gone. Through a launcher
 that runs the selected gateway as a supervised child, the old pid lives on as
@@ -14,16 +13,20 @@ a daemon "owned by another LIVE gateway" -- refused for the whole generation, so
 every stubbed server falls back to per-session exec and a daemon on the previous
 code keeps its pooled backends running.
 
-These tests pin the ordering on both paths (sessions closed, broker stopped,
-exec), that a refused or deferred restart leaves the broker serving, and that a
+These tests pin the ordering (sessions closed, broker stopped,
+exec), that a refused or deferred restart leaves the broker serving, that a
 broker which will not stop cannot strand a gateway whose sessions are already
-closed.
+closed, and the line the stop logs on how the daemon ended.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import re
 import shutil
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -32,8 +35,8 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import updates
-from kiro_crew.slack import gateway as slack_gateway
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import default_timeout, finished
 
 
 def _executable(tmp_path) -> str:
@@ -122,7 +125,7 @@ class TestTheDashboardRestart:
 
     @pytest.mark.asyncio
     async def test_a_restart_with_no_interpreter_ends_the_deferral(self, monkeypatch, tmp_path):
-        """The pruned tree took the bundle too; the watchdog's exit is what relaunches."""
+        """The pruned tree took the bundle too, so the watchdog's restart notice must not wait."""
         from kiro_crew import update_ownership
 
         seen: list[str] = []
@@ -197,66 +200,6 @@ class TestTheDashboardRestart:
         assert "error" not in [c.args[0] for c in state.push_update_progress.call_args_list]
 
 
-def _orchestrator(seen: list[str], **overrides) -> SimpleNamespace:
-    fields = dict(
-        _pending_update_respawn=None,
-        _update_apply_deferred=False,
-        _UPDATE_DRAIN_TIMEOUT_SECS=GatewayOrchestrator._UPDATE_DRAIN_TIMEOUT_SECS,
-        dashboard_state=None,
-        sessions=SimpleNamespace(
-            close_all=_recorder(seen, "close_all"), fence_update_restart=Mock(return_value=True)
-        ),
-        _drain_update_callback_work=AsyncMock(return_value=True),
-        _stop_mcp_broker=_recorder(seen, "stop"),
-    )
-    fields.update(overrides)
-    return SimpleNamespace(**fields)
-
-
-def _update_exec_seams(monkeypatch, seen: list[str]) -> None:
-    monkeypatch.setattr(slack_gateway, "resolve_restart_launcher", lambda: None)
-    monkeypatch.setattr(slack_gateway, "flush_breadcrumb_writes", Mock())
-    monkeypatch.setattr(slack_gateway.platform_compat, "reexec_launcher", Mock())
-    monkeypatch.setattr(
-        slack_gateway.platform_compat,
-        "reexec_python_module",
-        lambda *_a, **_k: seen.append("exec"),
-    )
-
-
-class TestTheUpdateRestart:
-    @pytest.mark.asyncio
-    async def test_stops_the_broker_between_closing_sessions_and_the_exec(
-        self, monkeypatch, tmp_path
-    ):
-        seen: list[str] = []
-        _update_exec_seams(monkeypatch, seen)
-        orch = _orchestrator(seen)
-
-        await GatewayOrchestrator._restart_after_update(orch, lambda: _executable(tmp_path))
-
-        orch._stop_mcp_broker.assert_awaited_once_with()
-        assert seen == ["close_all", "stop", "exec"]
-
-    @pytest.mark.asyncio
-    async def test_a_deferred_restart_leaves_the_broker_serving(self, monkeypatch, tmp_path):
-        """A pre-fence drain that does not finish defers the restart with every
-        session open; the broker they use must stay up with them."""
-        seen: list[str] = []
-        _update_exec_seams(monkeypatch, seen)
-        orch = _orchestrator(
-            seen,
-            _UPDATE_DRAIN_TIMEOUT_SECS=0.01,
-            _drain_update_callback_work=AsyncMock(return_value=False),
-        )
-
-        await GatewayOrchestrator._restart_after_update(orch, lambda: _executable(tmp_path))
-
-        assert orch._update_apply_deferred is True
-        orch._stop_mcp_broker.assert_not_awaited()
-        assert seen == []
-
-
 def _real_orchestrator() -> GatewayOrchestrator:
     cfg = KiroCrewConfig()
     with patch.object(cfg, "load_credentials", return_value={"KIROCREW_OWNER_ID": "U1"}):
@@ -270,21 +213,6 @@ class TestTheDaemonThisGatewayOwns:
     """Through the real orchestrator: the seam is ``_stop_mcp_broker``, and what
     it reaches is the manager's ``shutdown`` -- the SIGTERM the daemon needs to
     take its pooled backends down with it and release the socket."""
-
-    @pytest.mark.asyncio
-    async def test_the_update_restart_terminates_it_before_the_exec(self, monkeypatch, tmp_path):
-        seen: list[str] = []
-        _update_exec_seams(monkeypatch, seen)
-        orch = _real_orchestrator()
-        manager = MagicMock()
-        manager.shutdown = _recorder(seen, "shutdown")
-        orch._mcp_gateway_manager = manager
-
-        await orch._restart_after_update(lambda: _executable(tmp_path))
-
-        manager.shutdown.assert_awaited_once_with()
-        assert orch._mcp_gateway_manager is None
-        assert seen == ["shutdown", "exec"]
 
     @pytest.mark.asyncio
     async def test_the_dashboard_restart_reaches_it_through_the_wired_seam(
@@ -306,3 +234,172 @@ class TestTheDaemonThisGatewayOwns:
         manager.shutdown.assert_awaited_once_with()
         assert orch._mcp_gateway_manager is None
         assert seen == ["close_all", "shutdown", "exec"]
+
+
+class _Daemon:
+    """The spawned gatewayd as ``_terminate_process`` drives it."""
+
+    pid = 4242
+
+    def __init__(self, *, drains: bool) -> None:
+        self.returncode: int | None = None
+        self._drains = drains
+        self._exited = asyncio.Event()
+
+    def _exit(self, code: int) -> None:
+        self.returncode = code
+        self._exited.set()
+
+    def send_signal(self, _sig) -> None:
+        if self._drains:
+            self._exit(0)
+
+    def kill(self) -> None:
+        self._exit(-platform_compat.SIGKILL)
+
+    async def wait(self) -> int | None:
+        await self._exited.wait()
+        return self.returncode
+
+
+def _broker_stop_lines(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.slack.gateway"
+        and r.levelno == logging.INFO
+        and r.getMessage().startswith("mcp-gateway: broker pid=")
+    ]
+
+
+class TestTheBrokerStopSaysHowTheDaemonEnded:
+    """The stop logs one line on how the daemon it spawned ended, so a slow restart
+    step says what it waited on."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drains", "ended"),
+        [(True, "exited with code 0"), (False, "SIGKILLed")],
+    )
+    async def test_one_info_line_names_the_outcome_the_time_and_the_recorded_backends(
+        self, monkeypatch, tmp_path, caplog, drains, ended
+    ):
+        from kiro_crew.mcp_gateway import manager as manager_module
+        from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
+
+        if not drains:
+            # An expired grace: a daemon that ignores SIGTERM is SIGKILLed at once.
+            monkeypatch.setattr(manager_module, "_SHUTDOWN_GRACE_SECS", 0)
+        # The manager's own reap unlinks the record while the line's read may still
+        # be running beside the stop, so it is held off: the read always finds it.
+        monkeypatch.setattr(manager_module.GatewayManager, "_reap_orphaned_backends", AsyncMock())
+        (tmp_path / "gateway.sock.backends").write_text(
+            "9999991 start-a\n9999992 start-b\n", encoding="utf-8"
+        )
+        manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+        manager._process = _Daemon(drains=drains)  # type: ignore[assignment]
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+            await orch._stop_mcp_broker()
+
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            rf"mcp-gateway: broker pid=4242 {ended} in \d+\.\ds; "
+            r"2 backends on record at the stop",
+            lines[0],
+        ), lines[0]
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_that_stalls_does_not_hold_the_stop(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """A read stuck on storage costs the line its count, not the daemon its
+        SIGTERM: the stop still reaches ``shutdown()``."""
+        from kiro_crew.mcp_gateway import backend_record
+
+        release = threading.Event()
+
+        def _stalled_read(*_args, **_kwargs) -> str:
+            assert release.wait(default_timeout()), "the stalled record read was never released"
+            return "9999991 start-a\n"
+
+        monkeypatch.setattr(
+            backend_record, "record_path", lambda _socket: SimpleNamespace(read_text=_stalled_read)
+        )
+        daemon = _Daemon(drains=True)
+        manager = MagicMock()
+        manager.socket_path = tmp_path / "gateway.sock"
+        manager._process = daemon
+        manager.shutdown = AsyncMock(
+            side_effect=lambda: daemon.send_signal(platform_compat.SIGTERM)
+        )
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        try:
+            with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+                await finished(orch._stop_mcp_broker(), "the stop past a stalled record read")
+        finally:
+            release.set()
+
+        manager.shutdown.assert_awaited_once_with()
+        assert orch._mcp_gateway_manager is None
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            r"mcp-gateway: broker pid=4242 exited with code 0 in \d+\.\ds; "
+            r"an unknown number of backends on record at the stop",
+            lines[0],
+        ), lines[0]
+
+    @pytest.mark.asyncio
+    async def test_the_stop_sends_sigterm_while_the_record_read_is_still_pending(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """The exit budget can cancel the stop at any await, so none comes before the
+        SIGTERM: the record read finishes only once the stop has reached
+        ``shutdown()``, and the line still counts its backends."""
+        from kiro_crew.mcp_gateway import backend_record
+
+        reached = threading.Event()
+
+        def _read_after_the_sigterm(*_args, **_kwargs) -> str:
+            assert reached.wait(default_timeout()), "the stop never reached shutdown()"
+            return "9999991 start-a\n"
+
+        monkeypatch.setattr(
+            backend_record,
+            "record_path",
+            lambda _socket: SimpleNamespace(read_text=_read_after_the_sigterm),
+        )
+        daemon = _Daemon(drains=True)
+
+        def _sigterm() -> None:
+            reached.set()
+            daemon.send_signal(platform_compat.SIGTERM)
+
+        manager = MagicMock()
+        manager.socket_path = tmp_path / "gateway.sock"
+        manager._process = daemon
+        manager.shutdown = AsyncMock(side_effect=_sigterm)
+        orch = _real_orchestrator()
+        orch._mcp_gateway_manager = manager
+
+        try:
+            with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+                await finished(orch._stop_mcp_broker(), "the stop past a pending record read")
+        finally:
+            reached.set()
+
+        manager.shutdown.assert_awaited_once_with()
+        assert orch._mcp_gateway_manager is None
+        lines = _broker_stop_lines(caplog)
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            r"mcp-gateway: broker pid=4242 exited with code 0 in \d+\.\ds; "
+            r"1 backends on record at the stop",
+            lines[0],
+        ), lines[0]

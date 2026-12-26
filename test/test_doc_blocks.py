@@ -19,6 +19,7 @@ from kiro_crew import doc_blocks
 from kiro_crew.doc_blocks import extract_blocks
 from kiro_crew.doc_parser import extract_text
 from kiro_crew.security import redact_credentials
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 def _kinds(blocks: list[dict]) -> list[str]:
@@ -253,7 +254,7 @@ def test_a_text_box_is_read_once_so_a_credential_inside_it_is_redacted(tmp_path)
     """A VML text box nests whole runs inside a run. Read through the outer run and
     again from the nested one, its text came back as two glued copies, and the
     redactor then had no boundary to stop the token match on."""
-    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    token = github_classic(seed=131)  # a ghp_ without a valid checksum is no token
     f = tmp_path / "textbox.docx"
     write_docx(
         str(f),
@@ -271,7 +272,7 @@ def test_a_word_text_box_reads_its_choice_once_so_a_credential_is_redacted(tmp_p
     """Word saves a text box twice, under mc:Choice and mc:Fallback, and a reader
     takes one branch. Reading more glued the token to itself, in a paragraph and
     in a table cell alike, and a second Choice must not glue it either."""
-    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    token = github_classic(seed=131)  # a ghp_ without a valid checksum is no token
     box = f"<w:txbxContent>{docx_para(token)}</w:txbxContent>"
     alternate = (
         '<w:p><w:r><w:t xml:space="preserve">Key: </w:t></w:r><w:r>'
@@ -305,7 +306,7 @@ def test_a_text_box_inside_a_run_keeps_its_place_in_the_text(tmp_path):
 
 def test_each_text_box_paragraph_keeps_its_line_so_a_token_on_it_is_redacted(tmp_path):
     """Glued to the line before it, a token loses the boundary the redactor needs."""
-    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    token = github_classic(seed=131)  # a ghp_ without a valid checksum is no token
     f = tmp_path / "lines.docx"
     write_docx(
         str(f),
@@ -710,3 +711,26 @@ def test_extraction_reads_through_a_supplied_handle(tmp_path):
     with open(f, "rb") as fobj:
         blocks, _ = extract_blocks(str(f), fileobj=fobj)
     assert blocks == [{"type": "heading", "level": 1, "text": "Heading"}]
+
+
+def test_a_text_walk_checks_its_caller_at_every_row_and_cell_of_a_blank_table(tmp_path):
+    """A table of empty cells charges no text, yet the caller's check still runs per row and cell."""
+    import zipfile
+
+    rows, cols = 40, 3
+    blank = "<w:tc><w:p/></w:tc>" * cols
+    f = tmp_path / "blank.docx"
+    write_docx(str(f), "<w:tbl>" + f"<w:tr>{blank}</w:tr>" * rows + "</w:tbl>")
+    calls: list[int] = []
+
+    class Stop(Exception):
+        pass
+
+    def check() -> None:
+        calls.append(1)
+        if len(calls) > rows:  # past the deadline part way through the table
+            raise Stop()
+
+    with zipfile.ZipFile(f) as zf, pytest.raises(Stop):
+        doc_blocks.docx_text(zf, check=check)
+    assert len(calls) == rows + 1

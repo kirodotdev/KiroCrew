@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import AskAgentButton from '../../components/AskAgentButton'
-import reducer, { sseConnected, sseDisconnected, sseStatus } from '../../store/dashboardSlice'
+import reducer, { selectSlotListWaiting, sseConnected, sseDisconnected, sseStatus } from '../../store/dashboardSlice'
 import type { StatusData } from '../../types'
 import { __resetGatewayConnectedForTests, isGatewayConnected } from '../../utils/errorReport'
 import { markGatewayConnected, markGatewayDisconnected } from './gatewayConnectivity'
@@ -30,9 +30,10 @@ describe('gatewayConnectivity helpers', () => {
     expect(screen.getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
   })
 
-  // Pins the errorReport docstring: sseStatus sets the store flag on its own,
-  // so after a disconnect the two flags can differ.
-  it('sseStatus sets the store flag on its own, leaving the seam apart', () => {
+  // A late `/api/status` reply with no socket open must not read as online
+  // (#34405): sseStatus stores the status only, so the store flag stays
+  // paired with the seam.
+  it('sseStatus leaves the store flag alone, keeping it paired with the seam', () => {
     let state = reducer(undefined, { type: '@@INIT' })
     const dispatch = (action: Parameters<typeof reducer>[1]) => { state = reducer(state, action) }
 
@@ -41,8 +42,28 @@ describe('gatewayConnectivity helpers', () => {
     expect(isGatewayConnected()).toBe(false)
 
     dispatch(sseStatus({ uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0 } as StatusData))
-    expect(state.connected).toBe(true)
+    expect(state.status?.uptime).toBe('1h')
+    expect(state.connected).toBe(false)
     expect(isGatewayConnected()).toBe(false)
+  })
+
+  // The look-preview frame drops every socket frame, so no socket list ever
+  // confirms its fixture list: a wait for one would never end there.
+  it('in the look-preview frame, a connect waits for no socket list', () => {
+    const at = window.location.href
+    const waitsAfterConnect = () => {
+      let state = reducer(undefined, { type: '@@INIT' })
+      const dispatch = (action: Parameters<typeof reducer>[1]) => { state = reducer(state, action) }
+      markGatewayConnected(dispatch as never)
+      return selectSlotListWaiting({ dashboard: state })
+    }
+    try {
+      expect(waitsAfterConnect()).toBe(true)
+      window.history.replaceState(null, '', '/chat?look-preview=1')
+      expect(waitsAfterConnect()).toBe(false)
+    } finally {
+      window.history.replaceState(null, '', at)
+    }
   })
 
   it('moves app embeds\' push channel with the same flag', () => {

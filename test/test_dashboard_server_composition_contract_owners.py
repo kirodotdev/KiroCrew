@@ -27,6 +27,7 @@ from dashboard_server_composition_contract_helpers import (
 )
 
 import kiro_crew.dashboard.server as server
+from kiro_crew.crew_log import read_budget
 from kiro_crew.testing.wait import async_wait_until
 
 # ── the clauses the bootstrap carries ─────────────────────────────────────────
@@ -99,8 +100,16 @@ class _Watchdog:
         self.calls.append(("claim", threading.current_thread().name))
         return sum(1 for name, _ in self.calls if name == "claim") == 1
 
+    def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
+        return True
+
     def beat(self) -> None:
         self.calls.append(("beat", threading.current_thread().name))
+
+    def take_reasons_pending(self) -> bool:
+        # The first beat follows a held silence: its reasons are pending once.
+        self.reasons_taken = getattr(self, "reasons_taken", 0) + 1
+        return self.reasons_taken == 1
 
     def log_lag_enrichment(self, lag: float) -> None:
         self.calls.append(("log", threading.current_thread().name))
@@ -124,6 +133,9 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
         await intervals.acquire()
 
     monkeypatch.setattr(asyncio, "sleep", _sleep)
+    # The beat after a held silence hands the watchdog's reasons to delivery once.
+    spawned: list[object] = []
+    monkeypatch.setattr(server, "_spawn_watchdog_reasons", spawned.append)
     state = MagicMock()
     state.resource_pressure_notifier.maybe_sample = AsyncMock()
     trimmer = MagicMock()
@@ -144,6 +156,7 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
     assert [thread for name, thread in watchdog.calls if name == "log"] != [main]
     assert all(thread == main for name, thread in watchdog.calls if name != "log")
     assert ticks and set(ticks) == {5.0}
+    assert spawned == [state]
     source = inspect.getsource(server._start_loop_heartbeat)
     assert "await asyncio.wait_for(asyncio.shield(capture), 2.0)" in source
     assert "None, _loop_watchdog.log_lag_enrichment, lag" in source
@@ -303,18 +316,21 @@ async def test_a_staged_skill_rings_the_bell_on_the_serving_loop(
     on_staged, on_consumed = _skill_hooks(monkeypatch, state)
     info = {"slug": "tidy-up", "name": "Tidy", "kind": "update", "target": "tidy"}
     await asyncio.to_thread(on_staged, info)
+    push = state.notification_bus.push
     await async_wait_until(
-        lambda: state.notify.called,
+        lambda: push.called,
         describe=lambda: (
-            f"notify calls: {state.notify.call_args_list!r}; "
+            f"push calls: {push.call_args_list!r}; "
             f"broadcast calls: {state.broadcast_ws.call_args_list!r}"
         ),
     )
     payload = {"slug": "tidy-up", "candidate_kind": "update", "target": "tidy"}
     title, body, url, actions = server._pending_skill_notification(info)
-    state.notify.assert_called_once_with(
-        "skills", title, body, meta=payload, url=url, actions=actions
-    )
+    push.assert_called_once()
+    note = push.call_args.args[0]
+    assert (note.kind, note.title, note.body, note.meta) == ("skills", title, body, payload)
+    assert (note.url, note.actions, note.priority, note.no_sound) == (url, actions, None, True)
+    state.notify.assert_not_called()
     state.broadcast_ws.assert_called_once_with("skills.pending_changed", payload)
     await asyncio.to_thread(on_consumed, {"slug": "tidy-up", "consumed_at": "t1"})
     await asyncio.to_thread(on_consumed, {"slug": "", "consumed_at": "t2"})
@@ -336,12 +352,13 @@ def test_without_a_serving_loop_the_bell_rings_inline_and_retires_nothing(
 ) -> None:
     state = MagicMock()
     state.serving_loop = None
-    state.notify.side_effect = RuntimeError("feed unavailable")
+    state.notification_bus.push.side_effect = RuntimeError("feed unavailable")
     on_staged, on_consumed = _skill_hooks(monkeypatch, state)
     on_staged({"slug": "tidy-up", "name": "Tidy"})
-    state.notify.assert_called_once()
-    assert state.notify.call_args.args[0] == "skills"
-    assert state.notify.call_args.kwargs["meta"]["slug"] == "tidy-up"
+    state.notification_bus.push.assert_called_once()
+    note = state.notification_bus.push.call_args.args[0]
+    assert note.kind == "skills"
+    assert note.meta["slug"] == "tidy-up"
     state.broadcast_ws.assert_not_called()
     on_consumed({"slug": "tidy-up", "consumed_at": "t1"})
     state.resolve_skill_review_notifications.assert_not_called()
@@ -353,8 +370,24 @@ def test_without_a_serving_loop_the_bell_rings_inline_and_retires_nothing(
     server._register_pending_skill_hooks(state)
 
 
+def test_an_invalid_skill_note_is_dropped_and_the_queue_still_refreshes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.notifications.bus import NotificationValidationError
+
+    state = MagicMock()
+    state.serving_loop = None
+    state.notification_bus.push.side_effect = NotificationValidationError("bad url")
+    on_staged, _on_consumed = _skill_hooks(monkeypatch, state)
+    on_staged({"slug": "tidy-up", "name": "Tidy"})
+    state.broadcast_ws.assert_called_once_with(
+        "skills.pending_changed", {"slug": "tidy-up", "candidate_kind": "new", "target": ""}
+    )
+
+
 class _Recorder:
-    """A diagnostic recorder double: the source it is given, and its start."""
+    """A diagnostic recorder double: the source it is given, its start, and the stop
+    the boot registers with the pre-exec seam."""
 
     instances: list[_Recorder] = []
     refuse_start = False
@@ -371,6 +404,9 @@ class _Recorder:
         if _Recorder.refuse_start:
             raise RuntimeError("no disk")
         self.loops.append(loop)
+
+    async def stop_before_exec(self) -> None:
+        return None
 
 
 @pytest.mark.asyncio
@@ -398,6 +434,7 @@ async def test_the_recorder_row_reads_the_gateway_counters(
         "sessions": 2,
         "subagents": 0,
         "live_loops": 3,
+        "crew_log_reads": read_budget.snapshot(),
         "adaptive_cap": None,
         "adaptive_action": "hold",
         "adaptive_reason": "ok",
@@ -455,11 +492,14 @@ async def test_the_recorder_stop_is_awaited_and_never_raises(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_macos", [False, True], ids=["linux", "macos"])
 async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, is_macos: bool
 ) -> None:
     """A config failure must not erase the grace a managed service launch asked for:
-    the watchdog is armed with the environment's budget and a fresh dump file."""
+    the watchdog is armed with the environment's budget and a fresh dump file, and
+    on macOS also with the page-in reader and its shorter paging grace cap."""
+    monkeypatch.setattr(server.platform_compat, "IS_MACOS", is_macos)
     steps: list[str] = []
     monkeypatch.setattr(server, "sweep_stale_dumps", lambda: steps.append("sweep"))
     monkeypatch.setattr(server, "rotate_dumps", lambda: steps.append("rotate"))
@@ -472,9 +512,24 @@ async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
     monkeypatch.setattr(server, "resolve_loop_stall_exit_after", lambda *, environ: 40)
     watchdog = MagicMock()
     monkeypatch.setattr(server, "LoopStallWatchdog", watchdog)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: False)
     assert await server._open_loop_watchdog({"KIROCREW_MANAGED": "1"}) is watchdog.return_value
     assert steps == ["sweep", "rotate"]
-    watchdog.assert_called_once_with(dump_file="dump.txt", exit_after=40.0)
+    expected: dict[str, Any] = {
+        "dump_file": "dump.txt",
+        "exit_after": 40.0,
+        "desktop_hosted": False,
+        "host_stalled": server.host_memory_stalled,
+    }
+    if is_macos:
+        expected["loop_major_faults"] = server.read_loop_pageins_under_pressure
+        expected["paging_grace_max"] = server.PAGING_GRACE_MAX_SECS_MACOS
+    watchdog.assert_called_once()
+    kwargs = dict(watchdog.call_args.kwargs)
+    # The guard hold's step and the reason writer (test_loop_stall_guard_hold.py).
+    assert isinstance(kwargs.pop("tree_hold"), server.TreeHold)
+    assert callable(kwargs.pop("reasons"))
+    assert kwargs == expected
 
 
 @pytest.mark.asyncio
@@ -538,7 +593,10 @@ async def test_a_prior_crash_dump_is_reported_once_with_its_stacks(
     monkeypatch.setattr(server, "claim_dump_notification", lambda path: claims.append(path) or True)
     monkeypatch.setattr(server, "dump_replay_lines", lambda path: (["frame a", "frame b"], True))
     monkeypatch.setattr(server, "data_home", lambda: tmp_path)
-    monkeypatch.setattr(server, "attribute_dump", lambda path, home: ("attributed", path, home))
+    monkeypatch.setattr(
+        server, "attribute_dump", lambda path, home: types.SimpleNamespace(host_pause_secs=None)
+    )
+    monkeypatch.setattr(server, "dump_fired_at", lambda path: "2026-11-07T18:28:28Z")
     monkeypatch.setattr(server, "describe", lambda attribution: ["It was running cron nightly"])
     state = MagicMock()
     with caplog.at_level(logging.WARNING, logger=_FACADE):
@@ -551,7 +609,7 @@ async def test_a_prior_crash_dump_is_reported_once_with_its_stacks(
     ]
     state.notify.assert_called_once_with(
         "heartbeat",
-        "⚠️ Gateway restarted after an event-loop stall",
+        "Warning: Gateway restarted after an event-loop stall",
         "The previous gateway stopped responding and exited 2.0h ago, then restarted. "
         "Work in flight at that moment was interrupted and not saved. "
         f"It was running cron nightly. Thread stacks: {dump}",
@@ -820,6 +878,16 @@ async def test_the_workflow_service_hooks_redact_announce_and_authorize(
     )
     prompt = slot.enqueue_or_run_prompt.call_args.args[0]
     assert prompt.startswith("[Workflow `nightly` finished: done] Its result was just posted")
+    # The gateway's words: an inject row, run as a synthetic payload.
+    # A queued turn names the run it reports, so its trace joins that run's.
+    assert slot.enqueue_or_run_prompt.call_args.kwargs == {
+        "gateway_prompt_kind": "workflow_followup",
+        "extra_meta": {"workflow_run_id": "run-1"},
+    }
+    assert slot.enqueue_or_run_prompt.call_args.args[1].keywords == {
+        "_synthetic_payload": True,
+        "_text_injected": True,
+    }
     state.push_slots_update.assert_called_once_with()
     assert state._background_tasks == set()
 
@@ -875,4 +943,93 @@ async def test_the_optional_post_bind_work_never_fails_the_gateway(
     assert "Connections warm shutdown failed" in messages
     assert "local decision model: starting qwen-small" in messages
     assert "local decision model: resume at startup failed" in messages
+    # The model's own thread tells it that the server started or stopped answering.
+    await asyncio.to_thread(resume.await_args_list[0].args[0])
+    state.push_refresh.assert_called_once_with("decisions")
     assert cancelled not in server._OWN_HOST_WARM_TASKS
+
+
+@pytest.mark.asyncio
+async def test_a_raising_cleanup_step_does_not_skip_the_crew_log_drain(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """aiohttp stops at the first cleanup hook that raises, so each step contains its own.
+
+    The steps here are registered in the order the dashboard entrypoint uses: the Kiro
+    services, then the instance tunnels and the crew-log drain. Every
+    one before the drain raises, the way a network close or a gone process does at
+    shutdown; the drain must still write out the session logs' buffered appends.
+    """
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    drained: list[bool] = []
+    monkeypatch.setattr(crew_log_emit, "drain_for_shutdown", lambda: drained.append(True))
+
+    class _Raises:
+        async def close(self) -> None:
+            raise ConnectionError("network is down")
+
+        async def shutdown(self) -> None:
+            raise ProcessLookupError("ssh child already gone")
+
+    app = web.Application()
+    app["kiro_prerequisite_service"] = _Raises()
+    app["kas_login_service"] = _Raises()
+    state = types.SimpleNamespace(instances_manager=_Raises())
+    server._register_kiro_service_shutdown(app)
+    server._register_instances_hooks(app, state, 0)
+    app.on_cleanup.freeze()
+
+    with caplog.at_level("WARNING"):
+        await app.on_cleanup.send(app)
+
+    assert drained == [True]
+    for what in ("Kiro prerequisite", "KAS login", "Instance tunnel"):
+        assert what in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_decision_model_cleanup_steps_log_a_failure_instead_of_raising(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stop that fails at shutdown is logged, so the cleanup steps after it still run."""
+    import kiro_crew.decisions as decisions
+
+    def _deactivate(**_kwargs: Any) -> None:
+        raise ProcessLookupError("local model server already gone")
+
+    async def _close_sessions() -> None:
+        raise ConnectionError("network is down")
+
+    runtime = types.ModuleType("kiro_crew.decisions.local_runtime")
+    runtime.get_runtime = lambda: types.SimpleNamespace(deactivate=_deactivate)  # type: ignore[attr-defined]
+    client = types.ModuleType("kiro_crew.decisions.impl_systemone")
+    client.close_sessions = _close_sessions  # type: ignore[attr-defined]
+    for module in (runtime, client):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        monkeypatch.setattr(decisions, module.__name__.rsplit(".", 1)[1], module, raising=False)
+
+    app = web.Application()
+    server._register_stt_hooks(app)
+    names = ("_local_decision_model_shutdown", "_decision_http_shutdown")
+    with caplog.at_level("WARNING"):
+        for hook in (h for h in app.on_cleanup if h.__name__ in names):
+            await hook(app)
+    assert "Local decision model stop failed" in caplog.text
+    assert "Decision HTTP session close failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_speech_task_that_failed_does_not_raise_out_of_its_cleanup_step() -> None:
+    """The idle sweep or prewarm task ending with an error must not stop later steps."""
+
+    async def _failed() -> None:
+        raise RuntimeError("model load failed")
+
+    app = web.Application()
+    server._register_stt_hooks(app)
+    task = asyncio.ensure_future(_failed())
+    await asyncio.wait({task})
+    app["stt_idle_sweep"] = task
+    hook = next(h for h in app.on_cleanup if h.__name__ == "_stt_shutdown")
+    await hook(app)

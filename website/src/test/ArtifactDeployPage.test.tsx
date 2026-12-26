@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactElement } from 'react'
 import ArtifactDeployPage from '../pages/ArtifactDeployPage'
+import { i18next } from '../i18n/all'
 
 // ArtifactDeployPage talks to the app backend + core artifacts API via raw fetch —
 // route responses by URL.
@@ -17,6 +18,8 @@ function mockFetch(webapps: unknown[], opts?: {
   /** HTTP status for the onDeploy reply (default 200) — lets a test drive the
    *  409/400 refusal affordances. */
   deployStatus?: number
+  /** What `/api/auth/me` says of the viewer; the owner when absent. */
+  viewer?: Record<string, unknown>
 }) {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url)
@@ -25,6 +28,9 @@ function mockFetch(webapps: unknown[], opts?: {
       const body = opts.onDeploy(parsed)
       const status = opts.deployStatus ?? 200
       return { ok: status < 400, status, json: async () => body } as unknown as Response
+    }
+    if (u.endsWith('/api/auth/me')) {
+      return { ok: true, status: 200, json: async () => opts?.viewer ?? { owner_ok: true } } as unknown as Response
     }
     const body = u.includes('/api/artifacts')
       ? { artifacts: webapps }
@@ -149,6 +155,16 @@ describe('ArtifactDeployPage (Artifact Deploy console)', () => {
     expect(screen.getByLabelText('Make my-sandbox the default profile')).toBeInTheDocument()
   })
 
+  it('lets a teammate read the profiles and change none', async () => {
+    mockFetch([], { viewer: { owner_ok: false, owner_only_actions: ['saved_credentials.write'] } })
+    renderPage(<ArtifactDeployPage />)
+    const makeDefault = await screen.findByLabelText('Make my-sandbox the default profile')
+    await waitFor(() => expect(makeDefault).toBeDisabled())
+    expect(screen.getByRole('button', { name: /other-sso/ })).toBeDisabled()
+    for (const verify of screen.getAllByRole('button', { name: /^Verify/ })) expect(verify).toBeEnabled()
+    expect(screen.getByText('acct 123456789012')).toBeInTheDocument()
+  })
+
   it('offers one-click registration for profiles discovered in the AWS config', async () => {
     mockFetch([], { available: ['other-sso', 'work-admin'] })
     renderPage(<ArtifactDeployPage />)
@@ -235,5 +251,24 @@ describe('ArtifactDeployPage (Artifact Deploy console)', () => {
     renderPage(<ArtifactDeployPage />)
     await waitFor(() => expect(screen.getByText(/Deployments \(2\)/)).toBeInTheDocument())
     expect(screen.queryByText(/Ready to deploy/)).toBeNull()
+  })
+})
+
+// The count tiles printed the raw JS number, so Bengali read Latin digits
+// beside translated labels (#33237).
+describe('ArtifactDeployPage stat counts', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+  // In act: the page is still mounted, and a language switch re-renders it.
+  afterEach(async () => { await act(async () => { await i18next.changeLanguage('en') }) })
+
+  it('formats the profile, deployment and ready-to-deploy counts in the reader\'s numerals', async () => {
+    await i18next.changeLanguage('bn')
+    const draft = deployedWebapp('draft-app', 0.5)
+    draft.webapp_metadata.deploy_target.public_url = ''
+    // 2 profiles; 1 static site + 1 live webapp deployed; 1 draft ready.
+    mockFetch([draft, deployedWebapp('live-app', 0.01)])
+    renderPage(<ArtifactDeployPage />)
+    // The profiles, sites and artifacts queries settle independently.
+    await waitFor(() => expect(screen.getAllByTestId('stat-card-value').slice(0, 3).map(v => v.textContent)).toEqual(['২', '২', '১']))
   })
 })

@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from skill_script_helpers import skill_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev"
@@ -14,7 +15,7 @@ PREPARE = SKILLS / "kirocrew-prepare-pr" / "SKILL.md"
 
 
 def _text(path):
-    return path.read_text(encoding="utf-8")
+    return skill_text(path)
 
 
 def _routing():
@@ -36,7 +37,7 @@ def test_family_ladders_preserve_generation_then_capability_fallback():
             "available general fallback",
         ],
     ]
-    assert "Opus-family" in _routing() and "GPT 6.1 review lane" in _routing()
+    assert "Opus-family" in _routing() and "GPT 6.2 review lane" in _routing()
     assert "fork lanes" in _routing()
 
 
@@ -71,7 +72,8 @@ def test_repair_work_and_self_review_are_delegated_then_parent_checked():
     ):
         assert contract in text
     phase_three = _text(PREPARE).split("### Phase 3", 1)[1].split("### Phase 4", 1)[0]
-    assert "MUST execute [Review repair routing](#review-repair-routing)" in phase_three
+    # The step lives in references/, so its link back to the section names SKILL.md.
+    assert "MUST execute [Review repair routing](../SKILL.md#review-repair-routing)" in phase_three
 
 
 def test_fallback_does_not_skip_siblings_or_replay_partial_edits():
@@ -116,14 +118,16 @@ def test_local_review_and_generic_monitoring_keep_their_own_contracts():
     [("kirocrew-worktree-dev", 16000), ("babysit", 22000), ("kirocrew-prepare-pr", 56000)],
 )
 def test_slim_skills_do_not_regrow_duplicate_guidance_or_wire_model_ids(name, byte_ceiling):
-    text = _text(SKILLS / name / "SKILL.md")
+    text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
     assert len(text.encode("utf-8")) <= byte_ceiling, (
         f"{name}/SKILL.md is over {byte_ceiling} bytes. Move detail out rather than "
         "trimming words: script flags to the script's --help, rules a step reads only "
         "sometimes to references/, with a one-line pointer left behind."
     )
     assert not re.search(r"\b(?:gpt|claude|fable)-(?:\d|opus|fable)", text)
-    assert len(_routing().encode("utf-8")) <= 3000
+    # The routing procedure is a reference the core points at; its own title adds ~100.
+    routing = PREPARE.parent / "references" / "review-repair-routing.md"
+    assert len(routing.read_bytes()) <= 3200
 
 
 def test_ci_doc_links_the_contract_and_rationale_drops_stale_budget():
@@ -194,7 +198,7 @@ def test_babysit_separates_provider_facts_from_comment_and_reporting_work():
         "terminal success uses zero model turns",
         "final report or notification",
         "use the finite legacy path with `gate=false`",
-        "A merge or close ends a gated loop with a notice",
+        "A merge or close ends a gated loop after one final turn that names the result",
     ):
         assert contract in text
     assert "token cap applies only when usage is reported" in text
@@ -219,7 +223,7 @@ def test_arm_acknowledgement_requires_a_later_turn_not_an_immediate_retry(name):
     assert "check BEFORE ending the turn" not in text
 
 
-def test_comment_aware_recipes_are_finite_gated_with_the_judge_off_and_keep_repair_routing():
+def test_comment_aware_recipes_are_gated_with_the_judge_off_and_keep_repair_routing():
 
     babysit = _text(SKILLS / "babysit" / "SKILL.md")
     legacy, _ = json.JSONDecoder().raw_decode(babysit.split("monitor_start(", 1)[1])
@@ -237,19 +241,21 @@ def test_comment_aware_recipes_are_finite_gated_with_the_judge_off_and_keep_repa
         assert recipe.get("gate", True) is True
         assert recipe["judge"] is False
         assert recipe["interval_secs"] > 0
-        assert recipe["max_cycles"] > 0
-        # The runtime, not the cycle cap, ends the loop.
-        assert recipe["interval_secs"] * recipe["max_cycles"] >= recipe["max_runtime_secs"]
         for contract in (
             "Review repair routing",
             "model-pinned",
             "parent verification",
             "authorized",
             "terminal",
-            "budget",
-            "autonudge_stop",
         ):
             assert contract in recipe["message"]
+    # prepare-pr keeps its explicit bounds: the runtime, not the cap, ends the loop.
+    assert prepare["interval_secs"] * prepare["max_cycles"] >= prepare["max_runtime_secs"]
+    assert "budget" in prepare["message"] and "autonudge_stop" in prepare["message"]
+    # babysit takes the gated default (no cap, the runtime ceiling) and ends the loop
+    # itself from live state: one final report, then monitor_stop.
+    assert "max_cycles" not in legacy and "max_runtime_secs" not in legacy
+    assert legacy["message"].index("ONE final report") < legacy["message"].index("monitor_stop")
     # The interval paces the quiet floor as well as detection, so it is pinned
     # beside the budgets it divides.
     assert (
@@ -257,7 +263,6 @@ def test_comment_aware_recipes_are_finite_gated_with_the_judge_off_and_keep_repa
         prepare["max_cycles"],
         prepare["max_runtime_secs"],
     ) == (600, 144, 86400)
-    assert (legacy["max_cycles"], legacy["max_runtime_secs"]) == (48, 14400)
     assert "`max_cycles=144` and `max_runtime_secs=86400`" in _text(PREPARE)
     # SKILL.md keeps the fixed arguments and points at the call that carries them.
     skill = " ".join(_text(PREPARE).split())

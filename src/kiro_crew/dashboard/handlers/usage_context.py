@@ -116,7 +116,9 @@ def context_occupancy(days: float = 14, until: float | None = None) -> dict[str,
                     ts_epoch = _parse_row_ts(ts_raw)
                     if ts_epoch is None or ts_epoch < cutoff or ts_epoch >= upper:
                         continue
-                    slot = str(obj.get("slot") or "unknown")
+                    # A row with no slot belongs to no session, so it is left out of
+                    # both the spread and the list rather than pooled into one.
+                    slot = str(obj.get("slot") or "")
                     # Before the percentile sample, not after: the spread and the
                     # session list have to describe the same population, or the
                     # p90 on the card disagrees with every row beneath it.
@@ -140,6 +142,12 @@ def context_occupancy(days: float = 14, until: float | None = None) -> dict[str,
                             "_ts_epoch": 0.0,
                         }
                         per_session[slot] = cur
+                    # The Spend tab's rule: a row stamped with its owning app
+                    # files the session under that app, so one session reads the
+                    # same origin on both tabs.
+                    app = obj.get("app")
+                    if app and isinstance(app, str):
+                        cur["category"] = session_category(slot, app)
                     cur["turns"] = int(cur["turns"]) + 1
                     if p > float(cur["peak_pct"]):
                         cur["peak_pct"] = p

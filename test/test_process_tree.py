@@ -1,14 +1,18 @@
 """Tests for process tree tracking, recursive kill, and session cleanup."""
 
+import ast
 import asyncio
 import inspect
+import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from spawn_test_helpers import plain_sleeper_argv
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import runtime as rt
@@ -21,7 +25,7 @@ from kiro_crew.acp.client import (
     _kill_escaped_children,
     _read_basename,
 )
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import await_until, wait_until
 
 if sys.platform != "win32":
     import signal
@@ -97,10 +101,12 @@ class TestKillEscapedChildren:
             _kill_escaped_children({42: 100})
 
         # The same sweep, unpatched, on a child this test spawned and recorded.
-        child = subprocess.Popen(["sleep", "30"])
+        argv = plain_sleeper_argv(30)
+        name = os.path.basename(argv[0]).encode()
+        child = subprocess.Popen(argv)
         try:
-            wait_until(lambda: _read_basename(child.pid) == b"sleep")
-            record = (platform_compat.get_process_start_id(child.pid), b"sleep")
+            wait_until(lambda: _read_basename(child.pid) == name)
+            record = (platform_compat.get_process_start_id(child.pid), name)
             _kill_escaped_children({child.pid: record})
             assert child.wait(timeout=10) == -signal.SIGKILL
         finally:
@@ -189,53 +195,109 @@ class TestIsOurChild:
 # ── 4. _direct_children: /proc and pgrep fallback ──
 
 
+class _FakeProcOs:
+    """The facade ``os`` the Linux walk reads ``/proc`` through, with every call recorded.
+
+    *children_of* answers a ``children`` file's path with its text, or with an
+    exception its ``open`` raises; *listings* is ``listdir``'s side effect.
+    """
+
+    O_RDONLY = os.O_RDONLY
+
+    def __init__(self, children_of, listings):
+        self._children_of = children_of
+        self.listdir = MagicMock(side_effect=listings)
+        self.opened: list[object] = []
+        self.fds: list[int] = []
+        self.closed: list[int] = []
+        self.reads: list[int] = []
+        self._pending: dict[int, list[bytes]] = {}
+
+    def open(self, path, flags):
+        assert flags == os.O_RDONLY
+        answer = self._children_of(Path(path))
+        if isinstance(answer, BaseException):
+            raise answer
+        fd = len(self.fds) + 3
+        self.opened.append(path)
+        self.fds.append(fd)
+        self.reads.append(0)
+        # A tuple is a file the kernel hands back in several reads.
+        chunks = answer if isinstance(answer, tuple) else (answer,)
+        self._pending[fd] = [chunk.encode() for chunk in chunks if chunk]
+        return fd
+
+    def read(self, fd, size):
+        self.reads[self.fds.index(fd)] += 1
+        pending = self._pending[fd]
+        return pending.pop(0) if pending else b""
+
+    def close(self, fd):
+        self.closed.append(fd)
+
+
 class TestDirectChildren:
     @pytest.fixture(autouse=True)
     def _posix(self, _floor_monkeypatch):
         """Every case here takes a POSIX branch, so Windows runners pin it too."""
         _floor_monkeypatch.setattr(
-            "kiro_crew.acp.client.platform_compat", SimpleNamespace(IS_WINDOWS=False)
+            "kiro_crew.acp.client.platform_compat",
+            SimpleNamespace(IS_WINDOWS=False, trusted_system_bin=lambda name: f"/usr/bin/{name}"),
         )
 
     def test_proc_children_parsed(self, monkeypatch):
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path") as mock_path_cls,
+            patch("kiro_crew.acp.client.os", self._proc_with(["200 300 "])),
         ):
             mock_sys.platform = "linux"
-            mock_path = MagicMock()
-            mock_path_cls.return_value = mock_path
-            mock_path.is_dir.return_value = True
-            child_file = MagicMock()
-            child_file.exists.return_value = True
-            child_file.read_text.return_value = "200 300 "
-            tid = MagicMock()
-            tid.__truediv__ = lambda self, x: child_file
-            mock_path.iterdir.return_value = [tid]
             result = _direct_children(100)
         assert result == [200, 300]
 
-    @staticmethod
-    def _proc_with(children_files):
-        """A fake /proc/<pid>/task tree: one task per entry.
+    def test_each_task_file_is_one_open_reads_to_eof_and_one_close(self, monkeypatch):
+        """The walk reads a task file through ``os`` calls, never a file object.
 
-        An entry is the children text, or an exception the task's read raises (a
+        A file object makes more system calls per file, and each one waits to
+        retake the GIL; at about 400 files per walk that cost seconds on a busy
+        gateway. The read runs to end of file: a long list comes a page at a time.
+        """
+        monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
+        proc = self._proc_with(["200", "", ("300 ", "400")])
+        with (
+            patch("kiro_crew.acp.client.sys") as mock_sys,
+            patch("kiro_crew.acp.client.os", proc),
+        ):
+            mock_sys.platform = "linux"
+            assert _direct_children(100) == [200, 300, 400]
+        assert [Path(p).parts[-3:] for p in proc.opened] == [
+            ("task", tid, "children") for tid in ("0-0", "0-1", "0-2")
+        ]
+        assert proc.reads == [2, 1, 3]
+        assert proc.closed == proc.fds
+
+    @staticmethod
+    def _proc_with(*listings):
+        """A fake /proc/<pid>/task read through the facade's ``os``.
+
+        Each listing is one ``listdir`` answer, in order, or an exception that
+        listing raises; a single listing answers every call. A listing holds one
+        entry per task: its children text, or an exception its ``open`` raises (a
         task that exited mid-scan).
         """
-        mock_path = MagicMock()
-        tids = []
-        for text in children_files:
-            child_file = MagicMock()
-            if isinstance(text, BaseException):
-                child_file.read_text.side_effect = text
-            else:
-                child_file.read_text.return_value = text
-            tid = MagicMock()
-            tid.__truediv__ = lambda self, x, f=child_file: f
-            tids.append(tid)
-        mock_path.iterdir.return_value = tids
-        return mock_path
+        files: dict[str, object] = {}
+        answers: list[object] = []
+        for n, listing in enumerate(listings):
+            if isinstance(listing, BaseException):
+                answers.append(listing)
+                continue
+            tids = [f"{n}-{i}" for i in range(len(listing))]
+            files.update(zip(tids, listing))
+            answers.append(tids)
+        if len(answers) == 1 and not isinstance(answers[0], BaseException):
+            only = answers[0]
+            return _FakeProcOs(lambda path: files[path.parent.name], lambda _path: only)
+        return _FakeProcOs(lambda path: files[path.parent.name], answers)
 
     @staticmethod
     def _spawner(out=b""):
@@ -250,7 +312,7 @@ class TestDirectChildren:
         sub = self._spawner(b"999\n")
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=self._proc_with(["", "\n"])),
+            patch("kiro_crew.acp.client.os", self._proc_with(["", "\n"])),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -267,7 +329,7 @@ class TestDirectChildren:
         ):
             mock_sys.platform = "linux"
             assert _direct_children(100) == [4242]
-        assert sub.check_output.call_args[0][0][:2] == ["pgrep", "-P"]
+        assert sub.check_output.call_args[0][0][:2] == ["/usr/bin/pgrep", "-P"]
 
     def test_a_task_vanishing_mid_walk_keeps_the_children_already_read(self, monkeypatch):
         """A task that exits mid-scan costs neither the children read nor a pgrep."""
@@ -277,24 +339,22 @@ class TestDirectChildren:
         proc = self._proc_with(["200", FileNotFoundError()])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
             assert _direct_children(100) == [200]
-        assert proc.iterdir.call_count == 2
+        assert proc.listdir.call_count == 2
         sub.check_output.assert_not_called()
 
     def test_a_pid_exiting_before_the_relist_keeps_the_first_pass(self, monkeypatch):
         """The re-list after a vanished task finds the pid gone: the first pass stands."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        proc.iterdir.side_effect = [first, FileNotFoundError()]
+        proc = self._proc_with(["200", FileNotFoundError()], FileNotFoundError())
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -305,31 +365,25 @@ class TestDirectChildren:
         """The re-list sees the parent as a zombie with empty files: the first pass's pid stays."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        second = self._proc_with([""]).iterdir.return_value
-        proc.iterdir.side_effect = [first, second]
+        proc = self._proc_with(["200", FileNotFoundError()], [""])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
             assert _direct_children(100) == [200]
-        assert proc.iterdir.call_count == 2
+        assert proc.listdir.call_count == 2
         sub.check_output.assert_not_called()
 
     def test_a_child_read_by_both_passes_appears_once(self, monkeypatch):
         """Children found on the re-list join the first pass's, each pid listed once."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        second = self._proc_with(["200 300"]).iterdir.return_value
-        proc.iterdir.side_effect = [first, second]
+        proc = self._proc_with(["200", FileNotFoundError()], ["200 300"])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -340,11 +394,10 @@ class TestDirectChildren:
         """A pid with no /proc entry has exited: it has no children to ask pgrep about."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"777\n")
-        gone = MagicMock()
-        gone.iterdir.side_effect = FileNotFoundError()
+        gone = self._proc_with(FileNotFoundError())
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=gone),
+            patch("kiro_crew.acp.client.os", gone),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -360,14 +413,14 @@ class TestDirectChildren:
         for i, root in enumerate(roots):
             tree[root] = [10_000 + i * 5 + j for j in range(5)]
 
-        def fake_path(path):
-            pid = int(str(path).split("/")[2])
-            return self._proc_with([" ".join(map(str, tree.get(pid, [])))])
+        def children_of(path):
+            return " ".join(map(str, tree.get(int(path.parts[2]), [])))
 
+        proc = _FakeProcOs(children_of, lambda path: [Path(path).parts[2]])
         sub = self._spawner(b"999\n")
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", side_effect=fake_path),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -383,10 +436,14 @@ class TestDirectChildren:
         kernel_os.path.exists.return_value = True
         exists = kernel_os.path.exists
         monkeypatch.setattr(rpt, "_kernel_os", kernel_os)
-        with patch("kiro_crew.acp.client.Path") as walk_path:
+        with (
+            patch("kiro_crew.acp.client.Path") as walk_path,
+            patch("kiro_crew.acp.client.os") as walk_os,
+        ):
             assert rpt._children_interface() is True
             assert rpt._children_interface() is True
         walk_path.assert_not_called()
+        assert walk_os.method_calls == []
         exists.assert_called_once()
         assert exists.call_args[0][0].startswith("/proc/self/task/")
 
@@ -414,7 +471,160 @@ class TestDirectChildren:
 # ── 5. _snapshot_process_tree: captures full descendant tree ──
 
 
+@pytest.fixture
+def walk_sees_descendants(monkeypatch):
+    """Pin the POSIX answer, so a faked walk is recorded on a Windows runner too."""
+    monkeypatch.setattr(rpt, "walk_observes_descendants", lambda: True)
+
+
+@pytest.fixture
+def walk_sees_nothing(monkeypatch):
+    """The Windows answer on every runner: the walk cannot see a descendant."""
+    monkeypatch.setattr("kiro_crew.acp.client.platform_compat", SimpleNamespace(IS_WINDOWS=True))
+
+
+class TestWalkCapability:
+    """One statement of whether the walk can see a descendant, asked by every caller."""
+
+    def test_posix_walks_and_windows_does_not(self, monkeypatch):
+        fake = SimpleNamespace(IS_WINDOWS=False)
+        monkeypatch.setattr("kiro_crew.acp.client.platform_compat", fake)
+        assert rpt.walk_observes_descendants() is True
+        fake.IS_WINDOWS = True
+        assert rpt.walk_observes_descendants() is False
+
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    def test_the_walk_itself_answers_from_the_capability(self):
+        assert _direct_children(4321) == []
+        assert _get_child_pids(4321) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    async def test_a_runtime_spawn_scan_neither_walks_nor_waits(self):
+        """The spawn's own call: no walk, no retry scheduled, nothing awaited."""
+        r = _snapshot_runtime()
+
+        with patch("kiro_crew.acp.runtime._get_child_pids") as scan:
+            await r._snapshot_descendants(retry_when_empty=True)
+
+        scan.assert_not_called()
+        assert getattr(r, "_descendant_rescan_task", None) is None
+        assert r._child_pids == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    async def test_a_failed_start_records_nothing_without_walking(self):
+        r = _snapshot_runtime()
+
+        with patch("kiro_crew.acp.runtime._get_child_pids") as scan:
+            assert await r._record_tree_before_failed_start_kill() == {}
+
+        scan.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    async def test_a_client_snapshot_neither_walks_nor_waits(self):
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        # The guarded pass it runs instead walks only a live process of its own.
+        client._process = None
+        client._start_time = None
+
+        with patch("kiro_crew.acp.client._get_child_pids") as scan:
+            await client._snapshot_process_tree()
+
+        scan.assert_not_called()
+        assert client._child_pids == {}
+
+
+#: Far beyond any test: a wait this long can only return by not being taken.
+_NEVER = 3600.0
+
+#: The names a function reads when it walks a process tree for its records.
+_TREE_WALKS = frozenset({"_get_child_pids", "_direct_children", "guarded_tree_pass"})
+
+
+def _sleeps_beside_a_tree_walk() -> list[str]:
+    """Every function under ``src/kiro_crew`` that walks the tree and sleeps itself."""
+    src = Path(rpt.__file__).resolve().parents[1]
+    found = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not any(name in text for name in _TREE_WALKS):
+            continue
+        for fn in ast.walk(ast.parse(text)):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+            names |= {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+            if names & _TREE_WALKS and "sleep" in names:
+                found.append(f"{path.relative_to(src).as_posix()}:{fn.name}")
+    return found
+
+
+class TestWaitForDescendants:
+    """The one place a wait for the tree walk may sleep, and the one that asks first."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    async def test_it_answers_no_at_once_where_the_walk_sees_nothing(self):
+        waited = await await_until(asyncio.ensure_future(rpt.wait_for_descendants(_NEVER)))
+        assert waited is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_descendants")
+    async def test_it_waits_then_answers_yes_where_the_walk_can_see(self):
+        pending = asyncio.ensure_future(rpt.wait_for_descendants(_NEVER))
+        await asyncio.sleep(0)
+        assert not pending.done(), "the wait returned before its delay"
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert await rpt.wait_for_descendants(0) is True
+
+    def test_the_runtime_retry_and_the_client_retry_share_one_delay(self):
+        assert rt.AcpRuntime._DESCENDANT_RESCAN_DELAY == rpt.EMPTY_WALK_RETRY_DELAY
+
+    def test_no_function_sleeps_beside_the_tree_walk_itself(self):
+        """A caller that walks waits through ``wait_for_descendants``, never on its own."""
+        assert _sleeps_beside_a_tree_walk() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("walk_sees_nothing")
+    async def test_a_scheduled_runtime_retry_neither_waits_nor_walks(self):
+        r = _snapshot_runtime()
+        r._DESCENDANT_RESCAN_DELAY = _NEVER
+
+        with patch("kiro_crew.acp.runtime._get_child_pids") as scan:
+            await await_until(asyncio.ensure_future(r._rescan_descendants_later()))
+
+        scan.assert_not_called()
+
+
+@pytest.mark.usefixtures("walk_sees_descendants")
 class TestSnapshotProcessTree:
+    @pytest.mark.asyncio
+    async def test_an_empty_first_walk_is_read_once_more(self, tmp_path, monkeypatch):
+        """Where the walk can see, the client still gives its children one retry."""
+        monkeypatch.setattr(rpt, "EMPTY_WALK_RETRY_DELAY", 0)
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        walks = [[], [200]]
+
+        with (
+            patch("kiro_crew.acp.client._get_child_pids", side_effect=lambda pid: walks.pop(0)),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=lambda p: p * 10),
+            patch("kiro_crew.acp.client._read_basename", side_effect=lambda p: f"proc{p}".encode()),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=lambda p: str(p * 10)),
+        ):
+            await client._snapshot_process_tree()
+
+        assert client._child_pids == {200: (2000, b"proc200")}
+        assert walks == []
+
     @pytest.mark.asyncio
     async def test_tracks_all_descendants(self, tmp_path):
         client = AcpClient.__new__(AcpClient)
@@ -439,6 +649,30 @@ class TestSnapshotProcessTree:
         content = (tmp_path / "kiro_pids.txt").read_text(encoding="utf-8")
         lines = {ln.strip() for ln in content.splitlines() if ln.strip()}
         assert lines == {"200:100:2000", "300:100:3000", "400:100:4000"}
+
+    @pytest.mark.asyncio
+    async def test_a_child_that_exited_before_the_capture_is_not_recorded(self, tmp_path):
+        """No start id means no row: the sweep could not tell its pid's next owner apart."""
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        start_ids = {200: "2000", 300: None}
+
+        with (
+            patch("kiro_crew.acp.client._get_child_pids", return_value=[200, 300]),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=start_ids.get),
+            patch("kiro_crew.acp.client._read_basename", return_value=b"node"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._snapshot_process_tree()
+            assert client._child_pids == {200: ("2000", b"node")}
+            assert _book(tmp_path) == {"200:100:2000"}
+
+            # The tree reuses the number: the next snapshot records the new child.
+            start_ids[300] = "3000"
+            await client._snapshot_process_tree()
+
+        assert _book(tmp_path) == {"200:100:2000", "300:100:3000"}
 
     @pytest.mark.asyncio
     async def test_no_descendants_no_tracking(self):
@@ -499,6 +733,7 @@ def _snapshot_runtime(pid: int = 100) -> rt.AcpRuntime:
     return r
 
 
+@pytest.mark.usefixtures("walk_sees_descendants")
 class TestRuntimeSnapshotDescendants:
     """The runtime registers its spawn root; the tree under it must be tracked too.
 
@@ -542,10 +777,39 @@ class TestRuntimeSnapshotDescendants:
         assert _book(tmp_path) == {"200:100:2000", "400:100:4000"}
 
     @pytest.mark.asyncio
-    async def test_retries_once_when_the_first_scan_is_empty(self, tmp_path, monkeypatch):
-        """A scan racing a cold start sees nothing; the spawn call gets one retry."""
-        monkeypatch.setattr(rt.AcpRuntime, "_DESCENDANT_RESCAN_DELAY", 0)
+    async def test_an_empty_spawn_scan_returns_at_once_and_leaves_one_retry(self, tmp_path):
+        """The spawn call never waits for a tree to appear.
+
+        The retry's delay is set far beyond the test, so the scan can only come
+        back because it did not wait for it.
+        """
         r = _snapshot_runtime()
+        r._DESCENDANT_RESCAN_DELAY = 3600.0
+        walks = [[], []]
+
+        with (
+            patch("kiro_crew.acp.runtime._get_child_pids", side_effect=lambda pid: walks.pop(0)),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await r._snapshot_descendants(retry_when_empty=True)
+            retry = r._descendant_rescan_task
+            assert retry is not None and not retry.done()
+            assert walks == [[]], "the caller walked more than once"
+            assert r._child_pids == {}
+
+            # A second empty scan while the retry is pending adds no second one.
+            await r._snapshot_descendants(retry_when_empty=True)
+            assert r._descendant_rescan_task is retry
+
+        retry.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await retry
+
+    @pytest.mark.asyncio
+    async def test_the_retry_records_what_the_root_forked_since(self, tmp_path):
+        """The one more look is an ordinary pass, run off the caller's path."""
+        r = _snapshot_runtime()
+        r._DESCENDANT_RESCAN_DELAY = 0
         walks = [[], [200], [200]]
 
         with (
@@ -555,9 +819,58 @@ class TestRuntimeSnapshotDescendants:
             patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
         ):
             await r._snapshot_descendants(retry_when_empty=True)
+            assert r._child_pids == {}
+            await r._descendant_rescan_task
 
         assert r._child_pids == {200: (2000, b"proc200")}
+        assert _book(tmp_path) == {"200:100:2000"}
         assert walks == []
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_scan_that_finds_the_tree_schedules_no_retry(self, tmp_path):
+        r = _snapshot_runtime()
+
+        with (
+            patch("kiro_crew.acp.runtime._get_child_pids", return_value=[200]),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=lambda p: p * 10),
+            patch("kiro_crew.acp.client._read_basename", side_effect=lambda p: f"proc{p}".encode()),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await r._snapshot_descendants(retry_when_empty=True)
+
+        assert getattr(r, "_descendant_rescan_task", None) is None
+        assert r._child_pids == {200: (2000, b"proc200")}
+
+    @pytest.mark.asyncio
+    async def test_only_the_spawn_scan_asks_for_a_retry(self, tmp_path):
+        """A session start that sees no descendant is answered by the next one."""
+        r = _snapshot_runtime()
+
+        with (
+            patch("kiro_crew.acp.runtime._get_child_pids", return_value=[]),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await r._snapshot_descendants()
+
+        assert getattr(r, "_descendant_rescan_task", None) is None
+
+    @pytest.mark.asyncio
+    async def test_the_retry_records_nothing_for_a_root_that_is_gone(self, tmp_path):
+        """The retry is an ordinary pass: the root's identity brackets it."""
+        r = _snapshot_runtime()
+        r._DESCENDANT_RESCAN_DELAY = 0
+
+        with (
+            patch("kiro_crew.acp.runtime._get_child_pids", return_value=[]) as scan,
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await r._snapshot_descendants(retry_when_empty=True)
+            r._root_identity_holds = lambda: False  # type: ignore[method-assign]
+            await r._descendant_rescan_task
+
+        assert scan.call_count == 1, "the retry walked from a root it could not prove"
+        assert r._child_pids == {}
+        assert not (tmp_path / "kiro_pids.txt").exists()
 
     @pytest.mark.asyncio
     async def test_no_descendants_writes_nothing(self, tmp_path):
@@ -624,6 +937,7 @@ class TestRuntimeSnapshotDescendants:
         assert write_threads and all(t is not loop_thread for t in write_threads)
 
 
+@pytest.mark.usefixtures("walk_sees_descendants")
 class TestRuntimeSnapshotDurability:
     """Nothing reports a descendant's exit — it is a grandchild, so there is no
     SIGCHLD to catch. Every pass re-reads the tree and writes the whole answer,
@@ -790,21 +1104,21 @@ class TestRuntimeSnapshotDurability:
         assert answers == []
 
     @pytest.mark.asyncio
-    async def test_a_cancellation_is_not_swallowed(self, tmp_path, monkeypatch):
+    async def test_a_cancellation_is_not_swallowed(self, tmp_path):
         """A cancel is not a failed scan.
 
         It must reach the caller's cleanup guard, which owns the half-built
         runtime or session that has to be torn down.
         """
-        monkeypatch.setattr(rt.AcpRuntime, "_DESCENDANT_RESCAN_DELAY", 0)
         r = _snapshot_runtime()
 
-        async def _cancel(_delay):
+        def _cancel():
             raise asyncio.CancelledError
+
+        r._root_identity_holds = _cancel  # type: ignore[method-assign]
 
         with (
             patch("kiro_crew.acp.runtime._get_child_pids", return_value=[]),
-            patch("kiro_crew.acp.runtime.asyncio.sleep", side_effect=_cancel),
             patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
         ):
             with pytest.raises(asyncio.CancelledError):
@@ -847,6 +1161,7 @@ class TestRuntimeSnapshotDurability:
         assert peak <= 2, "a second pass walked before the first one wrote"
 
 
+@pytest.mark.usefixtures("walk_sees_descendants")
 class TestOneGuardedPassServesBothPaths:
     """The runtime snapshot and the client refresh run the same guarded pass, so a
     guard added to one cannot be missing from the other."""
@@ -876,6 +1191,7 @@ class TestOneGuardedPassServesBothPaths:
         assert modes == [True, False], "a path walks its tree outside the shared pass"
 
 
+@pytest.mark.usefixtures("walk_sees_descendants")
 class TestRuntimeRootIdentity:
     """The root's own number can be reused, and a walk from a recycled root
     enumerates a stranger's whole tree."""
@@ -941,35 +1257,34 @@ class TestEverySessionPathSnapshots:
     """A fresh session and a resumed one fork the same processes.
 
     Read off the source because driving either funnel needs a live backend: the
-    point is that neither path can lose the call or its teardown guard.
+    point is that neither path can lose the call, and no kill can outrun it.
     """
 
-    @pytest.mark.parametrize(
-        "method,session_var",
-        [("_finish_create_session", "session_id"), ("load_session", "resume_sid")],
-    )
-    def test_the_scan_runs_under_a_terminate_guard(self, method, session_var):
+    @pytest.mark.parametrize("method", ["_finish_create_session", "load_session"])
+    def test_the_scan_runs_beside_the_session(self, method):
         src = inspect.getsource(getattr(rt.AcpRuntime, method))
-        assert "await self._snapshot_descendants()" in src, f"{method} does not snapshot"
-        # Whitespace-normalized so an indentation change cannot pass or fail it.
-        flat = " ".join(src.split())
-        expected = (
-            "try: await self._snapshot_descendants() "
-            "except BaseException: "
-            f"await self.terminate_session({session_var}) raise"
-        )
-        guard = expected in flat
-        assert guard, f"{method} does not terminate its session when the scan is cancelled"
+        assert "self._record_tree_in_background()" in src, f"{method} does not snapshot"
+        # The first prompt does not wait for the pass; the kill does.
+        assert "await self._snapshot_descendants(" not in src
 
-    def test_spawn_snapshots_inside_its_cleanup_guard(self):
-        """A cancelled scan after `_initialized` would leave an unowned process."""
+    def test_every_kill_path_waits_for_a_session_start_pass(self):
+        """Nothing signals by, or takes a handle from, a record not yet written."""
+        flat = " ".join(inspect.getsource(rt.AcpRuntime._kill_inner).split())
+        assert flat.index(
+            "await self.wait_tree_recorded(timeout=self._KILL_TREE_WAIT_SECS)"
+        ) < flat.index("self._signal_tree(")
+        refresh = " ".join(inspect.getsource(rt.AcpRuntime.refresh_process_tree).split())
+        assert refresh.index("await self.wait_tree_recorded()") < refresh.index(
+            "await self._snapshot_descendants()"
+        )
+
+    def test_spawn_snapshots_beside_its_start(self):
+        """The spawn hands its pass to a task, and the kill waits for that task."""
         src = inspect.getsource(rt.AcpRuntime._spawn_admitted)
-        after = " ".join(src[src.index("await self._snapshot_descendants(") :].split())
-        assert after.startswith(
-            "await self._snapshot_descendants(retry_when_empty=True) except BaseException:"
-        ), "the spawn snapshot sits outside the cleanup guard"
-        # The guard waits on one shielded cleanup task, and that task kills.
-        assert "self._failed_start_cleanup()" in after, "the guard does not tear the runtime down"
+        assert "self._record_tree_in_background(retry_when_empty=True)" in src
+        assert "await self._snapshot_descendants(" not in src
+        # A failed start still tears the runtime down through one shielded task.
+        assert "self._failed_start_cleanup()" in src, "the guard does not tear the runtime down"
         cleanup = inspect.getsource(rt.AcpRuntime._failed_start_cleanup)
         assert "await self.kill(" in cleanup, "the guard does not tear the runtime down"
 

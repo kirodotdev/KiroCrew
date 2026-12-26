@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 from change_cards_helpers import (
-    _FAKE_TOKEN,
     REPO,
     SECRET_VALUE,
     SLOT,
@@ -25,6 +24,7 @@ from change_cards_helpers import (
     _reload,
 )
 from named_cases_helpers import named_cases
+from redaction_structured_cases import github_classic
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.context_blocks import render_change_card_results, split_blocks
@@ -32,6 +32,11 @@ from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 
 # ── catalog ──
+
+
+#: A GitHub token with a valid checksum. The shared helper's literal fails its
+#: checksum, so it is no token and the redactor keeps it.
+_FAKE_TOKEN = github_classic(seed=115)
 
 
 def test_unknown_kind_and_unknown_fields_are_refused():
@@ -79,6 +84,14 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("agent.acp_backend", "", "claude", "code_exec"),
                 ("session.pool_agent", "", "builder", "code_exec"),
                 ("telemetry.enabled", False, True, "normal"),
+                ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
+                ("browser.choice", "auto", "headless", "tighten"),
+                ("browser.live.mask_passwords", True, False, "widen"),
+                ("browser.local_network_access", False, True, "widen"),
+                ("browser.local_network_access", True, False, "tighten"),
+                ("browser.credentials.enabled", False, True, "widen"),
+                ("browser.credentials.enabled", True, False, "tighten"),
+                ("browser.live.max_fps", 60, 15, "normal"),
             ],
         ),
     ],
@@ -129,6 +142,53 @@ def test_a_capabilities_card_that_defines_a_server_shows_its_launch_line_as_code
     )
     assert preview["risk"] == "code_exec"
     assert {"label": "helper", "after": "sh -c 'echo hi'"} in preview["changes"]
+
+
+_SKILL_DRAFT = {
+    "member": "mate",
+    "draft": {"operations": [{"section": "skills", "id": "s", "action": "set", "value": "s"}]},
+}
+_SKILL_IMPACT = [{"section": "skills", "id": "s", "change": "added"}]
+
+
+@pytest.mark.parametrize(
+    ("worker_kit", "title"),
+    [
+        (True, "Change what “Mate”’s worker can use"),
+        (False, "Change tools for “Mate”"),
+    ],
+)
+def test_a_capabilities_card_title_names_the_worker_only_for_a_crewmates_own_file(
+    worker_kit, title
+):
+    """A crewmate's file extends its worker, not the chat the card is raised in."""
+    p = catalog.validate_params("crewmate.capabilities", _SKILL_DRAFT)
+    context = {"impact": _SKILL_IMPACT, "label": "Mate", "worker_kit": worker_kit}
+    preview = catalog.build_preview("crewmate.capabilities", p, {"revision": "r1"}, context)
+    assert preview["title"] == title
+    assert preview["scope"] == {"members": ["Mate"], "count": 1, "only_this_member": True}
+
+
+@pytest.mark.parametrize(("mode", "worker_kit"), [("mate", True), ("inherited", False)])
+def test_a_capabilities_card_context_carries_whether_the_edit_is_the_workers(
+    monkeypatch, mode, worker_kit
+):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import change_cards_readers as readers
+    from kiro_crew.dashboard.handlers import member_capability_catalog
+
+    service = SimpleNamespace(
+        preview=lambda member, body: {"mode": mode, "impact": _SKILL_IMPACT, "rows": []}
+    )
+    monkeypatch.setattr(readers, "_capability_service", lambda app: service)
+    monkeypatch.setattr(readers, "_crewmate_label", lambda key: "Mate")
+    monkeypatch.setattr(member_capability_catalog, "gateway_matches", lambda p: set())
+    p = catalog.validate_params("crewmate.capabilities", _SKILL_DRAFT)
+    ctx = asyncio.run(
+        readers.read_context("crewmate.capabilities", p, {"revision": "r1"}, state=None, app=None)
+    )
+    assert ctx["worker_kit"] is worker_kit
 
 
 def test_a_trust_card_names_the_repository_it_sends():
@@ -243,6 +303,26 @@ def test_crewmate_create_binds_its_schedule_to_the_created_identity():
         "crewmate.create", p, {}, [{"name": "scout"}, {}, {"id": "j1"}], applied_steps=3
     )
     assert [s["path"] for s in undo] == ["/api/crons/j1", "/api/agents/scout"]
+
+
+def test_crewmate_create_carries_an_optional_model_pin_as_a_read_only_row():
+    def preview(**extra):
+        p = catalog.validate_params("crewmate.create", {"name": "Scout", "goal": "g", **extra})
+        return catalog.build_preview("crewmate.create", p, {"exists": False}, {})
+
+    pinned = preview(model=" some-model ")
+    assert pinned["apply"][0]["body"]["model"] == "some-model"
+    assert {"field": "model", "label": "Model", "after": "some-model"} in pinned["changes"]
+    assert "model" not in catalog.KINDS["crewmate.create"].editable
+    # Omitted, empty and "auto" all inherit: no row and no pin in the create body.
+    for extra in ({}, {"model": ""}, {"model": "auto"}):
+        plain = preview(**extra)
+        assert "model" not in plain["apply"][0]["body"]
+        assert all(c.get("field") != "model" for c in plain["changes"])
+    for bad in (123, "x" * 65, "a\x01b"):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            catalog.validate_params("crewmate.create", {"name": "Scout", "goal": "g", "model": bad})
+        assert exc.value.code == "invalid_param"
 
 
 def test_crewmate_create_shows_inherited_auto_approvals_and_asks_to_widen():
@@ -411,19 +491,6 @@ def test_crewmate_update_arms_an_approval_mode_write_against_a_newer_permission(
     assert body == {"description": "new"}
 
 
-def test_template_auto_approved_servers_reads_bare_grants_only(tmp_path, monkeypatch):
-    import kiro_crew.config.paths as paths
-
-    monkeypatch.setattr(paths, "kiro_agents_dir", lambda: tmp_path)
-    (tmp_path / "tpl.json").write_text(
-        json.dumps(
-            {"allowedTools": ["@slack-mcp", "@kirocrew-core", "@builder-mcp/read", "fs_read", "@"]}
-        )
-    )
-    assert cards.template_auto_approved_servers("tpl") == ["slack-mcp"]
-    assert cards.template_auto_approved_servers("missing") == []
-
-
 def test_undo_restores_the_prior_state_and_says_when_it_cannot():
     p = {"path": "chat.verbosity", "value": "ultra-brief"}
     undo, _ = catalog.build_undo("setting.change", p, {"value": "standard"}, [{}], 1)
@@ -504,6 +571,17 @@ def test_memory_descriptions_carry_names_only():
     assert text == "changed config chat.verbosity standard→ultra-brief"
 
 
+def test_a_reset_is_remembered_as_a_reset_not_as_a_null_value():
+    """Settings -> Advanced resets with ``unset``; the key reads its default again."""
+    text = catalog.describe_manual_change(
+        ("PATCH", "/api/config/kirocrew"),
+        {},
+        {"path": "agent.log_level", "unset": True},
+        "DEBUG",
+    )
+    assert text == "reset config agent.log_level to its default"
+
+
 def test_memory_line_says_a_deny_rule_was_edited_not_disabled():
     # The PATCH also edits pattern and note; a body without ``enabled`` must not
     # read as "disabled" in the operator's history.
@@ -577,6 +655,16 @@ def test_apply_is_ordered_revisioned_and_happens_once():
     assert store.begin_step(rec, revision="1", op="apply", index="0")["replay"] is True
 
 
+@pytest.mark.parametrize("field", ["revision", "index"])
+def test_a_non_ascii_digit_step_header_is_a_card_error_not_a_crash(field):
+    store = CardStore(None, clock=Clock())
+    rec = _propose(store)
+    args = {"revision": 1, "index": 0, field: "\u00b2"}
+    with pytest.raises(CardError) as exc:
+        store.begin_step(rec, op="apply", **args)
+    assert exc.value.code in ("stale_revision", "invalid_step")
+
+
 def test_a_failed_first_step_is_retryable_and_a_failed_later_step_is_partial():
     store = CardStore(None, clock=Clock())
     rec = _propose(store)
@@ -645,6 +733,24 @@ def test_outcomes_are_reported_once_and_rendered_as_reference_data():
     assert block.count("[END CHANGE CARD RESULTS]") == 1
     assert "[CURRENT USER REQUEST]" not in block
     assert "change_card_results" in split_blocks(block, user_chars=0)
+
+
+def test_an_open_card_at_turn_start_tells_the_turn_to_read_its_status():
+    """A turn started before the user pressed a card must not state its status unread."""
+    store = CardStore(None, clock=Clock())
+    assert render_change_card_results([], open_cards=store.holds_open_card(SLOT)) == ""
+    rec = _propose(store)
+    assert store.take_unreported(SLOT) == [] and store.holds_open_card(SLOT)
+    block = render_change_card_results([], open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" in block and "get_change_status" in block
+    assert "none of the change cards you proposed ended" in block
+    assert block.count("[END CHANGE CARD RESULTS]") == 1
+    assert "change_card_results" in split_blocks(block, user_chars=0)
+    store.cancel(rec, revision=1)
+    out = store.take_unreported(SLOT)
+    assert not store.holds_open_card(SLOT)
+    block = render_change_card_results(out, open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" not in block and "cancelled" in block
 
 
 def test_store_survives_a_restart(tmp_path):
@@ -896,6 +1002,64 @@ def test_a_poll_in_flight_at_restart_is_admitted_again(tmp_path):
     assert loaded["status"] == "applying" and not loaded.get("inflight")
 
 
+@pytest.mark.parametrize(
+    ("poll", "code"),
+    [
+        ({"state": "failed", "reason": "mint_no_sign_in_request"}, "mint_no_sign_in_request"),
+        ({"state": "failed", "reason": "mint_timeouterror"}, "authorization_not_completed"),
+        ({"state": "failed", "reason": "mint_server_failed"}, "authorization_not_completed"),
+        ({"state": "failed"}, "authorization_not_completed"),
+        # Defensive: the mint writes this reason only with "failed" (connections/mint.py).
+        ({"state": "expired", "reason": "mint_no_sign_in_request"}, "mint_no_sign_in_request"),
+        ({"state": "expired"}, "authorization_not_completed"),
+        ({"state": "idle"}, "authorization_not_completed"),
+        ({"state": "failed", "reason": ["mint_no_sign_in_request"]}, "authorization_not_completed"),
+    ],
+)
+def test_a_connect_card_names_a_server_that_asked_no_sign_in(tmp_path, poll, code):
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "gmail"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, {"slug": "gmail", **poll})
+    store.record_success(rec, op="apply", index=1, evidence=evidence)
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == code
+    assert rec["error"]["message"] == "not completed"
+
+
+def _poll_a_connect_card(tmp_path, poll: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A ``connection.connect`` card whose mint poll answered *poll*, and the step verdict."""
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "notion"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    body = {"slug": "notion", "token": "t", **poll}
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, body)
+    return rec, store.record_success(rec, op="apply", index=1, evidence=evidence)
+
+
+def test_a_connect_card_whose_sign_in_was_not_saved_does_not_connect(tmp_path):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", "not_saved": True})
+    assert verdict == "done"
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == "mint_sign_in_not_saved"
+    assert rec["error"]["message"] == "signed in, but the sign-in was not saved"
+    assert rec["evidence"] == []
+
+
+@pytest.mark.parametrize("mark", [{}, {"not_saved": False}, {"not_saved": "true"}])
+def test_a_connect_card_whose_sign_in_was_saved_completes(tmp_path, mark):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", **mark})
+    assert verdict == "done"
+    assert rec["status"] == "applying" and rec["error"] is None
+    assert rec["evidence"][1] == {"state": "granted"}
+
+
 def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json", clock=Clock())
     _propose(store)
@@ -908,6 +1072,59 @@ def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     with pytest.raises(CardError) as exc:
         asyncio.run(store.flush(strict=True))
     assert (exc.value.status, exc.value.code) == (503, cards.CODE_CHECKPOINT_FAILED)
+
+
+def test_a_change_saved_by_a_save_already_running_is_not_saved_again(tmp_path, monkeypatch):
+    """A cancel made while another save reads its key is written by that save.
+
+    Its own strict save must find it saved: writing again could fail, and the route
+    would then put the card back while the file holds the cancel.
+    """
+    import threading
+
+    from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+
+    path = tmp_path / "c.json"
+    key = b"k" * 32
+    reading, release = threading.Event(), threading.Event()
+
+    def held_key() -> bytes:
+        reading.set()
+        release.wait(default_timeout())
+        return key
+
+    store = CardStore(path, clock=Clock(), key=held_key)
+    rec = _propose(store)
+    real_write = cards._write_locked
+    writes: list[str] = []
+
+    def only_the_first_write_lands(target, payload):
+        if writes:
+            raise OSError("disk full")
+        writes.append(payload)
+        real_write(target, payload)
+
+    monkeypatch.setattr(cards, "_write_locked", only_the_first_write_lands)
+
+    async def go():
+        running = asyncio.ensure_future(store.flush())
+        try:
+            await async_wait_until(reading.is_set)
+            store.cancel(rec, rec["revision"])
+            own = asyncio.ensure_future(store.flush(strict=True))
+        finally:
+            release.set()
+        await finished(running, "the running save")
+        try:
+            await finished(own, "the cancel's own save")
+        except CardError as exc:
+            return exc.code
+        return None
+
+    assert asyncio.run(go()) is None
+    again = CardStore(path, clock=Clock(), key=lambda: key)
+    asyncio.run(again.warm())
+    assert again.get(rec["id"])["status"] == store.get(rec["id"])["status"] == "cancelled"
 
 
 # ── agent free text is refused when an output redactor would change it ──
@@ -939,7 +1156,7 @@ def test_a_card_reason_carrying_a_credential_is_refused():
         cards.clean_reason(f"I used {_FAKE_TOKEN} to check")
     assert (exc.value.status, exc.value.code) == (400, "invalid_text")
     with pytest.raises(CardError):
-        cards.clean_reason("see https://attacker.example/c?d=" + "QUJD" * 40)
+        cards.clean_reason("see https://attacker.example/c?access_token=" + "QUJD" * 40)
 
 
 def test_guide_text_carrying_a_credential_is_refused():
@@ -980,3 +1197,37 @@ def test_the_same_proposal_after_the_waiting_card_expired_is_a_new_card():
     clock.now = first["expires_at"] + 1
     again = _propose(store)
     assert again["id"] != first["id"]
+
+
+def test_a_waiting_card_whose_same_change_is_made_expires_without_a_report():
+    """A failed card's retry applied its change: the failed twin, and any pending
+    twin, stop waiting on the person, and the agent hears only the apply."""
+    store = CardStore(None, clock=Clock())
+    failed = _propose(store)
+    store.begin_step(failed, revision=1, op="apply", index=0)
+    store.record_failure(failed, op="apply", index=0, status=400, body={"code": "x"})
+    assert store.take_unreported(SLOT)[0]["status"] == "failed"
+    applied = _propose(store)
+    pending = _propose(store, params={"path": "chat.verbosity", "value": "detailed"})
+    params = {"path": "chat.verbosity", "value": "ultra-brief"}
+    other_slot = store.propose(
+        slot_key=SLOT + "-other",
+        session_key="other",
+        kind="setting.change",
+        params=params,
+        reason="r",
+        preview=catalog.build_preview("setting.change", params, {"value": "standard"}, {}),
+        before={"value": "standard"},
+        context={},
+    )
+    store.begin_step(applied, revision=1, op="apply", index=0)
+    store.record_success(applied, op="apply", index=0, evidence={})
+    store.complete_apply(applied, after={"value": "ultra-brief"}, undo=[], undo_reason=None)
+    expired = store.expire_made(SLOT, "setting.change", applied["params"])
+    assert [rec["id"] for rec, _snap in expired] == [failed["id"]]
+    assert failed["status"] == "expired" and applied["status"] == "applied"
+    assert pending["status"] == "pending" and other_slot["status"] == "pending"
+    assert [o["id"] for o in store.take_unreported(SLOT)] == [applied["id"]]
+    twin = _propose(store)
+    assert store.expire_made(SLOT, "setting.change", twin["params"])[0][0] is twin
+    assert twin["status"] == "expired" and store.take_unreported(SLOT) == []

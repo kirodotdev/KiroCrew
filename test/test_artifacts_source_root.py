@@ -577,7 +577,11 @@ class TestSourceRootBarrier:
         )
         assert art.source_copy_only is False
 
-        monkeypatch.setattr(type(home_store), "_try_write_source_path", lambda self, *a, **k: False)
+        from kiro_crew import artifacts_source_link
+
+        monkeypatch.setattr(
+            artifacts_source_link, "_source_write_outcome", lambda *a, **k: "refused"
+        )
         home_store.update("linked-demote", content="# my edit")
 
         # The edit survived, and the source was left alone.
@@ -733,8 +737,8 @@ class TestSourceMissingIsVisible:
     def test_live_dirty_cannot_report_clean_for_missing_source(
         self, home_store, project_file
     ) -> None:
-        # The regression: live_dirty was computed against the FALLBACK, so it
-        # compared the snapshot with itself and always said "in sync".
+        # live_dirty must not be computed against the FALLBACK: that compares the
+        # snapshot with itself and always says "in sync".
         proj, src = project_file
         home_store.create(
             name="Spec",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from types import SimpleNamespace
 from typing import cast
@@ -39,6 +40,14 @@ def _mock_state(slot: _ChatSlot | None = None, provider: object = None) -> Dashb
     # No live AcpProvider by default → handler falls back to session reset
     # (matches prior behaviour for the "no session yet" path).
     state.sessions.get_provider = MagicMock(return_value=provider)
+    # A free turn lease, which the live effort push takes without waiting.
+    state.sessions.try_acquire = AsyncMock(return_value=True)
+    if isinstance(provider, MagicMock):
+        # A spec double answers every method with a mock; these sessions advertise
+        # no ultracode or Fast mode switch.
+        provider.ultracode_enabled.return_value = None
+        provider.fast_mode_enabled.return_value = None
+        provider.auto_mode_enabled.return_value = None
     return state
 
 
@@ -489,8 +498,7 @@ class TestChatSlotReasoningEffort:
     async def test_failed_reset_spares_concurrent_writes(self):
         # Commit-after-reset: the failure path touches nothing, so a value
         # written by a concurrent actor while the reset was failing survives
-        # -- restoring captured priors (the old rollback shape) would
-        # silently erase it.
+        # -- restoring captured priors instead would silently erase it.
         slot = _ChatSlot("test")
         slot.reasoning_effort = "high"
         state = _mock_state(slot)
@@ -879,7 +887,7 @@ class TestChatSlotReasoningEffortLiveProvider:
             state.sessions.record_effort_override.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_a_relaunch_refusal_keeps_the_old_level_and_does_not_reset(self):
+    async def test_a_relaunch_refusal_keeps_the_old_level_and_does_not_reset(self, caplog):
         """A relaunching harness put the prior level back; saving the refused one would
         cold-start on it and fail the same way on every later message."""
         from kiro_crew.providers.acp import AcpProvider
@@ -888,7 +896,42 @@ class TestChatSlotReasoningEffortLiveProvider:
         provider.supports_effort = MagicMock(return_value=True)
         provider.has_active_turn = MagicMock(return_value=False)
         provider.switches_by_relaunch = True
-        provider.change_effort = AsyncMock(side_effect=RuntimeError("cannot run that effort"))
+        provider.change_effort = AsyncMock(
+            side_effect=RuntimeError("cannot run that effort: /home/u/private internal.example.net")
+        )
+        slot = _ChatSlot("test")
+        slot.reasoning_effort = "low"
+        state = _mock_state(slot, provider=provider)
+        with caplog.at_level(logging.WARNING):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/reasoning-effort",
+                    json={"reasoning_effort": "high"},
+                )
+                assert resp.status == 400
+                # A fixed sentence: the exception text stays out of the body.
+                assert await resp.json() == {
+                    "error": "The agent did not accept the reasoning effort change.",
+                    "code": "effort_refused",
+                }
+        # The owner's log keeps the detail.
+        assert "/home/u/private" in caplog.text
+        assert slot.reasoning_effort == "low"
+        state.sessions.reset.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_level_kiro_cli_refuses_keeps_the_old_level_and_does_not_reset(self):
+        """change_effort rolled the refused level back; a reset would cold-start on it."""
+        from kiro_crew.acp.command_refused import AcpCommandRefused
+        from kiro_crew.providers.acp import AcpProvider
+
+        provider = MagicMock(spec=AcpProvider)
+        provider.supports_effort = MagicMock(return_value=True)
+        provider.has_active_turn = MagicMock(return_value=False)
+        provider.switches_by_relaunch = False
+        provider.change_effort = AsyncMock(
+            side_effect=AcpCommandRefused("invalid effort level 'high'")
+        )
         slot = _ChatSlot("test")
         slot.reasoning_effort = "low"
         state = _mock_state(slot, provider=provider)
@@ -901,6 +944,31 @@ class TestChatSlotReasoningEffortLiveProvider:
             assert (await resp.json())["code"] == "effort_refused"
         assert slot.reasoning_effort == "low"
         state.sessions.reset.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_clear_keeps_the_reset_fallback(self):
+        """clear_effort already dropped the level and wrote the default overlay."""
+        from kiro_crew.acp.command_refused import AcpCommandRefused
+        from kiro_crew.providers.acp import AcpProvider
+
+        provider = MagicMock(spec=AcpProvider)
+        provider.supports_effort = MagicMock(return_value=True)
+        provider.has_active_turn = MagicMock(return_value=False)
+        provider.switches_by_relaunch = False
+        provider.clear_effort = AsyncMock(
+            side_effect=AcpCommandRefused("invalid effort level 'high'")
+        )
+        slot = _ChatSlot("test")
+        slot.reasoning_effort = "low"
+        state = _mock_state(slot, provider=provider)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/reasoning-effort",
+                json={"reasoning_effort": ""},
+            )
+            assert resp.status == 200
+        assert slot.reasoning_effort == ""
+        state.sessions.reset.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_active_turn_defers_live_push(self):
@@ -957,8 +1025,10 @@ class TestChatSlotReasoningEffortLiveProvider:
             assert slot.reasoning_effort == ""
             provider.change_effort.assert_not_awaited()
             provider.clear_effort.assert_not_awaited()
+            # Default drops what a respawn reads now, with no RPC under the turn.
+            provider.forget_effort.assert_awaited_once_with()
             state.sessions.reset.assert_not_called()
-            state.sessions.record_effort_override.assert_not_called()
+            state.sessions.record_effort_override.assert_called_once_with("dashboard:test", "")
 
     @pytest.mark.asyncio
     async def test_no_active_turn_pushes_live(self):

@@ -18,7 +18,10 @@ the other seven.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
+from session_once_helpers import without_once_fields
 
 from kiro_crew import mcp_dashboard as md
 from kiro_crew import validation
@@ -42,7 +45,8 @@ def _frame(tool: str, args: dict, route: str, resp: dict) -> tuple[str, Dashboar
 
 
 def _bc(args: dict, resp: dict) -> tuple[str, DashboardRequest]:
-    return _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    out, sent = _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    return out, dataclasses.replace(sent, body=without_once_fields(sent.body))
 
 
 def _st(resp: dict) -> tuple[str, DashboardRequest]:
@@ -70,18 +74,14 @@ class TestBroadcastForwarding:
         )
         assert sent.body["targets"] == ["chat-2", "chat-3"]
 
-    def test_the_request_timeout_grows_with_the_target_cap(self) -> None:
-        """The client budget must exceed the backend's worst delivery path.
+    def test_the_request_timeout_covers_the_delivery_budget_and_its_margin(self) -> None:
+        """The client waits for the budget the backend delivers in, plus the margin.
 
-        The backend delivers SEQUENTIALLY, so the 30-second default expires
-        mid-fleet and the tool then reports a failure for a broadcast the server
-        delivered — discarding the per-target report, and inviting a retry that
-        delivers the whole message twice.
-
-        Asserted from the named cap, per-target allowance, and response margin so
-        a change to any one moves the expected timeout with it. The strict
-        inequality is the contract: equality leaves no time for the per-target
-        gate and audit work, the broadcast audit write, or the HTTP response.
+        Less, and the client reports a failure for a broadcast the server went on to
+        deliver, discarding the per-target report and inviting a retry that delivers
+        the whole message twice. The strict inequality is the contract: equality
+        leaves no time for the audit writes or the HTTP response.
+        `test_session_broadcast_budget.py` pins the budget to the MCP call's limit.
         """
         _, sent = _bc(
             {"message": "stop", "mode": "steer", "all": True},
@@ -89,9 +89,9 @@ class TestBroadcastForwarding:
         )
         timeout = sent.timeout
         assert timeout is not None
-        worst_case_delivery = md.MAX_BROADCAST_TARGETS * md.BROADCAST_TARGET_ALLOWANCE_SECS
-        assert timeout == worst_case_delivery + md.BROADCAST_RESPONSE_MARGIN_SECS
-        assert timeout > worst_case_delivery
+        budget = md.BROADCAST_DELIVERY_BUDGET_SECS
+        assert timeout == budget + md.BROADCAST_RESPONSE_MARGIN_SECS
+        assert timeout > budget
         assert timeout > 30, "the default would expire mid-fleet"
 
     def test_all_true_is_forwarded_and_no_targets_key_is_invented(self) -> None:
@@ -197,9 +197,27 @@ class TestBroadcastReports:
         assert "Steered" in out
         assert "cut into its running turn" in out
 
-    def test_a_steer_that_fell_back_to_a_queue_says_so_for_that_target(self) -> None:
-        """The caller asked for an interruption and one target did not get one.
+    def test_a_held_steer_says_pending_steer_for_that_target(self) -> None:
+        """The caller asked for an interruption and one target has not taken it yet.
         Reporting a plain queue would leave it believing every target was cut into."""
+        out, _ = _bc(
+            {"message": "stop", "mode": "steer", "all": True},
+            {
+                "ok": True,
+                "mode": "steer",
+                "requested": 2,
+                "delivered": 2,
+                "results": [_row("chat-2", steered=True), _row("chat-3", pending_steer=True)],
+            },
+        )
+        assert "cut into its running turn" in out
+        assert "pending-steer" in out
+        assert "steer fell back to the queue" not in out
+
+    def test_a_steer_that_fell_back_to_a_queue_says_so_for_that_target(self) -> None:
+        """The caller asked for an interruption and one target did not get one, with
+        nothing holding it for a tool boundary. Reporting a plain queue would leave
+        it believing every target was cut into."""
         out, _ = _bc(
             {"message": "stop", "mode": "steer", "all": True},
             {
@@ -211,7 +229,7 @@ class TestBroadcastReports:
             },
         )
         assert "cut into its running turn" in out
-        assert "steer fell back to the queue" in out
+        assert "`chat-3` — queued until its turn ends (steer fell back to the queue)" in out
 
     def test_a_queue_broadcast_never_mentions_steering(self) -> None:
         out, _ = _bc(
@@ -326,6 +344,47 @@ class TestStatusReports:
         )
         assert "chat-2" in out and "rebase the PR" in out and "working" in out
         assert "chat-3" in out and "queued" in out and "2 queued" in out
+
+    def test_background_activity_says_what_keeps_the_worker_busy(self) -> None:
+        out, _ = _st(
+            {
+                "ok": True,
+                "caller": "chat-1",
+                "tree": "readable",
+                "sessions": [
+                    {
+                        "target": "chat-2",
+                        "title": "rebase the PR",
+                        "status": "working",
+                        "running": True,
+                        "activity": ["subagents", "workflow"],
+                        "queue_depth": 0,
+                        "source": "live",
+                    }
+                ],
+            }
+        )
+        line = next(line for line in out.splitlines() if "chat-2" in line)
+        assert "working, active: sub-agents, workflow" in line
+
+    def test_an_idle_row_whose_loop_will_wake_it_says_wait(self) -> None:
+        """An idle worker inside its own CI loop is not the one that needs a
+        decision: the prose says its loop wakes it; a plain idle row does not."""
+        out, _ = _st(
+            {
+                "ok": True,
+                "caller": "chat-1",
+                "tree": "readable",
+                "sessions": [
+                    {"target": "chat-4", "title": "on CI", "status": "idle", "looping": True},
+                    {"target": "chat-5", "title": "stopped", "status": "idle", "looping": False},
+                ],
+            }
+        )
+        on_ci = next(line for line in out.splitlines() if "chat-4" in line)
+        stopped = next(line for line in out.splitlines() if "chat-5" in line)
+        assert "its own loop will wake it" in on_ci
+        assert "loop" not in stopped
 
     def test_a_lost_row_says_the_dashboard_no_longer_holds_it(self) -> None:
         """`lost` is a row a live-only list cannot produce, so the prose has to

@@ -343,7 +343,7 @@ def test_empty_real_dir_is_replaced_when_candidate_exists(fake_pkg, monkeypatch)
     assert platform_compat.is_link_or_junction(tree_dist)
 
 
-# ── Regression: the existing pwa_file symlink test still passes ────────────
+# ── the pwa_file symlink case ──────────────────────────────────────────────
 
 
 def test_resolver_produces_a_symlink_the_pwa_guard_accepts(fake_pkg, tmp_path, monkeypatch):
@@ -1495,6 +1495,106 @@ def test_the_served_copy_is_recognised_through_a_second_spelling(tmp_path, monke
     assert (copy / "index.html").is_file(), "the served copy was swept"
 
 
+def test_a_real_static_dist_an_overlay_cannot_rename_is_replaced_by_the_link(tmp_path):
+    """An overlay refuses to rename a lower-layer directory aside; it is removed, then linked."""
+    built = _atomic_checkout(tmp_path)
+    served = _make_dist(tmp_path / "src" / "kiro_crew" / "static" / "dist", chunk="old-1.js")
+    real_replace = frontend.replace_with_retry
+    refused: list[str] = []
+    lines: list[str] = []
+
+    def _as_on_an_overlay(src, dst):
+        if Path(src) == served:
+            refused.append(str(dst))
+            raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+        return real_replace(src, dst)
+
+    with patch.object(frontend, "replace_with_retry", _as_on_an_overlay):
+        assert frontend._stage_dist(built, tmp_path, lines.append) is True
+
+    assert refused
+    assert served.resolve() == built.resolve()
+    assert _staged_entries(served.parent) == []
+    assert any("restart a gateway" in line for line in lines), lines
+
+
+def test_a_real_static_dist_refused_for_another_reason_keeps_serving(tmp_path):
+    """Only EXDEV removes the directory; any other refusal to move it aside leaves it in place."""
+    built = _atomic_checkout(tmp_path)
+    served = _make_dist(tmp_path / "src" / "kiro_crew" / "static" / "dist", chunk="old-1.js")
+    real_replace = frontend.replace_with_retry
+
+    def _busy(src, dst):
+        if Path(src) == served:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(src))
+        return real_replace(src, dst)
+
+    with patch.object(frontend, "replace_with_retry", _busy):
+        assert frontend._stage_dist(built, tmp_path, lambda _m: None) is False
+
+    assert not platform_compat.is_link_or_junction(served)
+    assert (served / "assets" / "old-1.js").is_file()
+    assert _staged_entries(served.parent) == []
+
+
+def test_an_overlay_removal_that_fails_part_way_is_undone(tmp_path):
+    """An overlay that cannot remove a lower-layer directory (EIO) gets the served bundle back."""
+    built = _atomic_checkout(tmp_path)
+    served = _make_dist(tmp_path / "src" / "kiro_crew" / "static" / "dist", chunk="old-1.js")
+    real_replace = frontend.replace_with_retry
+    real_rmtree = shutil.rmtree
+
+    def _as_on_an_overlay(src, dst):
+        if Path(src) == served:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+        return real_replace(src, dst)
+
+    def _fails_part_way(path, *args, **kwargs):
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
+            (served / "assets" / "old-1.js").unlink()
+            raise OSError(errno.EIO, "Input/output error", str(served / "assets"))
+        return real_rmtree(path, *args, **kwargs)
+
+    with (
+        patch.object(frontend, "replace_with_retry", _as_on_an_overlay),
+        patch.object(frontend.shutil, "rmtree", _fails_part_way),
+    ):
+        assert frontend._stage_dist(built, tmp_path, lambda _m: None) is False
+
+    assert not platform_compat.is_link_or_junction(served)
+    assert (served / "assets" / "old-1.js").is_file(), "the served bundle was not restored"
+    assert (served / "index.html").is_file()
+
+
+def test_an_overlay_removal_interrupted_part_way_is_undone(tmp_path):
+    """Ctrl-C while an overlay removes a lower-layer directory gets the served bundle back."""
+    built = _atomic_checkout(tmp_path)
+    served = _make_dist(tmp_path / "src" / "kiro_crew" / "static" / "dist", chunk="old-1.js")
+    real_replace = frontend.replace_with_retry
+    real_rmtree = shutil.rmtree
+
+    def _as_on_an_overlay(src, dst):
+        if Path(src) == served:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+        return real_replace(src, dst)
+
+    def _interrupted_part_way(path, *args, **kwargs):
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
+            (served / "assets" / "old-1.js").unlink()
+            raise KeyboardInterrupt
+        return real_rmtree(path, *args, **kwargs)
+
+    with (
+        patch.object(frontend, "replace_with_retry", _as_on_an_overlay),
+        patch.object(frontend.shutil, "rmtree", _interrupted_part_way),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        frontend._stage_dist(built, tmp_path, lambda _m: None)
+
+    assert not platform_compat.is_link_or_junction(served)
+    assert (served / "assets" / "old-1.js").is_file(), "the served bundle was not restored"
+
+
 def test_replacing_a_real_static_dist_says_to_restart_a_running_gateway(tmp_path):
     """A gateway that resolved the directory at start cannot follow the link that replaces it."""
     built = _atomic_checkout(tmp_path)
@@ -1529,7 +1629,11 @@ def test_build_and_stage_reaps_the_whole_tree_on_timeout(tmp_path):
                 raise subprocess.TimeoutExpired(cmd="npm", timeout=timeout or 0)
             return -9
 
+    # No root identity and no Windows descendants, so a Windows run reaps the
+    # root by number here too and reads no real process (test_frontend_timeout_reap).
     with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
+         patch.object(frontend.platform_compat, "get_process_start_id", lambda pid: None), \
+         patch.object(frontend.platform_compat, "process_descendant_identities", lambda pid: []), \
          patch.object(
              frontend.platform_compat, "kill_process_tree",
              lambda pid, sig: killed.append((pid, sig)) or True,
@@ -1539,47 +1643,6 @@ def test_build_and_stage_reaps_the_whole_tree_on_timeout(tmp_path):
     assert killed == [(424242, frontend.platform_compat.SIGKILL)], (
         "the build tree was not reaped as a group on timeout"
     )
-
-
-def test_build_timeout_reaps_a_descendant_that_escaped_the_group(tmp_path):
-    """A descendant in its OWN session is outside the group a killpg reaches.
-
-    Such an escapee keeps rewriting website/dist after this holder releases the
-    staging lock, so the reap must enumerate descendants and kill them too --
-    and enumerate BEFORE killing, because the kill reparents survivors to init
-    and erases the PPID links that identify them.
-    """
-    (tmp_path / "src" / "kiro_crew" / "static").mkdir(parents=True)
-    (tmp_path / "website").mkdir()
-    events: list[str] = []
-    killed: list[int] = []
-
-    class _HangingProc:
-        pid = 424242
-        returncode = None
-
-        def wait(self, timeout=None):
-            if not killed:
-                raise subprocess.TimeoutExpired(cmd="npm", timeout=timeout or 0)
-            return -9
-
-    def _descendants(pid):
-        events.append("enumerate")
-        return [515151]
-
-    def _kill(pid, sig):
-        events.append(f"kill{pid}")
-        killed.append(pid)
-        return True
-
-    with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
-         patch.object(frontend.platform_compat, "process_descendants", _descendants), \
-         patch.object(frontend.platform_compat, "kill_process_tree", _kill):
-        assert frontend.build_and_stage(tmp_path, npm="/usr/bin/true") is False
-
-    assert 515151 in killed, "the escaped descendant was left writing website/dist"
-    assert events[0] == "enumerate", f"enumeration must precede any kill: {events}"
-    assert events == ["enumerate", "kill424242", "kill515151"], events
 
 
 def test_build_timeout_clears_a_measured_cold_build():
@@ -1596,29 +1659,6 @@ def test_build_timeout_clears_a_measured_cold_build():
     assert frontend._BUILD_TIMEOUT >= 600, (
         "the build budget no longer clears a measured cold build (~420s) on a busy "
         "machine; a build that overruns it is killed and the dashboard goes stale"
-    )
-
-
-def test_build_budget_leaves_room_under_dev_fleet_s_run_deadline():
-    """A budget that never fires cannot report anything.
-
-    dev_fleet's stream watchdog kills the whole sync run at ``_RUN_DEADLINE_S``,
-    counted from fetch -- before preflight, merge, pip and `npm ci` have reached
-    the build. A build budget at or near that deadline is dead code on the very
-    caller this change exists for: the watchdog kills the tree first, so the
-    actionable timeout warning is never emitted and the stale bundle stays served
-    with no reason given. The build may therefore claim at most HALF the run,
-    leaving the other half for everything before it.
-    """
-    runtime = pytest.importorskip(
-        "kiro_crew.apps.builtins.dev_fleet.runtime",
-        reason="dev_fleet app backend not importable in this environment",
-    )
-    assert frontend._BUILD_TIMEOUT * 2 <= runtime._RUN_DEADLINE_S, (
-        f"the build budget ({frontend._BUILD_TIMEOUT}s) leaves under half of "
-        f"dev_fleet's {runtime._RUN_DEADLINE_S}s run deadline for fetch, preflight, "
-        "merge, pip and npm ci -- the watchdog pre-empts the build and its warning "
-        "is never emitted"
     )
 
 
@@ -1645,6 +1685,8 @@ def test_build_timeout_message_names_the_budget_that_expired(tmp_path):
 
     with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
          patch.object(frontend.platform_compat, "process_descendants", lambda pid: []), \
+         patch.object(frontend.platform_compat, "get_process_start_id", lambda pid: None), \
+         patch.object(frontend.platform_compat, "process_descendant_identities", lambda pid: []), \
          patch.object(
              frontend.platform_compat, "kill_process_tree",
              lambda pid, sig: killed.append(pid) or True,

@@ -34,6 +34,15 @@ CASES = [
     ("You've hit your session limit \u00b7 resets 5:50pm", PROVIDER_ERROR_USAGE_LIMIT),
     ("5-hour limit reached - resets 3pm", PROVIDER_ERROR_USAGE_LIMIT),
     ("You've reached your weekly limit. It resets Monday at 9am.", PROVIDER_ERROR_USAGE_LIMIT),
+    # Kiro's cap on paid overage is a spent allowance; "overage" alone is not.
+    ("You've reached your overage limit. (Request ID: 0f1e2d3c-aaaa)", PROVIDER_ERROR_USAGE_LIMIT),
+    ("overage charges apply to this request", PROVIDER_ERROR_UNKNOWN),
+    # Codex's usageLimitExceeded refusal names the allowance itself, not a window. The
+    # captured frame spells "You've" plainly; Codex's own text uses U+2019 and may end
+    # in a retry time.
+    ("You've hit your usage limit.", PROVIDER_ERROR_USAGE_LIMIT),
+    ("You\u2019ve hit your usage limit. Try again at 4:30 PM.", PROVIDER_ERROR_USAGE_LIMIT),
+    ("You have reached your usage limit for this period.", PROVIDER_ERROR_USAGE_LIMIT),
     ("Improperly formed request: field x", PROVIDER_ERROR_MALFORMED_REQUEST),
     ("The model 'claude-x' is not available", PROVIDER_ERROR_MODEL_UNAVAILABLE),
     ("The model you've selected is temporarily unavailable", PROVIDER_ERROR_MODEL_UNAVAILABLE),
@@ -55,6 +64,8 @@ CASES = [
         PROVIDER_ERROR_HTTP_5XX,
     ),
     ("something nobody has seen before", PROVIDER_ERROR_UNKNOWN),
+    # A limit that is close but not yet spent is not a spent allowance.
+    ("You are approaching your usage limit.", PROVIDER_ERROR_UNKNOWN),
 ]
 
 
@@ -86,8 +97,7 @@ def test_usage_limit_outranks_throttle_wording() -> None:
 
 def test_credential_propagation_is_retryable_despite_auth_token() -> None:
     text = "UnrecognizedClientException: The security token included in the request is invalid"
-    if not acp_client.is_credential_propagation_delay(text):
-        pytest.skip("the propagation detector does not match this wording on this revision")
+    assert acp_client.is_credential_propagation_delay(text)
     assert classify_provider_error(text).kind == PROVIDER_ERROR_CREDENTIAL_PROPAGATION
 
 

@@ -1,14 +1,17 @@
 """Finding skill files: the skills directory and the packaged and trusted provider roots, the
-installed package's RECORD admission of a hardlinked ``SKILL.md``, the configured extra roots,
+installed package's RECORD admission of a hardlinked ``SKILL.md`` or packaged built-in skill
+file, the configured extra roots,
 the walk that enumerates every root (``_iter_skill_files``) with its no-follow traversal of a
 trusted project's ``.kiro/skills``, and the bounds on how long a walk's answer is served.
 
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
 
-Instance fields written: ``_configured_extra_paths``, ``_extra_paths``.
+Instance fields written: ``_agent_owned_keys_memo``, ``_agent_owned_roots``,
+``_configured_extra_paths``, ``_edition_extra_paths``, ``_extra_paths``,
+``_shipped_root_memo``.
 
-Instance fields read: ``_edition_extra_paths``.
+Instance fields read: ``_roots_lock``.
 """
 
 from __future__ import annotations
@@ -26,15 +29,16 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
-from typing import Iterator
+from typing import Callable, Iterable, Iterator
 
 from kiro_crew import skill_trust
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.dep_sync import normalize as normalize_distribution_name
-from kiro_crew.platform_compat_links import is_link_or_junction
-from kiro_crew.release_channel import _DISTRIBUTION_NAME
+from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
+from kiro_crew.release_channel import distribution_name
 from kiro_crew.security import is_sensitive_path, is_sensitive_resolved_path
+from kiro_crew.skill_runtime import catalog as _catalog
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -58,7 +62,11 @@ _CATALOG_READ_BATCH = 64
 # (skill_live_loaders). The fence is otherwise per loader: another loader, in
 # this process or another one, that already HOLDS a list keeps serving it until
 # this deadline, and only a loader that reads the stored snapshot afterwards sees
-# the drop.
+# the drop. Loaders of the same roots in one process share the re-walk: one that
+# reaches this deadline, owing no failed drop, reuses a walk of those roots that is
+# still running, or that published its rows and started less than this long ago,
+# with no invalidation or index epoch change between that start and the claim, and
+# serves it until this long after that walk started (skill_runtime.shared_walk).
 #
 # The value is sized against the walk it amortizes, not picked for tidiness: a walk
 # of a real skills tree (645 files across 21 roots on a dev desktop, incl.
@@ -114,18 +122,41 @@ _DISCOVERY_IN_PROGRESS_NOTICE = (
 _PROJECT_SKILL_MAX_DEPTH = 64
 
 
+#: The package directory the built-in skills ship in, as the RECORD names it.
+_BUILTIN_SKILLS_PART = "builtin_skills"
+
+# The official theme packs, in the package too (``dashboard.theme_validate``)
+_OFFICIAL_THEMES_PART = "official_themes"
+
 # Bundled fallback — inside the kiro_crew package
-_BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin_skills"
+_BUILTIN_SKILLS_DIR = Path(__file__).parent / _BUILTIN_SKILLS_PART
 
 #: The installed ``kiro_crew`` package tree: a trusted provider root for skill
-#: symlinks, and the only tree whose hardlinked ``SKILL.md`` can be admitted (see
-#: :func:`_installed_package_bytes_match`). A module binding so a test can stand
+#: symlinks, and the only tree whose hardlinked ``SKILL.md``, packaged built-in
+#: skill files, built-in app ``.json`` files and official theme files can be admitted (see
+#: :func:`_installed_package_bytes_match`, :func:`_recorded_bytes_match` and
+#: :func:`_installed_builtin_app_file_match`). A module binding so a test can stand
 #: up a fake site dir.
 _INSTALLED_PACKAGE_DIR = Path(__file__).parent
 
 #: RECORD hash names accepted as an admission witness: the wheel spec requires
 #: sha256 or stronger, and a weaker one could be matched on purpose.
 _RECORD_HASHES = frozenset({"sha256", "sha384", "sha512"})
+
+#: Where, below the installed package, the shipped built-in apps live
+#: (``apps.execution._BUILTINS_DIR``). An app's ``app.json`` and the agent specs its
+#: manifest declares are the other kind of hardlinked file a RECORD digest can admit
+#: (:func:`_builtin_app_file_admission`).
+_BUILTIN_APPS_PARTS = ("apps", "builtins")
+
+
+def _is_builtin_app_json(parts: tuple[str, ...]) -> bool:
+    """Whether package-relative *parts* name a ``.json`` file inside one built-in app."""
+    return (
+        len(parts) >= 4
+        and parts[: len(_BUILTIN_APPS_PARTS)] == _BUILTIN_APPS_PARTS
+        and parts[-1].endswith(".json")
+    )
 
 
 def _project_skills_dir() -> Path | None:
@@ -162,7 +193,7 @@ def _trusted_skill_roots() -> tuple[str, ...]:
 
 
 _package_record_lock = threading.Lock()
-#: package dir -> (cache key, recorded ``SKILL.md`` digests). The key is the site
+#: package dir -> (cache key, recorded admission digests). The key is the site
 #: dir's own stamp plus each candidate RECORD's, so a dist-info added or removed
 #: (the site dir changes) or a RECORD rewritten (its stamp changes) re-reads.
 _package_record_cache: dict[str, tuple[tuple, dict[str, frozenset[tuple[str, str]]]]] = {}
@@ -187,7 +218,7 @@ def _package_record_paths(package_dir: str) -> list[str]:
     keeps its ``dist-info`` in site-packages, not beside the source tree, so it
     finds none and admits nothing.
     """
-    wanted = normalize_distribution_name(_DISTRIBUTION_NAME)
+    wanted = normalize_distribution_name(distribution_name())
     records: list[str] = []
     try:
         with os.scandir(os.path.dirname(package_dir)) as entries:
@@ -207,10 +238,16 @@ def _package_record_paths(package_dir: str) -> list[str]:
 def _read_package_record(
     record: str, package_dir: str
 ) -> tuple[tuple[int, int, int], dict[str, tuple[str, str]]] | None:
-    """*record*'s identity and its ``SKILL.md`` digests, or ``None``.
+    """*record*'s identity and the digests it lists that can admit a hardlink, or ``None``.
 
-    A RECORD that does not list the package's own ``__init__.py`` vouches for
-    nothing, so it answers no digests. ``None`` means it could not be read or
+    Four kinds of row are kept: every ``SKILL.md`` in the package, every file
+    under ``<package>/builtin_skills/`` (the packaged built-in skill trees the
+    skill sync fingerprints), every file under ``<package>/official_themes/``, and
+    every ``.json`` file inside a built-in app's own
+    directory (``<package>/apps/builtins/<app>/...``), which is where a shipped app
+    keeps its ``app.json`` and agent specs. A RECORD that does not list the package's own
+    ``__init__.py`` vouches for nothing, so it answers no digests. ``None`` means
+    it could not be read or
     changed while it was read: the identity is taken before and after the parse,
     so digests are never filed under a stamp that belongs to a different RECORD.
     """
@@ -221,14 +258,24 @@ def _read_package_record(
     package = os.path.basename(package_dir)
     owned = f"{package}/__init__.py"
     skill_row = f"/{_SKILL_FILE}"
+    builtin_prefix = "/".join((package, *_BUILTIN_APPS_PARTS)) + "/"
+    package_trees = (_BUILTIN_SKILLS_PART, _OFFICIAL_THEMES_PART)
+    tree_prefixes = tuple(f"{package}/{part}/" for part in package_trees)
     owns = False
     digests: dict[str, tuple[str, str]] = {}
     try:
         with open(record, encoding="utf-8", newline="") as fh:
-            # A substring test first: only two kinds of row matter, and running
+            # A substring test first: only five kinds of row matter, and running
             # every one of a few thousand rows through the CSV parser is what
             # made this the slow part.
-            wanted = (line for line in fh if line.startswith(owned) or skill_row in line)
+            wanted = (
+                line
+                for line in fh
+                if line.startswith(owned)
+                or skill_row in line
+                or line.startswith(tree_prefixes)
+                or (line.startswith(builtin_prefix) and ".json," in line)
+            )
             for row in csv.reader(wanted):
                 if not row:
                     continue
@@ -238,7 +285,11 @@ def _read_package_record(
                 parts = PurePosixPath(row[0]).parts
                 if (
                     len(row) < 2
-                    or parts[-1:] != (_SKILL_FILE,)
+                    or not (
+                        parts[-1:] == (_SKILL_FILE,)
+                        or parts[1:2] in {(part,) for part in package_trees}
+                        or _is_builtin_app_json(parts[1:])
+                    )
                     or parts[:1] != (package,)
                     or ".." in parts
                 ):
@@ -255,9 +306,12 @@ def _read_package_record(
 
 
 def _recorded_skill_digests() -> dict[str, frozenset[tuple[str, str]]]:
-    """The installed package's recorded ``SKILL.md`` digests, re-read on reinstall.
+    """The installed package's recorded admission digests, re-read on reinstall.
 
-    Cached per process under the site dir's stamp and every candidate RECORD's,
+    Keyed by absolute path: every ``SKILL.md``, every packaged built-in skill
+    file, every official theme file and every built-in app ``.json`` the RECORD lists
+    (:func:`_read_package_record`). Cached per process under
+    the site dir's stamp and every candidate RECORD's,
     so the steady state costs a few ``stat`` calls and a reinstall, a dist-info
     appearing mid-upgrade, or a RECORD replaced mid-read is re-read on the next
     call rather than judged against a previous answer. A RECORD that changed
@@ -303,6 +357,62 @@ def _installed_package_bytes_match(path: str, data: bytes) -> bool:
     RECORD entry and stays refused. Rewriting RECORD needs write access to the
     same tree as the package code, which already decides what the gateway runs.
     """
+    return os.path.normcase(os.path.basename(path)) == os.path.normcase(
+        _SKILL_FILE
+    ) and _recorded_bytes_match(path, data)
+
+
+def _installed_builtin_app_file_match(path: str, data: bytes) -> bool:
+    """Admit a hardlinked built-in app ``.json`` only when it IS the installed package's file.
+
+    The same content test as :func:`_installed_package_bytes_match`, for the
+    ``app.json`` and agent specs a shipped built-in app keeps in its package
+    directory: *path* must be a ``.json`` file the RECORD lists under
+    ``<package>/apps/builtins/<app>/``, and *data* must hash to its recorded
+    digest. A hardlinked spec in the agents dir, an installed third-party app or
+    a project has no such entry and stays refused. Readers reach it only through
+    :func:`_builtin_app_file_admission`, which also requires the path to be one the
+    app's manifest names.
+    """
+    try:
+        package_dir = os.path.realpath(_INSTALLED_PACKAGE_DIR)
+        rel = os.path.relpath(os.path.normpath(path), package_dir)
+    except (OSError, ValueError):
+        return False
+    parts = PurePosixPath(rel.replace(os.sep, "/")).parts
+    return ".." not in parts and _is_builtin_app_json(parts) and _recorded_bytes_match(path, data)
+
+
+def _builtin_app_file_admission(
+    app_root: Path, rel_paths: Iterable[str]
+) -> Callable[[str, bytes], bool]:
+    """The hardlink admission for one shipped built-in app's own files.
+
+    *rel_paths* are the files the reader needs from *app_root*: its ``app.json``
+    and the agent specs its manifest declares, each already accepted by the
+    manifest path screen. Each is resolved as :func:`kiro_crew.agent_discovery._read_agent_spec`
+    resolves the path it reads. The callback admits a path only when it is one of
+    those AND :func:`_installed_builtin_app_file_match` accepts it, so a
+    RECORD-listed ``.json`` the manifest does not declare stays refused.
+    """
+    allowed: set[str] = set()
+    for rel in rel_paths:
+        try:
+            allowed.add(os.path.normcase(str((app_root / rel).resolve(strict=True))))
+        except (OSError, RuntimeError):
+            continue
+    frozen = frozenset(allowed)
+
+    def admit(path: str, data: bytes) -> bool:
+        return os.path.normcase(os.path.normpath(path)) in frozen and (
+            _installed_builtin_app_file_match(path, data)
+        )
+
+    return admit
+
+
+def _recorded_bytes_match(path: str, data: bytes) -> bool:
+    """Whether *data* hashes to a strong digest the installed RECORD lists for *path*."""
     try:
         recorded = _recorded_skill_digests().get(os.path.normcase(os.path.normpath(path)), ())
         for algorithm, value in recorded:
@@ -318,11 +428,16 @@ def _installed_package_bytes_match(path: str, data: bytes) -> bool:
 
 
 def _within_any(candidate: str, roots: tuple[str, ...]) -> bool:
-    """True when the already-resolved *candidate* equals one of *roots* or sits under it."""
-    cand = Path(candidate)
+    r"""True when the already-resolved *candidate* equals one of *roots* or sits under it.
+
+    Both sides lose Windows' extended-length prefix first, lexically, so a data
+    home spelled ``\\?\C:\...`` is the same root as its plain spelling.
+    """
+    cand = Path(strip_extended_length_prefix(candidate))
     for root in roots:
+        plain_root = Path(strip_extended_length_prefix(root))
         try:
-            if cand == Path(root) or cand.is_relative_to(root):
+            if cand == plain_root or cand.is_relative_to(plain_root):
                 return True
         except (OSError, ValueError):
             continue
@@ -351,6 +466,8 @@ _PROJECT_DIR_OPEN_FLAGS = (
 #: once per link. The outside-root skill-link warning (a direct-child link in the
 #: skills base whose target is outside every allowed root) shares it too under
 #: ``(str(link), _OUTSIDE_ROOT_MARKER, 0)``, so that drop is named once per link.
+#: The Windows containment diagnostic shares it under
+#: ``(candidate, _WINDOWS_REJECT_MARKER, 0)``, once per rejected candidate.
 #: Bounded: past the cap the warning is still emitted, just not
 #: recorded.
 _CHAIN_REFUSALS_WARNED: set[tuple[str, str, int]] = set()
@@ -529,7 +646,14 @@ def project_skill_tree_present(project_dir: str | Path | None) -> bool:
         return False
     if not skill_trust.project_skills_enabled() or not skill_trust.is_project_trusted(project_dir):
         return False
-    fd = _open_project_dir_chain(Path(project_dir) / ".kiro" / "skills")
+    # Open the tree under the canonical key the trust check matched, as the
+    # catalog does: the no-follow chain refuses every link component, so the
+    # raw spelling would refuse a trusted project whose path runs through a
+    # symlinked ancestor (a home directory that is itself a link, say).
+    key = skill_trust.canonical_key(project_dir)
+    if key is None:
+        return False
+    fd = _open_project_dir_chain(Path(key) / ".kiro" / "skills")
     if fd is None:
         return False
     os.close(fd)
@@ -565,6 +689,10 @@ def _walk_confined_skill_tree(base: Path) -> Iterator[tuple[str, list[str], list
 #: shared ``_CHAIN_REFUSALS_WARNED`` set, distinct from any real path component
 #: and from ``_LINKED_ENTRIES_MARKER`` (a NUL cannot appear in a filename).
 _OUTSIDE_ROOT_MARKER = "\x00outside-root-link"
+
+#: Sentinel "component" that marks a Windows containment diagnostic in the
+#: shared ``_CHAIN_REFUSALS_WARNED`` set.
+_WINDOWS_REJECT_MARKER = "\x00windows-containment-reject"
 
 
 def _warn_skill_link_outside_roots(link: Path, target: str) -> None:
@@ -636,8 +764,10 @@ def _iter_skill_files(
     direct-child link whose resolved target is under one of ``extra_path_roots``
     (the configured ``skills.extra_paths``) does NOT warn, because that target
     loads through a separate extra-path walk and the operator already followed
-    the advice. This gates only the warning; the containment decision that
-    refuses the link in THIS walk is unchanged.
+    the advice. On Windows such a target also skips the containment diagnostic,
+    which is otherwise logged once per rejected candidate. This gates only the
+    warnings; the containment decision that refuses the link in THIS walk is
+    unchanged.
     """
     if confine_to is not None:
         if len(confine_to) != 1:
@@ -692,13 +822,22 @@ def _iter_skill_files(
                 if is_direct_child_link and not _within_any(real, extra_path_roots):
                     _warn_skill_link_outside_roots(directory, real)
                     warned = True
-            if not warned and os.name == "nt":
+            marker = (real, _WINDOWS_REJECT_MARKER, 0)
+            if (
+                not warned
+                and os.name == "nt"
+                and not _within_any(real, extra_path_roots)
+                and marker not in _CHAIN_REFUSALS_WARNED
+            ):
                 # On Windows, record the resolved child and the roots it is
-                # judged against whenever the containment gate turns a child of
-                # the skills base away, so a CI run surfaces the exact
-                # (candidate, roots) pair the gate rejects. Windows-only and
-                # logging-only: the return is unchanged, so no platform's
-                # behaviour is affected.
+                # judged against when the containment gate turns a child of the
+                # skills base away, so a CI run surfaces the exact (candidate,
+                # roots) pair the gate rejects. Once per candidate per process,
+                # and silent for a target under ``extra_path_roots`` (it loads
+                # through the extra-path walk). Windows-only and logging-only:
+                # the return is unchanged, so no platform's behaviour is affected.
+                if len(_CHAIN_REFUSALS_WARNED) < _CHAIN_REFUSALS_WARNED_CAP:
+                    _CHAIN_REFUSALS_WARNED.add(marker)
                 logger.warning(
                     "skill discovery: _within_any rejected a child of base "
                     "(candidate=%r, roots=%r)",
@@ -774,9 +913,8 @@ def skills_dir() -> Path:
 async def _on_config_change(self, change: "live.ConfigChange") -> None:
     # Both halves run off-loop. The screening stats every configured root
     # (resolve + is_dir), and a root on a slow or network mount would stall the
-    # loop; the adoption then invalidates the persisted catalog, which takes
-    # SQLite's write lock and can wait out the busy timeout when another process
-    # holds it. Neither belongs on the gateway's event loop.
+    # loop; the adoption, which only retires in-memory lists, takes the next
+    # worker hop so the catalog bookkeeping stays off the loop as well.
     screened = await asyncio.to_thread(self._screen_extra_paths, change.new)
     await asyncio.to_thread(self._adopt_extra_paths, screened)
 
@@ -794,24 +932,37 @@ def reconfigure(self, cfg: KiroCrewConfig) -> None:
 def _screen_extra_paths(cfg: KiroCrewConfig) -> list[Path]:
     """Resolve and screen ``skills.extra_paths`` -- filesystem work, no state.
 
-    Runs the SAME screening as construction -- expanduser, resolve,
+    The one screening for construction and reload -- expanduser, resolve,
     ``is_sensitive_path`` reject, existence check -- so a root added by hand to
     ``config.json`` can no more reach a credential directory than one present at
-    boot. Fails closed per entry: a rejected or missing root is dropped with the
-    same log line rather than admitted.
+    boot. Fails closed per entry: a rejected or missing root is dropped with a
+    warning rather than admitted. A root on a slow or network mount blocks here
+    until the mount answers, so a caller on the event loop runs this in a worker
+    thread.
     """
     resolved_paths: list[Path] = []
     # Logged by position, not value: a rejected entry is by definition a path
     # under a credential home, and a reloaded config is an untrusted document,
     # so the string itself never reaches the log.
     for index, p in enumerate(cfg.skills.extra_paths):
-        resolved = Path(p).expanduser().resolve()
+        try:
+            resolved = Path(p).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            logger.warning("skills.extra_paths[%d] cannot be resolved; skipped", index)
+            continue
         if is_sensitive_path(str(resolved)):
-            logger.warning("Skipping sensitive skills.extra_paths[%d] on reload", index)
-        elif resolved.is_dir():
+            logger.warning("Skipping sensitive skills.extra_paths[%d]", index)
+            continue
+        try:
+            reachable = resolved.is_dir()
+        except OSError:
+            # ``is_dir()`` returns False only for ENOENT-like errors; EACCES,
+            # ESTALE or EIO from stat re-raise and would stop the loader.
+            reachable = False
+        if reachable:
             resolved_paths.append(resolved)
         else:
-            logger.debug("skills.extra_paths[%d] does not exist; skipped on reload", index)
+            logger.warning("skills.extra_paths[%d] is not a reachable directory; skipped", index)
     return resolved_paths
 
 
@@ -820,15 +971,132 @@ def _adopt_extra_paths(self, resolved_paths: list[Path]) -> None:
 
     Edition-contributed roots are preserved and stay LAST (lowest precedence);
     they come from the platform context, not config, so a config write must not
-    drop them. A root-set change is a full catalog invalidation, not just a
-    cleared list: the stored snapshot belongs to the OLD root set, and a walk
-    already in flight over those roots must not publish under the new scope, so
-    the persisted rows are dropped and the generation moved as well.
+    drop them. The adoption retires this loader's lists and moves the
+    generation, so no walk in flight over the old roots publishes under the new
+    scope; the stored rows stay, because they are filed by root set and no file
+    changed (see ``catalog._retire_root_set``).
     """
-    self._configured_extra_paths = resolved_paths
-    merged = list(resolved_paths)
-    for edition_path in self._edition_extra_paths:
-        if edition_path not in merged:
-            merged.append(edition_path)
-    self._extra_paths = merged
-    self._invalidate_iter_cache()
+    with self._roots_lock:
+        self._configured_extra_paths = resolved_paths
+        merged = list(resolved_paths)
+        for edition_path in self._edition_extra_paths:
+            if edition_path not in merged:
+                merged.append(edition_path)
+        self._extra_paths = merged
+        _catalog._retire_root_set(self)
+
+
+def _read_edition_paths(configured: list[Path]) -> list[Path] | None:
+    """Screen the edition's ``extra_skills()`` roots; ``None`` when that failed.
+
+    The one screening for construction and refresh -- expanduser, resolve, skip a
+    root *configured* or an earlier entry already holds, ``is_sensitive_path``
+    reject, existence check. ``None``, not ``[]``, so a refresh can tell a failed
+    lookup from an edition that contributes nothing, and keep the roots it has.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        kept: list[Path] = []
+        for edition_path in current_context().mcp_tooling.extra_skills():
+            resolved = Path(edition_path).expanduser().resolve()
+            if resolved in configured or resolved in kept:
+                continue
+            if is_sensitive_path(str(resolved)):
+                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
+            elif resolved.is_dir():
+                kept.append(resolved)
+            else:
+                logger.debug("Edition skill path does not exist: %s", edition_path)
+        return kept
+
+    return safe_context_call(screened, fallback=None, log_message="extra_skills lookup failed")
+
+
+def _refresh_edition_paths(self) -> bool:
+    """Re-read the edition's skill roots; adopt them if they changed. True if adopted.
+
+    ``extra_skills()`` can answer differently while a loader lives (a package
+    manager installs a new version into a new folder), so each catalog walk asks
+    again (``catalog._run_catalog_build``). A changed answer replaces the edition
+    roots, still last, and retires the lists as a config change does. An unchanged
+    answer or a failed lookup changes nothing.
+    """
+    found = _read_edition_paths(self._configured_extra_paths)
+    with self._roots_lock:
+        if found is None or found == self._edition_extra_paths:
+            self._agent_owned_roots = _read_agent_owned_roots(self._edition_extra_paths)
+            return False
+        self._edition_extra_paths = found
+        self._shipped_root_memo.clear()
+        self._agent_owned_roots = _read_agent_owned_roots(found)
+        # The same list object: the gateway's boot adoption checks its identity
+        # (``service_boot._adopt_unless_reloaded``) to tell a reload landed.
+        self._adopt_extra_paths(self._configured_extra_paths)
+    return True
+
+
+def _read_agent_owned_roots(edition_roots: list[Path]) -> list[Path]:
+    """The *edition_roots* inside a folder ``agent_owned_skill_roots()`` names.
+
+    Those roots hold skills that came with an installed agent, which a session that
+    maps no skills leaves out (:func:`_agent_owned_keys`). *edition_roots* are the
+    screened, resolved ``extra_skills()`` roots, so a configured root, the data home
+    and ``~/.kiro/skills`` never count unless the edition also advertised them. A
+    failed lookup counts none.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        named = [
+            Path(raw).expanduser().resolve()
+            for raw in current_context().mcp_tooling.agent_owned_skill_roots()
+        ]
+        return [root for root in edition_roots if any(root.is_relative_to(n) for n in named)]
+
+    return safe_context_call(
+        screened, fallback=[], log_message="agent_owned_skill_roots lookup failed"
+    )
+
+
+def _known_owned_roots(known: list[Path] | None, edition_roots: list[Path]) -> list[Path]:
+    """*known*, or a first read of the agent-owned roots when there is none yet."""
+    return known if known is not None else _read_agent_owned_roots(edition_roots)
+
+
+def _agent_owned_path(self, path: str | Path) -> bool:
+    """Whether the skill file at *path* sits in a root an installed agent owns."""
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    return any(Path(path).is_relative_to(root) for root in roots)
+
+
+def _agent_owned_keys(self, project_dir: str | Path | None = None) -> set[str]:
+    """The catalog keys a session that maps no skills leaves out.
+
+    A key counts when every copy of it sits in a root an installed agent owns
+    (:func:`_read_agent_owned_roots`). A key with a copy anywhere else (the
+    skills directory, ``~/.kiro/skills``, a project, an install for every agent) is
+    the person's too and stays. The agent that maps such a skill by ``skill://``
+    still gets it, and the Skills page still lists it.
+    """
+    from kiro_crew.skill_runtime import catalog as _catalog
+
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    if not roots:
+        return set()
+    rows = _catalog._iter_rows(self, project_dir)
+    # The catalog hands back the same list until it is rebuilt, and context
+    # assembly asks several times a turn, so the answer is kept against it.
+    memo = self._agent_owned_keys_memo
+    if memo is not None and memo[0] is rows and memo[1] == roots:
+        return memo[2]
+    owned: set[str] = set()
+    shared: set[str] = set()
+    for name, skill_file, _within in rows:
+        held = any(Path(skill_file).is_relative_to(root) for root in roots)
+        (owned if held else shared).add(name)
+    keys = owned - shared
+    self._agent_owned_keys_memo = (rows, list(roots), keys)
+    return keys

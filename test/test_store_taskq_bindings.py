@@ -52,6 +52,10 @@ SHARED_BINDINGS_CHECKS = (
     "the_member_set_is_the_frozen_inventory",
     "the_kind_reader_tells_a_coroutine_from_a_function",
     "each_owner_imports_only_owners_listed_before_it",
+    "the_class_only_scan_sees_each_shape",
+    "each_class_an_owner_defines_carries_its_frozen_module",
+    "the_test_tree_walk_reaches_every_collected_tree",
+    "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
 _FACADE = "kiro_crew.taskq.store"
@@ -68,15 +72,18 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "_append_event_in_tx": ("function", "f59eed4b3aa0", "store_events"),
     "_apply_journal_mode": ("function", "488187349949", "store"),
     "_c": ("function", "55cc4a2df3bc", "store"),
+    "_drop_connection": ("function", "b60c5fea256e", "store_wal"),
     "_exclusion": ("staticmethod", "b84d3f611190", "store_reads"),
     "_lane_in_tx": ("staticmethod", "b562f2c993cc", "store"),
     "_load_unstarted_ids": ("function", "488187349949", "store"),
     "_note_state": ("function", "c8c5ef45db8d", "store"),
+    "_note_wal_files": ("function", "488187349949", "store_wal"),
     "_on_running_loop_thread": ("staticmethod", "e39dc1a793b2", "store"),
     "_open_connection": ("function", "55cc4a2df3bc", "store"),
     "_quarantine_corrupt_file": ("function", "06c325f39971", "store"),
     "_record_incarnation": ("function", "488187349949", "store"),
     "_release_settled_holds": ("function", "6806e867af4e", "store"),
+    "_reopen_on_disk": ("function", "b60c5fea256e", "store_wal"),
     "_rollback": ("staticmethod", "9dd8201bdc07", "store"),
     "_writer_executor": ("function", "9d39d0b32056", "store"),
     "accept": ("function", "9271fcba0045", "store"),
@@ -107,7 +114,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "finish": ("function", "8a4938b244d9", "store"),
     "get": ("function", "c698159610c8", "store_reads"),
     "held_until_settled": ("function", "6806e867af4e", "store"),
-    "hold_until_settled": ("function", "2b842e351101", "store"),
+    "hold_until_settled": ("function", "acef75b0bf9f", "store"),
     "incarnation": ("property", "bb418bb7ece8", "store"),
     "insert_if_absent": ("function", "b306bf988231", "store"),
     "is_open": ("property", "a6632a57e602", "store"),
@@ -230,9 +237,7 @@ def _members() -> dict[str, object]:
     return {name: value for name, value in vars(TaskStore).items() if name not in skip}
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -343,21 +348,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
     return found
 
 
-@pytest.mark.parametrize(
-    ("source", "flagged"),
-    [
-        ("def f(self):\n    return super().g()\n", True),
-        ("def f(self):\n    return __class__\n", True),
-        ("def f(self):\n    return self.__secret\n", True),
-        ("def f(self):\n    return super(type(self), self).g()\n", False),
-        ("def f(self):\n    return self.__dict__, self._private\n", False),
-    ],
-)
-def test_the_class_only_scan_sees_each_shape(source: str, flagged: bool) -> None:
-    (fn,) = _self_functions(ast.parse(source))
-    assert bool(_class_only_constructs(fn)) is flagged
-
-
 @pytest.mark.parametrize("owner", store_module._STORE_OWNERS)
 def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     tree = _tree(importlib.import_module(owner))
@@ -387,9 +377,7 @@ def test_an_owner_calls_a_sibling_member_through_self(owner: str) -> None:
     assert _bare_member_calls(tree, set(_MEMBERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -517,9 +505,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(store_module._STORE_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their fields; owners log under the store's logger.
-# --------------------------------------------------------------------------- #
 
 
 def _store_fields() -> frozenset[str]:
@@ -639,24 +625,12 @@ def test_an_owner_that_logs_uses_the_store_logger(owner: str) -> None:
 _CLASS_MODULES = {"TaskStoreUnavailable": _FACADE, "WorkRow": "kiro_crew.taskq.store_work"}
 
 
-def test_each_class_an_owner_defines_carries_its_frozen_module() -> None:
-    found = {
-        node.name: vars(module)[node.name].__module__
-        for module in _owners()
-        for node in _tree(module).body
-        if isinstance(node, ast.ClassDef)
-    }
-    assert found == _CLASS_MODULES
-
-
 def test_a_store_failure_renders_under_the_facade_path() -> None:
     text = "".join(traceback.format_exception_only(TaskStoreUnavailable("locked")))
     assert text == "kiro_crew.taskq.store.TaskStoreUnavailable: locked\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -694,9 +668,7 @@ def test_a_typed_read_binding_carries_the_type_its_decorator_gives() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -711,7 +683,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             files.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -800,14 +772,6 @@ def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
 
 
-def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
-    files = _test_tree_files()
-    assert Path(__file__).resolve() in files
-    assert _REPO_ROOT / "conftest.py" in files
-    assert any("/apps/builtins/" in path.as_posix() for path in files)
-    assert len(files) > 1000
-
-
 def test_the_patch_scan_sees_the_facade_patches_it_must() -> None:
     # test_taskq_store.py's network-filesystem detector patches, both read by kept code.
     assert {"_linux_mount_type", "detect_network_filesystem"} <= _corpus_patched_names()
@@ -834,13 +798,3 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
     gaps = _reach_gaps(patched, _owner_reads())
     assert f"{_PACKAGE}.store_reads._SQL_CLAIMABLE" in gaps
     assert f"{_PACKAGE}.store_waits.TaskStoreUnavailable" in gaps
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    rel = Path(__file__).resolve().relative_to(_REPO_ROOT).as_posix()
-    assert rel in leaf_test_scope.corpus_gates(_REPO_ROOT)

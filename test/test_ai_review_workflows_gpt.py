@@ -47,11 +47,11 @@ class TestGptVerdictVisibility:
         # same head can never read as the override's own write.
         assert "guarded_comment_upsert() {" in script
         assert (
-            'guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.1 Review"'
+            'guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.2 Review"'
             ' "${RUNNER_TEMP:-/tmp}/codex-comment.md"'
         ) in script
         assert (
-            'guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.1 Review"'
+            'guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.2 Review"'
             ' "${RUNNER_TEMP:-/tmp}/codex-comment.md"'
         ) in script
         assert 'echo "[GPT-OVERRIDE] $HEAD"' in script
@@ -111,12 +111,12 @@ class TestGptRefusalTerminalState(
     def test_refusal_is_classified_where_rc_is_captured(self) -> None:
         workflow = _workflow("codex-review.yml")
         discovery_step = workflow[
-            workflow.index("- name: GPT 6.1 review (discovery pass)") : workflow.index(
-                "- name: GPT 6.1 review (falsification pass)"
+            workflow.index("- name: GPT 6.2 review (discovery pass)") : workflow.index(
+                "- name: GPT 6.2 review (falsification pass)"
             )
         ]
         review_step = workflow[
-            workflow.index("- name: GPT 6.1 review (falsification pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (falsification pass)") : workflow.index(
                 "- name: Redact credential shapes from review output"
             )
         ]
@@ -130,7 +130,12 @@ class TestGptRefusalTerminalState(
             # which, for a PR touching the workflow itself, contains the
             # signature verbatim): an unanchored whole-stream match would let
             # an echoed copy reclassify an ordinary crash as a refusal.
-            assert f'tee "$RUNNER_TEMP/codex-pass-{n}-log.txt"' in step
+            # gpt_call (the capacity-fallback helper) tees the combined
+            # stream to the log path it is handed.
+            assert (
+                f'gpt_call "pass {n}" codex-pass-{n}.md "$RUNNER_TEMP/codex-pass-{n}-log.txt" "$PASS_WALL"'
+                in step
+            )
             assert "REFUSAL_SIGNATURE:" in step
             assert (
                 f'tail -c 4000 "$RUNNER_TEMP/codex-pass-{n}-log.txt" | grep -q "^$REFUSAL_SIGNATURE"'
@@ -144,7 +149,7 @@ class TestGptRefusalTerminalState(
         # The signature is interpolated into an anchored grep pattern, so it
         # must carry the provider's line-leading prefix and stay free of
         # basic-regex metacharacters.
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         assert signature.startswith("ERROR: ")
         assert re.search(r"[.*\[\]^$\\]", signature) is None
 
@@ -154,7 +159,7 @@ class TestGptRefusalTerminalState(
         bash = _bash()
         if bash is None:
             pytest.skip("classification requires Bash")
-        step = self._pass_step("GPT 6.1 review (discovery pass)")
+        step = self._pass_step("GPT 6.2 review (discovery pass)")
         script = step["run"]
         snippet = script[script.index('if [ "$rc" -ne 0 ]') :]
         runner_temp = tmp_path / "rt"
@@ -187,7 +192,7 @@ class TestGptRefusalTerminalState(
         bash = _bash()
         if bash is None:
             pytest.skip("verdict assembly requires Bash")
-        script = _step_script(_workflow("codex-review.yml"), "GPT 6.1 review (falsification pass)")
+        script = _step_script(_workflow("codex-review.yml"), "GPT 6.2 review (falsification pass)")
         snippet = script[
             script.index("refused_passes=") : script.index("# Gate the adjudication pass below")
         ]
@@ -322,7 +327,9 @@ class TestGptDowngradeFenceTable:
         match = re.search(r"SECURITY_RE: '(.*)'\n", workflow)
         assert match, "SECURITY_RE moved"
         anchor_re = re.compile(
-            match.group(1) + r"|\bsecurity\b|residual/|harness-parity|no-test-side-effects",
+            match.group(1)
+            + r"|\bsecurity\b|residual/|harness-parity|no-test-side-effects"
+            + r"|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in",
             re.IGNORECASE,
         )
         start = workflow.index("#   - NOT fenced (downgrade adjudication is the intended path):")
@@ -340,7 +347,12 @@ class TestGptDowngradeFenceTable:
         for rule in root["custom-rules"]:
             rid = rule["id"]
             fenced = anchor_re.search(f"Anchor: {rid}") is not None
-            if rid in ("harness-parity", "no-test-side-effects"):
+            if rid in (
+                "harness-parity",
+                "no-test-side-effects",
+                "yolo-and-trust-stay-unbound",
+                "built-in-deny-rules-stay-opt-in",
+            ):
                 assert fenced, rid  # fenced by name, documented above the table
             elif fenced:
                 assert rid in by_vocab, f"{rid} is fenced but not listed as fenced"
@@ -699,7 +711,7 @@ class TestDeploymentNeutralFramingParity:
             assert block == reference, (
                 f"{name} framing block drifted from {self.LANES[0]}; "
                 "the deployment-neutral framing must stay byte-identical "
-                "across every reviewer lane that inlines it (issue #3451)"
+                "across every reviewer lane that inlines it"
             )
 
     def test_shared_prompts_carry_the_same_framing_as_the_lanes(self):
@@ -713,7 +725,7 @@ class TestDeploymentNeutralFramingParity:
             assert block == reference, (
                 f"{name} framing block drifted from {self.LANES[0]}; "
                 "the deployment-neutral framing must stay byte-identical "
-                "across every prompt that carries it (issues #3451, #3484)"
+                "across every prompt that carries it"
             )
 
     def test_framing_states_the_keystone_read_write_split(self):
@@ -747,3 +759,126 @@ class TestDeploymentNeutralFramingParity:
             assert "a team deployment stays per-user" not in flat, name
             assert "Keep the review proportional to that shape" not in flat, name
             assert "Judge reachability against that shape" not in flat, name
+
+
+class TestGptModelPreflight:
+    """The same-repo GPT lane proves its model answers before the passes run.
+
+    Without it, an id the lane's role cannot invoke surfaces as two generic
+    incomplete passes. The preflight makes the same call path answer one fixed
+    line first and names the model when it does not.
+    """
+
+    STEP = "Preflight the review model (one short call)"
+
+    def _steps(self) -> list[dict]:
+        doc = yaml.safe_load(_workflow("codex-review.yml"))
+        return list(doc["jobs"].values())[0]["steps"]
+
+    def test_it_runs_on_the_lane_role_before_the_first_pass(self) -> None:
+        steps = self._steps()
+        names = [s.get("name") for s in steps]
+        at = names.index(self.STEP)
+        assert names[at + 1] == "GPT 6.2 review (discovery pass)"
+        assert steps[at - 1]["with"]["role-to-assume"] == (
+            "${{ secrets.AWS_CODEX_BEDROCK_ROLE_ARN }}"
+        )
+        assert steps[at]["if"] == steps[at + 1]["if"]
+
+    def _run(
+        self, tmp_path: Path, fake_codex: str, model: str = "openai.example-model"
+    ) -> subprocess.CompletedProcess:
+        bash = _bash()
+        if bash is None or shutil.which("timeout") is None:
+            pytest.skip("the preflight needs Bash and timeout")
+        step = next(s for s in self._steps() if s.get("name") == self.STEP)
+        runner_temp = tmp_path / "rt"
+        cli = runner_temp / "review-cli" / "node_modules" / ".bin"
+        cli.mkdir(parents=True)
+        codex = cli / "codex"
+        codex.write_text(fake_codex, encoding="utf-8", newline="\n")
+        codex.chmod(0o755)
+        home = tmp_path / "home"
+        home.mkdir()
+        # The real configure step writes the capacity-fallback helper the
+        # preflight sources; the model line is then replaced with `model`.
+        configure = next(
+            s
+            for s in self._steps()
+            if s.get("name") == "Configure the review CLI for Amazon Bedrock"
+        )
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        }
+        subprocess.run(
+            [bash, "-e", "-c", configure["run"]],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=env,
+        )
+        (home / ".codex" / "config.toml").write_text(
+            f'model_provider = "amazon-bedrock"\nmodel = "{model}"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        return subprocess.run(
+            [bash, "-c", step["run"]],
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=env,
+        )
+
+    # The fake writes its reply to the file after --output-last-message.
+    _ANSWERS = textwrap.dedent("""\
+        #!/usr/bin/env bash
+        while [ $# -gt 0 ]; do
+          if [ "$1" = "--output-last-message" ]; then printf 'OK\\n' > "$2"; fi
+          shift
+        done
+        """)
+
+    def test_an_answering_model_passes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_summary = tmp_path / "job-summary"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(real_summary))
+        result = self._run(tmp_path, self._ANSWERS)
+        assert not real_summary.exists()
+        assert "openai.example-model" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "openai.example-model answered" in result.stdout
+
+    def test_an_uncallable_model_fails_and_is_named(self, tmp_path: Path) -> None:
+        refused = "#!/usr/bin/env bash\necho 'ERROR: model not authorized' >&2\nexit 1\n"
+        result = self._run(tmp_path, refused)
+        assert result.returncode == 1
+        assert "::error::The review model openai.example-model did not answer" in result.stdout
+        assert "model not authorized" in result.stdout
+
+    def test_a_throttled_primary_moves_the_job_to_the_fallback(self, tmp_path: Path) -> None:
+        # The fake answers only on the fallback model; on Astra it fails the
+        # way the CLI reports Bedrock throttling after its own retries.
+        fake = textwrap.dedent("""\
+            #!/usr/bin/env bash
+            if grep -q 'openai.gpt-6.2-astra' "$HOME/.codex/config.toml"; then
+              echo 'ERROR: exceeded retry limit, last status: 429 Too Many Requests'
+              exit 1
+            fi
+            while [ $# -gt 0 ]; do
+              if [ "$1" = "--output-last-message" ]; then printf 'OK\\n' > "$2"; fi
+              shift
+            done
+            """)
+        result = self._run(tmp_path, fake, model="openai.gpt-6.2-astra")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Preflight: openai.gpt-6.2-sol answered" in result.stdout
+        assert "retrying once on openai.gpt-6.2-sol" in result.stdout
+        config = (tmp_path / "home" / ".codex" / "config.toml").read_text(encoding="utf-8")
+        assert 'model = "openai.gpt-6.2-sol"' in config

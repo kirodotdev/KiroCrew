@@ -1,18 +1,24 @@
 // MCP Management: the top of the page.
 //
 // Contract under test:
-// - the hero's numbers come from the footprint read, and the row is hidden
-//   when either figure is missing
+// - the hero's numbers come from the footprint read: the row is hidden when
+//   the reading now is missing, and "with sharing" shows only when it was read
+//   too
 // - the banner shows only while sharing is on AND open chats still run their
 //   own copies; its Reload asks first, then reloads each chat through the
 //   dashboard's own per-chat reload, skipping (never forcing) a busy one
 // - the approval card counts the servers that wait for an OK and can get it;
-//   its button opens Advanced on those rows, one approval at a time
+//   its button opens those rows for approval, one at a time
 // - turning sharing on also enables shareable servers nobody chose for, never
 //   one turned off by hand, a credential vendor, a non-eligible one or one
 //   waiting for approval, and the confirm names exactly what it shares
+// - Learn more opens the user guide section that explains the page in the
+//   page's own labels, and that section exists in the shipped guide
 //
 // Every label is read from the catalog, so a wording change never breaks a test.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -22,7 +28,7 @@ import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { McpManagement } from '../pages/settings/McpManagement'
 import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
-import { autoShareCandidates, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
+import { autoShareCandidates, DOCS_URL, memorySize, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
 
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 
@@ -80,13 +86,15 @@ const footprintSettled = () =>
     { timeout: 5000 },
   )
 
-const findSharing = () => screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+const findSharing = () => screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
 
 beforeEach(() => {
   vi.restoreAllMocks()
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -103,13 +111,31 @@ describe('the hero numbers', () => {
     expect(screen.getByText(M('with_sharing'))).toBeTruthy()
   })
 
-  it.each([
-    ['the reading now', { using_now_bytes: null }],
-    ['the reading with sharing', { with_sharing_bytes: null }],
-  ])('hides the number row when %s is missing', async (_label, over) => {
+  it('shows a reading under 1 GB in MB, never as zero', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
-    const read = vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(footprint(over) as never)
+    vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(
+      footprint({ using_now_bytes: 42 * 1024 ** 2, with_sharing_bytes: 30 * 1024 ** 2 }) as never,
+    )
+
+    mount()
+    expect(await screen.findByText(M('mb_value', { value: '42' }), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.getByText(M('mb_value_approx', { value: '30' }))).toBeTruthy()
+  })
+
+  it('picks the unit by size, at the edges too', () => {
+    expect(memorySize(0)).toEqual({ value: 0, unit: 'mb' })
+    expect(memorySize(1)).toEqual({ value: 1, unit: 'mb' })
+    expect(memorySize(1023 * 1024 ** 2)).toEqual({ value: 1023, unit: 'mb' })
+    // Rounds to 1024 MB, so it reads as 1.0 GB.
+    expect(memorySize(GIB - 1)).toEqual({ value: 1, unit: 'gb' })
+    expect(memorySize(5.44 * GIB)).toEqual({ value: 5.4, unit: 'gb' })
+  })
+
+  it('hides the number row when the reading now is missing', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
+    const read = vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(footprint({ using_now_bytes: null }) as never)
 
     mount()
     await findSharing()
@@ -117,6 +143,19 @@ describe('the hero numbers', () => {
     await footprintSettled()
     expect(screen.queryByText(M('using_now'))).toBeNull()
     expect(screen.queryByText(M('with_sharing'))).toBeNull()
+  })
+
+  it('shows the reading now on its own when nothing measured the one with sharing', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
+    vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(footprint({ with_sharing_bytes: null }) as never)
+
+    mount()
+    expect(await screen.findByText(M('gb_value', { value: '5.4' }), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.getByText(M('using_now'))).toBeTruthy()
+    // No placeholder figure, no arrow pointing at nothing.
+    expect(screen.queryByText(M('with_sharing'))).toBeNull()
+    expect(screen.queryByText('→')).toBeNull()
   })
 
   it('hides the number row and says so when the footprint request fails', async () => {
@@ -151,14 +190,73 @@ describe('the hero numbers', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
-  it('says the server list failed while Advanced is still closed', async () => {
+  it('says the server list failed beside the switch it disables', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
     vi.spyOn(api, 'mcpGatewayServers').mockRejectedValue(new Error('down'))
 
     mount()
-    // The failed list disables the switch; the reason must not hide in Advanced.
+    // The failed list disables the switch; the reason shows on the page itself.
     expect(await screen.findByText(M('servers_failed'), undefined, { timeout: 8000 })).toBeTruthy()
-    expect(screen.getByRole('button', { name: M('advanced') }).getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+/** Where the page's Learn more links point: a shipped user guide section. */
+const GUIDE_URL =
+  'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/connections.md#sharing-mcp-servers-across-chats'
+
+/** GitHub's anchor for a Markdown heading: lowercased, punctuation dropped, spaces to hyphens. */
+const headingSlug = (heading: string) =>
+  heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s/g, '-')
+
+/** The body of the `##` or deeper section whose heading slug is `slug`, up to the next heading of its level or higher. */
+function sectionBySlug(markdown: string, slug: string): string | null {
+  const lines = markdown.split('\n')
+  const start = lines.findIndex(l => /^#{2,6} /.test(l) && headingSlug(l.replace(/^#+ /, '')) === slug)
+  if (start < 0) return null
+  const level = lines[start].indexOf(' ')
+  const rest = lines.slice(start + 1)
+  const end = rest.findIndex(l => {
+    const m = /^(#+) /.exec(l)
+    return m !== null && m[1].length <= level
+  })
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n')
+}
+
+describe('the Learn more link', () => {
+  it('opens the user guide section, not a design note', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
+
+    mount()
+    const link = await screen.findByRole('link', { name: M('learn_more') }, { timeout: 5000 })
+    expect(link.getAttribute('href')).toBe(GUIDE_URL)
+    // The confirm dialog's "Learn more in the docs" reads the same constant.
+    expect(DOCS_URL).toBe(GUIDE_URL)
+  })
+
+  it('lands on a section of the shipped guide that uses the page\'s own labels', () => {
+    // The anchor is a heading slug: a renamed heading would open the top of the
+    // file, and a section in other words than the page's would not explain it.
+    const url = new URL(DOCS_URL)
+    const repoPath = url.pathname.replace(/^\/kirodotdev\/KiroCrew\/blob\/main\//, '')
+    const doc = readFileSync(join(__dirname, '../../..', repoPath), 'utf8')
+    const section = sectionBySlug(doc, url.hash.slice(1))
+    expect(section).not.toBeNull()
+    for (const key of [
+      'hero_title',
+      'share_toggle',
+      'state_no_stub',
+      'state_needs_reapproval',
+      'new_command_button',
+      'state_not_approved_yet',
+      'review_approve',
+      'enable_all',
+      'resolve_label',
+      'resolve_update_now',
+      'view_assessment',
+    ]) {
+      expect(section, key).toContain(M(key))
+    }
   })
 })
 
@@ -271,13 +369,11 @@ describe('the approval card', () => {
     expect(screen.queryByRole('button', { name: M('review_approve') })).toBeNull()
   })
 
-  it('leaves Advanced collapsed by default', async () => {
+  it('shows the per-server table without a toggle to open it', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
     mount()
-    const advanced = await screen.findByRole('button', { name: M('advanced') }, { timeout: 5000 })
-    expect(advanced.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByRole('table')).toBeNull()
+    expect(await screen.findByRole('table', undefined, { timeout: 5000 })).toBeTruthy()
   })
 })
 
@@ -316,26 +412,51 @@ describe('the Review dialog', () => {
   const block = (dialog: HTMLElement, name: string) =>
     within(dialog).getByRole('heading', { name }).closest('section') as HTMLElement
 
+  it('keeps the "what changed" line when the diff draws nothing (only an env value changed)', async () => {
+    const envOnly = {
+      reason: 'changed_needs_reapproval', complete: true, expected_launch: 'env-shown',
+      commands: [['/opt/search']], approved_commands: [['/opt/search']],
+      envs: [['MODE=<hidden sha256:00000002>']], approved_envs: [['MODE=<hidden sha256:00000001>']],
+    }
+    vi.spyOn(api, 'mcpGatewayStatus').mockImplementation((async () =>
+      status({ enabled: true, stub: ['search-mcp'], launch_refused: { 'search-mcp': envOnly } })) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [server({ name: 'search-mcp', stub: true, in_allowlist: true })],
+    } as never)
+    mount()
+    const { dialog } = await openDialog()
+    const search = block(dialog, 'search-mcp')
+    expect(within(search).getByText(M('command_changed_hint_settings'))).toBeTruthy()
+  })
+
   it('lists only the waiting servers, with what each runs and env names only', async () => {
     mockTwo()
     mount()
     const { dialog } = await openDialog()
-    expect(within(dialog).getByText(M('approval_title', { count: 2 }))).toBeTruthy()
+    // The title asks the yes/no question the two buttons answer.
+    expect(within(dialog).getByRole('heading', { level: 2, name: M('review_title', { count: 2 }) })).toBeTruthy()
     expect(within(dialog).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['search-mcp', 'tickets-mcp'])
     const search = block(dialog, 'search-mcp')
-    expect(within(search).getByText(M('command_changed_hint_command'))).toBeTruthy()
     expect(pres(search)).toEqual(['/opt/search --v1', '/opt/search --v2'])
-    // What changed is said once, above the two columns, and marked in NEW.
-    expect(within(search).getByText(M('diff_changed', { from: '--v1', to: '--v2' }))).toBeTruthy()
-    expect(Array.from(search.querySelectorAll('mark')).map(m => m.textContent)).toEqual(['--v2'])
+    // The columns mark what changed on each side, so no line above repeats it.
+    expect(Array.from(search.querySelectorAll('li')).filter(li => li.textContent?.includes('--v1'))).toEqual([])
+    expect(Array.from(search.querySelectorAll('mark')).map(m => m.textContent)).toEqual(['--v1', '--v2'])
     expect(search.textContent).not.toContain('sha256')
     const tickets = block(dialog, 'tickets-mcp')
     expect(within(tickets).getByText(M('reapproval_reason_added_outside_dashboard_unapprovable'))).toBeTruthy()
-    // Each block says what Approve and Skip do.
-    expect(within(search).getByText(M('review_what_approve_does'))).toBeTruthy()
-    // What approving risks and when it is fine is said once, above every block.
-    const intro = `${M('share_risk')} ${M('review_when_safe')}`
-    expect(Array.from(dialog.querySelectorAll('p')).filter(p => p.textContent === intro)).toHaveLength(1)
+    // No explainer in the dialog: the risk is said once, in the turn-on
+    // confirm, and each block's buttons are named by their result. So
+    // neither an intro nor a per-block line repeats it.
+    expect(dialog.textContent).not.toContain('Outside the sandbox')
+    expect(dialog.querySelectorAll('[id^="mcp-review-means-"]')).toHaveLength(0)
+    // A changed launch has no "what changed" hint line: its diff says it.
+    expect(within(search).queryByText(M('command_changed_hint_command'))).toBeNull()
+    expect(search.querySelector('[id^="mcp-review-reason-"]')).toBeNull()
+    // A reason that is not a change (never approved here) still shows.
+    expect(within(tickets).getByText(M('reapproval_reason_added_outside_dashboard_unapprovable'))).toBeTruthy()
+    expect(within(search).getAllByRole('button').map(b => b.textContent)).toEqual(
+      expect.arrayContaining([M('review_skip'), M('approve_button')]),
+    )
     // One Approve per server; no approve-all.
     expect(within(dialog).getAllByRole('button', { name: M('approve_button') })).toHaveLength(2)
   })
@@ -354,12 +475,81 @@ describe('the Review dialog', () => {
     expect(outcome.textContent).toBe(M('review_approved'))
     // The status read is invalidated, so the card shrinks to what still waits,
     // and the dialog's own title counts only what still waits.
-    await waitFor(() => expect(screen.getAllByText(M('approval_title', { count: 1 })).length).toBe(2), { timeout: 5000 })
+    await waitFor(() => expect(screen.getAllByText(M('approval_title', { count: 1 })).length).toBe(1), { timeout: 5000 })
+    await waitFor(() => expect(within(dialog).getByText(M('review_title', { count: 1 }))).toBeTruthy(), { timeout: 5000 })
 
     fireEvent.click(within(block(dialog, 'tickets-mcp')).getByRole('button', { name: M('review_skip') }))
     expect(setStub).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 5000 })
     await waitFor(() => expect(document.activeElement).toBe(button), { timeout: 5000 })
+  })
+
+  it('says the approval is under way while it is in flight', async () => {
+    mockTwo()
+    let finish: (v: unknown) => void = () => {}
+    vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((() => new Promise(r => { finish = r })) as never)
+    mount()
+    const { dialog } = await openDialog()
+    fireEvent.click(within(block(dialog, 'search-mcp')).getByRole('button', { name: M('approve_button') }))
+    const busy = await within(block(dialog, 'search-mcp')).findByRole('button', { name: M('review_sharing') }, { timeout: 5000 })
+    expect((busy as HTMLButtonElement).disabled).toBe(true)
+    // The other block is still answerable.
+    expect((within(block(dialog, 'tickets-mcp')).getByRole('button', { name: M('review_skip') }) as HTMLButtonElement).disabled).toBe(false)
+    finish({ ok: true, name: 'search-mcp', stub: true })
+    await waitFor(() => expect(within(block(dialog, 'search-mcp')).getByRole('status').textContent).toBe(M('review_approved')), { timeout: 5000 })
+  })
+
+  it('sends "Always trust changes" only for the server it was checked on, unchecked by default', async () => {
+    const ctl = mockTwo()
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => {
+      ctl.drop(name)
+      return { ok: true, name, stub: true }
+    }) as never)
+    mount()
+    const { dialog } = await openDialog()
+    const search = block(dialog, 'search-mcp')
+    const box = within(search).getByRole('checkbox', { name: M('trust_changes_label') }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect(within(search).getByTitle(M('trust_changes_tip')).tagName).toBe('BUTTON')
+    fireEvent.click(box)
+    fireEvent.click(within(search).getByRole('button', { name: M('approve_button') }))
+    await waitFor(
+      () => expect(setStub).toHaveBeenCalledWith('search-mcp', true, 'search-shown', false, undefined, true),
+      { timeout: 5000 },
+    )
+    fireEvent.click(within(block(dialog, 'tickets-mcp')).getByRole('button', { name: M('approve_button') }))
+    await waitFor(() => expect(setStub).toHaveBeenCalledWith('tickets-mcp', true, 'tickets-shown'), { timeout: 5000 })
+  })
+
+  it('opens the "Always trust changes" tip above the checkbox, off the buttons below it', async () => {
+    mockTwo()
+    mount()
+    const { dialog } = await openDialog()
+    const search = block(dialog, 'search-mcp')
+    const glyph = within(search).getByTitle(M('trust_changes_tip'))
+    const innerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: 900 })
+    try {
+      glyph.getBoundingClientRect = () =>
+        ({ left: 100, top: 400, right: 116, bottom: 416, width: 16, height: 16, x: 100, y: 400, toJSON: () => ({}) }) as DOMRect
+      fireEvent.click(glyph)
+      const tip = await screen.findByRole('tooltip', undefined, { timeout: 5000 })
+      // Bottom-anchored just above the glyph; a tip beside it would set `top`
+      // and grow down over Don't share / Share across chats.
+      expect(tip.style.top).toBe('')
+      expect(parseFloat(tip.style.bottom)).toBe(900 - 400 + 10)
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: innerHeight })
+    }
+  })
+
+  it('says on the card what waiting means', async () => {
+    mockTwo()
+    mount()
+    const heading = await screen.findByText(M('approval_title', { count: 2 }), undefined, { timeout: 5000 })
+    const card = heading.closest('section') as HTMLElement
+    expect(within(card).getByText(M('approval_body'))).toBeTruthy()
+    expect(card.textContent).not.toMatch(/for your OK|own copy/i)
   })
 
   it('shows the refusal in the block when the launch changed underneath, and approves nothing else', async () => {
@@ -378,6 +568,66 @@ describe('the Review dialog', () => {
     // Still open and still pending: nothing was approved.
     expect(within(search).queryByRole('status')).toBeNull()
     expect(within(search).getByRole('button', { name: M('approve_button') })).toBeTruthy()
+  })
+
+  it('shows and pins the launch a moved-past refusal is answered with, keeping the block open', async () => {
+    mockTwo()
+    const now = {
+      name: 'search-mcp', commands: [['/opt/search', '--v3']], envs: [['TOKEN_X=<hidden sha256:00ff00ff>']],
+      complete: true, expected_launch: 'search-now',
+    }
+    const setStub = vi
+      .spyOn(api, 'mcpGatewaySetStub')
+      .mockRejectedValueOnce(new ApiError(409, 'stale', JSON.stringify({ code: 'launch_display_stale', launch: now })))
+      .mockResolvedValueOnce({ ok: true, name: 'search-mcp', stub: true } as never)
+    mount()
+    const { dialog } = await openDialog()
+    fireEvent.click(within(block(dialog, 'search-mcp')).getByRole('button', { name: M('approve_button') }))
+    const said = M('launch_moved_review_notice', { name: 'search-mcp' })
+    await waitFor(() => expect(within(block(dialog, 'search-mcp')).getByRole('alert').textContent).toContain(said), { timeout: 5000 })
+    // The block now shows the launch the server runs now beside the approved one.
+    await waitFor(() => expect(pres(block(dialog, 'search-mcp'))).toEqual(['/opt/search --v1', '/opt/search --v3']), { timeout: 5000 })
+    // Its copy says "below", so the alert sits above that launch.
+    const newer = block(dialog, 'search-mcp').querySelectorAll('pre')[1]
+    expect(within(block(dialog, 'search-mcp')).getByRole('alert').compareDocumentPosition(newer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(within(block(dialog, 'search-mcp')).getByRole('button', { name: M('approve_button') }))
+    await waitFor(
+      () => expect(within(block(dialog, 'search-mcp')).getByRole('status').textContent).toBe(M('review_approved')),
+      { timeout: 5000 },
+    )
+    expect(setStub.mock.calls.map(call => call[2])).toEqual(['search-shown', 'search-now'])
+  })
+
+  it('renders a moved-past refusal through ErrorNotice in its block, with the hand-off, then pins the newer launch', async () => {
+    mockTwo()
+    const now = {
+      name: 'search-mcp', commands: [['/opt/search', '--v3']], envs: [['TOKEN_X=<hidden sha256:00ff00ff>']],
+      complete: true, expected_launch: 'search-now',
+    }
+    const setStub = vi
+      .spyOn(api, 'mcpGatewaySetStub')
+      .mockRejectedValueOnce(new ApiError(409, 'stale', JSON.stringify({ code: 'launch_display_stale', launch: now })))
+      .mockResolvedValueOnce({ ok: true, name: 'search-mcp', stub: true } as never)
+    mount()
+    const { dialog } = await openDialog()
+    fireEvent.click(within(block(dialog, 'search-mcp')).getByRole('button', { name: M('approve_button') }))
+    await waitFor(() => expect(pres(block(dialog, 'search-mcp'))).toEqual(['/opt/search --v1', '/opt/search --v3']), { timeout: 5000 })
+    const search = block(dialog, 'search-mcp')
+    const naming = (role: string) => within(search).queryAllByRole(role).filter(e => e.textContent?.includes('search-mcp'))
+    // A 409 is a rejected request, so errors-use-error-notice makes it an
+    // error: one ErrorNotice inside the block, with its agent hand-off on
+    // (nothing unsaved sits in this dialog), and no hand-written status box.
+    await waitFor(() => expect(naming('alert')).toHaveLength(1), { timeout: 5000 })
+    expect(naming('status')).toEqual([])
+    const [notice] = naming('alert')
+    expect(within(notice).getByRole('button', { name: i18nT('components.askAgent.ask_the_agent') })).toBeTruthy()
+    // One notice for the outcome: the page behind the dialog does not repeat it.
+    expect(screen.queryAllByRole('alert').filter(a => !dialog.contains(a))).toEqual([])
+
+    fireEvent.click(within(search).getByRole('button', { name: M('approve_button') }))
+    await waitFor(() => expect(setStub).toHaveBeenCalledTimes(2), { timeout: 5000 })
+    expect(setStub.mock.calls.map(call => call[2])).toEqual(['search-shown', 'search-now'])
   })
 
   it('moves focus to the next pending Approve after an approve or a skip', async () => {
@@ -502,7 +752,41 @@ describe('turning sharing on', () => {
 
     await waitFor(() => expect(setStub).toHaveBeenCalledTimes(1), { timeout: 5000 })
     expect(order).toEqual(['enable', 'stub:never-set'])
-    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true)
+    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true, undefined, false, true)
+  })
+
+  it('records each server it turns on without a restart, then applies them all once', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: false }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [server({ name: 'one-mcp' }), server({ name: 'two-mcp' }), server({ name: 'three-mcp' })],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockImplementation((async (name: string) => ({
+      name, commands: [['/x']], envs: [[]], complete: true, expected_launch: `${name}-id`,
+    })) as never)
+    const order: string[] = []
+    vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ping_ok: true } as never)
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => {
+      order.push(`stub:${name}`)
+      return { ok: true, name, stub: true, stubbed: [name], applied: false, restart_required: false, apply_deferred: true }
+    }) as never)
+    const apply = vi.spyOn(api, 'mcpGatewayApplyStubs').mockImplementation((async () => {
+      order.push('apply')
+      return { ok: true, applied: true, restart_required: false, stub_servers: ['one-mcp', 'two-mcp', 'three-mcp'] }
+    }) as never)
+
+    mount()
+    const sharing = await findSharing()
+    await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    fireEvent.click(sharing)
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    fireEvent.click(within(dialog).getByRole('button', { name: M('confirm_turn_on') }))
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    // Every write defers its apply; the one apply comes after the last write.
+    expect(order).toEqual(['stub:one-mcp', 'stub:two-mcp', 'stub:three-mcp', 'apply'])
+    for (const name of ['one-mcp', 'two-mcp', 'three-mcp']) {
+      expect(setStub).toHaveBeenCalledWith(name, true, `${name}-id`, true, undefined, false, true)
+    }
   })
 
   it('turning it off writes no per-server choice, so the next on restores them', async () => {

@@ -41,9 +41,16 @@ class _Sessions:
         self.origins: dict[str, ChannelLink] = {}
         self.inbound: set[str] = set()
         self.writes: list[tuple[str, bool]] = []
+        # The legacy ``slack_channel_id`` field, where a channel-born session's
+        # namespaced origin (``feishu:<open_id>``) lives.
+        self.origin_ids: dict[str, str] = {}
+        self.opted_out: set[str] = set()
 
     def mirror_opt_out(self, key: str) -> bool:
-        return False
+        return key in self.opted_out
+
+    def get_slack_link(self, key: str) -> tuple[str, str]:
+        return "", self.origin_ids.get(key, "")
 
     def set_mirror_opt_out(self, key: str, value: bool) -> None:
         pass
@@ -388,3 +395,169 @@ def test_the_cron_leg_signs_the_link_it_reads_from_the_live_origin_record() -> N
     from kiro_crew.dashboard.chat_runner import _resolve_channel_target
 
     assert _resolve_channel_target(_State(_discord(), sessions), KEY, link) is not None
+
+
+class _Slot:
+    """The slice of a chat slot the dashboard-turn mirror leg reads."""
+
+    def __init__(self) -> None:
+        self._session_notice_marks: list[str] = []
+        self._steer_audience_fences: dict[str, Any] = {}
+
+
+def _deliver_and_collect_notices(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    state: _State,
+    slot: _Slot,
+    *,
+    key: str = KEY,
+    origin_paused: bool = False,
+) -> list[dict[str, Any]]:
+    import asyncio
+
+    from kiro_crew.dashboard import chat_runner
+
+    notices: list[dict[str, Any]] = []
+    _floor_monkeypatch.setattr(
+        chat_runner,
+        "append_and_surface",
+        lambda _state, _slot, role, content, cls="", **kw: notices.append(
+            {"role": role, "content": content, **kw}
+        ),
+    )
+    _floor_monkeypatch.setattr(
+        chat_runner, "mirror_is_paused", lambda *_a, origin=False: origin and origin_paused
+    )
+    asyncio.run(chat_runner._deliver_cross_surface_reply(state, key, "an answer", slot=slot))
+    return notices
+
+
+def test_a_legacy_unsigned_row_tells_the_dashboard_chat_once(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unsigned legacy row: the send is still refused, and the chat says so and names the
+    re-link, once, instead of looking like a delivered turn."""
+    sessions = _Sessions()
+    state = _State(_discord(), sessions)
+    sessions.rows[KEY] = ChannelLink("discord", channel_id=OWN_DM)
+    slot = _Slot()
+    notices = _deliver_and_collect_notices(_floor_monkeypatch, state, slot)
+    assert len(notices) == 1
+    assert notices[0]["role"] == "notice"
+    assert "not sent to the linked discord conversation" in notices[0]["content"]
+    assert "send one message from that conversation" in notices[0]["content"]
+    assert OWN_DM not in notices[0]["content"]
+    assert _deliver_and_collect_notices(_floor_monkeypatch, state, slot) == []
+
+
+def test_a_signed_row_shows_no_refusal_notice(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = _Sessions()
+    state = _State(_discord(), sessions)
+    assert bind_origin_mirror(sessions, key=KEY, location=ChannelLink("discord", channel_id=OWN_DM))
+    assert _resolve(state) is not None
+    assert not [
+        n
+        for n in _deliver_and_collect_notices(_floor_monkeypatch, state, _Slot())
+        if n["role"] == "notice"
+    ]
+
+
+def test_a_signed_row_the_roster_refuses_shows_no_refusal_notice(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row verifies, so a refusal for another reason is not blamed on the link."""
+    from kiro_crew.discord.transport import DiscordTransport
+
+    sessions = _Sessions()
+    transport = DiscordTransport(_Client(), allowed_user_ids=["77"], allowed_thread_ids=[])
+    state = _State(transport, sessions)
+    assert bind_origin_mirror(sessions, key=KEY, location=ChannelLink("discord", channel_id=OWN_DM))
+    assert _resolve(state) is None
+    assert _deliver_and_collect_notices(_floor_monkeypatch, state, _Slot()) == []
+
+
+def test_an_unsigned_row_on_an_unregistered_channel_shows_no_notice(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No registered transport: nothing off the row is named in the chat."""
+    sessions = _Sessions()
+    sessions.rows[KEY] = ChannelLink("discord", channel_id=OWN_DM)
+    state = _State(None, sessions)
+    assert _deliver_and_collect_notices(_floor_monkeypatch, state, _Slot()) == []
+
+
+FEISHU_KEY = "feishu:kirocrew:direct:ou_owner"
+
+
+def _feishu_state(sessions: _Sessions, *, registered: bool = True) -> _State:
+    from kiro_crew.feishu.transport import FeishuTransport
+
+    transport = FeishuTransport(_Client(), allowed_open_ids=["ou_owner"]) if registered else None
+    return _State(transport, sessions)
+
+
+def test_a_feishu_dm_with_no_mirror_row_tells_the_dashboard_chat_once(
+    _floor_monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Feishu DM row that never got a mirror row carries only its ``feishu:<open_id>``
+    origin, which the dashboard shows as linked, so a dashboard reply reaches no channel.
+    The chat says so once, the gateway log says so once at WARNING, and the next message
+    from the DM binds the row so the reply resolves a target."""
+    sessions = _Sessions()
+    sessions.origin_ids[FEISHU_KEY] = "feishu:ou_owner"
+    state = _feishu_state(sessions)
+    slot = _Slot()
+    with caplog.at_level(logging.WARNING):
+        notices = _deliver_and_collect_notices(_floor_monkeypatch, state, slot, key=FEISHU_KEY)
+    assert [n["role"] for n in notices] == ["notice"]
+    assert "not sent to the feishu conversation" in notices[0]["content"]
+    assert "One message from that conversation links it" in notices[0]["content"]
+    assert "ou_owner" not in notices[0]["content"]
+    assert [r.levelno for r in caplog.records if "no mirror binding" in r.getMessage()] == [
+        logging.WARNING
+    ]
+    assert _deliver_and_collect_notices(_floor_monkeypatch, state, slot, key=FEISHU_KEY) == []
+    location = ChannelLink("feishu", channel_id="ou_owner")
+    assert bind_origin_mirror(sessions, key=FEISHU_KEY, location=location)
+    assert _resolve(state, FEISHU_KEY) is not None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "dashboard-born",
+        "not running",
+        "muted origin",
+        "opted out",
+        "group chat",
+        "unified",
+        "another channel",
+    ],
+)
+def test_no_unlinked_origin_notice_where_one_message_would_not_link_it(
+    _floor_monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Silent where the session has no Feishu DM origin, or where a message from the
+    conversation would link nothing: the channel is not running, the origin is muted, the
+    conversation opted out, the key is a group chat (an un-mentioned message is ignored)
+    or a unified DM bucket, or the channel is not Feishu."""
+    key = {
+        "dashboard-born": "chat-1-abc",
+        "unified": "unified:kirocrew",
+        "another channel": "discord:kirocrew:direct:42",
+        "group chat": "feishu:kirocrew:forum:oc_team",
+    }.get(case, FEISHU_KEY)
+    sessions = _Sessions()
+    if case == "another channel":
+        sessions.origin_ids[key] = "discord:42"
+    elif case == "group chat":
+        sessions.origin_ids[key] = "feishu:oc_team"
+    elif case != "dashboard-born":
+        sessions.origin_ids[key] = "feishu:ou_owner"
+    if case == "opted out":
+        sessions.opted_out.add(key)
+    state = _feishu_state(sessions, registered=case != "not running")
+    notices = _deliver_and_collect_notices(
+        _floor_monkeypatch, state, _Slot(), key=key, origin_paused=case == "muted origin"
+    )
+    assert notices == []

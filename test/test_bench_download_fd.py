@@ -28,11 +28,13 @@ happens to close one at the same moment).
 
 from __future__ import annotations
 
+import os
 import urllib.error
 from pathlib import Path
 
 import pytest
 
+from kiro_crew import asset_downloader
 from kiro_crew.eval.bench import datasets as _datasets
 from kiro_crew.eval.bench.datasets import CorpusFetchError, _download
 
@@ -123,3 +125,58 @@ def test_the_staging_file_is_not_created_before_the_response_arrives(
     with pytest.raises(CorpusFetchError):
         _download("https://x.invalid/c.json", dest)
     assert seen["part_existed"] is False
+
+
+class _Body:
+    """A response body; *during* runs once, on the first read."""
+
+    def __init__(self, during) -> None:  # noqa: ANN001
+        self._during, self._data = during, b"corpus bytes"
+
+    def read(self, *_a: object) -> bytes:
+        if self._during is not None:
+            during, self._during = self._during, None
+            during()
+        chunk, self._data = self._data, b""
+        return chunk
+
+    def __enter__(self) -> "_Body":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _staged(dest: Path) -> list[Path]:
+    return [p for p in dest.parent.iterdir() if p.name.endswith(".part")]
+
+
+def test_a_connection_reset_mid_body_leaves_no_staging_file(tmp_path: Path, monkeypatch) -> None:
+    dest, seen = tmp_path / "corpus.json", []
+
+    def _reset() -> None:
+        seen.extend(_staged(dest))
+        raise ConnectionResetError("reset by peer")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _Body(_reset))
+    with pytest.raises(ConnectionResetError):
+        _download("https://x.invalid/c.json", dest)
+    assert len(seen) == 1 and list(tmp_path.iterdir()) == []
+
+
+def test_a_running_fetch_keeps_its_file_through_another_fetchs_sweep(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The age rule is turned off here, so only the running fetch's lock keeps its file."""
+    dest, live = tmp_path / "corpus.json", []
+    monkeypatch.setattr(asset_downloader, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+
+    def _another_process_sweeps() -> None:
+        _datasets._remove_stale_staging(dest)
+        live.extend(_staged(dest))
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _Body(_another_process_sweeps))
+    _download("https://x.invalid/c.json", dest)
+
+    assert [p.name for p in live] == [f"{dest.name}.{os.getpid()}.part"]
+    assert list(tmp_path.iterdir()) == [dest]

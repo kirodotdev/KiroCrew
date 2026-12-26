@@ -28,14 +28,8 @@
 #     backend's own reader are the whole hand-off; electron-builder moving or
 #     altering the staged tree would otherwise be seen only by an opted-in user
 #     starting a session.
-#   * Only for a build made with BUNDLE_KIRO_CLI=1 (off by default; the shipped
-#     app detects the user's own kiro-cli): the staged kiro-cli-chat is in the
-#     installed tree and reports the pinned release from
-#     packaging/kiro-cli-version, the Electron supervisor's hand-off
-#     (gateway-env.js: stat, run `--version`, then export
-#     KIROCREW_BUNDLED_KIRO_DIR + KIRO_NO_AUTO_UPDATE) reached the gateway
-#     child, the launch log carries no probe fall-through line, and the
-#     installed `kirocrew doctor` resolves that copy on its kiro-cli row.
+#   * that the installed tree carries NO kiro-cli: every chat runs the KAS
+#     engine above.
 #
 # WHAT IS DELIBERATELY NOT ASSERTED: code signature and notarization. This job
 # runs on the UNSIGNED build (the sign job is a later, release-only stage), so
@@ -43,8 +37,6 @@
 # Gatekeeper.
 #
 # Usage: smoke-macos-install.sh <dist-dir>
-#   BUNDLE_KIRO_CLI=1 turns the bundled-kiro-cli assertions on, for a DMG built
-#   with the same opt-in. The default matches the build's default: off.
 #   BUNDLE_KAS=0 skips the bundled-KAS-engine assertions (the build's
 #   `BUNDLE_KAS=0` opt-out ships no root for the shell to export).
 set -euo pipefail
@@ -64,7 +56,10 @@ MAX_CLI_SECONDS=120
 
 # Run a command under a ceiling and print its combined output. macOS ships no
 # coreutils `timeout`, so the bound is a background run plus a poll; a command
-# that overruns is killed and reported by name instead of hanging the job.
+# that overruns is killed and reported by name instead of hanging the job. It
+# returns 0 whatever the command exited with (callers assert text, not status);
+# that exit status is left in BOUNDED_STATUS.
+BOUNDED_STATUS=0
 bounded() {
   local limit="$1" what="$2"; shift 2
   local out pid waited=0
@@ -79,7 +74,8 @@ bounded() {
     fi
     sleep 1; waited=$((waited + 1))
   done
-  wait "$pid" || true
+  BOUNDED_STATUS=0
+  wait "$pid" || BOUNDED_STATUS=$?
   cat "$out"
 }
 
@@ -203,24 +199,13 @@ else
   esac
 fi
 
-# --- 3. The bundled kiro-cli, in the INSTALLED tree (BUNDLE_KIRO_CLI=1 only). --
-BUNDLED_DIR="$RESOURCES/backend-dist/kiro-cli"
-BUNDLED="$BUNDLED_DIR/kiro-cli-chat"
-if [ "${BUNDLE_KIRO_CLI:-0}" != "1" ]; then
-  echo "▶ Bundled kiro-cli: not part of this build (BUNDLE_KIRO_CLI=1 asserts one)"
-  test -e "$BUNDLED_DIR" && { echo "ERROR: installed tree carries a bundled kiro-cli at $BUNDLED_DIR but the build was not asked for one" >&2; exit 1; }
-else
-  PIN="$(tr -d '[:space:]' < "$REPO_ROOT/packaging/kiro-cli-version")"
-  test -x "$BUNDLED" || { echo "ERROR: installed tree carries no bundled kiro-cli at $BUNDLED (pin $PIN)" >&2; exit 1; }
-  # Explicit, credential-free environment, the same shape the build's probes use.
-  kiro_version="$(bounded "$MAX_CLI_SECONDS" "bundled kiro-cli --version" \
-    env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin KIRO_NO_AUTO_UPDATE=1 "$BUNDLED" --version | tail -1)"
-  echo "▶ Installed bundled kiro-cli reports: $kiro_version"
-  case "$kiro_version" in
-    *"$PIN"*) ;;
-    *) echo "ERROR: bundled kiro-cli reported '$kiro_version' but packaging/kiro-cli-version pins $PIN" >&2; exit 1 ;;
-  esac
+# --- 3. No kiro-cli in the INSTALLED tree. ----------------------------------
+STAGED_KIRO_DIR="$RESOURCES/backend-dist/kiro-cli"
+if test -e "$STAGED_KIRO_DIR"; then
+  echo "ERROR: installed tree carries a kiro-cli at $STAGED_KIRO_DIR; the app ships none" >&2
+  exit 1
 fi
+echo "▶ Installed tree carries no kiro-cli"
 
 # --- 4. Launch the REAL app; its supervisor boots the packaged gateway. -------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
@@ -235,6 +220,69 @@ KIROCREW_HOME="$HOME_DIR" KIROCREW_PORT="$PORT" KIROCREW_SKIP_MODEL_DOWNLOAD=1 \
   "$APP_BIN" >"$APP_OUT" 2>"$APP_ERR" &
 APP_PID=$!
 echo "▶ Launched $EXECUTABLE (pid $APP_PID) with KIROCREW_PORT=$PORT"
+
+# An LTS build (release-lts.yml sets KIROCREW_BUILD_EDITION=lts) refuses to start
+# with nobody signed in, and the smoke has no sign-in. So for LTS the assertion is
+# the refusal itself: the app's gateway logs `LTS boot refused` to the launch log
+# and never answers /api/health. The installed layout above is checked the same.
+LTS_REFUSAL="LTS boot refused"
+launch_log() { find "$HOME/Library/Logs" -maxdepth 2 -name gateway-launch.log 2>/dev/null | head -1; }
+if [ "${KIROCREW_BUILD_EDITION:-}" = lts ]; then
+  refused=0
+  started=$(date +%s)
+  while :; do
+    if curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null; then
+      echo "ERROR: the signed-out LTS app's gateway answered /api/health; the LTS gate let it start" >&2
+      break
+    fi
+    LAUNCH_LOG="$(launch_log)"
+    if [ -n "$LAUNCH_LOG" ] && grep -qF "$LTS_REFUSAL" "$LAUNCH_LOG"; then
+      refused=1
+      break
+    fi
+    if [ $(( $(date +%s) - started )) -ge "$MAX_HEALTH_SECONDS" ]; then
+      echo "ERROR: the signed-out LTS app's gateway did not log '$LTS_REFUSAL' within ${MAX_HEALTH_SECONDS}s" >&2
+      break
+    fi
+    sleep 2
+  done
+  if [ "$refused" -ne 1 ]; then
+    echo "app stdout tail:"; tail -n 40 "$APP_OUT" || true
+    echo "app stderr tail:"; tail -n 40 "$APP_ERR" || true
+    [ -n "${LAUNCH_LOG:-}" ] && { echo "gateway-launch.log tail:"; tail -n 40 "$LAUNCH_LOG"; }
+    exit 1
+  fi
+  echo "▶ Signed-out LTS app's gateway refused to start in $(( $(date +%s) - started ))s, as it must"
+  # The installed CLI is gated the same way: signed out, it boots no platform.
+  kas_status_out="$LOG_DIR/kas-status.out"
+  # Not in a subshell or pipe, so BOUNDED_STATUS is still this run's; a timeout
+  # returns 124 without setting it, which counts as no refusal.
+  kas_status_exit=0
+  KIROCREW_HOME="$HOME_DIR" KIROCREW_SKIP_MODEL_DOWNLOAD=1 \
+    bounded "$MAX_CLI_SECONDS" "installed kirocrew kas status" \
+    "$LAUNCHER" kas status >"$kas_status_out" 2>&1 || kas_status_exit=$?
+  [ "$kas_status_exit" -eq 0 ] && kas_status_exit=$BOUNDED_STATUS
+  if [ "$kas_status_exit" -eq 0 ] || ! grep -qF "$LTS_REFUSAL" "$kas_status_out"; then
+    echo "ERROR: the signed-out LTS kirocrew kas status did not refuse with '$LTS_REFUSAL' (exit $kas_status_exit)" >&2
+    tail -n 40 "$kas_status_out" >&2
+    exit 1
+  fi
+  echo "▶ Signed-out LTS kas status refused (exit $kas_status_exit), as it must"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "**macOS install-and-launch smoke** ($APP_NAME, LTS)"
+      echo
+      echo "| Step | Result |"
+      echo "| --- | --- |"
+      echo "| DMG mount + copy | $APP_NAME |"
+      echo "| Installed launcher | $launcher_version |"
+      echo "| App launch -> signed-out refusal | $(( $(date +%s) - started ))s (ceiling ${MAX_HEALTH_SECONDS}s) |"
+      echo "| kas status signed out | refused (exit $kas_status_exit) |"
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+  echo "macOS install-and-launch smoke passed for '$APP_NAME' (LTS, signed-out refusal)."
+  exit 0
+fi
 
 healthy=0
 started=$(date +%s)
@@ -271,38 +319,6 @@ gateway_pid="$(for pid in $(smoke_gateway_pids); do
 done)"
 test -n "$gateway_pid" || { echo "ERROR: no gateway child with KIROCREW_HOME=$HOME_DIR found" >&2; ps -axo pid=,command= | grep -i kiro | head -20 >&2; exit 1; }
 child_env="$(ps eww -p "$gateway_pid")"
-
-if [ "${BUNDLE_KIRO_CLI:-0}" = "1" ]; then
-  case "$child_env" in
-    *"KIROCREW_BUNDLED_KIRO_DIR=$BUNDLED_DIR"*) echo "▶ Gateway child (pid $gateway_pid) carries KIROCREW_BUNDLED_KIRO_DIR=$BUNDLED_DIR" ;;
-    *) echo "ERROR: gateway child (pid $gateway_pid) was not handed the bundled kiro-cli directory" >&2
-       [ -n "$LAUNCH_LOG" ] && { echo "gateway-launch.log tail:"; tail -n 40 "$LAUNCH_LOG"; }
-       exit 1 ;;
-  esac
-  case "$child_env" in
-    *"KIRO_NO_AUTO_UPDATE=1"*) echo "▶ Gateway child carries KIRO_NO_AUTO_UPDATE=1" ;;
-    *) echo "ERROR: gateway child lacks KIRO_NO_AUTO_UPDATE=1" >&2; exit 1 ;;
-  esac
-  if [ -n "$LAUNCH_LOG" ] && grep -q "does not run here" "$LAUNCH_LOG"; then
-    echo "ERROR: the shell's runnability probe rejected the bundled kiro-cli:" >&2
-    grep "does not run here" "$LAUNCH_LOG" >&2
-    exit 1
-  fi
-
-  # The installed doctor resolves the same copy on its kiro-cli row. Text is
-  # asserted, not the exit code: doctor also reports runner facts it fails on.
-  doctor_out="$LOG_DIR/doctor.out"
-  KIROCREW_HOME="$HOME_DIR" KIROCREW_BUNDLED_KIRO_DIR="$BUNDLED_DIR" KIRO_NO_AUTO_UPDATE=1 \
-    KIROCREW_SKIP_MODEL_DOWNLOAD=1 bounded "$MAX_HEALTH_SECONDS" "installed kirocrew doctor" \
-    "$LAUNCHER" doctor >"$doctor_out" 2>&1 || true
-  kiro_row="$(grep -E '^\s*kiro-cli:' "$doctor_out" | head -1 || true)"
-  echo "▶ Installed doctor kiro-cli row: $kiro_row"
-  case "$kiro_row" in
-    *"$BUNDLED"*) ;;
-    *) echo "ERROR: installed kirocrew doctor did not resolve the bundled kiro-cli at $BUNDLED" >&2
-       tail -n 40 "$doctor_out" >&2; exit 1 ;;
-  esac
-fi
 
 kas_status_row=""
 if [ "${BUNDLE_KAS:-1}" != "0" ]; then
@@ -352,7 +368,6 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| --- | --- |"
     echo "| DMG mount + copy | $APP_NAME |"
     echo "| Installed launcher | $launcher_version |"
-    echo "| Bundled kiro-cli | ${kiro_version:-none (the app detects the user's own kiro-cli)} |"
     echo "| Bundled KAS engine | ${kas_status_row:-skipped (BUNDLE_KAS=0)} |"
     echo "| App launch -> /api/health | $(( $(date +%s) - started ))s (ceiling ${MAX_HEALTH_SECONDS}s) |"
   } >> "$GITHUB_STEP_SUMMARY"

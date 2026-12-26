@@ -1,4 +1,9 @@
-"""Installed kiro-cli agents: ``GET /api/agents/installed`` and ``POST /api/agents/sync``, which enrolls installed templates into ``config.json``."""
+"""Installed kiro-cli agents: ``GET /api/agents/installed`` and ``POST /api/agents/sync``.
+
+The sync enrolls installed templates into ``config.json``, except Kiro Crew's own
+runtime specs: the ``kirocrew`` source, every other managed spec
+(``kirocrew_owned``) and the generated internal specs (``is_internal_agent_spec``).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         KiroCrewAgentConfig,
         KiroCrewConfig,
+        PendingEditBlocksSave,
         UnknownMemoryStore,
         _drained_to_thread,
         _get_config_lock,
@@ -20,10 +26,12 @@ if TYPE_CHECKING:
         _read_agent_spec,
         _remove_member_leftovers,
         _require_owner,
+        _revoke_bot_messaging_keys,
         _sel,
         _spec_stem_on_disk,
         coerce_dict_section,
         discovery_executor,
+        is_internal_agent_spec,
         kiro_agents_dir_path,
         list_agents,
         logger,
@@ -132,6 +140,15 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                 # only fires for an ORPHANED copy (owner crew deleted) — which
                 # must not resurrect as a ghost agent.
                 and not disc.private_to
+                # Kiro Crew's own runtime specs are templates the runtime
+                # spawns, not Bots: the managed helper specs discovery labels
+                # ``builtin`` (``kirocrew_owned``) and the generated specs a
+                # side turn or skill view runs under. A row for one would sit
+                # on the shared ``default`` memory store as a Bot nobody
+                # created, and the startup prune never removes a
+                # ``kirocrew_owned`` row.
+                and not disc.kirocrew_owned
+                and not is_internal_agent_spec(disc)
             ):
                 # EXECUTABLE INVARIANT enforcement (mirrors the seam-boundary
                 # LIVENESS bound in platform.capability_bound —
@@ -247,6 +264,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
 
             def _write_sync() -> tuple[list[str], list[str], list[str]]:
                 retired_stores: list[str] = []
+                kept_stores: list[str | None] = []
                 # The names _mutate REALLY deleted -- a subset of the snapshot
                 # candidates, because an entry edited between the snapshot and
                 # the lock hold survives (see the comment inside _mutate).
@@ -300,6 +318,9 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                                         f"memory store {store_name!r} ownership changed concurrently"
                                     )
                                 retired_stores.append(store_name)
+                                from kiro_crew.member_memory_adopt import stamp_former_owner
+
+                                kept_stores.append(stamp_former_owner(doc, snap_entry, aname))
                             del agents[aname]
                             deleted_names.append(aname)
                             changed = True
@@ -312,11 +333,23 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                     # deleted: a snapshot candidate that survived (edited
                     # concurrently) keeps its team. Best-effort: the list route
                     # reconciles against the registry anyway.
+                    from kiro_crew.dashboard import crew_api_bot_wake_view
+                    from kiro_crew.member_memory_adopt import stop_copies_of_deleted
+
                     for deleted_name in deleted_names:
                         teams_mod.drop_member(deleted_name)
+                        # A replacement Bot must not inherit this name's wakes.
+                        # Still under the namespace lock, after the write committed.
+                        crew_api_bot_wake_view.forget_bot(deleted_name)
+                    # And the copies into their kept stores, after the commit.
+                    for store in kept_stores:
+                        stop_copies_of_deleted(store)
 
                 with memory_store_namespace_lock():
-                    update_config_locked(mutate=_mutate, after_write=_drop_pruned)
+                    # Uninstalling a package can take every Bot it brought at once.
+                    update_config_locked(
+                        mutate=_mutate, after_write=_drop_pruned, allow_bot_loss=True
+                    )
                 from kiro_crew.context import release_cached_memory_store
 
                 for store_name in retired_stores:
@@ -350,6 +383,9 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                 )
             except Exception:
                 logger.warning("SEL logging failed for config save failure", exc_info=True)
+            if isinstance(exc, PendingEditBlocksSave):
+                # A pending config.json change: the dashboard chain answers it 409.
+                raise
             return web.json_response(
                 {"ok": False, "error": "config save failed", "synced": []}, status=500
             )
@@ -361,14 +397,23 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
         if deleted_names:
             captured = copy.copy(cfg)
             captured.agents = {**cfg.agents, **{n: prune_records[n] for n in deleted_names}}
-            crons = getattr(request.app.get("state"), "crons", None)
+            state = request.app.get("state")
+            crons = getattr(state, "crons", None)
+            sessions = getattr(state, "sessions", None)
             for gone in deleted_names:
                 leftovers = await _remove_member_leftovers(
-                    gone, captured, prune_records[gone].kiro_agent, crons, "agent_sync"
+                    gone,
+                    captured,
+                    prune_records[gone].kiro_agent,
+                    crons,
+                    "agent_sync",
+                    sessions,
+                    state=state,
                 )
                 for outcome, kind, _detail in leftovers:
                     if outcome == "failed":
                         logger.warning("sync: could not remove the %s of %r", kind, gone)
+                await _revoke_bot_messaging_keys(gone, captured)
         try:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),

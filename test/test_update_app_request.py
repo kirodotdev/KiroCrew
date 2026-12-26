@@ -53,6 +53,8 @@ def _request(
     req.transport.get_extra_info = lambda key, default=None: default
     state = MagicMock()
     state._background_tasks = set()
+    # DashboardState starts with no committed ``restart --when-idle`` hold.
+    state._restart_commit_hold = None
     req.app = {"state": state}
     return req
 
@@ -259,6 +261,7 @@ class TestArmPackagedApp:
         assert kind == "update"
         assert "0.6.0" in text and "Settings" in text
         assert state.notify.call_args.kwargs["url"] == "/settings/about"
+        assert state.notify.call_args.kwargs["waits_on_person"] is True
 
     async def test_re_arming_the_same_ask_does_not_notify_again(self, packaged) -> None:
         first = _request({"version": "0.6.0"}, headers={"X-Session-Key": "chat-42"})
@@ -562,5 +565,5 @@ class TestCliApprove:
 
         assert exc.value.code == 1
         assert tcp_calls == [], "a stale socket must not fall back to TCP with the nonce+secret"
-        out = capsys.readouterr().out
-        assert "not running" in out
+        err = capsys.readouterr().err
+        assert "not running" in err

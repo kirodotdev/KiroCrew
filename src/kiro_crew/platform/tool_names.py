@@ -120,7 +120,16 @@ def kas_verified_releases() -> str:
 #: ``invoke_sub_agent`` (capability ``subagent``). Without the row a spec that
 #: lists ``use_subagent`` got no sub-agent tool on KAS, so it could not delegate
 #: to the agents its ``toolsSettings.subagent.availableAgents`` names.
+#:
+#: ``execute_bash`` is a KAS id too, but KAS splits kiro-cli's shell in two: the
+#: command runner and a separate tool that starts, reads and stops a long-running
+#: command (``control_bash_process``, or ``control_pwsh_process`` on a Windows
+#: shell; the fixture's ``process_control`` list). Without the row a spec that
+#: names ``execute_bash`` -- every Bot worker -- could run a command on KAS but
+#: never keep a dev server up while it works. Both ids are listed because the
+#: engine picks one by the session's shell; the gate reads both as the shell.
 KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME: dict[str, tuple[str, ...]] = {
+    "execute_bash": ("control_bash_process", "control_pwsh_process"),
     "fs_read": ("read_file", "list_directory"),
     "glob": ("file_search",),
     "grep": ("grep_search",),
@@ -154,13 +163,16 @@ KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME: dict[str, tuple[str, ...]] = {
 #: (``permission_requests._is_kas_remote_builtin``), so adding one widens
 #: that check too.
 KIRO_CLI_NAME_BY_KAS_TOOL: dict[str, str] = {
+    # First, so the derived ``execute_bash`` row (``kas_tool_rows``) still leads
+    # with the shell's own id: a PostToolUse call that stated no id falls back to
+    # that row's first entry (``spec_hooks``), and it must stay ``run_command``.
+    "run_command": "execute_bash",
     **{
         kas_id: kiro_cli_name
         for kiro_cli_name, family in KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME.items()
         for kas_id in family
     },
     "delete_file": "fs_write",
-    "run_command": "execute_bash",
 }
 
 #: KAS ids whose policy alias may DENY the call but never ADMIT it.
@@ -174,7 +186,15 @@ KIRO_CLI_NAME_BY_KAS_TOOL: dict[str, str] = {
 #: the same line -- an allow-mode ``tools: ["fs_write"]`` written for kiro-cli
 #: must not become a deletion grant on KAS. A deny under ``fs_write`` still
 #: reaches it, because an operator who denied writes denied deletes.
-POLICY_ALIAS_DENY_ONLY_IDS: frozenset[str] = frozenset({"delete_file"})
+#:
+#: The process-control tools are deny-only for a different reason: they are
+#: mounted beside ``execute_bash``, but their ``start`` runs a command the
+#: shell's command checks (``allowedCommands``, the recovered-command row) do not
+#: read. So a deny under ``execute_bash`` reaches them, and an ``execute_bash``
+#: grant leaves them at the prompt, as it did before they were mounted.
+POLICY_ALIAS_DENY_ONLY_IDS: frozenset[str] = frozenset(
+    {"delete_file", "control_bash_process", "control_pwsh_process"}
+)
 
 #: kiro-cli's short spelling of a built-in -> the name a spec or a rule is written in.
 #:
@@ -439,3 +459,23 @@ def policy_alias_split(identity: str) -> tuple[tuple[str, ...], tuple[str, ...]]
     if identity in POLICY_ALIAS_DENY_ONLY_IDS:
         return (), aliases
     return aliases, ()
+
+
+def builtin_names(raw: str) -> tuple[str, ...]:
+    """Every name a built-in call stamped *raw* answers to.
+
+    Its stamped id, kiro-cli's spelling of that id (``shell`` -> ``execute_bash``),
+    the kiro-cli policy names that are the SAME work (``read_file`` -> ``fs_read``),
+    and for a shell call both of KAS's shell tools. A deny-only alias is left out:
+    ``delete_file`` is governed under ``fs_write`` but a ``fs_write`` grant never
+    mounted it, so it never approves it. Shared by the gate's grant tiers and every
+    ``hooks.confirm_tools`` match on a built-in.
+    """
+    names = [raw, KIRO_TOOL_ALIASES.get(raw, raw)]
+    may_admit, _deny_only = policy_alias_split(raw)
+    names.extend(may_admit)
+    if "execute_bash" in names:
+        # KAS's one built-in alias pair: both shell tools reach the permission
+        # frame as ``run_command``, so a grant of either names this call.
+        names.append("execute_pwsh")
+    return tuple(dict.fromkeys(n for n in names if n))

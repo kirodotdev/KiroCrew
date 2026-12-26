@@ -3,8 +3,8 @@ title: Crash-only session trust — "Trust this session" survives a restart nobo
 status: draft
 author: billygerhard
 created: 2026-10-01
-last-audited: 2026-10-01
-audited-at: 8ae5dff6ee
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: 15903
 implementation-prs: [15894]
 tracking-issues: [15892, 6379]
@@ -46,8 +46,6 @@ for:
 
 - the loop-stall watchdog's dump-then-exit, typically after the host swaps under
   memory pressure;
-- the stale-asset watchdog's self-restart after an install update prunes the
-  running build;
 - an OOM kill or another crash.
 
 The supervisor relaunches the gateway and the chats come back untrusted.
@@ -96,15 +94,16 @@ status. `_shutdown_and_exit` in `slack/gateway_runtime/exit_path.py` exits **0**
 stop: SIGTERM or SIGINT (`kirocrew stop`, `kirocrew restart`, Ctrl-C,
 `systemctl stop`, and the SIGTERM a host reboot delivers) and the owner shutdown
 route. Every self-initiated shutdown that exists to be relaunched exits non-zero
-so a restart-on-failure supervisor brings it back. That includes the stale-asset
-watchdog (`STALE_ASSET_EXIT_CODE = 75`) and the listener guard.
+so a restart-on-failure supervisor brings it back. That includes the listener guard.
+The stale-asset watchdog no longer ends a running gateway: it keeps serving and
+shows a restart notice, so no update path exits the process on its own.
 
 | Exit | Exit status | Trust |
 |---|---|---|
 | `kirocrew stop` / `restart`, Ctrl-C, `systemctl stop`, host reboot, owner shutdown route (including the desktop app's stop before it installs an update) | 0 | **cleared** |
 | Second signal (force exit) | 0 | **cleared**: the first signal already wrote the owner-stop marker; the force exit never waits, and holds once if that marker is not down yet |
 | Dashboard Restart button, an applied in-app update (`_restart_gateway`, which `os.execv`s in place) | none: the image is replaced | **cleared** before sessions drain; the restart is refused if the clear fails |
-| Slack owner `/kirocrew restart` (exits non-zero for the supervisor) | non-zero | **cleared** first; the restart is refused if the clear fails |
+| Slack owner `/kirocrew restart` (exits non-zero for the service manager; a gateway it did not launch re-execs in place, as the row above) | non-zero, or none when it re-execs | **cleared** first; the restart is refused if the clear fails |
 | `kirocrew stop` / `restart` on Windows (`taskkill /T /F`, no signal delivered) | none | **cleared**: the CLI leaves the owner-stop marker before the kill, and takes it back only if no kill landed; if it cannot write the marker it warns and stops anyway |
 | `kirocrew restart` after a crash (nothing running to clear its own record, or a crashed service unit the manager restarts) | the crashed gateway's | **cleared**: the CLI writes the owner-stop marker before it starts (refusing if it cannot while a record exists), and takes back one it wrote only if the restart fails before it delivered any stop while the gateway it found still holds the lock (a gateway still shutting down past the timeout keeps it) |
 | Stale-asset self-restart, listener-guard self-restart | non-zero | kept |
@@ -283,12 +282,11 @@ malformed or wrong-version record restores nothing and tells the owner so.
 
 ## Open questions
 
-1. Should an automatic self-update restart count as an owner stop? It depends on
-   the route. The desktop app stops the gateway through the owner shutdown route
-   before installing (exit 0), and an applied in-app update restarts in place;
-   both are owner actions and both clear trust. The stale-asset self-restart,
-   which follows an install the gateway did not start, exits non-zero and keeps
-   it. The question is whether that last route should agree with the others.
+1. Does an update-driven restart count as an owner stop? Yes, on every route
+   that exists now. No update restarts a running gateway by itself: the desktop
+   app stops the gateway through the owner shutdown route and applies the update
+   at its quit (exit 0), and a standalone gateway applies an armed update at its
+   next start. Both follow an action by the owner and clear trust.
 2. Should the dashboard show which chats had trust restored after a crash? This
    design only audits it. A one-line notice would make the carry-over visible
    without requiring an action.

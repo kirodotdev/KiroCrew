@@ -58,7 +58,9 @@ printf '%s\\n' "${*//$'\\n'/<NL>}" >> "$GH_LOG"
 case "$1" in
   api)
     if [ "$STUB_HEAD_SHA" = "UNREADABLE" ]; then
-      echo "stub: head unreadable" >&2
+      # As the real CLI answers a non-2xx: the error body on stdout, exit 1.
+      printf '%s' '{"message":"Server Error","status":"500"}'
+      echo "gh: Server Error (HTTP 500)" >&2
       exit 1
     fi
     printf '%s\\n' "$STUB_HEAD_SHA"
@@ -415,6 +417,8 @@ class TestGateParityWithCi:
         {
             "check_brand_name.py",
             "check_comment_history.py",
+            "check_emoji_icons.py",
+            "check_min_text_size.py",
             "check_focus_cue.py",
             "check_harness_parity.py",
             # Only added lines are enforced; the whole-tree backlog is a report.
@@ -423,6 +427,10 @@ class TestGateParityWithCi:
             # Compares the base ref's ledger entries with the head's, so main's
             # own tree has nothing to be judged against.
             "check_decisions_history.py",
+            # Compares the base ref's level files with the head's, the same way.
+            "check_app_sdk_level_files.py",
+            # Compares the metric manifest with its copy at the base ref.
+            "check_metrics_schema_history.py",
             "check_per_file_coverage.py",
             # Consumes the `integration` job's route-hit dumps, which this lane never produces.
             "check_integration_route_coverage.py",

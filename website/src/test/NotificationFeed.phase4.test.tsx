@@ -17,7 +17,7 @@ vi.mock('../api/client', () => ({
     notifications: vi.fn().mockResolvedValue({ notifications: [] }),
     ackNotification: vi.fn().mockResolvedValue({}),
     deleteNotification: (...args: unknown[]) => mockDeleteNotification(...args),
-    resolveApproval: (...args: unknown[]) => mockResolveApproval(...args),
+    decideApproval: (...args: unknown[]) => mockResolveApproval(...args),
     updateNotificationChannelSettings: vi.fn().mockResolvedValue({}),
   },
 }))
@@ -56,8 +56,9 @@ describe('safeInternalUrl (RFC Phase 4 security)', () => {
 describe('NotificationFeed Phase 4: inline approval actions', () => {
   const approval = mkN({
     ts: '1', kind: 'approval', title: 'Tool approval: shell',
-    approval_id: 'apr-123', priority: 'critical',
+    approval_id: 'apr-123', approval_instance: 'inst-123', priority: 'critical',
   })
+  const target = { origin: 'coordinator', id: 'apr-123', slot: '', instance: 'inst-123' }
 
   it('renders Approve/Reject on unacked approval rows', () => {
     renderFeed([approval])
@@ -70,7 +71,17 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Approve/ }))
     })
-    expect(mockResolveApproval).toHaveBeenCalledWith('apr-123', 'approve')
+    expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
+  })
+
+  it.each(['panel', 'mac'] as const)('names what a yes covers for the rest of the session (%s)', async (variant) => {
+    renderFeed([mkN({ ...approval, session_allow: 'aws ec2' })], variant)
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    await act(async () => {
+      expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
+    })
+    expect(mockResolveApproval).toHaveBeenCalledWith({ ...target, scope: 'session' }, 'approve')
   })
 
   it('one-click reject resolves via the approvals endpoint', async () => {
@@ -78,12 +89,19 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Reject/ }))
     })
-    expect(mockResolveApproval).toHaveBeenCalledWith('apr-123', 'reject')
+    expect(mockResolveApproval).toHaveBeenCalledWith(target, 'reject')
   })
 
   it("a crew member's approval row offers no Approve or Reject: only its conductor's card decides it", () => {
     renderFeed([mkN({ ...approval, slot: 'root', crew_member: 'w1', title: 'Flag A needs approval' })])
     expect(screen.getByText('Flag A needs approval')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
+  })
+
+  it("a sub-agent's override card note offers no Approve or Reject: only its session's override choices answer it", () => {
+    renderFeed([mkN({ ...approval, slot: 'root', deny_override: true, title: 'chmod needs approval' })])
+    expect(screen.getByText('chmod needs approval')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
   })
@@ -130,16 +148,6 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     renderFeed([mkN({ ...approval, body: { raw: 1 } as unknown as string })])
     expect(screen.getByTestId('approval-body').textContent).toBe('')
     expect(screen.getByRole('button', { name: /Approve/ })).toBeTruthy()
-  })
-
-  it('the command awaiting authorization carries no edit affordance', () => {
-    // EditableCodeBlock's scratch editor edits a local copy that is never
-    // written back; beside Approve that would let a reader authorize the
-    // original command while looking at their edit.
-    const body = approvalNotificationBody('agent', 'echo safe\nrm -rf target', 'clean up')
-    renderFeed([mkN({ ...approval, body })])
-    expect(screen.getByTestId('approval-body').querySelector('.code-block')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
   })
 })
 

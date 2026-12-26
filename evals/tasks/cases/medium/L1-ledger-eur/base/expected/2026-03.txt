@@ -1,0 +1,4 @@
+invoices 11
+credits 2
+EUR net 2259.55 tax 426.33 gross 2685.88
+USD net 1375.69 tax 124.01 gross 1499.70

@@ -50,17 +50,23 @@ const STACK = /<div ref=\{composerBandRef\} className="([^"]*)" data-testid="com
 /** Every component the stack renders, paired with the z-index its own outermost
  *  wrapper declares. Each value is read out of that component's real source. */
 const CHILDREN: Record<string, RegExp> = {
+  McpLoadingBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   TaskProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
-  SubagentProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
+  // The merged sub-agent and background-task pane; with no task it renders the
+  // sub-agent chip alone, whose own layer is pinned below.
+  ActivityDock: /<div className=\{`px-4 mx-auto w-full relative z-\[(\d+)\]\$\{shown \? '' : ' hidden'\}`\} style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\} data-testid=\{ours \? 'activity-dock' : undefined\}>/,
   WorkflowProgressBar: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   SubagentDeliveryProgress: /className="relative z-\[(\d+)\] mx-auto w-full px-4"/,
+  KiroSignInPrompt: /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/,
   QueueStack: /className="px-4 mx-auto w-full relative" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)', zIndex: (\d+) \}\}/,
 }
 const FILES: Record<keyof typeof CHILDREN | string, string> = {
+  McpLoadingBar: 'pages/chat/McpLoadingBar.tsx',
   TaskProgressBar: 'pages/chat/TaskProgressBar.tsx',
-  SubagentProgressBar: 'pages/chat/SubagentProgressBar.tsx',
+  ActivityDock: 'pages/chat/backgroundTasks/ActivityDock.tsx',
   WorkflowProgressBar: 'pages/chat/WorkflowProgressBar.tsx',
   SubagentDeliveryProgress: 'components/QueueStack.tsx',
+  KiroSignInPrompt: 'components/KiroSignInPrompt.tsx',
   QueueStack: 'components/QueueStack.tsx',
 }
 
@@ -86,6 +92,12 @@ describe('composer dock layering', () => {
       expect(Number(m![1])).toBeGreaterThan(0)
     })
   }
+
+  it('keeps the sub-agent chip its own layer, which ActivityDock renders alone', () => {
+    const m = /<div className="px-4 mx-auto w-full relative z-\[(\d+)\]" style=\{\{ maxWidth: 'var\(--mc-content-width, 900px\)' \}\}>/.exec(SRC('pages/chat/SubagentProgressBar.tsx'))
+    expect(m).not.toBeNull()
+    expect(Number(m![1])).toBeGreaterThan(0)
+  })
 
   it('keeps QueueStack below the composer, so its fuse slides under the input box', () => {
     // Deliberately not asserted for the rest: they end where the composer

@@ -10,10 +10,9 @@ Focus areas, all confirmed uncovered before this file existed:
   sleeping) — unidentified vs identified pings, the dashboard's early-end
   handshake, keepalive failure, and cancellation,
 * the ``spawn_status`` / ``learn_add`` / ``learn_list`` / ``learn_remove`` /
-  ``task_run`` / ``ops_mission_control_api`` tool bodies,
-* small helpers: ``_redact_json_strings``, ``_autonudge_binding_key``,
-  ``_casefold_match_span``'s expanding-fold fallbacks, ``_crew_machine_markers``,
-  ``_crew_public_text`` and ``_crew_identity``.
+  ``task_run`` tool bodies,
+* small helpers: ``_autonudge_binding_key`` and ``_casefold_match_span``'s
+  expanding-fold fallbacks.
 
 Every HTTP call is mocked at mcp_core's own ``_get`` / ``_post`` / ``_delete``
 seams; nothing here touches the network, a gateway, a subprocess, the sandbox,
@@ -27,20 +26,17 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, platform_compat
 from kiro_crew.mcp_core import (
     _audit_governance_deny,
     _autonudge_binding_key,
     _call_tool_inner,
     _casefold_match_span,
-    _crew_identity,
-    _crew_machine_markers,
-    _crew_public_text,
     _deny_channel_agent_dispatch,
     _deny_channel_agent_messaging,
     _governance_app,
-    _redact_json_strings,
     _resolve_artifact_folder_id,
     _vet_channel_governance,
     _vet_memory_writes_governance,
@@ -49,6 +45,8 @@ from kiro_crew.mcp_core import (
 from kiro_crew.mcp_shared import DeferredTool, drive_deferred
 
 _GOV = "kiro_crew.platform.governance_profiles"
+# A synthetic GitHub token the redaction plan always removes.
+_KEY = github_classic(seed=1)
 
 
 def _learn_add_properties() -> dict[str, Any]:
@@ -161,6 +159,7 @@ class TestDenyChannelAgentDispatch:
             "workflow_rerun_subtree",
             "task_run",
             "register_hook",
+            "webhook_connection",
             "pod_up",
         ],
     )
@@ -227,94 +226,6 @@ class TestDenyChannelAgentDispatch:
             assert _deny_channel_agent_dispatch("workflow_run") is not None
         assert calls == ["resolved"]
 
-    def test_the_arming_operation_is_denied_and_audited(self) -> None:
-        """A passthrough tool is held by operation, not by name.
-
-        ``POST /rotation/arm`` arms the app's crons, which fire unattended after
-        the confined turn has ended, so it starts work that outlives the turn just
-        as a spawn verb does.
-        """
-        rec = _RecordingSel()
-        with self._as("channel:C123:agent-1"), patch("kiro_crew.sel.sel", lambda: rec):
-            out = _deny_channel_agent_dispatch(
-                "ops_mission_control_api",
-                {"method": "POST", "path": "/rotation/arm"},
-            )
-        assert out is not None
-        assert "POST /rotation/arm on ops_mission_control_api" in out
-        assert rec.tools[0]["outcome"] == "rejected_blocked_tool"
-        assert rec.tools[0]["tool_name"] == "ops_mission_control_api"
-
-    def test_the_denial_names_the_operation_not_the_whole_tool(self) -> None:
-        """Naming the tool would tell the caller its reads are gone. They are not.
-
-        The agent reads this message and decides what to do next, so a message
-        that overstates the refusal sends it to report a blocked SOP it could in
-        fact have read.
-        """
-        with (
-            self._as("channel:C1:a"),
-            patch("kiro_crew.sel.sel", lambda: _RecordingSel()),
-        ):
-            out = _deny_channel_agent_dispatch(
-                "ops_mission_control_api",
-                {"method": "POST", "path": "/rotation/arm"},
-            )
-        assert out is not None
-        assert not out.startswith("Error: ops_mission_control_api is not available")
-
-    @pytest.mark.parametrize(
-        "operation",
-        [
-            {"method": "GET", "path": "/state"},
-            {"method": "GET", "path": "/rotation"},
-            {"method": "POST", "path": "/ledger"},
-            {"method": "POST", "path": "/incident/claim"},
-        ],
-    )
-    def test_the_other_operations_of_that_tool_stay_reachable(
-        self, operation: dict[str, str]
-    ) -> None:
-        """Only the operation that starts work is held, so the rest must pass.
-
-        ``GET /rotation`` is the one worth naming: it reads the same rotation the
-        arming operation writes, and a deny keyed on the tool would have taken it
-        too.
-        """
-        with self._as("channel:C1:a"):
-            assert _deny_channel_agent_dispatch("ops_mission_control_api", operation) is None
-
-    def test_a_read_operation_resolves_no_identity(self) -> None:
-        """The operation test is as cheap as the name test, and runs before identity.
-
-        A held tool whose operation is not held must leave by the same free path
-        an unheld name leaves by, or the one-resolve contract breaks for every
-        read of this tool rather than for every read of every tool.
-        """
-        calls: list[str] = []
-
-        def _record(*a: Any, **k: Any) -> tuple[str, str]:
-            calls.append("resolved")
-            return ("channel:C1:a", "")
-
-        with patch.object(mcp_core, "require_strict_session_key", _record):
-            out = _deny_channel_agent_dispatch(
-                "ops_mission_control_api", {"method": "GET", "path": "/state"}
-            )
-        assert out is None
-        assert calls == []
-
-    def test_a_held_tool_called_with_no_arguments_is_not_denied(self) -> None:
-        """Absent arguments name no operation, so the operation deny cannot fire.
-
-        The arguments are the only thing that identifies the call, so a guard that
-        guessed here would refuse reads it has no evidence about. The tool's own
-        validator refuses the argument-less call straight after.
-        """
-        with self._as("channel:C1:a"):
-            assert _deny_channel_agent_dispatch("ops_mission_control_api") is None
-            assert _deny_channel_agent_dispatch("ops_mission_control_api", {}) is None
-
     def test_audit_failure_never_unblocks_the_deny(self) -> None:
         def boom() -> Any:
             raise RuntimeError("SEL file unwritable")
@@ -341,44 +252,6 @@ class TestDenyChannelAgentDispatch:
                 out = _call_tool_inner("spawn_run", {"task": "x"})
         assert "spawn_run is not available to channel agents" in out
         assert reached == []
-
-    def test_call_tool_inner_hands_the_arguments_to_the_guard(self) -> None:
-        """The operation deny reads the arguments, so the chokepoint must pass them.
-
-        A name-only call site would leave the operation set unreachable in
-        production while every direct test of the guard still passed, so the
-        arming call is driven through the real entry point here.
-        """
-        reached: list[str] = []
-
-        def _sentinel(name: str, args: dict[str, Any]) -> str:
-            reached.append(name)
-            return "handler ran"
-
-        with self._as("channel:C9:a"), patch("kiro_crew.sel.sel", lambda: _RecordingSel()):
-            with patch.object(mcp_core, "dispatch", _sentinel):
-                out = _call_tool_inner(
-                    "ops_mission_control_api",
-                    {"method": "POST", "path": "/rotation/arm"},
-                )
-        assert "POST /rotation/arm on ops_mission_control_api" in out
-        assert reached == []
-
-    def test_call_tool_inner_serves_a_read_of_a_held_tool(self) -> None:
-        """Only the arming operation is refused, so a read reaches its handler."""
-        reached: list[str] = []
-
-        def _sentinel(name: str, args: dict[str, Any]) -> str:
-            reached.append(name)
-            return "handler ran"
-
-        with self._as("channel:C9:a"):
-            with patch.object(mcp_core, "dispatch", _sentinel):
-                out = _call_tool_inner(
-                    "ops_mission_control_api", {"method": "GET", "path": "/state"}
-                )
-        assert out == "handler ran"
-        assert reached == ["ops_mission_control_api"]
 
     def test_call_tool_inner_still_serves_an_unlisted_tool(self) -> None:
         """The gate is keyed on the verb, so a channel agent keeps the rest."""
@@ -564,27 +437,6 @@ class TestVetMemoryWritesGovernance:
 # ── small helpers ───────────────────────────────────────────────────────
 
 
-class TestRedactJsonStrings:
-    def test_redacts_keys_and_values_recursively_and_passes_scalars_through(self) -> None:
-        with patch.object(mcp_core, "redact", lambda s: s.replace("SECRET", "[REDACTED]")):
-            out = _redact_json_strings(
-                {
-                    "SECRET-key": ["SECRET-item", 3, None, True],
-                    "nested": {"inner": "keep SECRET here"},
-                    "num": 7,
-                }
-            )
-        assert out == {
-            "[REDACTED]-key": ["[REDACTED]-item", 3, None, True],
-            "nested": {"inner": "keep [REDACTED] here"},
-            "num": 7,
-        }
-
-    def test_a_bare_scalar_is_returned_unchanged(self) -> None:
-        assert _redact_json_strings(12) == 12
-        assert _redact_json_strings(None) is None
-
-
 class TestAutonudgeBindingKey:
     @pytest.mark.parametrize(
         "session_key,expected",
@@ -650,69 +502,6 @@ class TestResolveArtifactFolderId:
             assert fid == "" and err == "folder not found: designs/nope"
 
 
-class TestCrewMachineMarkers:
-    def test_a_root_temp_dir_is_never_used_as_a_marker(self) -> None:
-        # A marker of "/" would rewrite every slash in a public comment.
-        with patch.object(mcp_core, "tempfile", SimpleNamespace(gettempdir=lambda: "/")):
-            values = [value for value, _ in _crew_machine_markers()]
-        assert "/" not in values
-
-    def test_markers_are_longest_first(self) -> None:
-        markers = _crew_machine_markers()
-        lengths = [len(value) for value, _ in markers]
-        assert lengths == sorted(lengths, reverse=True)
-
-    def test_a_short_hostname_is_not_scrubbed(self) -> None:
-        with patch.object(mcp_core.socket, "gethostname", return_value="dev"):
-            assert "dev" not in [value for value, _ in _crew_machine_markers()]
-
-    def test_a_distinctive_hostname_is_scrubbed(self) -> None:
-        with patch.object(mcp_core.socket, "gethostname", return_value="dev-dsk-example-2b"):
-            assert ("dev-dsk-example-2b", "<host>") in _crew_machine_markers()
-
-    def test_an_unavailable_hostname_is_tolerated(self) -> None:
-        with patch.object(mcp_core.socket, "gethostname", side_effect=OSError("no dns")):
-            assert all(placeholder != "<host>" for _, placeholder in _crew_machine_markers())
-
-
-class TestCrewPublicText:
-    def test_a_windows_marker_is_scrubbed_in_both_slash_forms(self) -> None:
-        markers = [("C:\\Users\\alice", "<home>")]
-        with patch.object(mcp_core, "_crew_machine_markers", return_value=markers):
-            with patch.object(mcp_core, "redact", lambda s: s):
-                out = _crew_public_text("saw C:\\Users\\alice and C:/Users/alice")
-        assert out == "saw <home> and <home>"
-        assert "alice" not in out
-
-    def test_a_posix_marker_is_scrubbed_once(self) -> None:
-        with patch.object(
-            mcp_core, "_crew_machine_markers", return_value=[("/home/bob", "<home>")]
-        ):
-            with patch.object(mcp_core, "redact", lambda s: s):
-                assert _crew_public_text("cwd=/home/bob/x") == "cwd=<home>/x"
-
-
-class TestCrewIdentity:
-    def test_identity_is_taken_from_the_top_level_when_present(self) -> None:
-        payload = {"owner": "o", "repo": "r", "crew": {"id": "c1"}}
-        assert _crew_identity(payload) == ("o", "r", "c1")
-
-    def test_identity_falls_back_to_the_crew_record_then_a_work_item(self) -> None:
-        assert _crew_identity({"crew": {"owner": "o", "repo": "r", "id": "c2"}}) == ("o", "r", "c2")
-        payload = {
-            "crew": {},
-            "items": ["not-a-dict", {"owner": "o", "repo": "r", "crew_id": "c3"}],
-        }
-        assert _crew_identity(payload) == ("o", "r", "c3")
-
-    def test_missing_owner_repo_or_crew_id_yields_none(self) -> None:
-        assert _crew_identity({"crew": {"id": "c1"}}) is None
-        # owner/repo present but no crew id anywhere: a write cannot be addressed.
-        assert _crew_identity({"owner": "o", "repo": "r", "crew": {}, "items": []}) is None
-        # Malformed shapes must not raise.
-        assert _crew_identity({"crew": "nope", "items": "nope"}) is None
-
-
 # ── the ``wait`` tool ───────────────────────────────────────────────────
 
 
@@ -741,7 +530,7 @@ class TestWaitTool:
         out, clock, rec, _ = self._run(
             {"seconds": 120, "reason": "waiting on CI"}, strict_key="", post=post
         )
-        assert out == "Waited 120s. Resuming: waiting on CI"
+        assert out == "Waited 120.0s of the requested 120s. Resuming: waiting on CI"
         # No wait_id is published without an authoritative identity, and no
         # retirement POST is sent because nothing was ever published.
         assert [body for _, body in posts] == [{}, {}]
@@ -764,7 +553,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "deploy"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: deploy"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: deploy"
         first = posts[0][1]
         assert first["seconds"] == 60
         assert first["remaining"] == 60
@@ -788,11 +577,33 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 300, "reason": "review"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out.startswith("Wait ended early by the user after 5s of 300s.")
+        assert out.startswith("Wait ended early by the user after 5.0s of the requested 300s.")
         assert out.endswith("Resuming: review")
         # One sleep happened between the ignored reply and the matching one.
         assert clock.slept == [5.0]
         assert seen[-1] == {"wait_id": seen[0]["wait_id"], "wait_done": True}
+
+    def _step_at(self, now: float, *, end_wait: bool) -> str | None:
+        """Step a 300s sleep once at ``now`` on the clock its deadline uses."""
+        from kiro_crew.mcp_tools.control import _WaitStep
+
+        clock = _FakeClock()
+        with patch.object(mcp_core, "time", clock):
+            step = _WaitStep(seconds=300, reason_safe="review", identified=True)
+            reply = {"end_wait": step.wait_id} if end_wait else {}
+            with patch.object(mcp_core, "_post", lambda *a, **k: reply):
+                clock.now = now
+                return step.step()
+
+    def test_an_early_end_reports_the_measured_time(self) -> None:
+        assert self._step_at(42.37, end_wait=True) == (
+            "Wait ended early by the user after 42.4s of the requested 300s. Resuming: review"
+        )
+
+    def test_a_late_step_reports_the_time_that_really_passed(self) -> None:
+        assert self._step_at(307.3, end_wait=False) == (
+            "Waited 307.3s of the requested 300s. Resuming: review"
+        )
 
     def test_an_unidentified_sleep_ignores_an_end_wait_reply(self) -> None:
         def post(path, body=None, **_kw):
@@ -800,7 +611,7 @@ class TestWaitTool:
             return {"end_wait": "whatever"}
 
         out, clock, _rec, _ = self._run({"seconds": 60, "reason": "x"}, strict_key="", post=post)
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [60.0]
 
     def test_a_failing_keepalive_is_best_effort(self) -> None:
@@ -810,7 +621,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [5.0] * 12
 
     def test_a_failing_retirement_post_does_not_break_the_result(self) -> None:
@@ -826,7 +637,7 @@ class TestWaitTool:
         out, _clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert calls[-1]["wait_done"] is True
 
     def test_cancellation_retires_the_card_and_never_reports_success(self) -> None:
@@ -855,12 +666,12 @@ class TestWaitTool:
 
     def test_the_reason_is_redacted_before_it_reaches_the_transcript(self) -> None:
         out, _clock, _rec, _ = self._run(
-            {"seconds": 60, "reason": "creds AKIAIOSFODNN7EXAMPLE in the log"},
+            {"seconds": 60, "reason": "creds " + _KEY + " in the log"},
             strict_key="",
             post=lambda *a, **k: {},
         )
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
-        assert out.startswith("Waited 60s. Resuming: ")
+        assert _KEY not in out
+        assert out.startswith("Waited 60.0s of the requested 60s. Resuming: ")
 
 
 # ── spawn_status / learn_* / task_run ───────────────────────────────────
@@ -1004,10 +815,10 @@ class TestSpawnStatusTool:
         assert body == "line-a\nline-b"
 
     def test_the_transcript_is_redacted(self) -> None:
-        payload = {"result": "token AKIAIOSFODNN7EXAMPLE leaked"}
+        payload = {"result": "token " + _KEY + " leaked"}
         with patch.object(mcp_core, "_get", return_value=payload):
             out = _call_tool_inner("spawn_status", {"agent_id": "a1"})
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        assert _KEY not in out
 
     def test_a_run_that_ended_with_an_error_keeps_its_transcript(self) -> None:
         # A finished run reports why it ended badly in ``error``, next to the
@@ -1058,11 +869,11 @@ class TestSpawnStatusTool:
         assert out == "[ENDED WITH ERROR · Orphaned (unknown cause)]\n_No result._"
 
     def test_the_ending_reason_is_redacted(self) -> None:
-        payload = {"done": True, "result": "x", "error": "provider said AKIAIOSFODNN7EXAMPLE"}
+        payload = {"done": True, "result": "x", "error": "provider said " + _KEY}
         with patch.object(mcp_core, "_get", return_value=payload):
             out = _call_tool_inner("spawn_status", {"agent_id": "a1"})
         assert out.startswith("[ENDED WITH ERROR · ")
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        assert _KEY not in out
 
 
 class TestLearnAddTool:
@@ -1299,87 +1110,6 @@ class TestTaskRunTool:
                 assert _call_tool_inner("task_run", {"spec": "x"}) == "Error: no runner"
 
 
-# ── ops_mission_control_api ─────────────────────────────────────────────
-
-
-class TestOpsMissionControlApiTool:
-    def test_a_pair_outside_the_allowlist_is_refused_at_the_handler(self) -> None:
-        # Defense in depth: the schema checks the same pair, so this branch is
-        # only reachable by calling the handler directly — which is exactly the
-        # property it exists to guarantee.
-        with patch.object(mcp_core, "_get", side_effect=AssertionError("no request")):
-            out = _call_tool_inner(
-                "ops_mission_control_api", {"method": "GET", "path": "/dispatch"}
-            )
-        assert out == ("Error: GET /dispatch is not part of the ops-mission-control agent surface.")
-
-    def test_a_get_is_prefixed_with_the_app_route_and_carries_the_query(self) -> None:
-        with patch.object(mcp_core, "_get", return_value={"incidents": []}) as g:
-            out = _call_tool_inner(
-                "ops_mission_control_api",
-                {"method": "GET", "path": "/incidents", "query": "status=open"},
-            )
-        assert g.call_args.args == ("/api/apps/ops-mission-control/incidents?status=open",)
-        assert out == '{"incidents": []}'
-
-    @pytest.mark.parametrize(
-        "body_json,error",
-        [
-            ("{not json", "Error: body_json is not valid JSON."),
-            ("[1, 2]", "Error: body_json must encode a JSON object."),
-        ],
-        ids=["malformed", "non-object"],
-    )
-    def test_a_bad_body_is_refused_before_any_request(self, body_json, error) -> None:
-        with patch.object(mcp_core, "_post", side_effect=AssertionError("no request")):
-            out = _call_tool_inner(
-                "ops_mission_control_api",
-                {"method": "POST", "path": "/ledger", "body_json": body_json},
-            )
-        assert out == error
-
-    def test_a_post_body_is_sanitized_and_redacted_on_the_way_in(self) -> None:
-        body_json = '{"note": "key AKIAIOSFODNN7EXAMPLE", "zw": "a\\u200bb"}'
-        with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-            out = _call_tool_inner(
-                "ops_mission_control_api",
-                {"method": "POST", "path": "/ledger", "body_json": body_json},
-            )
-        sent = p.call_args.args[1]
-        assert "AKIAIOSFODNN7EXAMPLE" not in sent["note"]
-        assert "\u200b" not in sent["zw"]
-        assert out == '{"ok": true}'
-
-    def test_an_empty_body_posts_an_empty_object(self) -> None:
-        with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-            out = _call_tool_inner(
-                "ops_mission_control_api", {"method": "POST", "path": "/ledger/hygiene"}
-            )
-        assert out == '{"ok": true}'
-        assert p.call_args.args == ("/api/apps/ops-mission-control/ledger/hygiene", {})
-
-    def test_an_oversized_response_is_truncated_with_a_narrowing_hint(self) -> None:
-        with patch.object(mcp_core, "_get", return_value={"blob": "x" * 70_000}):
-            out = _call_tool_inner("ops_mission_control_api", {"method": "GET", "path": "/state"})
-        assert len(out) < 70_000
-        assert "truncated (" in out
-        assert "Narrow the" in out
-
-    def test_the_response_is_redacted_before_truncation(self) -> None:
-        payload = {"signal": "creds AKIAIOSFODNN7EXAMPLE here"}
-        with patch.object(mcp_core, "_get", return_value=payload):
-            out = _call_tool_inner("ops_mission_control_api", {"method": "GET", "path": "/signals"})
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
-
-    def test_a_non_serializable_response_value_still_renders(self) -> None:
-        # ``default=str`` keeps a stray object from raising out of the tool.
-        with patch.object(mcp_core, "_get", return_value={"when": object()}):
-            out = _call_tool_inner(
-                "ops_mission_control_api", {"method": "GET", "path": "/rotation"}
-            )
-        assert out.startswith('{"when": "<object object at')
-
-
 # ── resource_status ─────────────────────────────────────────────────────
 
 
@@ -1393,6 +1123,7 @@ class TestResourceStatusTool:
         lines: Any = None,
         spawn_avail: float = 16.0,
         pressure_held: bool = False,
+        remote: bool = False,
     ):
         from kiro_crew.resource_status import SpawnFloorReading
 
@@ -1403,10 +1134,21 @@ class TestResourceStatusTool:
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.
         spawn = SpawnFloorReading(floor_gb=2.0, available_gb=spawn_avail, min_start_gb=2.15)
-        with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
-            out = self._run_with(rstatus, cap=cap, state=state)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
+                out = self._run_with(rstatus, cap=cap, state=state)
         self.floor_reads = read.call_args_list
         return out
+
+    def _guidance(self, rstatus: Any, *, remote: bool) -> str:
+        """The tool's Guidance line for a real status snapshot at either placement."""
+        from kiro_crew.resource_status import SpawnFloorReading
+
+        spawn = SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15, remote=remote)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn):
+                out = self._run_with(rstatus, cap=0, state=None)
+        return next(line for line in out.splitlines() if line.startswith("Guidance:"))
 
     def _run_with(self, rstatus: Any, *, cap: Any, state: Any):
         cfg = SimpleNamespace(load=staticmethod(lambda: object()))
@@ -1501,7 +1243,7 @@ class TestResourceStatusTool:
         out = self._run("ample", spawn_avail=1.8)
         assert "Subagent spawn floor: 2 GB must stay free after a start" in out
         assert "BLOCKED: new top-level subagents wait in the queue" in out
-        assert "Guidance: new top-level subagents cannot start now — the gate reads 1.8 GB" in out
+        assert "Guidance: new top-level subagents cannot start now — the gate reads 1.80 GB" in out
         assert "at least 2.15 GB" in out
         assert "ample headroom" not in out
         # Said once, as the guidance, not again as a trailing line.
@@ -1523,13 +1265,67 @@ class TestResourceStatusTool:
 
     @pytest.mark.parametrize("remote", [True, False])
     def test_the_caller_placement_reaches_the_floor_reading(self, remote: bool) -> None:
-        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
-            self._run("ample")
+        self._run("ample", remote=remote)
         assert [c.kwargs for c in self.floor_reads] == [{"remote": remote}]
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_level",
+        [
+            ("tight", 3.1, None),
+            ("critical", 1.4, None),
+            ("ample", 9.0, platform_compat.MEMORY_PRESSURE_WARN),
+        ],
+    )
+    def test_a_remote_workspace_session_gets_its_injected_lines_guidance(
+        self, posture: str, available_gb: float, pressure_level: Any
+    ) -> None:
+        """Builds and tests run on the remote workspace; this reading is the gateway's."""
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=4.0,
+            critical_gb=2.0,
+            memory_pressure_level=pressure_level,
+        )
+        guidance = self._guidance(rstatus, remote=True)
+        injected = rstatus.context_line(remote=True)
+        assert guidance == "Guidance: " + injected.removeprefix("[RESOURCES] ")
+        assert "do not narrow builds, tests or shells there" in guidance
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_gb,slice_tasks",
+        [
+            # Memory ample and the slice near its task ceiling: the remote line
+            # speaks of tasks only, and that guidance is not this tool's change.
+            ("ample", 9.0, 4.0, 7700),
+            # The [RESOURCES] line switched off, so there is no line to agree with.
+            ("critical", 1.4, 0.0, -1),
+        ],
+    )
+    def test_a_remote_session_keeps_the_local_text_where_its_line_says_nothing_of_memory(
+        self, posture: str, available_gb: float, pressure_gb: float, slice_tasks: int
+    ) -> None:
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=pressure_gb,
+            critical_gb=2.0,
+            slice_tasks=slice_tasks,
+            slice_tasks_limit=8192,
+        )
+        assert self._guidance(rstatus, remote=True) == self._guidance(rstatus, remote=False)
 
     def test_a_met_floor_keeps_the_ample_guidance(self) -> None:
         out = self._run("ample", spawn_avail=16.0)
-        assert "the gate reads 16.0 GB, a top-level start needs at least 2.15 GB" in out
+        assert "the gate reads 16.00 GB, a top-level start needs at least 2.15 GB" in out
         assert "BLOCKED" not in out
         assert "ample headroom right now" in out
 
@@ -1637,29 +1433,68 @@ class TestSpawnCapHint:
     """
 
     @staticmethod
-    def _spawn_run_description(*, live: int, ceiling: int) -> str:
+    def _descriptions(*, live: int, ceiling: int | None) -> dict[str, str]:
+        """Each spawn tool's description; a *ceiling* of None is a config that
+        cannot be read."""
         from kiro_crew.mcp_tools import spawn
+
+        def _load() -> object:
+            if ceiling is None:
+                raise OSError("config unreadable")
+            return object()
 
         with (
             patch("kiro_crew.resource_status.adaptive_exec_cap", return_value=live),
             patch.object(spawn, "resolve_max_subagents", return_value=ceiling),
-            patch.object(spawn.KiroCrewConfig, "load", staticmethod(lambda: object())),
+            patch.object(spawn.KiroCrewConfig, "load", staticmethod(_load)),
         ):
-            return next(s for s in spawn.schemas() if s["name"] == "spawn_run")["description"]
+            return {s["name"]: s["description"] for s in spawn.schemas()}
+
+    @classmethod
+    def _spawn_run_description(cls, *, live: int, ceiling: int) -> str:
+        return cls._descriptions(live=live, ceiling=ceiling)["spawn_run"]
 
     def test_the_cap_in_force_is_advertised_when_this_process_owns_it(self) -> None:
         desc = self._spawn_run_description(live=8, ceiling=64)
         assert "up to 8 sub-agents concurrently right now" in desc
         assert "64" not in desc
-        # The queue-and-drain rule still rides the live figure.
-        assert "Overflow queues automatically" in desc
+        # The queue rule is the description's own, beside the live figure too.
+        assert "past the cap it queues" in desc
+
+    def test_each_spawn_tool_states_the_queue_rule_once(self) -> None:
+        descs = self._descriptions(live=8, ceiling=64)
+        for tool, rule in (
+            ("spawn_run", "past the cap it queues"),
+            ("spawn_sub_agents", "past the cap they queue"),
+        ):
+            assert descs[tool].count(rule) == 1, tool
+            assert "Overflow queues automatically" not in descs[tool], tool
+
+    def test_with_no_cap_to_print_the_queue_rule_still_rides(self) -> None:
+        """An unreadable config prints no cap and no cap note, and each tool still
+        says that work past the cap queues."""
+        descs = self._descriptions(live=0, ceiling=None)
+        assert "past the cap it queues" in descs["spawn_run"]
+        assert "past the cap they queue" in descs["spawn_sub_agents"]
+        for tool in ("spawn_run", "spawn_sub_agents"):
+            assert "sub-agent ceiling is" not in descs[tool], tool
+            assert "concurrently right now" not in descs[tool], tool
+
+    def test_the_live_cap_also_names_the_memory_wait(self) -> None:
+        """The cap in force bounds the count; free host memory still bounds each
+        start beneath it, so the live sentence carries the memory wait too."""
+        desc = self._spawn_run_description(live=8, ceiling=64)
+        assert (
+            "(the cap in force, at most your configured max); each start also waits "
+            "until host memory can hold it"
+        ) in desc
 
     def test_without_a_live_cap_the_ceiling_is_labelled_as_one(self) -> None:
         desc = self._spawn_run_description(live=0, ceiling=64)
         assert "configured sub-agent ceiling is 64" in desc
         assert "cap actually in force may be lower" in desc
         assert "You can run up to 64" not in desc
-        assert "Overflow queues automatically" in desc
+        assert "past the cap it queues" in desc
 
     def test_the_live_read_is_the_registry_and_never_a_request(self) -> None:
         """``schemas()`` runs on the gateway's own discovery cycle, where a loopback
@@ -1700,80 +1535,6 @@ class TestAdaptiveExecCap:
 
     def test_a_paused_dispatch_is_unknown_not_zero_guidance(self) -> None:
         assert self._cap({"enabled": True, "effective_exec_cap": 0, "paused": True}) == 0
-
-
-# ── issue_radar_record_investigation ────────────────────────────────────
-
-
-class TestIssueRadarRecordInvestigation:
-    _BASE = {"owner": "o", "repo": "r", "number": 7}
-
-    def test_identity_fields_are_sent_explicitly_with_defaults(self) -> None:
-        with patch.object(mcp_core, "_put", return_value={"investigation": {}}) as p:
-            out = _call_tool_inner("issue_radar_record_investigation", dict(self._BASE))
-        assert p.call_args.args == (
-            "/api/apps/issue-radar/investigation",
-            {
-                "owner": "o",
-                "repo": "r",
-                "number": 7,
-                "provider": "github",
-                "host": "github.com",
-                "kind": "issue",
-                "status": "resolved",
-            },
-        )
-        assert out.startswith("Recorded status `resolved` for o/r#7")
-        assert "status badge only" in out
-
-    def test_empty_finding_fields_are_dropped_so_a_partial_update_keeps_prior_text(self) -> None:
-        args = dict(self._BASE, verdict="real bug", root_cause="", summary="", next_action="fix")
-        saved = {"investigation": {"findings": {"verdict": "real bug"}}}
-        with patch.object(mcp_core, "_put", return_value=saved) as p:
-            out = _call_tool_inner("issue_radar_record_investigation", args)
-        findings = p.call_args.args[1]["findings"]
-        assert set(findings) == {"verdict", "next_action"}
-        assert "verdict `real bug`" in out
-
-    def test_findings_and_labels_are_redacted_on_the_way_in(self) -> None:
-        args = dict(
-            self._BASE,
-            verdict="leaks AKIAIOSFODNN7EXAMPLE",
-            suggested_labels=["", "bug AKIAIOSFODNN7EXAMPLE"],
-        )
-        with patch.object(mcp_core, "_put", return_value={"investigation": {}}) as p:
-            _call_tool_inner("issue_radar_record_investigation", args)
-        findings = p.call_args.args[1]["findings"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in findings["verdict"]
-        # The falsy label is dropped, the redacted one survives.
-        assert len(findings["suggested_labels"]) == 1
-        assert "AKIAIOSFODNN7EXAMPLE" not in findings["suggested_labels"][0]
-
-    def test_a_gitlab_merge_request_is_referenced_with_a_bang(self) -> None:
-        args = dict(self._BASE, provider="gitlab", host="gitlab.com", kind="pull", verdict="ok")
-        saved = {"investigation": {"findings": {"verdict": "ok"}}}
-        with patch.object(mcp_core, "_put", return_value=saved):
-            out = _call_tool_inner("issue_radar_record_investigation", args)
-        assert "for o/r!7:" in out
-
-    def test_a_github_pull_request_keeps_the_hash_form(self) -> None:
-        args = dict(self._BASE, kind="pull", verdict="ok")
-        saved = {"investigation": {"findings": {"verdict": "ok"}}}
-        with patch.object(mcp_core, "_put", return_value=saved):
-            assert "for o/r#7:" in _call_tool_inner("issue_radar_record_investigation", args)
-
-    def test_saved_findings_without_a_verdict_are_labelled(self) -> None:
-        saved = {"investigation": {"findings": {"summary": "s"}}}
-        with patch.object(mcp_core, "_put", return_value=saved):
-            out = _call_tool_inner(
-                "issue_radar_record_investigation", dict(self._BASE, summary="s")
-            )
-        assert "verdict `(no verdict)`" in out
-
-    def test_a_backend_error_is_surfaced(self) -> None:
-        with patch.object(mcp_core, "_put", return_value={"error": "HTTP 409"}):
-            out = _call_tool_inner("issue_radar_record_investigation", dict(self._BASE))
-        assert out == "Error: HTTP 409"
 
 
 # -- which servers opt into the in-flight report --------------------------------

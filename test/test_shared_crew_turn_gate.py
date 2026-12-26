@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from shared_crew_host_isolation import host_isolation  # noqa: F401
 
 from conftest import MockSlackClient
 from kiro_crew.config.sections_shared_crew import effective_limits, shared_crew_config_from
@@ -24,6 +25,7 @@ from kiro_crew.shared_crew.admission import Liveness
 from kiro_crew.shared_crew.attribution import author_meta
 from kiro_crew.shared_crew.containment import ContainmentReport, SliceManager
 from kiro_crew.shared_crew.contracts import (
+    ACTOR_REQUEST_KEY,
     ActorContext,
     CapabilityState,
     EnforcementLevel,
@@ -31,7 +33,7 @@ from kiro_crew.shared_crew.contracts import (
     Provenance,
     Transport,
 )
-from kiro_crew.shared_crew.identity import tailnet_principal
+from kiro_crew.shared_crew.identity import local_operator_principal, tailnet_principal
 from kiro_crew.shared_crew.work_store import WorkStore
 from kiro_crew.taskq import lanes
 from kiro_crew.taskq.store import TaskStore
@@ -54,6 +56,14 @@ class _Slot:
     def append(self, role: str, text: str, cls: str = "", **_kw: object) -> dict:
         self.rows.append((role, text))
         return {}
+
+
+@pytest.fixture(autouse=True)
+def _clear_unadmitted_running():
+    # The registry is module-global and outlives each test's loop.
+    turn_gate._UNADMITTED_RUNNING.clear()
+    yield
+    turn_gate._UNADMITTED_RUNNING.clear()
 
 
 @pytest.fixture
@@ -119,6 +129,16 @@ def test_queued_initiator_needs_one_live_author():
     restored = [{"meta": {"author": _author(ALICE)}, "_restored_from_disk": True}]
     assert turn_gate.queued_initiator(restored) == ""
     assert turn_gate.queued_initiator([{"meta": {}}]) == ""
+
+
+@pytest.mark.usefixtures("host_isolation")
+def test_a_queued_owner_message_drains_on_the_budget_it_was_parked_on():
+    startup, app = (local_operator_principal(s) for s in ("local-startup", "local-app"))
+    actor = ActorContext(principal=startup, request_id="r", transport=Transport.HTTP)
+    parked_on = ag.actor_budget({ACTOR_REQUEST_KEY: actor})
+    assert turn_gate.queued_initiator([{"meta": {"author": _author(startup)}}]) == parked_on
+    merged = [{"meta": {"author": _author(startup)}}, {"meta": {"author": _author(app)}}]
+    assert turn_gate.queued_initiator(merged) == parked_on
 
 
 @pytest.mark.asyncio
@@ -246,8 +266,14 @@ def test_wiring_with_admission_off_claims_no_queueing_or_containment(monkeypatch
         assert caps.queueing is CapabilityState.DISABLED
         assert caps.containment is CapabilityState.DISABLED
         assert caps.containment_level is EnforcementLevel.NONE
-        with pytest.raises(LookupError):
+        with pytest.raises(people.UsageOff):
             wiring.admission_usage()
+        # The People page reads it as a setting, not as a failed count.
+        view = people.people_view(
+            local_operator_principal("local-app"), [], reg=people.ObservedPeople()
+        )
+        assert view["usage_off"] is True
+        assert view["usage_available"] is False
     finally:
         wiring.uninstall()
 
@@ -263,7 +289,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
         return f"refused:{reason.value if reason else ''}"
 
     out = await turn_gate.run_channel_turn(
-        session_key="slack:1", text="hi", automation=False, run=run, refused=refused
+        session_key="slack:1", text="hi", automation=False, run=run, refused=refused, owner=""
     )
     assert out == "answered"
 
@@ -273,7 +299,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
 
     monkeypatch.setattr(service, "admit", refuse)
     out = await turn_gate.run_channel_turn(
-        session_key="slack:2", text="hi", automation=True, run=run, refused=refused
+        session_key="slack:2", text="hi", automation=True, run=run, refused=refused, owner=""
     )
     assert out == "refused:crew_queue_full"
     assert seen["budget_key"] == ag.AUTOMATION_PRINCIPAL.id
@@ -299,7 +325,14 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
         # The real handler checks in_channel_turn() and runs its body on re-entry.
         calls.append(turn_gate.in_channel_turn())
 
-    args = {"slack": _Slack(), "channel": "C1", "text": "hi", "thread_ts": None, "msg_ts": "1.2"}
+    args = {
+        "slack": _Slack(),
+        "channel": "C1",
+        "user_id": "U1",
+        "text": "hi",
+        "thread_ts": None,
+        "msg_ts": "1.2",
+    }
     await turn_gate.run_slack_message(handler, args)
     assert calls == [True]
 
@@ -315,15 +348,15 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
 
 @pytest.fixture
 def native_slack(monkeypatch):
+    from kiro_crew import platform_compat
     from kiro_crew import safety_override as overrides
-    from kiro_crew import safety_override_grant
     from kiro_crew.slack import handler
 
     grant = overrides.SafetyOverride()
     monkeypatch.setattr(overrides, "sel", Mock())
     monkeypatch.setattr(overrides, "yolo_policy_permits", lambda: True)
     monkeypatch.setattr(overrides, "_yolo_policy_permitted_now", lambda: True)
-    ManualClock(start=50_000.0).install(monkeypatch, safety_override_grant)
+    monkeypatch.setattr(platform_compat, "deadline_now", ManualClock(start=50_000.0).monotonic)
     monkeypatch.setattr(handler, "safety_override", lambda: grant)
     monkeypatch.setattr(handler, "_owner_id", "UOWNER")
     monkeypatch.setattr(handler, "_dashboard_state", None)
@@ -382,6 +415,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
             automation=False,
             run=running,
             refused=refused,
+            owner="",
         )
     )
     command = None
@@ -414,7 +448,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
         if revoked:
             assert "🔒 YOLO mode disabled." in replies
         if user == "UOTHER":
-            assert "⛔ Owner-only command." in replies
+            assert any(reply.startswith("⛔ Only the owner can use that.") for reply in replies)
     finally:
         release.set()
         if command is not None and not command.done():

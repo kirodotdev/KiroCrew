@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../test/helpers'
 import KasEngineNotice from './KasEngineNotice'
 import { api, type KasBundleStatus } from '../api/client'
+import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -53,7 +54,7 @@ describe('KasEngineNotice', () => {
     kasBundleStatus.mockResolvedValue(status({ installing: true, progress: { done: 25, total: 100 } }))
     renderWithProviders(<KasEngineNotice />)
     const notice = await screen.findByTestId('kas-engine-downloading', {}, CHAINED_QUERY_TIMEOUT)
-    expect(notice.textContent).toMatch(/Downloading .*KAS engine/)
+    expect(notice.textContent).toMatch(/Downloading .*Kiro Agent engine/)
     expect(notice.textContent).toMatch(/25/)
   })
 
@@ -61,8 +62,20 @@ describe('KasEngineNotice', () => {
     kasBundleStatus.mockRejectedValue(new Error('HTTP 500'))
     renderWithProviders(<KasEngineNotice />)
     const notice = await screen.findByTestId('kas-engine-status-error', {}, CHAINED_QUERY_TIMEOUT)
-    expect(notice.textContent).toMatch(/Could not read the KAS engine status/)
+    expect(notice.textContent).toMatch(/Could not read the built-in engine's status/)
 
+  })
+
+  it('leaves a read that failed while the gateway was down to the offline state (#32966)', async () => {
+    kasBundleStatus.mockRejectedValue(new Error('Failed to fetch'))
+    setGatewayConnected(false)
+    try {
+      renderWithProviders(<KasEngineNotice />)
+      await waitFor(() => expect(kasBundleStatus).toHaveBeenCalled(), CHAINED_QUERY_TIMEOUT)
+      await waitFor(() => expect(screen.queryByTestId('kas-engine-status-error')).toBeNull())
+    } finally {
+      __resetGatewayConnectedForTests()
+    }
   })
 
   it('keeps a dismissed status failure hidden while the same read keeps failing', async () => {
@@ -86,6 +99,15 @@ describe('KasEngineNotice', () => {
     fireEvent.click(screen.getByTestId('kas-engine-retry'))
     await waitFor(() => expect(kasBundleInstall).toHaveBeenCalledTimes(1), CHAINED_QUERY_TIMEOUT)
     expect(await screen.findByTestId('kas-engine-downloading', {}, CHAINED_QUERY_TIMEOUT)).toBeTruthy()
+  })
+
+  it('offers no Retry on a host that cannot run the engine', async () => {
+    const error = "Kiro Crew cannot install its KAS engine: this host's glibc (2.26) is older than KAS requires (glibc 2.28+)."
+    kasBundleStatus.mockResolvedValue(status({ error, host_unsupported: error }))
+    renderWithProviders(<KasEngineNotice />)
+    const notice = await screen.findByTestId('kas-engine-failed', {}, CHAINED_QUERY_TIMEOUT)
+    expect(notice.textContent).toContain('glibc (2.26)')
+    expect(screen.queryByTestId('kas-engine-retry')).toBeNull()
   })
 
   it('says nothing once the engine is installed', async () => {

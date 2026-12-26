@@ -28,6 +28,18 @@ PERSONAL = {"account_type": "BuilderId"}
 PINNED = "/opt/kiro/bin/kiro-cli"
 
 
+@pytest.fixture(autouse=True)
+def _kiro_cli_in_use(_floor_monkeypatch) -> None:
+    """These tests ask the kiro-cli ``whoami`` branch of the probe.
+
+    Where nothing runs kiro-cli the probe reads Crew's vault instead
+    (``login_target.whoami_names_personal_account``), so pin the rule's answer.
+    """
+    from kiro_crew import crewmate_harness
+
+    _floor_monkeypatch.setattr(crewmate_harness, "kiro_cli_outside_installation", lambda: False)
+
+
 def _registry_declared(monkeypatch, *, unreachable: bool) -> None:
     monkeypatch.setattr(agent_mod, "_mcp_registry_mode", lambda: True)
     monkeypatch.setattr(kiro_cli, "registry_governance_known_unreachable", lambda: unreachable)
@@ -123,7 +135,7 @@ class TestReachabilityProbe:
         if not self.real_env_file:
             monkeypatch.setattr(kiro_cli, "_data_home_api_key_may_be_set", lambda: False)
         monkeypatch.setattr(login_target, "pin_kiro_cli", lambda: (self.pin[0], False))
-        monkeypatch.setattr(login_target, "discover_local_identity", fake_whoami)
+        monkeypatch.setattr(login_target, "_sandboxed_whoami", fake_whoami)
         monkeypatch.setattr(kiro_cli, "_sign_in_fingerprint", lambda: self.fingerprint[0])
         return real_probe(), calls
 
@@ -269,7 +281,7 @@ class TestProbeOnEventLoop:
         _floor_monkeypatch.setattr(kiro_cli, "_data_home_api_key_may_be_set", lambda: False)
         _floor_monkeypatch.setattr(kiro_cli, "_sign_in_fingerprint", lambda: self.fingerprint[0])
         _floor_monkeypatch.setattr(login_target, "pin_kiro_cli", lambda: (PINNED, False))
-        _floor_monkeypatch.setattr(login_target, "discover_local_identity", fake_whoami)
+        _floor_monkeypatch.setattr(login_target, "_sandboxed_whoami", fake_whoami)
         yield
         self._join_warm()
 

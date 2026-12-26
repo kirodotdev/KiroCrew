@@ -10,8 +10,9 @@ The capability check behind it, ``_member_backend_can_dispatch``, stays on
 
 ``ContextBuilder._build_member_section`` and ``_build_v2_essentials`` are the builder's
 two entry points into :mod:`kiro_crew.context_assembly.member`. They are bound on the
-class, so a patch of either method still applies to every caller; neither reads builder
-state (``_build_v2_essentials`` hands the builder on).
+class, so a patch of either method still applies to every caller. Builder state read:
+``dashboard_state``, by ``_build_member_section``, for the ``[DASHBOARD]`` block's page
+read (``_build_v2_essentials`` hands the builder on).
 
 New member gates belong here; new member layers belong in ``member``.
 """
@@ -117,6 +118,12 @@ def _build_member_section(
     strict: bool = False,
     include_briefing: bool = True,
     desk_withheld: bool = False,
+    dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
+    soul_override: tuple[str, bool] | None = None,
+    crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -127,6 +134,14 @@ def _build_member_section(
         strict=strict,
         include_briefing=include_briefing,
         desk_withheld=desk_withheld,
+        dispatch_mounted=dispatch_mounted,
+        briefing_out=briefing_out,
+        soul_override=soul_override,
+        crew_text_out=crew_text_out,
+        own_library=own_library,
+        own_worker=own_worker,
+        # Absent on a stand-in builder, which then reads as a build with no dashboard.
+        dashboard_state=getattr(self, "dashboard_state", None),
     )
 
 
@@ -151,6 +166,14 @@ def _build_v2_essentials(
     steering_dirs: tuple[str, ...] = (),
     desk_withheld: bool = False,
     provider_type: str | None = None,
+    dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
+    soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
+    recalls: bool = True,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -167,6 +190,7 @@ def _build_v2_essentials(
         blocks_reads=blocks_reads,
         context_groups=context_groups,
         profile_overrides=profile_overrides,
+        soul_override=soul_override,
         native_documents=native_documents,
         native_envelope_out=native_envelope_out,
         execution_template=execution_template,
@@ -176,4 +200,11 @@ def _build_v2_essentials(
         steering_dirs=steering_dirs,
         desk_withheld=desk_withheld,
         provider_type=provider_type,
+        dispatch_mounted=dispatch_mounted,
+        briefing_out=briefing_out,
+        loads_project_memory=loads_project_memory,
+        own_library=own_library,
+        own_worker=own_worker,
+        user_memory_loaded=user_memory_loaded,
+        recalls=recalls,
     )

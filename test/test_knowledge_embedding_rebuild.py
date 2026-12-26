@@ -273,8 +273,10 @@ class TestWatcherSelfHeal:
             for row in store.db.execute(
                 "EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM items WHERE status = 'active' "
                 "AND (embedding_sig IS NULL OR embedding_sig != ?) "
-                "AND (embedded_at IS NULL OR embedded_at < ?)",
-                ("sig", "2000-01-01"),
+                "AND (embedded_at IS NULL OR julianday(embedded_at, CASE WHEN "
+                "substr(embedded_at, 20) GLOB '*[-+Z]*' THEN '+0 days' ELSE 'utc' END) "
+                "< julianday(?))",
+                ("sig", "2000-01-01T00:00:00+00:00"),
             ).fetchall()
         )
         assert "COVERING INDEX idx_items_embed_state" in plan
@@ -421,6 +423,36 @@ class TestWatcherSelfHeal:
             "SELECT status FROM ingestion_jobs WHERE id = 'cancel000001'"
         ).fetchone()
         assert row["status"] == "cancelled"
+
+    async def test_stop_cancels_the_detached_reembed_task(self, store):
+        # stop() must cancel the detached self-heal re-embed. On the reconfigure
+        # path the gateway drops this watcher for a new one and only awaits
+        # stop(); a task left running keeps embedding, holds the bulk pool and
+        # the db write lock, and the fresh watcher's rebuild contends with it.
+        # _run_reembed_job's CancelledError branch (above) is the finalize that
+        # this cancel is what triggers -- without it that branch is dead on
+        # shutdown.
+        embedder = _FakeEmbedder()
+        watcher = self._watcher(store, embedder)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _long_reembed():
+            started.set()
+            await release.wait()  # bounded: stop()'s cancel unblocks this
+
+        task = asyncio.create_task(_long_reembed())
+        watcher._reembed_task = task
+        await started.wait()  # the task is actually running before we stop
+
+        # release is never set, so a stop() that does not cancel would leave the
+        # task blocked forever -- the assertions below would then fail.
+        await watcher.stop()
+
+        assert watcher._reembed_task is None
+        # The detached task is finished (cancelled), not orphaned and running.
+        assert task.done()
+        assert task.cancelled()
 
 
 class TestEmbedSignature:
@@ -765,10 +797,35 @@ class TestWatcherLargeRebuildWarning:
         warnings = [
             r
             for r in caplog.records
-            if r.levelno == logging.WARNING and "full background re-embed" in r.getMessage()
+            if r.levelno == logging.WARNING and "Watcher self-heal: re-embedding" in r.getMessage()
         ]
         assert len(warnings) == 1
         assert "3 items" in warnings[0].getMessage()
+
+    async def test_no_warning_when_a_rebuild_is_already_in_flight(
+        self, store, monkeypatch, caplog, frozen_now
+    ):
+        # After a restart the cut-off rebuild's row stays 'processing' inside the
+        # staleness window, so this pass starts nothing. It must not log as if
+        # it started a second full re-embed.
+        import kiro_crew.knowledge.watcher as watcher_mod
+
+        monkeypatch.setattr(watcher_mod, "_LARGE_REBUILD_WARN_THRESHOLD", 3)
+        for i in range(3):
+            store.add_item(f"Item {i}", "body", "document")
+        now = frozen_now.isoformat()
+        store.db.execute(
+            "INSERT INTO ingestion_jobs (id, source_id, status, created_at, updated_at) "
+            "VALUES ('inflight0002', NULL, 'processing', ?, ?)",
+            (now, now),
+        )
+        store.db.commit()
+        watcher = self._watcher(store)
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.knowledge.watcher"):
+            await watcher._maybe_reembed_stale()
+        assert watcher._reembed_task is None
+        assert not [r for r in caplog.records if "Watcher self-heal" in r.getMessage()]
 
     async def test_small_stale_count_no_warning(self, store, monkeypatch, caplog):
         import kiro_crew.knowledge.watcher as watcher_mod
@@ -785,5 +842,5 @@ class TestWatcherLargeRebuildWarning:
         assert not [
             r
             for r in caplog.records
-            if r.levelno == logging.WARNING and "full background re-embed" in r.getMessage()
+            if r.levelno == logging.WARNING and "Watcher self-heal: re-embedding" in r.getMessage()
         ]
