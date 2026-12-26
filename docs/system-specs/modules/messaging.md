@@ -321,9 +321,11 @@ fingerprint it persists the in-flight claim first, then supplies one redacted,
 Discord adapter without legacy cycle decoration. Each adapter returns the same
 typed handoff: `DISPATCHED` starts the durable bounded completion-evidence
 deadline, `BUSY` retries the already-claimed wake without another probe or model
-turn, and `UNAVAILABLE` becomes a retained terminal outcome. A stream that ends
-without raw `EVENT_COMPLETE` remains dispatched until its evidence deadline; it
-never fabricates completion or immediately retries the same fingerprint.
+turn, and `UNAVAILABLE` becomes a retained terminal outcome. On Slack and Discord a
+stream that ends without raw `EVENT_COMPLETE` remains dispatched until its evidence
+deadline; it never fabricates completion or immediately retries the same
+fingerprint. On the dashboard such a turn reports its end once it is over, as a
+failure or a cancellation (`learn-cron-dashboard.md`), and it is not retried either.
 Discord decides the structured result at its own dispatch boundary, not from the
 scheduler's earlier advisory busy check: a concurrently busy session returns
 `BUSY` without steering or queueing the wake, a refusal before the turn returns

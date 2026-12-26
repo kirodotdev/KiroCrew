@@ -155,8 +155,10 @@ The complete envelope is redacted before its 4,096-character cap and contains
 only canonical provider facts, never raw responses, logs, comments, diffs,
 stdout, or stderr. Dashboard stores it as role `nudge` with compact monitor
 identity metadata; messaging surfaces receive the same content. It is
-automation, not user speech. A raw provider completion event is the only signal
-that the resulting agent action finished.
+automation, not user speech. A raw provider completion event is the signal that
+the resulting agent action finished. On the dashboard, a wake turn that ends with
+no terminal event (an error, a cancel, or a stream that returned without one)
+reports its end once the turn is over, as a failure or a cancellation.
 
 ## Webhook wake
 
@@ -1105,11 +1107,15 @@ next turn into the same slot:
   callback, not a new injected-message envelope. Until the probe dispatcher is
   attached, structured records remain fail-closed. The dormant adapters do not
   change the legacy `[auto-nudge cycle N]` body, delivered-cycle count, `fired`
-  event, or rearm timing. When attached, dashboard and Discord report only a raw
-  provider completion; Slack likewise requires the raw provider completion and
-  shares its one consumed usage result with telemetry. A dispatched monitor wake
-  that reaches stream exhaustion remains in flight only until its durable,
-  bounded completion-evidence deadline; no synthetic completion is injected.
+  event, or rearm timing. When attached, Discord reports only a raw provider
+  completion; Slack likewise requires the raw provider completion and shares its
+  one consumed usage result with telemetry. The dashboard reports a raw provider
+  completion, and also the end of an accepted wake turn that saw no terminal event
+  at all, as a failure or a cancellation with the usage the provider
+  had reported for that turn, if any. A dispatched monitor wake
+  that ends on a synthesized terminal, or on Slack or Discord without a raw
+  completion, remains in flight only until its durable, bounded
+  completion-evidence deadline; no synthetic completion is injected.
 
 **How to treat it:** it is a self-prompt. Continue the work; the operator asked for
 the loop, but is not waiting on this specific message.

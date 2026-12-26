@@ -1,8 +1,9 @@
 """The per-turn stats footer, its first-token clock, the first-token latency metric
 (``_emit_ttft_metric``) and the context meter payload, the turn outcome, the turn metric and
 the recovery-outcome counter, the stream's terminal (``_on_complete``) and the turn's context
-usage and landed verdict after it (``_turn_context_usage``), and the usage row of a turn that
-ends without ``EVENT_COMPLETE`` (``_persist_abnormal_turn_usage``)."""
+usage and landed verdict after it (``_turn_context_usage``), the usage row of a turn that
+ends without ``EVENT_COMPLETE`` (``_persist_abnormal_turn_usage``), and the monitor wake's
+end report of such a turn (``_report_wake_turn_end``)."""
 
 from __future__ import annotations
 
@@ -1578,3 +1579,22 @@ async def _persist_abnormal_turn_usage(
     except Exception:
         logger.debug("Failed to persist abnormal-turn usage for slot %s", slot.key, exc_info=True)
         return False
+
+
+async def _report_wake_turn_end(turn: _ChatTurn) -> asyncio.CancelledError | None:
+    """Report the end of an accepted monitor wake turn that saw no terminal event.
+
+    Unreported, its wake claim holds the watch until the evidence deadline. Returns a
+    cancel that lands here, for ``_run_chat``'s ``finally`` to raise after the hand-off.
+    """
+    hook = turn.monitor_completion
+    if hook is None or not hook.accepted or turn._saw_terminal_event:
+        return None
+    usage = turn._abnormal_usage or provider_last_turn_usage(turn.client, since=turn._turn_stats0)
+    try:
+        await hook.complete(disposition_for_stop_reason(turn._stop_reason), usage)
+    except asyncio.CancelledError as exc:
+        return exc
+    except Exception:
+        logger.warning("dashboard monitor wake turn end callback failed", exc_info=True)
+    return None

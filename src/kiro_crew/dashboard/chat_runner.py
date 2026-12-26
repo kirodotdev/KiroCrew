@@ -421,6 +421,7 @@ from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _emit_ttft_metric,
     _FirstVisibleClock,
     _on_complete,
+    _report_wake_turn_end,
     _turn_context_usage,
     turn_stats_meta,
 )
@@ -1333,6 +1334,8 @@ async def _run_chat(
     # bound here so the finally reads a defined value on every exit, including
     # one that never reached the decision.
     turn._turn_lands = False
+    # What the engine billed a turn that saw no terminal event, for its wake's end report.
+    turn._abnormal_usage = None
     # What a verbatim replay of this turn re-queues: the message without the
     # merge-card frames the drain below prepends (``TurnContext.prefix_without_cards``);
     # ``_queue_recovery`` substitutes it for a requeue of ``message``.
@@ -1823,6 +1826,7 @@ async def _run_chat(
         slot._git_repo_touch_terminal.clear()
         slot._git_repo_touch_overflow = False
         await _turn_record_outcome(turn)
+        _held_wake_cancel = await _report_wake_turn_end(turn)
         # A notice still held here is one an early exit left behind.
         _finish_harness_notices(turn)
         # The engine's fallback walk, said once whatever path ended the turn.
@@ -1876,7 +1880,7 @@ async def _run_chat(
         # the stream's close or the file-change flush held resurfaces here, once the
         # hand-off has run, for the same reason.
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
-        _held_cancel = _held_flush_cancel or _held_close_cancel
+        _held_cancel = _held_flush_cancel or _held_close_cancel or _held_wake_cancel
         if _held_cancel is not None:
             raise _held_cancel
 

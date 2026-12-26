@@ -1054,7 +1054,8 @@ What an extra does on a tick:
 - The claim is honoured only while `wake_in_flight` is set and its fingerprint
   equals `last_wake_fingerprint`; otherwise it is stale (a downgrade that settled
   the wake, say) and is cleared when the record loads. It clears when the wake
-  settles: its turn completes, or its completion evidence is recorded unavailable.
+  settles: its turn completes (on the dashboard, also when the turn ends with no
+  terminal event), or its completion evidence is recorded unavailable.
   An extra is marked `wake_claimed` only when a wake carrying it is claimed, and a
   stop that ends the watch before that wake was dispatched (a budget stop during a
   busy retry, an unavailable session) marks it not delivered again.

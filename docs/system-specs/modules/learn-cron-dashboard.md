@@ -8987,8 +8987,8 @@ opener; a refused wake's flag ends with its task. A claim already persisted as
 at nested prompt depth so stale-turn, tool-stall, pipe-death, empty-response, and
 other dashboard recovery paths cannot enqueue an additional provider turn beyond
 the structured monitor's durable action-turn budget.
-A runtime acceptance marker survives the `DISPATCHED` transition until raw
-completion settles it. A user stop preserves only a claim carrying that marker;
+A runtime acceptance marker survives the `DISPATCHED` transition until the
+turn's completion report settles it, or the evidence deadline expires. A user stop preserves only a claim carrying that marker;
 after a restart, a recovered `DISPATCHED` claim has no live accepted turn and is
 cleared so a replacement monitor can be created.
 A stop that lands during channel setup or while a dashboard turn is queued behind
@@ -9000,10 +9000,20 @@ ephemeral,
 redacted `[Monitor wake]` envelope; it is capped at 4,096 characters and is
 never stored as `loop.message`. Check results enter that agent-facing envelope as
 status counts only; provider-controlled check identities remain available to the
-human inspection surface but never become prompt text. Only Task 2's raw
-provider-completion hook clears the claim and its delivery marker, and charges
-the action-turn/token budgets. Dispatch or stream return is
-not completion evidence. Genuine provider `end_turn` is successful completion;
+human inspection surface but never become prompt text. Only Task 2's
+claim-bound completion hook clears the claim and its delivery marker, and charges
+the action-turn/token budgets. It reports a raw provider completion. On the
+dashboard it also reports, once, the end of an accepted wake turn that saw no
+terminal event (a usage limit, a provider error, a dead process, an ACP request
+timeout, a sign-in error, a cancel, or a stream that returned without one).
+`_run_chat`'s `finally` reports it through `_report_wake_turn_end` as a failure,
+or a cancellation, with the token counts the turn's billing read took for its
+usage row, or read at the report when the stream returned with no row; with none
+reported they stay unknown. That charges one action turn, so the
+watch goes back to its cadence instead of holding the claim until the evidence
+deadline; no later turn carries the hook, so nothing reports that wake again. A
+synthesized terminal is a terminal event, so its claim still waits for the
+deadline. Dispatch is not completion evidence. Genuine provider `end_turn` is successful completion;
 the ACP compatibility path marks its fabricated `end_turn` terminal with
 `synthetic_completion`, and every surface rejects that provenance together with
 synthetic timeout/error terminals before shared monitor accounting. A raw

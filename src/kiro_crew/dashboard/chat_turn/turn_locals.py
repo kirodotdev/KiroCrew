@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from typing import Any
 
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity
     from kiro_crew.dashboard.chat_runner import (
@@ -493,6 +494,9 @@ class _ChatTurn:
     _turn_tool_calls: "int"
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_noted: "bool"
+    # The one billing read of a turn that ended without ``EVENT_COMPLETE``, once taken
+    # (``_record_abnormal_turn_usage``); its wake's end report charges the watch from it.
+    _abnormal_usage: "TurnUsage | None"
     _turn_usage_persisted: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size

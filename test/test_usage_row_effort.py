@@ -97,6 +97,7 @@ def _seam_turn(slot, **turn_fields):
         session_key="chat-1",
         _turn_usage_persisted=False,
         _turn_usage_noted=False,
+        _abnormal_usage=None,
         _stop_reason="",
         _turn_stats0=None,
         _saw_text_chunk=True,

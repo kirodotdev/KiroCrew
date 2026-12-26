@@ -475,8 +475,10 @@ probe or model turn, but rechecks runtime before redispatch; `UNAVAILABLE` is
 terminal. Dashboard reports `DISPATCHED` only after acquiring its background
 permit, revalidating the claim, and crossing the shutdown gate; a permit timeout
 or shutdown refusal is `BUSY`. If dispatch fails before a turn starts, no
-agent-turn or token budget is charged. Stream exhaustion is dispatch, not
-completion. If the evidence deadline expires without a raw completion event,
+agent-turn or token budget is charged. On Slack and Discord, stream exhaustion is
+dispatch, not completion; on the dashboard, a wake turn that ends with no terminal
+event, the stream returning without one included, reports a failure or a
+cancellation once it has ended. If the evidence deadline expires without a raw completion event,
 the monitor atomically retains `completion_evidence_unavailable`, clears the
 claim, and fails closed rather than issuing a duplicate wake. Late handoff
 callbacks never replace an outcome that became terminal during delivery.

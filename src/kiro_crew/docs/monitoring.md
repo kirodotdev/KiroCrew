@@ -72,7 +72,12 @@ The token cap applies only to usage reported by the model provider.
 runtime limit is the hard fallback when usage is unknown; it always applies. The
 completed-turn limit is a fallback only when it is a positive number -- pass 0
 to mean the monitor is never retired on a count of wakes. Every other limit must
-be positive.
+be positive. In the dashboard, a wake turn that ends before the model provider
+sends its end of turn (an error such as a spent usage limit, or a cancel) counts
+as one agent turn, plus any tokens the provider had already reported, and the next
+probe follows the usual interval. A turn Kiro Crew ends itself (a stalled tool, or
+a stop the provider never confirms) keeps the monitor waiting for up to about two
+hours, and the monitor then ends.
 
 ## Understand when the agent runs
 

@@ -233,6 +233,8 @@ async def _record_abnormal_turn_usage(
     if billing is None or turn._turn_usage_persisted:
         return
     _usage, _elapsed_ms = billing
+    if turn._abnormal_usage is None:  # a later read would see only what is left
+        turn._abnormal_usage = _usage
     # Before the write, which can fail or be cancelled.
     _note_turn_billed(turn, _usage)
     if await _persist_abnormal_turn_usage(
