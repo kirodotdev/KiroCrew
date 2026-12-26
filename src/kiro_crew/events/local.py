@@ -26,6 +26,7 @@ from kiro_crew.events.api import (
     HEALTH_RETRYING,
     HEALTHS,
     NOTE_MAX,
+    PAGE_ROWS,
     ROWS_PER_MAKER,
     SOURCE_KINDS,
     TYPE_MATCH,
@@ -202,6 +203,17 @@ class LocalEvents:
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
         return _row(raw) if raw else None
 
+    def page(self, *, owner: str, after: str | None = None) -> dict[str, Any]:
+        """``{rows, next}``: *owner*'s rows by id; pass ``next`` as *after*."""
+        with self._db() as db:
+            raws = db.execute(
+                """SELECT * FROM subscription WHERE made_by=? AND (? IS NULL OR id>?)
+                   ORDER BY id LIMIT ?""",
+                (owner, after, after, PAGE_ROWS + 1),
+            ).fetchall()
+        rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
+        return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}
+
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""
         with self._db() as db:
@@ -214,6 +226,15 @@ class LocalEvents:
         """Every row, oldest first."""
         with self._db() as db:
             raws = db.execute("SELECT * FROM subscription ORDER BY created, id").fetchall()
+        return [_row(raw) for raw in raws]
+
+    def rows_of_kind(self, kind: str) -> list[dict[str, Any]]:
+        """Every row whose source is of *kind*, oldest first."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE source_key LIKE ? ORDER BY created, id",
+                (f"{kind}:%",),
+            ).fetchall()
         return [_row(raw) for raw in raws]
 
     def owing(self) -> list[dict[str, Any]]:

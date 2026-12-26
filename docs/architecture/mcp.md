@@ -4664,6 +4664,53 @@ answers `tools/list` from):
   wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
   durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
   and 48 a day stay (`events/resource_source.py`)
+- **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
+  servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
+  session's servers that offer events (50 servers, 50 names each, `after` to page),
+  and `list(kind=sources, server, event)` gives one event's description (2,000
+  characters) and `inputSchema` (16 KiB), all marked as outside data.
+  `subscribe(server, event, arguments, text)` (MCP events only; resources keep
+  `resource_subscribe`) leaves the arguments to the server: its refusal of the first
+  poll is the call's answer (no `jsonschema` in the gateway); `list(kind=subscriptions)` shows each row's health, and `cancel(evs_...)`
+  ends one. The connection is a gateway holder per (session, server)
+  (`mcp_gateway/event_holder.py`), registered as the session's caller with the
+  Register `describe-session` gave, as the resource holder is
+  (`resource_holder.register_holder`), and kept in an owner-only
+  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. The row, the
+  server's cursor and the last 256 `eventId`s are the Event service's
+  (`events/mcp_source.py`, `events.db`); each occurrence is written ahead and sent to
+  the chat's inbox, and the page's cursor is stored only after that, so a restart of
+  the harness, the server or the gateway wakes the chat once per event. 20 rows per
+  session beside 20 resource rows, 48 wakes per row per UTC day. A wake is signed as
+  never following the chat's mode, so it is an untrusted turn held under YOLO and
+  Trust; the `mcp` ceiling for the server, with the chat's own agent and app, is asked
+  before discovery and before each request a holder sends for a row (reused for 30 s):
+  a deny stops the row with one notice, and no answer (a chat not loaded) sends nothing.
+  A deleted or replaced chat ends its rows. A server that refuses the first poll (an
+  invalid subscription, SEP-3415, such as kirocrew-watch's `already_ended`) is the
+  subscribe's answer, `refused_by_server`, with no row left, unless the error says it is
+  temporary (`data.retryAfterMs`, or a `data.kind` of `rate_limited` or `transient`):
+  then the row is tried again and the subscribe says so with the server's words; an absent or null cursor keeps no position, so the next poll sends null.
+  A send the inbox did not confirm stays owed and goes again until it is confirmed; a
+  cancel of a row that still owes one deletes it only once that send is delivered. The
+  server's words pass the URL and credential redactors before a wake is signed, an
+  `eventId` past 200 characters is kept as `sha256:<hex>` of the whole id, a first or
+  changed policy answer goes to the SEL trail, and a holder registers, starts or
+  reconnects (which launches the server) only for a row ready to poll whose maker the
+  policy allows then, or for a call holding it whose own policy check says yes then; a
+  row paused for the day starts nothing until its resume asks the policy again. A
+  `list(kind=sources)` page is built from one set only: servers whose policy check and
+  attachment check both said yes in that call (`sources_page` is the only writer of
+  names). A no, an error or a timeout never names a server, in the page or in `next`;
+  when some checks gave no answer the page says so once, with no name. The caller's
+  binding is asked again right before `events/list`, and each call's hold carries and
+  removes its own policy check. The page ends inside the tool's deadline: a shown
+  server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
+  sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
+  (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
+  is on and `channel_servers.wakes` names a store. Not yet: remote servers,
+  `events/stream`, Bot rows from `auto_event_subscriptions`, and the per-subscription
+  approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
   Strict session identity only, and the gateway

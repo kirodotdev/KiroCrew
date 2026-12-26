@@ -21,7 +21,7 @@ from kiro_crew.mcp_tools.catalog.automation import (  # noqa: F401
 )
 
 _TIMEOUT_S = 60.0
-_OPS = {SCHEDULE: "schedule", LIST: "list", CANCEL: "cancel"}
+_OPS = {SCHEDULE: "schedule", LIST: "list", CANCEL: "cancel", "subscribe": "subscribe"}
 
 
 def _call(name: str, args: dict[str, Any]) -> str:
