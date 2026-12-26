@@ -19,6 +19,7 @@ __all__ = [
     "CONTROL_RUN_RE",
     "MARKED_CODE_RE",
     "TERMINAL_CODE_RE",
+    "escape_hidden_characters",
     "holds_control",
     "normalize_for_scanning",
     "reads_as_written",
@@ -105,6 +106,30 @@ def _is_invisible(character: str) -> bool:
         or character in _INVISIBLE_NON_CF
         or ord(character) in _TAG_BLOCK
     )
+
+
+def escape_hidden_characters(text: str) -> str:
+    """*text* with every character that draws as nothing, or out of place, spelled out.
+
+    Format characters (``Cf``: bidi controls, zero-width characters), line and
+    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
+    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
+    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
+    line comes from a revision saved earlier, which never passed the card's own
+    character checks, and drawn raw it could split in two or reorder.
+    """
+
+    def spelled(ch: str) -> str:
+        if (
+            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+            or (unicodedata.category(ch) == "Cc" and ch != "\t")
+            or _is_invisible(ch)
+        ):
+            cp = ord(ch)
+            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
+        return ch
+
+    return "".join(spelled(ch) for ch in text)
 
 
 def _ascii_holds(value: str, unwanted: bytes) -> bool:

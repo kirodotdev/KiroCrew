@@ -274,7 +274,14 @@ async def _opencode_version_refusal(
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
     except (OSError, subprocess_mod.SubprocessError) as exc:
-        outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
+        outcome = await asyncio.to_thread(
+            version_check_outcome,
+            "opencode",
+            exc,
+            time.monotonic() - started,
+            cwd=session._spawn_work_dir,
+            record_stderr=session.memory_mode == "persistent",
+        )
         return (
             f"the version check of the resolved binary did not finish ({outcome}), so the "
             f"launch cannot establish it is the tested major {tested}",

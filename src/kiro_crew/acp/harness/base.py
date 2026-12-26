@@ -188,6 +188,7 @@ class ProcessSession(Protocol):
     """
 
     _spawn_work_dir: str
+    memory_mode: str
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str

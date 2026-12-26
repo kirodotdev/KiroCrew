@@ -102,6 +102,30 @@ def test_the_stderr_tail_keeps_the_last_lines_and_withholds_a_credential() -> No
     assert readback.stderr_tail(b"\n \n") == ""
 
 
+def test_the_stderr_tail_spells_out_control_characters_before_its_bound() -> None:
+    assert readback.stderr_tail("a\x1b[2Kb\x07\tc\u00a0d\n".encode()) == (
+        "a\\u001B[2Kb\\u0007\\u0009c\\u00A0d"
+    )
+
+    cap = readback.READBACK_ERROR_MAX_CHARS
+    tail = readback.stderr_tail(b"\x1b" * cap + b"END\n")
+    assert tail == "\\u001B" * ((cap - 3) // 6) + "END"
+
+
+def test_the_session_new_error_spells_out_control_characters_before_its_bound() -> None:
+    details = "a\x1b[2Kb\ud800d"
+    stdout = _answer(_SESSION_ID, {"message": "Internal error", "data": {"details": details}})
+    assert readback.session_new_error(stdout, _SESSION_ID) == (
+        "Internal error: a\\u001B[2Kb\\uD800d"
+    )
+
+    cap = readback.READBACK_ERROR_MAX_CHARS
+    long_error = _answer(_SESSION_ID, {"message": "\x1b" * cap + "END"})
+    assert (
+        readback.session_new_error(long_error, _SESSION_ID) == "\\u001B" * ((cap - 3) // 6) + "END"
+    )
+
+
 def test_a_capture_keeps_a_bounded_head_or_a_tail_starting_on_a_whole_line() -> None:
     cap = readback.READBACK_OUTPUT_MAX_BYTES
     tail = readback.OutputCapture(io.BytesIO(b"x" * cap * 3 + b"\nlast line\n"), keep_tail=True)

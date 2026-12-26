@@ -909,7 +909,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _template_clear,
         _workflow_source,
         check_editable,
-        escape_hidden_characters,
         list_kinds,
         valid_mcp_name,
         validate_params,
@@ -988,7 +987,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         effective_pin_scope,
         normalize_agent_model,
     )
-    from kiro_crew.terminal_safe import _is_invisible  # noqa: F401
+    from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 # This module is the facade of the change-card catalog: every name is reached through it
 # as ``kiro_crew.change_card_catalog.<name>``. A read is served by the owner that binds

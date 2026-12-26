@@ -31,6 +31,7 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.harness import opencode as opencode_mod
 from kiro_crew.acp.harness import process_adapter_for
+from kiro_crew.acp.harness import version_check as version_check_mod
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, Routing, routing_for
 from kiro_crew.acp_tool_gate import seeded_setting_issue
@@ -1355,9 +1356,10 @@ _EPERM_STDERR = "EPERM: operation not permitted, mkdir '/tmp/x'\n"
         ({"returncode": 3, "stdout": "1.19.0"}, "(exited 3)", ": exited 3"),
         ({"returncode": -9, "stdout": "1.19.0"}, "(killed by signal 9)", ": killed by signal 9"),
         (
-            {"returncode": 1, "stdout": "1.19.0", "stderr": "opencode: odd at /tmp/x\n"},
+            {"returncode": 1, "stdout": "1.19.0", "stderr": "opencode: odd\n"},
             "(exited 1)",
-            ": exited 1, and its stderr holds no message",
+            ": exited 1, and its stderr holds no message this gateway recognises; "
+            "stderr tail: opencode: odd",
         ),
         (
             {"raise_exc": OSError(13, "exec of /tmp/x denied")},
@@ -1402,7 +1404,11 @@ def test_a_check_that_did_not_finish_refuses_closed_as_a_retry(
     assert f"version check of the resolved binary did not finish {outcome}," in issue
     assert "Send the message again to retry" in remedy
     assert calls["probes"] == 1
-    logged = [r.getMessage() for r in caplog.records if "opencode version check" in r.getMessage()]
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == version_check_mod.logger.name and "opencode version check" in r.getMessage()
+    ]
     assert len(logged) == 1 and logged_detail in logged[0]
     assert "/tmp/x" not in issue and "/tmp/x" not in logged[0]
     refusal = f"opencode launch refused: {issue}. {remedy}"
