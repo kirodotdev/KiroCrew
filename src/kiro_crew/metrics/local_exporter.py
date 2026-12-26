@@ -152,6 +152,8 @@ class JsonlShardStore:
     #: File-name prefix of this store's shards, and the word its logs use.
     SHARD_PREFIX = "metrics"
     _SHARD_RE = _SHARD_NAME_RE
+    #: A per-shard byte cap a subclass sets for its own reader; 0 is none.
+    MAX_SHARD_BYTES = 0
 
     def __init__(
         self,
@@ -203,11 +205,14 @@ class JsonlShardStore:
         while the canonical daily/PID path becomes the fresh live writer. A
         single serialized record may itself exceed the configured cap; keeping
         that current record is the minimum lossless overrun and is bounded by
-        one export payload rather than a full day of writes.
+        one export payload rather than a full day of writes. The budget is the
+        smaller positive one of ``max_total_mb`` and ``MAX_SHARD_BYTES``.
         """
-        max_total_bytes = self._max_total_bytes  # read once: set_caps may move it
-        if max_total_bytes <= 0:
+        # Read once: set_caps may move it.
+        caps = [cap for cap in (self._max_total_bytes, self.MAX_SHARD_BYTES) if cap > 0]
+        if not caps:
             return
+        max_total_bytes = min(caps)
         try:
             current_size = target.stat().st_size
         except FileNotFoundError:
