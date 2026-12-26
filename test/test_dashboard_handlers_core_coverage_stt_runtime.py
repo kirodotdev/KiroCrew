@@ -166,6 +166,91 @@ class TestSttStatus:
         assert all(row["present"] is True for row in body["models"])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("before", ["idle", "downloading", "ready"])
+    async def test_a_model_that_lands_during_the_probe_is_reported_present(
+        self, seeded_config, monkeypatch, model_store, before
+    ) -> None:
+        """A finished transfer beside "not on disk" would end the panel's polling.
+
+        "ready" before is a model removed from disk and fetched again.
+        """
+        landed: list[bool] = []
+
+        def _land_once() -> None:
+            if not landed:
+                landed.append(True)
+                model_store._set(step="ready", model=stt_models.DEFAULT_MODEL)
+
+        model_store._set(step=before, model=stt_models.DEFAULT_MODEL)
+        monkeypatch.setattr("kiro_crew.stt.models.is_present", lambda _m: bool(landed))
+        # The decoder is looked up after the catalog has been read.
+        monkeypatch.setattr(core_mod, "ffmpeg_source", _land_once)
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert body["model_present"] is True
+        assert body["download"]["step"] == "ready"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("last", ["downloading", "ready"])
+    async def test_a_queued_model_that_moves_during_the_second_probe_is_reported(
+        self, seeded_config, monkeypatch, model_store, last
+    ) -> None:
+        """The first model's "ready" would end the panel's polling for the second."""
+        queued = stt_models.DEFAULT_MODEL
+        landed: set[str] = set()
+        moves = iter([("ready", "tiny"), (last, queued)])
+
+        def _advance() -> None:
+            for step, name in moves:
+                model_store._set(step=step, model=name)
+                if step == "ready":
+                    landed.add(name)
+                return
+
+        model_store._set(step="downloading", model="tiny")
+        monkeypatch.setattr("kiro_crew.stt.models.is_present", lambda m: m.name in landed)
+        # The decoder is looked up after the catalog has been read.
+        monkeypatch.setattr(core_mod, "ffmpeg_source", _advance)
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert (body["download"]["step"], body["download"]["model"]) == (last, queued)
+        assert body["model_present"] is (last == "ready")
+
+    @pytest.mark.asyncio
+    async def test_a_queued_download_keeps_the_configured_models_failure(
+        self, seeded_config, model_store
+    ) -> None:
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert body["model_download"] is None
+        model_store._set(step="failed", model=stt_models.DEFAULT_MODEL, error="disk full")
+        model_store._set(step="downloading", model="tiny")
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert body["download"]["model"] == "tiny"
+        assert body["model_download"]["model"] == stt_models.DEFAULT_MODEL
+        assert body["model_download"]["error"] == "disk full"
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_ends_once_its_file_is_gone(
+        self, seeded_config, monkeypatch, tmp_path, model_store
+    ) -> None:
+        monkeypatch.setattr("kiro_crew.stt.models.models_dir", lambda: tmp_path)
+        model_store._set(step="failed", model=stt_models.DEFAULT_MODEL, error="no", refused=True)
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert (body["model_download"], body["download"]["step"]) == (None, "idle")
+
+    @pytest.mark.asyncio
+    async def test_status_reports_a_preparation_that_has_no_transfer_yet(
+        self, seeded_config, monkeypatch, model_store, stt_background
+    ) -> None:
+        checked = asyncio.Event()
+        monkeypatch.setattr("kiro_crew.stt.session.ensure_model", lambda _name: checked.wait())
+        await core_mod.api_stt_prepare(_json_req({"model": "base"}))
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert (body["preparing"], body["download"]["step"]) == (True, "idle")
+        checked.set()
+        await _drain_stt_background()
+        body = json.loads((await core_mod.api_stt_status(_req())).body)
+        assert body["preparing"] is False
+
+    @pytest.mark.asyncio
     async def test_status_reads_presence_through_the_owning_module(
         self, seeded_config, monkeypatch, model_store
     ) -> None:
@@ -460,6 +545,18 @@ class TestSttPrepare:
         assert json.loads(resp.body)["download"]["downloaded_bytes"] == 512
         assert await _drain_stt_background() == []
         assert self.requested == []
+
+    @pytest.mark.asyncio
+    async def test_prepare_queues_one_task_while_another_model_downloads(
+        self, seeded_config, monkeypatch, model_store
+    ) -> None:
+        landed = asyncio.Event()
+        monkeypatch.setattr("kiro_crew.stt.session.ensure_model", lambda _name: landed.wait())
+        model_store._set(step="downloading", model="large-v3-turbo")
+        for _ in range(3):
+            await core_mod.api_stt_prepare(_json_req({"model": "base"}))
+        landed.set()
+        assert await _drain_stt_background() == [True]
 
     @pytest.mark.asyncio
     async def test_prepare_refuses_an_app_token(self, seeded_config, fake_sel, model_store) -> None:

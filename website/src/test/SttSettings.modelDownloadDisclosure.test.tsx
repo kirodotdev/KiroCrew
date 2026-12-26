@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react'
-import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { defaultScheduler, focusManager, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
 import { initI18n } from '../i18n'
@@ -28,6 +28,7 @@ vi.mock('../api/client', () => ({
 
 const mockApi = api as unknown as {
   sttConfig: ReturnType<typeof vi.fn>
+  saveSttConfig: ReturnType<typeof vi.fn>
   sttStatus: ReturnType<typeof vi.fn>
   sttPrepare: ReturnType<typeof vi.fn>
 }
@@ -52,9 +53,10 @@ function statusBody(status: Record<string, unknown> = {}) {
   })
 }
 
-function mount(status: Record<string, unknown> = {}) {
-  mockApi.sttConfig.mockResolvedValue({
+function mount(status: Record<string, unknown> = {}, config: Record<string, unknown> = {}, statusRead?: Promise<unknown>) {
+  const cfg = {
     enabled: true,
+    available: true,
     provider: 'local',
     model: 'base',
     streaming: false,
@@ -62,9 +64,13 @@ function mount(status: Record<string, unknown> = {}) {
     streaming_providers: ['local', 'transcribe'],
     language_codes: ['en-US'],
     prereqs: [],
-  })
-  mockApi.sttStatus.mockImplementation(async () => statusBody(status))
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    ...config,
+  }
+  mockApi.sttConfig.mockResolvedValue(cfg)
+  mockApi.saveSttConfig.mockImplementation(async (patch: Record<string, unknown>) => ({ ...cfg, ...patch }))
+  mockApi.sttStatus.mockImplementation(async () => statusRead ?? statusBody(status))
+  // `staleTime` as the app's own client has it.
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   render(
     <Provider store={store}>
       <QueryClientProvider client={qc}>
@@ -177,6 +183,15 @@ describe('SttSettings model download disclosure', () => {
     expect(screen.getByRole('button', { name: /download now/i })).toBeTruthy()
   })
 
+  it('keeps the selected model failure while a queued model downloads', async () => {
+    mount({
+      download: { step: 'downloading', model: 'large-v3-turbo', downloaded_bytes: 1, total_bytes: TURBO_BYTES, error: '' },
+      model_download: failedDownload('connection reset'),
+    })
+    expect(await screen.findByText('The download failed: connection reset')).toBeTruthy()
+    expect(screen.queryByText(/downloading the speech model/i)).toBeNull()
+  })
+
   it('lets the user dismiss a failed download until another failure or attempt', async () => {
     // Notifications run on microtasks here, so the `act` around each refetch
     // flushes the re-render: an absence asserted after it is a real absence.
@@ -212,6 +227,160 @@ describe('SttSettings model download disclosure', () => {
     expect(screen.queryByText(/disk full/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /download now/i }))
     expect(await screen.findByText(/disk full/)).toBeTruthy()
+  })
+
+  const onDisk = { models: [{ name: 'base', size_bytes: BASE_BYTES, present: true }] }
+
+  it('reads ready only once the selected model is on disk', async () => {
+    // The recogniser is installed, so the probe says available, but the live
+    // socket refuses every dictation until the weights land.
+    mount()
+    const badge = await screen.findByText('model not downloaded yet')
+    // Beside the engine badge it is wider than a phone's card, so the row wraps.
+    expect(badge.parentElement!.classList).toContain('flex-wrap')
+    expect(screen.queryByText(/^ready$/)).toBeNull()
+    cleanup()
+    const qc = mount(onDisk)
+    expect(await screen.findByText(/^ready$/)).toBeTruthy()
+    expect(screen.queryByText('model not downloaded yet')).toBeNull()
+
+    // The file is removed while the panel is closed, and opening it reads that.
+    cleanup()
+    mockApi.sttStatus.mockImplementation(async () => statusBody())
+    render(<Provider store={store}><QueryClientProvider client={qc}><SttSettings /></QueryClientProvider></Provider>)
+    expect(await screen.findByText('model not downloaded yet')).toBeTruthy()
+  })
+
+  it('does not read ready when the gateway refuses the file on disk', async () => {
+    mount({ ...onDisk, model_download: { ...failedDownload('second hard link'), refused: true } })
+    expect(await screen.findByText('not working')).toBeTruthy()
+    expect(screen.getByText(/second hard link/)).toBeTruthy()
+    expect(screen.queryByText(/^ready$/)).toBeNull()
+  })
+
+  it('offers no download when the gateway cannot read the model folder', async () => {
+    mount({ model_download: { ...failedDownload('Permission denied'), refused: true } })
+    expect(await screen.findByText('not working')).toBeTruthy()
+    expect(screen.getByText(/Permission denied/)).toBeTruthy()
+    expect(screen.queryByText('model not downloaded yet')).toBeNull()
+    expect(screen.queryByRole('button', { name: /download now/i })).toBeNull()
+
+    // The file is deleted meanwhile, and coming back to the window reads that.
+    onTestFinished(() => focusManager.setFocused(undefined))
+    mockApi.sttStatus.mockImplementation(async () => statusBody())
+    act(() => { focusManager.setFocused(false); focusManager.setFocused(true) })
+    expect(await screen.findByRole('button', { name: /download now/i })).toBeTruthy()
+    expect(screen.queryByText('not working')).toBeNull()
+  })
+
+  it('keeps polling while the gateway still checks the file', async () => {
+    mount({ ...onDisk, preparing: true })
+    await screen.findByText(/^ready$/)
+    mockApi.sttStatus.mockImplementation(async () => statusBody({
+      download: { ...failedDownload(''), step: 'downloading' },
+    }))
+    expect(await screen.findByText(/downloading the speech model/i, {}, { timeout: 5000 })).toBeTruthy()
+  })
+
+  it('does not read ready before the first status answer', async () => {
+    mount({}, {}, new Promise(() => {}))
+    expect(await screen.findByText('Not checked yet')).toBeTruthy()
+    expect(screen.queryByText(/^ready$/)).toBeNull()
+  })
+
+  it.each(['first read', 'refresh'])('does not read ready when the status %s fails', async (read) => {
+    const refused = new Error('status refused')
+    const qc = mount(onDisk, {}, read === 'refresh' ? undefined : Promise.reject(refused))
+    if (read === 'refresh') {
+      await screen.findByText(/^ready$/)
+      mockApi.sttStatus.mockRejectedValue(refused)
+      await act(() => qc.refetchQueries({ queryKey: ['sttStatus'] }))
+    }
+    expect(await screen.findByText('status refused')).toBeTruthy()
+    expect(screen.getByText('Could not check')).toBeTruthy()
+    expect(screen.queryByText('Not checked yet')).toBeNull()
+    expect(screen.queryByText(/^ready$/)).toBeNull()
+
+    mockApi.sttStatus.mockImplementation(async () => statusBody())
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('model not downloaded yet')).toBeTruthy()
+    expect(screen.queryByText('status refused')).toBeNull()
+    expect(mockApi.sttConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds the status hand-off while a custom model draft is unsaved', async () => {
+    const qc = mount({}, { custom_model_path: 'ggml-a.bin', custom_model_sha256: 'a'.repeat(64) })
+    const file = await screen.findByLabelText(/custom model file/i)
+    mockApi.sttStatus.mockRejectedValue(new Error('status refused'))
+    await act(() => qc.refetchQueries({ queryKey: ['sttStatus'] }))
+    await screen.findByText('status refused')
+    expect(screen.getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+    fireEvent.change(file, { target: { value: 'ggml-typo.bin' } })
+    expect(screen.queryByRole('button', { name: /ask the agent/i })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy()
+  })
+
+  it('drops the "turned off" answer when the refresh after turning voice on fails', async () => {
+    const off = { available: false, code: 'stt_disabled' }
+    mount(off, { enabled: false, ...off })
+    const reason = 'Speech-to-text is turned off. Switch it on above.'
+    await screen.findByText(reason)
+    mockApi.saveSttConfig.mockImplementation(async () => ({
+      ...await mockApi.sttConfig(), enabled: true, available: true, code: '',
+    }))
+    mockApi.sttStatus.mockRejectedValue(new Error('status refused'))
+    fireEvent.click(await screen.findByRole('switch', { name: /enabled/i }))
+    expect(await screen.findByText('status refused')).toBeTruthy()
+    expect(screen.getByText('Could not check')).toBeTruthy()
+    expect(screen.queryByText(reason)).toBeNull()
+    expect(screen.queryByText('not installed')).toBeNull()
+  })
+
+  it.each([
+    ['with the model missing', {}, 'model not downloaded yet', false],
+    // The answer can be older than the file's removal, so the gateway is asked.
+    ['with the model last seen on disk', onDisk, 'ready', false],
+    ['and the page closes', {}, 'model not downloaded yet', true],
+  ])('requests the model download when voice is turned on %s', async (_label, status, badge, pageCloses) => {
+    mount(status, { enabled: false })
+    await screen.findByText(badge)
+    fireEvent.click(await screen.findByRole('switch', { name: /enabled/i }))
+    if (pageCloses) cleanup()
+    await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))
+    expect(mockApi.saveSttConfig).toHaveBeenCalledWith({ enabled: true })
+  })
+
+  it('cannot turn voice on before the download size is shown', async () => {
+    let answer: (body: unknown) => void = () => {}
+    mount({}, { enabled: false }, new Promise(resolve => { answer = resolve }))
+    const toggle = await screen.findByRole('switch', { name: /enabled/i })
+    expect(toggle.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(toggle)
+    await act(async () => answer(statusBody()))
+    await waitFor(() => expect(modelSelect().textContent).toContain('148MB'))
+    expect(toggle.getAttribute('aria-disabled')).toBeNull()
+    expect(mockApi.saveSttConfig).not.toHaveBeenCalled()
+  })
+
+  it('starts no download when voice is turned on after the status read failed', async () => {
+    mount({}, { enabled: false }, Promise.reject(new Error('status refused')))
+    await screen.findByText('status refused')
+    const toggle = screen.getByRole('switch', { name: /enabled/i })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the recogniser cannot run', { available: false }],
+    ['a cloud provider is selected', { provider: 'transcribe' }],
+  ])('starts no download when voice is turned on and %s', async (_label, config) => {
+    const qc = mount({}, { enabled: false, ...config })
+    await waitFor(() => expect(qc.getQueryData(['sttStatus'])).toBeTruthy())
+    const toggle = await screen.findByRole('switch', { name: /enabled/i })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
   })
 
   it('reports a model already on disk instead of offering it again', async () => {

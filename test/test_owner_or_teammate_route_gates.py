@@ -665,7 +665,7 @@ def _host_untouched(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew import platform_compat
     from kiro_crew.dashboard.handlers import core
 
-    _floor_monkeypatch.setattr(core, "_spawn_stt_background", lambda work: work.close())
+    _floor_monkeypatch.setattr(core, "_spawn_stt_background", lambda work, *_: work.close())
     _floor_monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
 
 

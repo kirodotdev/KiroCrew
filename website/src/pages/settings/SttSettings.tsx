@@ -68,6 +68,8 @@ interface SttConfig {
   provider: string
   model: string
   available: boolean
+  /** Machine-readable refusal reason, as `SttStatus.code`. */
+  code?: string
   streaming?: boolean
   silence_ms?: number
   partial_interval_ms?: number
@@ -138,6 +140,8 @@ interface SttDownload {
   downloaded_bytes: number
   total_bytes: number
   error: string
+  /** The gateway refuses to load the model file; `error` says why. */
+  refused?: boolean
 }
 
 /** Progress of the one decoder fetch a gateway runs at a time. */
@@ -222,6 +226,10 @@ interface SttStatus {
   detail: string
   models: SttModel[]
   download: SttDownload
+  /** The configured model's own last transfer, which another model's leaves in place. */
+  model_download?: SttDownload | null
+  /** A requested model is being checked, queued or downloaded. */
+  preparing?: boolean
   ffmpeg?: SttFfmpeg
   backend?: SttBackend
   timings?: SttTimings
@@ -229,6 +237,13 @@ interface SttStatus {
 
 const DOWNLOAD_STEP_RUNNING = 'downloading'
 const DOWNLOAD_STEP_FAILED = 'failed'
+
+/** Whether dictation runs on downloaded weights. The recogniser can be installed, so
+ *  the probe answers `available`, yet the live socket refuses every dictation until
+ *  the weights land. */
+function needsDownloadedModel(stt: SttConfig): boolean {
+  return CATALOG_MODEL_PROVIDERS.includes(stt.provider || PROVIDER_LOCAL) && stt.model !== CUSTOM_MODEL
+}
 
 /**
  * Decoder stages, which are the backend's `stage` values verbatim.
@@ -883,11 +898,14 @@ export default function SttSettings({ cardIndex }: {
   const statusQ = useQuery<SttStatus>({
     queryKey: ['sttStatus'],
     queryFn: () => api.sttStatus(),
+    // Model files change on the gateway's disk, so coming back here reads it again.
+    staleTime: 0,
     // Either transfer keeps the poll armed. The decoder fetch runs on its own
     // store, so gating only on the model's `step` left the decoder bar frozen at
     // whatever byte count the first response happened to carry.
     refetchInterval: q =>
       q.state.data?.download?.step === DOWNLOAD_STEP_RUNNING
+      || q.state.data?.preparing
       || q.state.data?.ffmpeg?.download?.stage === FFMPEG_STAGE_RUNNING
         ? DOWNLOAD_POLL_MS
         : false,
@@ -962,6 +980,14 @@ export default function SttSettings({ cardIndex }: {
         qc.invalidateQueries({ queryKey: ['awsConsent', PROVIDER_TRANSCRIBE] })
         // The vocabularies on offer belong to the old account or region too.
         qc.invalidateQueries({ queryKey: ['sttVocabularies'] })
+      }
+      // Turning voice on starts the one-time download, which the first dictation
+      // would otherwise fail on. It asks whatever the last status said, which can be
+      // stale: the gateway checks the disk and downloads nothing already there. Only
+      // for a model the picker listed with its size: the cost comes before the action.
+      const listed = qc.getQueryData<SttStatus>(['sttStatus'])?.models?.some(m => m.name === data.model)
+      if (patch.enabled && data.available && needsDownloadedModel(data) && listed) {
+        prepareMut.mutate(data.model)
       }
     },
     onError: (e: Error, patch) => {
@@ -1095,18 +1121,20 @@ export default function SttSettings({ cardIndex }: {
   // Progress is only shown for the model on screen. The gateway runs one transfer
   // at a time, so switching models mid-download leaves the store reporting the
   // PREVIOUS model, and attributing that byte count to the new selection would
-  // claim a download that has not started.
+  // claim a download that has not started. The model's own transfer comes first:
+  // a queued model's replaces `download`, and with it the reason this one failed.
   // Optional chaining on `download` is load-bearing, not defensive habit: a status
   // body without it threw during render, and the error boundary then replaced the
   // entire settings page rather than this one card.
   const download =
-    status?.download?.model === stt.model ? status?.download : undefined
+    [status?.model_download, status?.download].find(d => d?.model === stt.model)
   const downloading = download?.step === DOWNLOAD_STEP_RUNNING
-  // Availability comes from the status endpoint when it has answered, because it
-  // carries the machine-readable reason. The config's plain boolean is the
-  // fallback for the window before the first status response lands.
-  const available = status ? status.available : stt.available
-  const unavailableText = status ? unavailableMessage(status.code, status.detail) : ''
+  // The config, which every save answers with, runs the same availability probe. It
+  // is the fallback before the first status response lands and after a failed
+  // refresh, when the query still holds the answer from before the save.
+  const verdict = statusQ.isError ? undefined : status
+  const { available, code = '' } = verdict ?? stt
+  const unavailableText = unavailableMessage(code, verdict?.detail)
   const usesCatalogModel = CATALOG_MODEL_PROVIDERS.includes(provider)
 
   // What the native build actually links, and whether the configured request for it
@@ -1231,29 +1259,42 @@ export default function SttSettings({ cardIndex }: {
         actionPlacement="below-on-phone"
       />
       <SettingsCard index={cardIndex}>
-        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} hint={i18nT('pages.settings.sttSettings.transcribe_voice_into_the_message_box_when_you_c')} checked={stt.enabled} onChange={v => set({ enabled: v })} disabled={saving} />
+        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} hint={i18nT('pages.settings.sttSettings.transcribe_voice_into_the_message_box_when_you_c')} checked={stt.enabled} onChange={v => set({ enabled: v })}
+          // Turning voice on can start a download, whose size the first status answer shows.
+          disabled={saving || (!stt.enabled && needsDownloadedModel(stt) && statusQ.isPending)} />
 
         <InfoRow label={i18nT('pages.settings.sttSettings.status')}>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {/* A configured custom file the gateway cannot use is not "ready",
                 even though the recogniser itself is: the notice under the model
                 rows says why, and a green badge beside it would contradict it. */}
-            {customUnusable
+            {available && usesCatalogModel && !verdict
+              // Only the status read says whether the model's file is there.
+              ? statusQ.isError
+                ? <Badge variant="warn">{i18nT('pages.settings.computerUseSetup.perm_unknown')}</Badge>
+                : <Badge variant="muted">{i18nT('pages.settings.aboutPanel.not_checked_yet')}</Badge>
+              : customUnusable
               ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_custom_model_unusable')}</Badge>
+              : available && needsDownloadedModel(stt) && download?.refused
+              // The notice below says why. Before the missing model: a file in a
+              // folder the gateway cannot read is reported as not present too.
+              ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_not_working')}</Badge>
+              : available && needsDownloadedModel(stt) && !selectedModel?.present
+              ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_model_not_downloaded')}</Badge>
               : available
               ? <Badge variant="ok">{i18nT('pages.settings.sttSettings.ready')}</Badge>
-              : status?.code === 'stt_provider_off'
+              : code === 'stt_provider_off'
                 // Nothing is missing when the provider is Off: "not installed" would
                 // send the user to an install for a state they chose (or that an
                 // unknown stored value was degraded onto). Neutral, and the reason
                 // line below names the control.
                 ? <Badge variant="muted">{i18nT('pages.settings.sttSettings.status_provider_off')}</Badge>
-                : status?.code === CODE_PROVIDER_UNAVAILABLE || providerNotice
+                : code === CODE_PROVIDER_UNAVAILABLE || providerNotice
                   // A registered provider that cannot run now: nothing is
                   // missing from this host, so "not installed" would be wrong.
                   // The provider notice under the picker says why.
                   ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_unavailable_provider')}</Badge>
-                : INSTALLED_BUT_REFUSED_CODES.has(status?.code ?? '')
+                : INSTALLED_BUT_REFUSED_CODES.has(code)
                   // The recogniser IS installed in these states; it failed to
                   // load or was refused. "not installed" would contradict
                   // the reason line right under it.
@@ -1281,20 +1322,19 @@ export default function SttSettings({ cardIndex }: {
             unsaved, as for the other notices here). A missing prerequisite or a
             disabled state is status text. */}
         {!available && unavailableText && !providerNotice && (
-          INSTALLED_BUT_REFUSED_CODES.has(status?.code ?? '')
+          INSTALLED_BUT_REFUSED_CODES.has(code)
             ? <ErrorNotice variant="inline" className="-mt-1 mb-1" actionPlacement="below-on-phone" message={unavailableText} askAgent={awsDraftsSaved} testId="stt-unavailable-error" />
             : <p className="text-[12px] text-muted -mt-1 mb-1">{unavailableText}</p>
         )}
-        {/* The probe itself failed: the badge above is then showing the config's
-            plain boolean, not a verdict, and the model catalog is absent. Status
-            row, nothing editable → hand-off on. */}
+        {/* The status read itself failed: the badge above says so for the local
+            provider, and the model catalog can be absent. Reading again is the way
+            back. No hand-off while a draft below is unsaved: see `awsDraftsSaved`. */}
         {statusQ.isError && (
           <ErrorNotice
-            variant="inline"
-            className="-mt-1 mb-1"
-            actionPlacement="below-on-phone"
+            className="mb-2"
             message={errMessage(statusQ.error) || i18nT('pages.settings.sttSettings.status_unavailable')}
-            askAgent
+            actions={<Btn disabled={statusQ.isFetching} onClick={() => { void statusQ.refetch() }}>{i18nT('pages.settings.voicePanel.recheck')}</Btn>}
+            askAgent={awsDraftsSaved}
           />
         )}
 
@@ -1511,7 +1551,8 @@ export default function SttSettings({ cardIndex }: {
               // Nothing to download for a custom model; an unusable file is
               // explained under the file row instead.
               null
-            ) : selectedModel ? (
+            ) : selectedModel && !download?.refused ? (
+              // Not while a refusal stands: a download cannot clear it.
               // Offered BEFORE the first dictation on purpose. The alternative is
               // that the download starts when the user is already talking, where a
               // multi-hundred-megabyte transfer is indistinguishable from a hang.

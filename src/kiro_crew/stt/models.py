@@ -1085,6 +1085,17 @@ class ModelStore:
                     and self._abandoned_token == transfer.token
                 ):
                     self._set_locked(step="ready", model=model.name, total=model.size_bytes)
+                elif transfer.token != self._download_token:
+                    # The display is a newer attempt's, but this model's own status
+                    # must not keep the cancel's failure, or a refusal of the file it
+                    # replaced, once its file is there.
+                    self._by_model[model.name] = {
+                        "step": "ready",
+                        "model": model.name,
+                        "downloaded_bytes": 0,
+                        "total_bytes": model.size_bytes,
+                        "error": "",
+                    }
 
         def _ended(future: asyncio.Future[Path]) -> None:
             if self._transfers.get(model.name) is transfer:
@@ -1151,7 +1162,7 @@ class ModelStore:
 
         Returns ``(path, refused)``. A file reachable under a second hard link, or through
         a symlink or junction at any step from ``models``, is refused at load, and so is
-        a mismatched file that cannot be removed (see
+        a file that cannot be read, or a mismatched one that cannot be removed (see
         :meth:`_accept_existing` and :meth:`_verified_on_disk`). ``ensure`` promises ``None`` rather than
         an exception into a websocket handler, so the refusal becomes a
         ``failed`` status (flagged ``refused``) carrying the message that names the file
@@ -1161,13 +1172,23 @@ class ModelStore:
         """
         # Imported here, not at module scope: this keeps the sandbox module out of the
         # stt import graph, mirroring the lazy direction sandbox itself uses for stt.
-        from kiro_crew.sandbox import SandboxCeilingUnsealable
+        from kiro_crew.sandbox import SandboxCeilingUnsealable, safe_terminal_line
 
         try:
             return await self._accept_existing(model), False
-        except SandboxCeilingUnsealable as exc:
-            logger.error("Refusing to load whisper model %s: %s", model.name, exc)
-            self._set(step="failed", model=model.name, error=str(exc), refused=True)
+        except FileNotFoundError:
+            # A concurrent check removed it: it can be downloaded.
+            return None, False
+        except (SandboxCeilingUnsealable, OSError) as exc:
+            error = str(exc)
+            if isinstance(exc, OSError):
+                error = (
+                    f"the whisper model file {safe_terminal_line(str(model_path(model)))} "
+                    f"could not be read ({exc.strerror}). Check its permissions, or delete "
+                    "it so that the next load downloads a fresh copy."
+                )
+            logger.error("Refusing to load whisper model %s: %s", model.name, error)
+            self._set(step="failed", model=model.name, error=error, refused=True)
             return None, True
 
     async def _accept_custom(self, model: WhisperModel) -> Path | None:
@@ -1429,6 +1450,30 @@ class ModelStore:
         """
         with self._status_lock:
             return self._by_model.get(model, {})
+
+    def drop_cleared_refusal(self, model: WhisperModel) -> None:
+        """Forget a catalog *model*'s refusal once its file is gone: it can be downloaded.
+
+        Touches the disk. A folder that cannot be read, or is a link, still refuses.
+        """
+        # Imported here for the reason ``_accept_existing`` gives.
+        from kiro_crew import sandbox
+
+        refusal = self.status_for(model.name)
+        if model.name == CUSTOM_MODEL or not refusal.get("refused"):
+            return
+        path = model_path(model)
+        try:
+            sandbox.require_real_model_path(str(path), models_root=str(models_dir().parent))
+            path.lstat()
+        except FileNotFoundError:
+            with self._status_lock:
+                if self._by_model.get(model.name) is refusal:
+                    del self._by_model[model.name]
+                if self.status is refusal:
+                    self.status = {**refusal, "step": "idle", "error": "", "refused": False}
+        except (sandbox.SandboxCeilingUnsealable, OSError):
+            return
 
 
 _store: ModelStore | None = None

@@ -156,10 +156,15 @@ async def test_orphaned_completion_does_not_clobber_a_newer_attempts_failure(mon
 
     # Now the orphaned first worker finishes. Its "ready" must NOT overwrite the
     # second attempt's failure.
+    store._by_model["base"] = {**store.status_for("base"), "refused": True}
     release_first.set()
     await asyncio.wait_for(first_completed.wait(), 30)
     assert store.status["step"] == "failed"
     assert store.status["model"] == "small"
+    # The first model's own status says that its file landed.
+    assert store.status_for("base")["step"] == "ready"
+    assert store.status_for("base")["error"] == ""
+    assert "refused" not in store.status_for("base"), "it replaced the refused file"
 
 
 @pytest.mark.asyncio

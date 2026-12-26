@@ -868,6 +868,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_stt_transcribe,
     )
     from kiro_crew.dashboard.handlers.core_stt_status import (
+        _PREPARE_TASK,
         _STT_VOCABULARIES_TIMEOUT_SECS,
         AUTO_FETCH_AVAILABLE,
         AUTO_FETCH_BUNDLED,

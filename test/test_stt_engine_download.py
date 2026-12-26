@@ -35,6 +35,7 @@ from stt_engine_helpers import (
 )
 
 from conftest import requires_symlinks
+from kiro_crew import sandbox
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models
 
@@ -562,6 +563,48 @@ async def test_a_mismatched_model_another_check_removed_first_is_downloaded_not_
     assert await store.ensure(model) == path
     assert "refused" not in store.status
     assert path.read_bytes() == b"the real weights"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+async def test_a_model_that_cannot_be_read_is_refused_unless_it_is_gone(
+    monkeypatch, tmp_path, error
+):
+    model = _present_model(monkeypatch, tmp_path, b"the real weights")
+    path = tmp_path / model.filename
+
+    def _unreadable(target):
+        if error is FileNotFoundError:
+            os.unlink(target)
+        raise error(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(models, "_sha256_verified_file", _unreadable)
+    answer_with(monkeypatch, _stub_urlopen(b"the real weights"))
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    store = models.ModelStore()
+
+    if error is FileNotFoundError:
+        assert await store.ensure(model) == path
+        return
+    assert await store.ensure(model) is None
+    status = store.status_for(model.name)
+    assert (status["step"], status["refused"]) == ("failed", True)
+    assert f"{path} could not be read (Permission denied)" in str(status["error"])
+
+    store.drop_cleared_refusal(model)
+    assert store.status_for(model.name) is status, "the file is still there"
+    path.unlink()
+    with monkeypatch.context() as linked:
+
+        def _linked(*_args, **_kwargs):
+            raise sandbox.SandboxCeilingUnsealable("a linked folder")
+
+        linked.setattr(sandbox, "require_real_model_path", _linked)
+        store.drop_cleared_refusal(model)
+    assert store.status_for(model.name) is status, "a download cannot clear a link"
+    store.drop_cleared_refusal(model)
+    assert store.status_for(model.name) == {}
+    assert (store.status["step"], store.status["refused"]) == ("idle", False)
 
 
 @pytest.mark.asyncio

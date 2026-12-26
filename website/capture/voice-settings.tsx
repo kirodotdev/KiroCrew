@@ -7,6 +7,11 @@
  * --use-fake-device-for-media-stream --use-fake-ui-for-media-stream and the
  * browser's own fake device (a beeping tone) feeds getUserMedia.
  *
+ * Scene:  ?scene=missing      voice off, the `base` model not on disk
+ *         ?scene=downloading  voice on, the `base` model part-way through its download
+ *         ?scene=unchecked    voice on, the status read not answered yet
+ *         ?scene=failed       voice on, the status read fails
+ *         (anything else)     voice on, the `base` model on disk
  * Theme:  &theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -25,8 +30,12 @@ initI18n('en')
 const params = new URLSearchParams(location.search)
 document.documentElement.setAttribute('data-theme', params.get('theme') || 'dark')
 
+const scene = params.get('scene')
+const downloading = scene === 'downloading'
+
 const TURBO = 1_624_555_275
-const installed = new Set(['base', 'small'])
+const BASE = 147_951_465
+const installed = new Set(scene === 'missing' || downloading ? ['small'] : ['base', 'small'])
 let model = 'base'
 
 const status = () => ({
@@ -39,17 +48,19 @@ const status = () => ({
   model_bytes: 0,
   models: [
     { name: 'tiny', size_bytes: 77_691_713, present: installed.has('tiny') },
-    { name: 'base', size_bytes: 147_951_465, present: installed.has('base') },
+    { name: 'base', size_bytes: BASE, present: installed.has('base') },
     { name: 'small', size_bytes: 487_601_967, present: installed.has('small') },
     { name: 'large-v3-turbo', size_bytes: TURBO, present: installed.has('large-v3-turbo') },
   ],
   engine_loaded: false,
-  download: { step: 'idle', model: '', downloaded_bytes: 0, total_bytes: 0, error: '' },
+  download: downloading
+    ? { step: 'downloading', model: 'base', downloaded_bytes: 62_000_000, total_bytes: BASE, error: '' }
+    : { step: 'idle', model: '', downloaded_bytes: 0, total_bytes: 0, error: '' },
   ffmpeg: { present: true, source: 'system', auto_fetch: 'available', os: 'Linux', arch: 'x86_64', download: { stage: 'idle' } },
 })
 
 const config = () => ({
-  enabled: true,
+  enabled: scene !== 'missing',
   provider: 'local',
   model,
   available: true,
@@ -63,7 +74,11 @@ const config = () => ({
 
 const stub = api as unknown as Record<string, unknown>
 stub.sttConfig = async () => config()
-stub.sttStatus = async () => status()
+stub.sttStatus = async () => {
+  // No message of its own, so the notice shows the panel's sentence.
+  if (scene === 'failed') throw new Error('')
+  return scene === 'unchecked' ? new Promise(() => {}) : status()
+}
 stub.saveSttConfig = async (patch: { model?: string }) => {
   if (patch.model) model = patch.model
   return config()

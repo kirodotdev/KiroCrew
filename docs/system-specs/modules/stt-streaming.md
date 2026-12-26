@@ -684,7 +684,16 @@ After the three gates, each provider has its own precondition and failure frame:
   (Transcribe) or turning voice off first, and the source build only for a pip
   install.
   The model remains an explicit one-click download, and first dictation can join
-  the same transfer. Source/PyPI installs can still add the `voice` extra without
+  the same transfer. Turning voice on in Settings requests that download for a
+  catalog model, once the save succeeded and reports the recogniser available; the
+  gateway fetches nothing for a model already on disk. The model's size is shown first: voice
+  cannot be turned on until the first status read answers, and if that read failed,
+  turning it on requests nothing. Until it lands the Status badge
+  reads "model not downloaded yet" rather than "ready", because the socket refuses a
+  session while the weights are missing, and "Not checked yet" before the first status
+  answer. When the latest status read failed, it reads "Could not check", and the notice
+  under it has "Check again", which reads the status again. In both cases availability and its
+  reason come from `GET /api/config/stt`, not from an older status answer. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
@@ -1676,7 +1685,18 @@ transcription surfaces are deliberately open to an app token):
 
 - `GET /api/stt/status`: the availability code and prose, the resolved model with
   `model_present` and its size, whether a model is resident right now, and the live
-  transfer state. Separate from `GET /api/config/stt`, which serves settings and
+  transfer state. A transfer that ends while the catalog is probed has it probed again,
+  and the transfer state is read after the last probe, so "ready" is never paired with
+  a stale "not on disk" and never hides a queued model's transfer that has started.
+  `download` is the store's one transfer; `model_download` is the configured model's own
+  last status (`ModelStore.status_for`, `null` if none), so a queued model's transfer does
+  not hide why the selected model's failed. A `refused` one makes the Status badge read
+  "not working" and hides "Download now", even when the catalog says the file is not
+  present (an unreadable folder reads so). The status read drops a refusal whose file
+  is gone, so that the model can be downloaded again, and the panel reads the status
+  again when it opens or the window regains focus. `preparing` is true from an accepted
+  `POST /api/stt/prepare` until its check, wait and transfer end, and the panel polls
+  while it is. Separate from `GET /api/config/stt`, which serves settings and
   also carries `available` and `code`, both from the same `availability_detail`
   probe, so the chat microphone modal (`VoiceDisabledModal`) names the per-code
   reason without a second request. The modal shows a code's sentence only when it
@@ -1709,7 +1729,7 @@ transcription surfaces are deliberately open to an app token):
   artifact exist. `os`/`arch` are the GATEWAY's, since a dashboard may be open
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
-- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
+- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, a call for another model downloads it after the running transfer, and a call after a cancelled one follows the transfer that call left running instead of starting another.
 - `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture. It passes `stt.idle_evict_secs`, `stt.timeout_secs` and `stt.threads` as the boot warm does, so a press with no recording leaves the model to the configured idle window.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter
@@ -1816,7 +1836,8 @@ The message names the file and the remedy: copy it to a temporary name in the sa
 directory, then rename that copy over the path. `ModelStore.ensure` still returns
 `None` rather than raising: it records a `failed` status flagged `refused` (shown on
 the settings page like any failure), starts no download, and `ensure_loaded` reports
-that message instead of "not downloaded". `ModelStore.status` is the one status the
+that message instead of "not downloaded". A catalog file that cannot be read is refused
+the same way; one that is gone by then is downloaded. `ModelStore.status` is the one status the
 settings page shows, and while a download runs only that model's writes replace it.
 Every write is also kept per model, and `ensure_loaded` reads its own model's through
 `ModelStore.status_for`, so a check during another model's download keeps its reason.

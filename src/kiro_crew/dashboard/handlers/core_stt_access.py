@@ -48,17 +48,24 @@ _CODE_STT_FAILED = "stt_transcription_failed"
 _CODE_STT_DECODER_BUNDLED = "stt_decoder_bundled"
 
 
-#: Background model-download and prewarm tasks, held ONLY so the loop keeps a
-#: strong reference: a task nobody references can be collected mid-await. Both
+#: Background model-download and prewarm tasks, held so the loop keeps a strong
+#: reference (a task nobody references can be collected mid-await) and so a named
+#: one is not started twice. Both
 #: endpoints answer 202 and let the caller poll ``GET /api/stt/status``, because
 #: the whole point of the pair is that a 148 MB fetch is not on the request the
 #: user is waiting behind.
 _stt_background_tasks: set[asyncio.Task[Any]] = set()
 
 
-def _spawn_stt_background(coro: Coroutine[Any, Any, Any]) -> None:
-    """Run *coro* detached, keeping a reference until it finishes."""
-    task = asyncio.create_task(coro)
+def _spawn_stt_background(coro: Coroutine[Any, Any, Any], name: str | None = None) -> None:
+    """Run *coro* detached, keeping a reference until it finishes.
+
+    With a *name*, *coro* is dropped while a task of that name is still pending.
+    """
+    if name and any(task.get_name() == name for task in _stt_background_tasks):
+        coro.close()
+        return
+    task = asyncio.create_task(coro, name=name)
     _stt_background_tasks.add(task)
     task.add_done_callback(_stt_background_tasks.discard)
 

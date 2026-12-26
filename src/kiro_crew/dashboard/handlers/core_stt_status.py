@@ -21,6 +21,7 @@ from kiro_crew.dashboard.handlers.core_stt_access import (
     _CODE_STT_DECODER_BUNDLED,
     _deny_app_token,
     _spawn_stt_background,
+    _stt_background_tasks,
 )
 from kiro_crew.dashboard.stt_stream import PROVIDER_LOCAL
 from kiro_crew.stt import capabilities as stt_capabilities
@@ -40,6 +41,9 @@ from kiro_crew.transcribe import (
 )
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.core")
+
+#: Task-name prefix of the preparations ``POST /api/stt/prepare`` starts.
+_PREPARE_TASK = "stt-prepare:"
 
 
 async def api_stt_status(request: web.Request) -> web.Response:
@@ -138,7 +142,18 @@ async def api_stt_status(request: web.Request) -> web.Response:
             (backend, threads),
         )
 
-    detail, catalog, engine_loaded, decoder_source, probed = await asyncio.to_thread(_probe)
+    await asyncio.to_thread(stt_models.store().drop_cleared_refusal, model)
+    # A panel stops polling once no transfer runs, so that answer is given only with
+    # a catalog probed after the last one ended. A queued model's transfer can start
+    # or end during any probe, so each probe is followed by a fresh read. Compared by
+    # identity: the store replaces its status on every write, and a model fetched
+    # again ends with the same fields as before.
+    while True:
+        before = stt_models.store().status
+        detail, catalog, engine_loaded, decoder_source, probed = await asyncio.to_thread(_probe)
+        download = stt_models.store().status
+        if download is before or download["step"] == "downloading":
+            break
     backend, backend_threads = probed
     present = {str(row["name"]): bool(row["present"]) for row in catalog}
     return web.json_response(
@@ -192,7 +207,13 @@ async def api_stt_status(request: web.Request) -> web.Response:
             # its digest check before the recogniser is even asked to run, and one
             # total could not tell the two apart.
             "timings": stt_telemetry.recorder().snapshot(model.name),
-            "download": dict(stt_models.store().status),
+            "download": dict(download),
+            # A requested preparation runs. `download` does not show it while a file
+            # already on disk is verified, which can end in a transfer or a refusal.
+            "preparing": any(t.get_name().startswith(_PREPARE_TASK) for t in _stt_background_tasks),
+            # The reported model's own last transfer. A queued model's transfer takes
+            # `download` over, and would hide why this model's failed.
+            "model_download": stt_models.store().status_for(model.name) or None,
             # The decoder every compressed input goes through, and what can be
             # done about it. `source` names WHICH of the three the transcode path
             # would run, because each one is repaired differently; `auto_fetch`
@@ -328,11 +349,13 @@ async def api_stt_prepare(request: web.Request) -> web.Response:
     requested = body.get("model") if isinstance(body, dict) else None
     name = requested if isinstance(requested, str) and requested else cfg.stt.model
     model = await asyncio.to_thread(stt_models.resolve, name)
-    if stt_models.store().status.get("step") != "downloading":
-        # Skipped while a transfer is already running purely so a polling panel
-        # cannot accumulate tasks; the store's lock, not this check, is what makes
-        # concurrent callers safe.
-        _spawn_stt_background(stt.ensure_model(name))
+    running = stt_models.store().status
+    if running.get("step") != "downloading" or running.get("model") != model.name:
+        # Skipped while this model's transfer is already running purely so a polling
+        # panel cannot accumulate tasks; the store's lock, not this check, is what
+        # makes concurrent callers safe. Another model waits its turn on that lock,
+        # in one task however often it is asked for.
+        _spawn_stt_background(stt.ensure_model(name), _PREPARE_TASK + model.name)
     return web.json_response(
         {"model": model.name, "download": dict(stt_models.store().status)}, status=202
     )
