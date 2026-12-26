@@ -325,9 +325,9 @@ class TestStartDeviceLogin:
         )
         opened = {}
         monkeypatch.setattr(login, "_browser_open_supported", lambda: True)
-        # A user's own lookup value keeps the faked opener in process on Windows too.
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
-        monkeypatch.setattr(login.webbrowser, "open", lambda u, **_k: opened.update(url=u))
+        monkeypatch.setattr(
+            login, "browser_open_with_user_lookup", lambda _o, u, **_k: opened.update(url=u)
+        )
         p = login.start_device_login("i-0abc", "dev", open_browser=True)
         assert p.code == "ABCD-9999"
         assert opened["url"] == url
@@ -350,7 +350,9 @@ class TestStartDeviceLogin:
     def test_headless_browser_open_returns_false(self, monkeypatch):
         called = {"opened": False}
         monkeypatch.setattr(login, "_browser_open_supported", lambda: False)
-        monkeypatch.setattr(login.webbrowser, "open", lambda *_a, **_k: called.update(opened=True))
+        monkeypatch.setattr(
+            login, "browser_open_with_user_lookup", lambda *_a, **_k: called.update(opened=True)
+        )
         assert login._open_browser("https://example.com") is False
         assert called["opened"] is False
 
