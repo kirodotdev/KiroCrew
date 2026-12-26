@@ -170,7 +170,7 @@ async def own_slot_route_refusal(
         return None
     session = await attested_session(request)
     if not session:
-        _audit(request, "", "names no attested session; not a host process")
+        await audit(request, "", "names no attested session; not a host process")
         return session_required()
     name = request.match_info.get(slot_param, "") if slot_param else ""
     state = request.app.get("state")
@@ -193,7 +193,7 @@ async def own_slot_route_refusal(
         request[OWN_SESSION_KEY] = effective_session_key(slot)
         request[OWN_CREATOR_KEY] = creator
         return None
-    _audit(request, session, "not the caller's own session")
+    await audit(request, session, "not the caller's own session")
     return not_own_session()
 
 

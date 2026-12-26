@@ -1219,12 +1219,12 @@ async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_s
         )
 
 
-async def _slow_turn(gw, key: str, job_id: str = ""):
-    """Start a turn on *key* that stays in flight, as the owner or as *job_id*."""
-    from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.testing.fake_acp_backend import SLOW_TRIGGER
+async def _held_turn(gw, key: str, token: str, job_id: str = ""):
+    """Start a turn on *key*, as the owner or as *job_id*, that streams one chunk and
+    then holds on *token* until it is stopped: no clock ends it under the test."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_CHUNK_TEXT, slow_hold_trigger
 
-    body = {"slot": key, "message": f"{SLOW_TRIGGER} On-shift check."}
+    body = {"slot": key, "message": f"{slow_hold_trigger(token)}\nOn-shift check."}
     if job_id:
         resp = await _cron_post(gw, "/api/chat?ws=1", body, job_id)
     else:
@@ -1233,8 +1233,8 @@ async def _slow_turn(gw, key: str, job_id: str = ""):
     assert resp.status == 200, text
     slot = gw.state._slots[key]
     await async_wait_until(
-        lambda: slot.running and gw.state.sessions.has_session(effective_session_key(slot)),
-        describe=lambda: "the slow turn never started",
+        lambda: slot.running and SLOW_CHUNK_TEXT.strip() in json.dumps(slot.messages),
+        describe=lambda: f"the held turn on {token!r} never streamed its first chunk",
     )
     return slot
 
@@ -1242,18 +1242,22 @@ async def _slow_turn(gw, key: str, job_id: str = ""):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verb", ["stop", "interrupt"])
 async def test_a_sandboxed_cron_stops_a_turn_on_its_own_slot_and_not_on_the_owners(
-    gateway_boot, monkeypatch: pytest.MonkeyPatch, verb: str
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
 ) -> None:
     """Stop and Interrupt from a script's sandbox: refused on the owner's running chat,
     which runs on, and taken on a slot the job opened, whose turn ends."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_HOLD_DIR_ENV
+
+    # Nothing releases the holds: each turn stays in flight until a Stop reaches it.
+    monkeypatch.setenv(SLOW_HOLD_DIR_ENV, str(tmp_path))
     _place_cron_calls(monkeypatch, "sandbox")
     async with gateway_boot() as gw:
         _register_script_job(gw)
         resp = await gw.post("/api/chat/slots", {"name": "Owner chat"})
         text = await resp.text()
         assert resp.status == 200, text
-        owners = await _slow_turn(gw, json.loads(text)["key"])
-        own = await _slow_turn(gw, await _cron_opens(gw, "On-shift check"), _JOB_ID)
+        owners = await _held_turn(gw, json.loads(text)["key"], "owners")
+        own = await _held_turn(gw, await _cron_opens(gw, "On-shift check"), "own", _JOB_ID)
         if verb == "interrupt":
             # Interrupt runs the next queued message, so each chat has one waiting.
             for slot, sender in ((owners, ""), (own, _JOB_ID)):
