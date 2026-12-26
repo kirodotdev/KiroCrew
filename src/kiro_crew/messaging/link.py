@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from datetime import time as dt_time
@@ -95,6 +97,35 @@ def channel_namespace_of(key: str) -> str:
         if _in_namespace(key, ns):
             return ns
     return ""
+
+
+#: Session key -> the channel conversations whose running turns drive it: a channel that
+#: resumed a dashboard session runs its turns under that session's own key. In memory only.
+_DRIVERS: dict[str, list[str]] = {}
+
+
+@contextmanager
+def driving(session_key: str, channel_key: str) -> Iterator[None]:
+    """While the block runs, the conversation of *channel_key* drives *session_key*.
+    Nothing for an empty key."""
+    if not session_key or not channel_key:
+        yield
+        return
+    _DRIVERS.setdefault(session_key, []).append(channel_key)
+    try:
+        yield
+    finally:
+        held = _DRIVERS.get(session_key, [])
+        if channel_key in held:
+            held.remove(channel_key)
+        if not held:
+            _DRIVERS.pop(session_key, None)
+
+
+def channel_driver(session_key: str) -> str:
+    """The channel conversation key driving *session_key* now, or ``""``."""
+    held = _DRIVERS.get(session_key)
+    return held[-1] if held else ""
 
 
 #: Non-channel session-key prefixes that still deserve their own telemetry label.

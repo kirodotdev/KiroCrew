@@ -64,6 +64,9 @@ NO_APPROVAL_SURFACE = "no_approval_surface"
 FACTS_CHANGED = "facts_changed"
 NEEDS_DASHBOARD = "needs_dashboard"
 INVALID_ARGUMENT = "invalid_argument"
+APP_NOT_ENABLED = "app_not_enabled"
+#: The facts were still being read when the asking tool's time ran out: nobody was asked.
+FACTS_NOT_IN_TIME = "facts_not_in_time"
 
 #: How long a question stays answerable after it was asked.
 REQUEST_TTL_SECS = 3600.0
@@ -93,6 +96,11 @@ _SENTENCES = {
     NO_APPROVAL_SURFACE: "This chat cannot ask the owner; ask in the owner's dashboard chat.",
     FACTS_CHANGED: "What the owner saw has changed since, so nothing was done; ask again.",
     NEEDS_DASHBOARD: "The owner types this in their dashboard chat; ask from there.",
+    APP_NOT_ENABLED: "The app is not enabled, so nothing was done.",
+    FACTS_NOT_IN_TIME: (
+        "What the owner would see could not be read in time, so nobody was asked and "
+        "nothing was done."
+    ),
 }
 
 
@@ -191,15 +199,16 @@ def find(state: Any, request_id: str) -> Optional[OwnerRequest]:
 
 
 def remember(state: Any, req: OwnerRequest) -> None:
-    """Keep *req*. A request whose yes is being acted on is never dropped for it: a tool that
-    asks the same meanwhile waits on that one."""
+    """Keep *req*. A request a tool waits on, or whose yes is being acted on, is never
+    dropped for it: a tool that asks the same meanwhile waits on that one."""
     reg = _registry(state)
     now = time.time()
-    idle = [r for r in reg.values() if not r.acting]
+    idle = [r for r in reg.values() if not r.acting and not r.waiting]
     for old in idle:
         if old.expires_at and old.expires_at < now:
             reg.pop(old.id, None)
-    for old in idle:
+    # Room is made from the answered ones first, then the oldest nobody waits on.
+    for old in sorted(idle, key=lambda r: r.answer is None):
         if len(reg) < MAX_REQUESTS:
             break
         reg.pop(old.id, None)
@@ -292,9 +301,13 @@ async def _may_ask(app: str, kind: str, args: Any) -> bool:
     host (``for_app``): the one thing the owner approved for that is the calling app's
     exact ``=/api/hosts/attached`` entry, as the attach lane's cross-app rule reads it
     (``core_route_grants.app_holds_exact_entry``); its ``ownerActions`` need not list it.
+    ``for_app`` names another app only for core's kinds: an app's own kind may take an
+    argument of that name, which its own route reads.
     """
+    from kiro_crew.apps.owner_actions_manifest import is_core_kind
+
     target = args.get("for_app") if isinstance(args, dict) else None
-    if target is not None and target != app:
+    if target is not None and target != app and is_core_kind(kind):
         if kind not in CROSS_APP_KINDS:
             return False
         from kiro_crew.apps.core_route_grants import app_holds_exact_entry
@@ -306,6 +319,13 @@ async def _may_ask(app: str, kind: str, args: Any) -> bool:
         if await asyncio.to_thread(app_holds_exact_entry, app, CROSS_APP_ENTRY):
             return True
     return kind in await asyncio.to_thread(_declared_kinds, app)
+
+
+def _app_enabled(app: str) -> bool:
+    """Whether *app* is still enabled. Blocking."""
+    from kiro_crew.apps.manager import is_app_enabled
+
+    return is_app_enabled(app)
 
 
 def _app_label(app: str) -> str:
@@ -361,6 +381,9 @@ async def run_now(
         # Read again at the yes: an update that changed the kind's declaration holds it
         # back until the owner approves it, so a late yes never runs the changed one.
         return outcome(REFUSED, req.kind, req.id, via=via, code=KIND_NOT_DECLARED)
+    if not await asyncio.to_thread(_app_enabled, req.app):
+        # Read after the facts were read again: an app disabled meanwhile acts on nothing.
+        return outcome(REFUSED, req.kind, req.id, via=via, code=APP_NOT_ENABLED)
     actor = req.actor(via, by)
     if kind.secret:
         return await _run_secret(state, kind, req, actor, secret)
@@ -525,7 +548,7 @@ async def _wait(
             if left <= 0:
                 if req.acting:
                     return outcome(APPROVED, req.kind, req.id, card_id=req.card_id or None)
-                return outcome(OWNER_NO_ANSWER, req.kind, req.id, card_id=req.card_id or None)
+                return _no_answer(req, carrier)
             try:
                 return await asyncio.wait_for(asyncio.shield(waiter), min(left, 1.0))
             except asyncio.TimeoutError:
@@ -537,6 +560,22 @@ async def _wait(
         req.waiting -= 1
         if req.waiting <= 0:
             req.waiter = None
+
+
+def _no_answer(req: OwnerRequest, carrier: Carrier) -> dict[str, Any]:
+    """``owner_no_answer`` in the words of *carrier*: how long its question stays is its own
+    (a card an hour, a channel's prompt only as long as that prompt lasts)."""
+    message = getattr(carrier, "no_answer", None)
+    return outcome(
+        OWNER_NO_ANSWER, req.kind, req.id, card_id=req.card_id or None, message=message or None
+    )
+
+
+async def _in_time(end: Optional[float], step: Awaitable[Any]) -> Any:
+    """*step*, cut at *end* (a loop time; ``None`` for no end) with ``asyncio.TimeoutError``."""
+    if end is None:
+        return await step
+    return await asyncio.wait_for(step, max(0.0, end - asyncio.get_running_loop().time()))
 
 
 def _secret_names_refusal(args: Any) -> str:
@@ -575,13 +614,27 @@ async def handle(
     wait_secs: float,
     act_secs: float = 0.0,
     turn_by: Optional[Answerer] = None,
+    waits: bool = False,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """The whole flow for one request; the module docstring says each step.
 
     *wait_secs* is how long the owner's answer is waited for, *act_secs* how long an action
     that needs no answer may take before the tool stops waiting for it.
     *turn_by* is who sent the asking turn, when the caller read it already
-    (``callers.turn_sender``)."""
+    (``callers.turn_sender``).
+
+    *waits* says the tool waits for the answer: with no wait left it hears
+    ``owner_no_answer``, and ``asked`` is only what a tool that does not wait hears.
+    *deadline* is the loop time (``loop.time()``) the asking tool stops listening at. Every
+    step before the question shares it: facts still being read then are refused
+    ``facts_not_in_time`` and nothing is asked, and the reading and the action of a yes no
+    person gave together end by it (or :data:`MIN_ACT_SECS` after the request came, when
+    that is later). The answer is then waited for no longer than it either.
+    """
+    end = None
+    if deadline is not None:
+        end = max(deadline, asyncio.get_running_loop().time() + MIN_ACT_SECS)
     spec = await spec_of(app, kind)
     if spec is None:
         return outcome(REFUSED, kind, code=UNKNOWN_KIND)
@@ -598,9 +651,12 @@ async def handle(
         return outcome(REFUSED, kind, code=INVALID_ARGUMENT, error=refusal)
     try:
         cleaned = spec.clean(args)
-        facts = await spec.resolve(state, cleaned, app)
+        facts = await _in_time(end, spec.resolve(state, cleaned, app))
     except BadRequest as exc:
         return outcome(REFUSED, kind, code=exc.code, error=exc.error, **exc.extra)
+    except asyncio.TimeoutError:
+        # Before any question: the late facts are dropped and nothing is published.
+        return outcome(REFUSED, kind, code=FACTS_NOT_IN_TIME)
     refusal = _credential_refusal(cleaned, facts)
     if refusal:
         # Before any decider, carrier or action: no surface shows or keeps a credential.
@@ -620,12 +676,17 @@ async def handle(
         turn_by=turn_by or callers.turn_sender(state, chat),
     )
     req.expires_at = req.created_at + REQUEST_TTL_SECS
+
+    def left(secs: float) -> float:
+        """*secs*, or less: what is left until *end*."""
+        return secs if end is None else min(secs, end - asyncio.get_running_loop().time())
+
     if not spec.needs_answer(cleaned):
-        return await _act(state, req, VIA_TOOL, act_secs)
+        return await _act(state, req, VIA_TOOL, left(act_secs if end is None else float("inf")))
     for decide in DECIDERS:
         via = await decide(state, req, chat)
         if via:
-            return await _act(state, req, via, act_secs)
+            return await _act(state, req, via, left(act_secs if end is None else float("inf")))
     if spec.secret and chat.kind == callers.CHANNEL:
         # A secret is typed into the owner's dashboard card, never into a channel.
         return outcome(REFUSED, kind, code=NEEDS_DASHBOARD)
@@ -639,13 +700,17 @@ async def handle(
     if asked is None:
         return outcome(REFUSED, kind, code=NO_APPROVAL_SURFACE)
     req = asked
-    if wait_secs <= 0:
+    wait = left(wait_secs)
+    if wait <= 0:
+        if waits:
+            return _no_answer(req, carrier)
         return outcome(ASKED, kind, req.id, card_id=req.card_id or None)
-    return await _wait(state, req, carrier, wait_secs)
+    return await _wait(state, req, carrier, wait)
 
 
 __all__ = [
     "APPROVED",
+    "APP_NOT_ENABLED",
     "ASKED",
     "CALLER_UNATTRIBUTABLE",
     "CARRIERS",
@@ -656,6 +721,7 @@ __all__ = [
     "DECLINED",
     "DONE",
     "FACTS_CHANGED",
+    "FACTS_NOT_IN_TIME",
     "KIND_NOT_DECLARED",
     "INVALID_ARGUMENT",
     "NEEDS_DASHBOARD",

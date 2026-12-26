@@ -3201,12 +3201,12 @@ The outcome your tool's caller reads:
 | `state` | Meaning |
 |---|---|
 | `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
-| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, or Kiro Crew was stopped. Check before you ask again |
+| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, redirected or was cancelled, or Kiro Crew was stopped. Check before you ask again |
 | `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
 | `declined` | The owner said no. Do not ask again in this turn |
-| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id`, unless Kiro Crew itself did not answer |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). A card stays an hour and a later yes still acts; a channel's prompt expires after a few minutes and nothing acts after that. With `code` `card_closed` the card closed with no answer. Carries `request_id`, unless Kiro Crew itself did not answer |
 | `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
-| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
+| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, `facts_not_in_time` (your check outlasted the tool's remaining time, so nobody was asked), `app_not_enabled`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
 
 `via` says how the yes was given: `card`, `channel:<name>`, `grant:<id>`, `mode:trust`,
 `mode:yolo`, or `tool` for a read with no question (`host.check`, `host.sign_in_code`).
