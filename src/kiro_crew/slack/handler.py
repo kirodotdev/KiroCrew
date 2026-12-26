@@ -42,6 +42,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
 )
 from kiro_crew.agent_discovery import (
@@ -85,6 +86,7 @@ from kiro_crew.constants import (  # noqa: F401 - read by the owners
     MARKER_WRAPPERS,
     OPTIONS_RE_LINE,
     STEER_NOTICE_BOUND_SECS,
+    _FenceWalk,
     is_control_tag_tail,
     relocate_glued_tail_marker,
     strip_control_comments,
@@ -110,7 +112,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401 - read by the owners
     load_window_off_loop,
 )
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
-from kiro_crew.deny_notice import steer_refusal_notice
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -138,14 +140,17 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_RETRY_NOTICE,
     acp_error_is_session_not_found,
     acp_error_needs_fresh_credentials,
+    annotate_model_fallback,
     credential_give_up_text,
     record_interaction_event,
+    retry_refused_model,
     save_conversation_turn_off_loop,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
 from kiro_crew.messaging.alternation_echo import (  # noqa: F401 - read by the owners
     could_be_echo,
+    drop_echo,
     echo_prefix_len,
     is_echo,
 )
@@ -163,6 +168,7 @@ from kiro_crew.messaging.dispatch import (
     await_replay_gap,
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     session_stop_generation,
     stop_reason_landed,
@@ -175,6 +181,10 @@ from kiro_crew.messaging.driver_quoted_markers import (  # noqa: F401 - read by 
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.messaging.markup import (  # noqa: F401 - read by the owners
+    strip_thinking_after,
+    strip_thinking_tags,
+)
 from kiro_crew.messaging.renderer import (  # noqa: F401 - read by the owners
     count_redaction_tags,
     mcp_identity_line,
@@ -190,18 +200,24 @@ from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owne
     is_session_trusted,
     trust_permitted,
 )
+from kiro_crew.messaging.switch_notice import SwitchNotice  # noqa: F401 - read by the owners
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the owners
-from kiro_crew.option_marker_scan import LINE_BREAKS  # noqa: F401 - read by the owners
+from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
+    LINE_BREAKS,
+    FencePairing,
+)
 from kiro_crew.parent_turns import note_turn_landed, settle_turn
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform import current_context
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     LLMEvent,
     LLMProvider,
 )
@@ -235,6 +251,7 @@ from kiro_crew.session_lifecycle import (  # noqa: F401 - read by the owners
     consume_stop_declined,
     decline_stop,
 )
+from kiro_crew.slack import channel_handler  # noqa: F401 - read by the owners
 from kiro_crew.slack import script_hooks as slack_script_hooks  # noqa: F401 - read by the owners
 from kiro_crew.slack.agent_sessions.fence import (  # noqa: F401 - read by the owners
     _Reset as _TurnScopeReset,
@@ -249,14 +266,18 @@ from kiro_crew.slack.blocks import (  # noqa: F401 - read by the owners
 )
 from kiro_crew.slack.channel_crew import (  # noqa: F401 - read by the owners
     bind_bot_memory,
+    bot_label,
     bots_text,
+    chat_runs_bot,
     context_template,
     crew_bots,
+    memory_binding_refusal,
     resolve_bot_name,
     resolve_channel_crew,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.client import SlackClientOps
+from kiro_crew.slack.conductor_thread import THREAD_SWITCH_COMMANDS
 from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     SLACK_MSG_LIMIT,
     TRUNCATION_NOTICE,
@@ -264,14 +285,15 @@ from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     escape_mrkdwn,
     extract_options,
     is_wait_identity,
+    markdown_table_parts,
     render_one_for_slack,
     split_message,
-    strip_thinking_tags,
 )
 from kiro_crew.slack.handler_runtime import access as _owner_access
 from kiro_crew.slack.handler_runtime import agent_names as _owner_agent_names
 from kiro_crew.slack.handler_runtime import approvals as _owner_approvals
 from kiro_crew.slack.handler_runtime import commands as _owner_commands
+from kiro_crew.slack.handler_runtime import commands_yolo as _owner_commands_yolo
 from kiro_crew.slack.handler_runtime import delivery as _owner_delivery
 from kiro_crew.slack.handler_runtime import dispatch as _owner_dispatch
 from kiro_crew.slack.handler_runtime import finalize as _owner_finalize
@@ -279,6 +301,7 @@ from kiro_crew.slack.handler_runtime import inbound as _owner_inbound
 from kiro_crew.slack.handler_runtime import permission_ladder as _owner_permission_ladder
 from kiro_crew.slack.handler_runtime import reactions as _owner_reactions
 from kiro_crew.slack.handler_runtime import stream as _owner_stream
+from kiro_crew.slack.handler_runtime import stream_holds as _owner_stream_holds
 from kiro_crew.slack.handler_runtime import turn as _owner_turn
 from kiro_crew.slack.handler_runtime import turn_context as _owner_turn_context
 from kiro_crew.slack.handler_runtime import voice as _owner_voice
@@ -326,31 +349,35 @@ from kiro_crew.slack.handler_runtime.approvals import (  # noqa: F401
     _LinkedApprovalEvent,
     _PendingApproval,
     _resolve_linked_click,
+    grant_own_trust,
     mcp_identity_text,
     post_linked_approval,
     resolve_linked_approval,
 )
 from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_agent,
-    _bang_allowlist,
     _bang_bot,
     _bang_channel,
+    _bang_conductor,
     _bang_dashboard,
+    _bang_jobs,
     _bang_link_to_dashboard,
     _bang_project,
     _bang_stop,
     _bang_thread_agent,
     _bang_title,
+    _bang_trust,
     _bang_voice,
-    _bang_yolo,
     _handle_compact_command,
     _handle_cron_command,
     _handle_run_command,
     _handle_slash_command,
     _handle_spawn_command,
+    _is_jobs_command,
     _is_sessions_keyword,
     _route_bang_command,
 )
+from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401
 from kiro_crew.slack.handler_runtime.delivery import (  # noqa: F401
     _deliver_answer,
 )
@@ -388,6 +415,7 @@ from kiro_crew.slack.handler_runtime.inbound import (  # noqa: F401
     _persist_channel_config,
     _read_thread_overrides,
     _recorded_selection,
+    _route_linked_thread,
     _set_default_agent,
     adopt_dashboard_thread_agent,
     adopt_default_agent,
@@ -410,6 +438,7 @@ from kiro_crew.slack.handler_runtime.permission_ladder import (  # noqa: F401
     _screen_tool_call,
     _should_auto_approve_spawn,
     _steer_host_deny,
+    _yolo_for,
     handle_interaction,
 )
 from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
@@ -420,17 +449,25 @@ from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
 from kiro_crew.slack.handler_runtime.stream import (  # noqa: F401
     _add_to_rich_text,
     _AnswerStream,
-    _at_tag_line_start,
     _blocks_with_run,
-    _comment_hold_is_protocol,
-    _could_open_marker_line,
-    _filter_options_brackets,
-    _resolve_comment_hold,
-    _resolve_options_hold,
+    _final_update_landed,
     _safe_final_update,
     _safe_update,
-    _settle_marker_line,
+    _shown_tool_name,
+    _tool_line,
     _ts_before,
+)
+from kiro_crew.slack.handler_runtime.stream_holds import (  # noqa: F401
+    _at_tag_line_start,
+    _comment_hold_is_protocol,
+    _could_open_marker_line,
+    _end_fenced,
+    _filter_options_brackets,
+    _filter_streamed,
+    _resolve_comment_hold,
+    _resolve_options_hold,
+    _settle_fenced,
+    _settle_marker_line,
 )
 from kiro_crew.slack.handler_runtime.turn import (  # noqa: F401
     _run_turn,
@@ -449,9 +486,14 @@ from kiro_crew.slack.handler_runtime.voice import (  # noqa: F401
     load_voice_reply_config,
 )
 from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    pictures_for_row as linked_thread_row_pictures,
+)
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
     store_for_slot as store_linked_thread_images,
 )
+from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.reply_pieces import _append_pieces  # noqa: F401 - read by the owners
 from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
     SESSIONS_INCLUDE_ENDED_ARGS,
     _build_sessions_blocks,
@@ -462,6 +504,13 @@ from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
 from kiro_crew.slack.shared_access import (  # noqa: F401 - read by the owners
     SHARED_OWNER_ONLY_TEXT,
     shared_command_refused,
+)
+from kiro_crew.slack.stream_window import (  # noqa: F401 - read by the owners
+    CONTINUES_BELOW,
+    message_landed_since,
+    messages_noted,
+    stream_clock,
+    stream_due_for_renewal,
 )
 from kiro_crew.slack.thread_parent import (  # noqa: F401 - read by the owners
     fetch_thread_parent,
@@ -481,6 +530,7 @@ from kiro_crew.stats import Stats
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.task import Task
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.tool_call_title import format_raw_command  # noqa: F401 - read by the owners
 from kiro_crew.tool_gate_busy import hook_gate_busy
 from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     DEFAULT_PROVIDER,
@@ -511,20 +561,29 @@ def _display_redactor(text: str) -> str:
 
 
 # Bang commands with no slash equivalent that the native router still answers in a thread
-# linked to a dashboard chat, so they are never delivered to it as a chat message.
-_NATIVE_BANG_COMMANDS: frozenset[str] = frozenset({"!bot"})
+# linked to a dashboard chat, so they are never delivered to it as a chat message: the
+# words that change what a thread is (``!bot``, ``!conductor``) and ``!trust``, which
+# changes its session's approval mode.
+_NATIVE_BANG_COMMANDS: frozenset[str] = THREAD_SWITCH_COMMANDS | {"!trust"}
 
-# Mapping of bang commands to their /kirocrew slash equivalents.
-_BANG_TO_SLASH: dict[str, str] = {
+# The bang commands, each mapped to the /kirocrew slash command a deprecation
+# notice names as its replacement. A value is a sub-command of
+# ``events_slash.SLASH_REGISTRY``. None: the bang acts on the thread it is typed
+# in (`!voice on`, `!stop`), and a slash command arrives with no thread, so there
+# is no replacement and the bang is not deprecated. ``!ta`` sets this thread's
+# agent, while ``/kirocrew agent`` sets the default agent for every conversation.
+# ``!channel`` also sets a channel's Bot or Conductor and shows its status, which
+# the ``/kirocrew channels`` modal cannot, so it is not deprecated either.
+_BANG_TO_SLASH: dict[str, str | None] = {
     "!yolo": "/kirocrew yolo",
-    "!stop": "/kirocrew stop",
-    "!voice": "/kirocrew voice",
+    "!stop": None,
+    "!voice": None,
     "!agent": "/kirocrew agent",
     "!dashboard": "/kirocrew dashboard",
-    "!ta": "/kirocrew agent",
+    "!ta": None,
     # "!allowlist" removed — multi-user access disabled for security
-    "!channel": "/kirocrew channel",
-    "!link-to-dashboard": "/kirocrew link-to-dashboard",
+    "!channel": None,
+    "!link-to-dashboard": None,
     "!restart": "/kirocrew restart",
 }
 
@@ -721,6 +780,8 @@ class _VoiceConfig:
     sessions: set[str] = None  # type: ignore[assignment]  # threads with voice on
     global_enabled: bool = False
     auto_speak: bool = False
+    # Dashboard auto-speak reads aloud only the reply to a dictated message.
+    auto_speak_after_dictation: bool = False
     voices: dict[str, str] = None  # type: ignore[assignment]
     engines: dict[str, str] = None  # type: ignore[assignment]
     rates: dict[str, str] = None  # type: ignore[assignment]
@@ -879,7 +940,7 @@ _background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
 # requester (in addition to bot owner) to act on their own drafts.
 # Bounded with TTL to prevent memory leaks from abandoned drafts.
 _REVIEW_PLACEHOLDER_TS = "review_placeholder"
-_REVIEW_DRAFT_TTL = 3600  # 1 hour
+_REVIEW_DRAFT_TTL = 60 * 60
 _REVIEW_DRAFT_MAX = 1024
 # key → (draft, requester_user_id, timestamp)
 _review_drafts: dict[str, tuple[str, str, float]] = {}
@@ -937,6 +998,9 @@ _OUTCOME_REJECTED = "rejected"
 _ACTION_APPROVE = "approve_tool"
 _ACTION_TRUST = "trust_tool"
 _ACTION_REJECT = "reject_tool"
+#: What ``handle_interaction`` answers when a shared user's Trust press granted
+#: Trust for that person's own turns only. Never a button's action id.
+_ACTION_TRUST_OWN = "trust_own_turns"
 
 
 #: The Slack-owned attributes of :class:`KiroCrewConfig` that a reload copies
@@ -1021,11 +1085,11 @@ async def handle_message(
     ``start_priority`` orders a cold start: the Slack event and interaction paths
     pass FOREGROUND for a person's message (rule: ``kiro_crew.start_priority``).
 
-    NOTE: ``from_trusted_bot`` is consumed only in the error path (echo-loop
-    suppression). Early-reply paths (hook auto-reply, !status, !sessions) still
-    post to Slack unconditionally — safe today because trusted bots send
-    structured commands (``[TASK:id]``, ``[ACK:id]``) that don't match those
-    patterns. Extend if that assumption changes.
+    NOTE: ``from_trusted_bot`` is consumed in the error path (echo-loop suppression)
+    and by ``build_message``, which keeps no request of it. Early-reply paths (hook
+    auto-reply, !status, !sessions) still post to Slack unconditionally — safe today
+    because trusted bots send structured commands (``[TASK:id]``, ``[ACK:id]``) that
+    don't match those patterns. Extend if that assumption changes.
 
     This function accepts individual parameters for backward compatibility.
     New callers can use ``MessageContext`` to group the service parameters.
@@ -1192,6 +1256,7 @@ _facade_compose(
         _owner_agent_names,
         _owner_approvals,
         _owner_commands,
+        _owner_commands_yolo,
         _owner_delivery,
         _owner_dispatch,
         _owner_finalize,
@@ -1199,6 +1264,7 @@ _facade_compose(
         _owner_permission_ladder,
         _owner_reactions,
         _owner_stream,
+        _owner_stream_holds,
         _owner_turn,
         _owner_turn_context,
         _owner_voice,

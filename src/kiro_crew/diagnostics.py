@@ -14,8 +14,10 @@ SECURITY: every text member is passed through the shared redaction pipeline
 (``redact_exfiltration_urls`` then ``redact_credentials`` — same order used
 everywhere else in the codebase) plus a small set of extra rules for the
 patterns those two miss (``Bearer`` / ``Authorization`` headers, ``mc_token``
-auth cookies, OAuth ``*_token`` JSON fields). Nothing is written to the zip
-before it has been scrubbed. Sources that do not exist are skipped, never fatal.
+auth cookies, OAuth ``*_token`` JSON fields), and a bundle member also through
+the bundle-only rules for a value under a credential-bearing name those passes do
+not list (:mod:`diagnostics_bundle_names`). Nothing is written to the zip before it has
+been scrubbed. Sources that do not exist are skipped, never fatal.
 """
 
 from __future__ import annotations
@@ -39,7 +41,12 @@ from urllib.parse import quote, urlencode
 from kiro_crew import (
     __version__,
     agent_scratch,
+    bounded_read,
+    diagnostics_bundle_names,
     diagnostics_host_name,
+    diagnostics_issue_note,
+    diagnostics_kiro_home_logs,
+    diagnostics_login,
     platform_compat,
     release_channel,
 )
@@ -49,6 +56,7 @@ from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, pin_kiro_cli
 from kiro_crew.platform import PlatformCompositionError, current_context, safe_context_call
 from kiro_crew.security import (
+    CREDENTIAL_REDACTION_TAGS,
     is_sensitive_path,
     redact_credentials,
     redact_exfiltration_urls,
@@ -65,6 +73,8 @@ _ISSUE_NEW_URL = f"https://github.com/{_ISSUE_REPO}/issues/new"
 # Cap how many rolling files we pull so a huge crash-dump backlog can't bloat
 # the bundle (or, worse, the redaction pass).
 _MAX_CRASH_DUMPS = 5
+# Critical-memory snapshots kept in the bundle, newest first.
+_MAX_MEMORY_SNAPSHOTS = 3
 _MAX_IPS_REPORTS = 5
 # Same bound for the per-process kiro-cli chat logs read from agent scratch:
 # one per spawned process, so a host running many agents has many.
@@ -75,6 +85,9 @@ _MAX_KEPT_BUNDLES = 10
 # Per-member byte cap for text sources — tail the last N bytes of a giant log
 # rather than shipping (and scrubbing) hundreds of MB.
 _MAX_MEMBER_BYTES = 4 * 1024 * 1024
+# What a cut member is read with in front of those bytes: scrubbed with them, then left out
+# (`_scrub_member`), so a secret that begins before the kept text is still found.
+_LEAD_IN_BYTES = 1024 * 1024
 
 
 # ── Extra redaction rules ────────────────────────────────────────────────────
@@ -103,8 +116,8 @@ _EXTRA_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1[REDACTED]",
     ),
-    # Bare `Bearer <tok>` appearing OUTSIDE a header line (e.g. mid-prose, JSON).
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{8,}"), "Bearer [REDACTED]"),
+    # Bare `Bearer <tok>` OUTSIDE a header line (mid-prose, JSON); the bundle keeps group 1.
+    (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=\-]{8,}"), "Bearer [REDACTED]"),
     # Dashboard session/refresh cookies appearing outside a Cookie header line
     # (e.g. in a URL or JSON body): mc_token / mc_refresh (+ _<port>).
     (
@@ -133,11 +146,15 @@ class BundleResult:
     #: member name -> number of secret redactions applied (0 = clean)
     redaction_summary: dict[str, int] = field(default_factory=dict)
     #: Count of home/data-home path prefixes collapsed to ``~``, plus host-name
-    #: replacements, across all text members. Tracked apart from
+    #: and login replacements, across all text members. Tracked apart from
     #: :attr:`redaction_summary` because each hides a login or a machine name,
     #: not a secret -- folding it into the secret tally would overstate
     #: "N secret(s) auto-redacted" in the issue body.
     path_collapses: int = 0
+    #: member name -> occurrences of the OS login the scrub left in it, for the
+    #: warning the issue body and ``kirocrew doctor --bundle`` print (only members
+    #: that hold one).
+    login_residuals: dict[str, int] = field(default_factory=dict)
     github_issue_url: str = ""
     #: The ONE release-provenance resolution this bundle was written from.
     #: :func:`collect_bundle` takes it before the first member and hands it to
@@ -167,7 +184,7 @@ class BundleResult:
         }
 
 
-def _scrub(text: str) -> tuple[str, int]:
+def _scrub(text: str, bundle: bool = False) -> tuple[str, int]:
     """Run the full redaction pipeline over ``text``; return (clean, count).
 
     Hidden characters go FIRST, and the order is the whole point.
@@ -181,7 +198,9 @@ def _scrub(text: str) -> tuple[str, int]:
     ``validation.build_tool_response`` puts an MCP tool response through
     ``sanitize_response``, and a bundle member is normalized by whatever reads the
     zip. So the strip has to happen here, ahead of the patterns, for the
-    redaction verdict to mean anything.
+    redaction verdict to mean anything. With *bundle*, the name rules of
+    :mod:`diagnostics_bundle_names` replace the ``_EXTRA_REDACTIONS`` loop: they read
+    those rules with their own on the same text.
     """
     text = strip_hidden_unicode(text)
     count = 0
@@ -189,9 +208,21 @@ def _scrub(text: str) -> tuple[str, int]:
     count += len(warnings)
     text, warnings = redact_credentials(text)
     count += len(warnings)
+    if bundle:
+        text, named = diagnostics_bundle_names.redact_names(text, _EXTRA_REDACTIONS)
+        return text, count + named
     for pattern, repl in _EXTRA_REDACTIONS:
-        text, n = pattern.subn(repl, text)
-        count += n
+        # A match spanning a credential tag re-redacts a secret the passes above
+        # already counted (the header rule over `Authorization: Bearer <tag>`), so
+        # it is replaced but not counted again.
+        # shortcut: such a line is counted once even if it held a second secret
+        # only this rule caught; split the value per secret if exact counts matter.
+        count += sum(
+            1
+            for m in pattern.finditer(text)
+            if not any(tag in m.group(0) for tag in CREDENTIAL_REDACTION_TAGS)
+        )
+        text = pattern.sub(repl, text)
     return text, count
 
 
@@ -236,7 +267,7 @@ def _home_prefixes() -> list[str]:
     :func:`_prefix_spellings`): the native form, the forward-slash form, and the
     JSON-escaped backslash form on Windows. A symlinked home is also collapsed
     in its resolved spelling, which ``os.getcwd()`` and ``Path.resolve()``
-    write into logs.
+    write into logs, and a Windows home in its 8.3 short one (:func:`_login_homes`).
 
     The data-home prefix is emitted on its own ONLY when it is not nested under
     home. When it IS under home (the usual case -- ``<home>/.kiro/crew``),
@@ -251,7 +282,7 @@ def _home_prefixes() -> list[str]:
     data_home = str(config_dir())
     bases: list[str] = []
     if home and not _is_root_or_single_segment(home):
-        bases.append(home)
+        bases.extend(_login_homes(home))
         resolved = os.path.realpath(home)
         if not _is_root_or_single_segment(resolved):
             bases.append(resolved)
@@ -273,6 +304,18 @@ def _home_prefixes() -> list[str]:
             seen.add(p)
             prefixes.append(p)
     return prefixes
+
+
+def _login_homes(home: str) -> list[str]:
+    """*home* in the spellings whose last segment is the OS login.
+
+    As given, and its Windows 8.3 short spelling (``JONATH~1``), which a
+    ``%TEMP%`` path can carry; none for a root or single-segment home.
+    """
+    if _is_root_or_single_segment(home):
+        return []
+    short = platform_compat.short_path_name(home)
+    return [home] if _is_root_or_single_segment(short) else [home, short]
 
 
 # A home prefix only collapses when the login segment ENDS at the boundary --
@@ -320,16 +363,16 @@ def _collapse_home_prefixes(text: str) -> tuple[str, int]:
 
 
 def _scrub_bundle(text: str) -> tuple[str, int, int]:
-    """``_scrub`` plus a home-prefix collapse and the host-name replacement.
+    """``_scrub``, the bundle-only credential rules, the home, host-name and login passes.
 
     The bundle's stated destination is a public issue, so a text member must not
-    carry the OS login: on Windows the login is embedded in nearly every
-    path-bearing line, and ``versions.txt`` embeds the data-home path. The shared
-    :func:`_scrub` is deliberately left alone -- it also redacts the agent-facing
-    protocol-log reader, whose output goes to a model context, not a public
-    issue, so the extra pass is scoped to the bundle here.
+    carry a credential under any name (:mod:`diagnostics_bundle_names`), nor the OS
+    login: on Windows the login is embedded in nearly every path-bearing line, and
+    ``versions.txt`` embeds the data-home path. Only here does :func:`_scrub` take the
+    name rules, which read ``_EXTRA_REDACTIONS`` on the same text; the protocol-log
+    reader, whose output goes to a model context, not a public issue, calls it without them.
 
-    The home collapse runs after ``_EXTRA_REDACTIONS``, so a credential
+    The home collapse runs after every credential rule, so a credential
     header sitting directly after a ``file:line:`` prefix is redacted by the
     credential rules first and never swallowed. The collapse replaces only the
     home and data-home PREFIX with ``~`` and keeps the rest of each path, so a
@@ -337,8 +380,8 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     and repo-relative frames are left intact.
 
     Returns ``(clean, secrets, path_collapses)``: the secret count and the
-    path-collapse count (host-name replacements included) are kept apart so the
-    issue body does not report either as a "secret".
+    path-collapse count (host-name and login replacements included) are kept
+    apart so the issue body does not report either as a "secret".
     """
     # The host pass runs only AFTER the credential scrub and the home collapse:
     # replaced first, a host name that is also a word a credential rule keys on
@@ -347,10 +390,18 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     # those joins are read from the text before the scrub.
     names = diagnostics_host_name.host_names()
     joined = diagnostics_host_name.find_joined_host_words(text, names)
-    text, secrets = _scrub(text)
+    text, secrets = _scrub(text, bundle=True)
     text, collapses = _collapse_home_prefixes(text)
     text, replaced = diagnostics_host_name.replace_host_names(text, names, joined)
-    return text, secrets, collapses + replaced
+    text, logins = diagnostics_login.replace_logins(text, _login_homes(str(Path.home())))
+    return text, secrets, collapses + replaced + logins
+
+
+def _tally_login_residuals(result: BundleResult, member: str, clean: str) -> None:
+    """Record how many OS logins :func:`_scrub_bundle` left in *member*'s text."""
+    left = diagnostics_login.count_logins(clean, _login_homes(str(Path.home())))
+    if left:
+        result.login_residuals[member] = left
 
 
 def _kiro_log_dirs() -> list[Path]:
@@ -432,19 +483,32 @@ def _kiro_log_levels(base: Path) -> list[Path]:
     return [base, nested] if _usable_dir(nested) else [base]
 
 
+def refused_chat_log_override() -> Path | None:
+    """``KIRO_CHAT_LOG_FILE`` when a bundle refuses it as a sensitive path, else ``None``.
+
+    The override names an arbitrary path, so it is the one input here that could
+    aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=~/.netrc` would
+    copy plaintext logins into a bundle destined for a public issue. Redaction is
+    not a backstop for that: .netrc/.pem bodies do not match the credential
+    patterns. So the path is refused outright, and ``kirocrew doctor --bundle``
+    names it as left out.
+    """
+    override = os.environ.get("KIRO_CHAT_LOG_FILE")
+    if not override:
+        return None
+    p = Path(override)
+    return p if is_sensitive_path(str(p)) else None
+
+
 def _kiro_cli_chat_log() -> Path | None:
     """Locate the kiro-cli chat log (``<runtime-or-tmp>/kiro-log/kiro-chat.log``)."""
     override = os.environ.get("KIRO_CHAT_LOG_FILE")
     if override:
-        p = Path(override)
-        # The override names an arbitrary path, so it is the one input here that
-        # could aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=
-        # ~/.netrc` would copy plaintext logins into a bundle destined for a
-        # public issue. Redaction is not a backstop for that: .netrc/.pem bodies
-        # do not match the credential patterns. Refuse the path outright.
-        if is_sensitive_path(str(p)):
-            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", p)
+        refused = refused_chat_log_override()
+        if refused is not None:
+            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", refused)
             return None
+        p = Path(override)
         return p if _usable_log(p) else None
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):
@@ -454,7 +518,9 @@ def _kiro_cli_chat_log() -> Path | None:
     return None
 
 
-def _kiro_cli_extra_logs() -> list[Path]:
+def _kiro_cli_extra_logs(*, every_kept: bool = False) -> list[Path]:
+    # kiro-cli 3.x's per-process logs go after the kiro-log ones; readers name them by folder.
+    home_logs = diagnostics_kiro_home_logs.protocol_logs(every_kept=every_kept)
     out: list[Path] = []
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):
@@ -465,8 +531,8 @@ def _kiro_cli_extra_logs() -> list[Path]:
             if out:
                 # One log dir wins; do not mix members from two of them, or the
                 # zip would carry two different `mcp.log` entries under one name.
-                return out
-    return out
+                return out + home_logs
+    return out + home_logs
 
 
 def _scratch_kiro_chat_logs() -> list[Path]:
@@ -527,7 +593,7 @@ def _scratch_log_dir_name(log: Path) -> str:
 # driving kiro-cli has first-hand diagnostics when the backend rejects a turn.
 # The sources sit OUTSIDE the eight fenced identity stores
 # (``identity_stores.IDENTITY_STORE_ROOTS`` -> ``kiro-log/{mcp,lsp}.log`` under
-# XDG_RUNTIME_DIR|TMPDIR).
+# XDG_RUNTIME_DIR|TMPDIR, and ``mcp.log`` under ``<kiro home>/logs/<stamp>-<pid>/``).
 #
 # SCOPE IS THE SECURITY PROPERTY, not just the redaction. Two sources kiro-cli
 # writes are deliberately NOT read, for the same reason:
@@ -574,6 +640,8 @@ def _scratch_log_dir_name(log: Path) -> str:
 # ``<timestamp> ERROR <module>: <message>`` with no JSON-RPC envelope and a
 # longest line of 313 bytes. Sentinel strings passed as tool-call ARGUMENTS in
 # that same session appear in neither file, so this binary logs no frame payloads.
+# On kiro-cli 3.5.0 the per-process ``<kiro home>/logs`` mcp.log holds one JSON event per
+# line, and a tool call is an ``mcp.callTool.ok`` record of ids only: no arguments, no result.
 #
 # That is a measurement of one version, not a guarantee about a component this
 # repo neither builds nor pins, so a later kiro-cli could start logging bodies.
@@ -617,7 +685,7 @@ _RESPONSE_TRIM_NOTE = (
 _DEFAULT_LOG_TAIL = 200
 
 
-def _read_log_tail(path: Path, max_bytes: int) -> str | None:
+def _read_log_tail(path: Path, max_bytes: int, keep_cut_line: bool = False) -> str | None:
     """Tail a log file through one descriptor, refusing a symlinked final component.
 
     Closes the check-then-open TOCTOU window that a plain ``path.open()`` leaves:
@@ -665,12 +733,13 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     than raising. The byte cut lands on a LINE boundary, same as the bundle
     collector's own tail: a cut inside ``Authorization: Basic <b64>`` would keep
     the credential and drop the header token that redacts it, so the partial
-    first line is discarded. When the window holds NO newline at all -- the
-    file's final line is itself longer than ``max_bytes`` -- there is no boundary
-    to cut on and the whole chunk is a partial line, so only the truncation
-    marker is returned. That case loses one oversized entry, which is the
-    correct trade against emitting a fragment whose redaction anchor was cut
-    away.
+    first line is discarded; with *keep_cut_line* it stays after the marker, with the
+    byte before the window, for the caller to judge and drop. When the window holds
+    NO newline at all -- the file's final line is itself longer than ``max_bytes``
+    -- there is no boundary to cut on and the whole chunk is a partial line, so
+    only the truncation marker is returned. That case loses one oversized entry,
+    which is the correct trade against emitting a fragment whose redaction anchor
+    was cut away.
 
     ``O_NONBLOCK`` is set for the same check-then-open window: ``O_NOFOLLOW``
     refuses a swapped-in SYMLINK, but the same local writer to the world-writable
@@ -682,6 +751,18 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     ``S_ISREG`` check then rejects it. It is a no-op for the regular-file case
     (``O_NONBLOCK`` has no effect on regular-file reads).
     """
+    fd = _open_log_checked(path)
+    if fd is None:
+        return None
+    try:
+        raw = _tail_fd(fd, max_bytes, keep_cut_line)
+    finally:
+        os.close(fd)
+    return None if raw is None else raw.decode("utf-8", errors="replace")
+
+
+def _open_log_checked(path: Path) -> int | None:
+    """The descriptor :func:`_read_log_tail` tails, checked as it describes; None on refusal."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         # lstat BEFORE the open, and do not follow the final component: this is
@@ -690,12 +771,21 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     except OSError:
         return None
     try:
-        fd = os.open(str(path), flags)
+        if platform_compat.IS_WINDOWS:  # shares delete, so holding it never blocks a delete
+            fd = platform_compat.open_file_for_shared_read(path)
+        else:
+            fd = os.open(str(path), flags)
     except OSError:
         # ELOOP (final component is a symlink, where O_NOFOLLOW is honored) lands
         # here too — refuse, do not fall back to a following open.
         return None
+    ok = False
     try:
+        # Windows: text mode, as a CRT open is (CRLF reads as LF); no O_TEXT off Windows.
+        if platform_compat.IS_WINDOWS and (o_text := getattr(os, "O_TEXT", None)) is not None:
+            import msvcrt
+
+            msvcrt.setmode(fd, o_text)  # type: ignore[attr-defined,unused-ignore]
         st = os.fstat(fd)
         if not stat_module.S_ISREG(st.st_mode):
             return None
@@ -706,12 +796,25 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             # the whole Windows defense, where there is no O_NOFOLLOW to refuse
             # a junction at open time, and it costs one stat on every platform.
             return None
-        size = st.st_size
+        ok = True
+        return fd
+    except OSError:
+        return None
+    finally:
+        if not ok:
+            os.close(fd)
+
+
+def _tail_fd(fd: int, max_bytes: int, keep_cut_line: bool = False) -> bytes | None:
+    """The newest at most *max_bytes* of *fd*, cut as :func:`_read_log_tail` cuts; None on error."""
+    try:
+        size = os.fstat(fd).st_size
+        # From a byte before the window, so one opening right after a newline keeps its first line.
+        os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            os.lseek(fd, size - max_bytes, os.SEEK_SET)
-            marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
-            raw = os.read(fd, max_bytes)
-            # Drop the partial line the offset landed inside (line-boundary cut).
+            marker = _cut_note(max_bytes).encode()
+            raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
+            # Drop the partial line the offset landed inside (line-boundary cut), or keep it.
             nl = raw.find(b"\n")
             if nl == -1:
                 # No newline anywhere in the window: the file's final line is
@@ -728,7 +831,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
                 # evidence; keeping half of it leaks.
                 raw = marker
             else:
-                raw = marker + raw[nl + 1 :]
+                raw = marker + (raw if keep_cut_line else raw[nl + 1 :])
         else:
             # `size` is a snapshot, so the read is bounded by `max_bytes` and not
             # by EOF: a file being appended to faster than this loop drains it
@@ -736,7 +839,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             # the MCP process is OOM-killed. The world-writable log directory is
             # exactly where a local writer can do that, and it is the same
             # adversary O_NOFOLLOW and O_NONBLOCK are here for. `max_bytes` is a
-            # hard ceiling on every branch, not only the truncating one.
+            # hard ceiling on every branch, plus the one byte before the truncating window.
             chunks: list[bytes] = []
             remaining = max_bytes
             while remaining > 0:
@@ -748,9 +851,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             raw = b"".join(chunks)
     except OSError:
         return None
-    finally:
-        os.close(fd)
-    return raw.decode("utf-8", errors="replace")
+    return raw
 
 
 def _tail_lines(text: str, tail: int) -> str:
@@ -766,11 +867,10 @@ def _tail_lines(text: str, tail: int) -> str:
 def _filter_since(text: str, since: str) -> str:
     """Keep only events at/after ``since``, each with its own continuation lines.
 
-    kiro-cli log lines lead with an ISO-ish timestamp, so a lexical compare of
-    the line's leading token against ``since`` is a monotone filter without
-    parsing every timestamp shape. ``since`` is matched against the start of each
-    line, so any leading slice of that timestamp works: a bare calendar day, or a
-    day plus hour to narrow within it.
+    A record's timestamp (a text line's leading token, a 3.x JSON event's
+    ``timestamp`` field) is ISO-ish, so a lexical compare against ``since`` is a
+    monotone filter without parsing every timestamp shape. Any leading slice of the
+    timestamp works: a bare calendar day, or a day plus hour to narrow within it.
 
     A line with no recognizable leading timestamp is a CONTINUATION of the event
     above it (a JSON body, a stack trace), so it inherits that event's verdict:
@@ -792,12 +892,11 @@ def _filter_since(text: str, since: str) -> str:
     # No event seen yet -> keep, so the truncation marker survives.
     event_kept = True
     for line in text.splitlines(keepends=True):
-        head = line.lstrip()
         # A record START carries the timestamp and sets the verdict the following
         # continuation lines inherit. Same predicate the boundary trim uses, so a
         # line the two classify differently cannot exist.
-        if _starts_a_record(line):
-            event_kept = head[: len(since)] >= since
+        if (stamp := _record_timestamp(line)) is not None:
+            event_kept = stamp[: len(since)] >= since
         if not event_kept:
             continue
         out.append(line)
@@ -822,9 +921,9 @@ _FRAME_BODY_MARKER = re.compile(r'"jsonrpc"\s*:|"params"\s*:\s*[{\[]|"result"\s*
 #: rather than being spelled twice.
 _TRUNCATION_NOTE_PREFIX = "...[truncated"
 
-#: The shape that STARTS a log record: an ISO calendar date, then ``T`` or a space
-#: before the time. Anything else on a line's left edge is a continuation of the
-#: record above it.
+#: The shape that STARTS a log record, at column 0 of a text line or as a 3.x JSON
+#: event's ``timestamp`` value: an ISO calendar date, then ``T`` or a space before
+#: the time. Any other line is a continuation of the record above it.
 #:
 #: A bare "leading digit" test is not enough, and the difference is a disclosure
 #: rather than a tidiness point: a serialized frame can hold a JSON array of bare
@@ -836,17 +935,20 @@ _TRUNCATION_NOTE_PREFIX = "...[truncated"
 _RECORD_START = re.compile(r"\d{4}-\d{2}-\d{2}[T ]")
 
 
-def _starts_a_record(line: str) -> bool:
-    """True when ``line`` begins a log record rather than continuing one.
+def _record_timestamp(line: str) -> str | None:
+    """Text led by the timestamp of the record ``line`` STARTS; None if it continues one.
 
     One predicate for both :func:`_begin_at_event_boundary` and
     :func:`_filter_since`, which each need the same event/continuation split. Two
-    copies would drift, and here they would drift on a security boundary.
+    copies would drift, and here they would drift on a security boundary. The line is
+    judged as written: a record starts at column 0, and an indented line continues one.
     """
-    return _RECORD_START.match(line.lstrip()) is not None
+    if _RECORD_START.match(line):
+        return line
+    return diagnostics_kiro_home_logs.json_event_timestamp(line)
 
 
-def _begin_at_event_boundary(text: str) -> str:
+def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     """Drop leading lines of a CUT window until a timestamped event starts one.
 
     Closes a bypass in :func:`_looks_like_protocol_frames`. That check keys on the
@@ -865,25 +967,76 @@ def _begin_at_event_boundary(text: str) -> str:
 
     Only a CUT window is trimmed. When nothing was truncated the first line is
     genuinely the file's own first line, so there is no orphan to drop, and
-    trimming would discard real output for no safety gain.
+    trimming would discard real output for no safety gain. A window counts as cut
+    when its first line starts with the cut note, so a file that itself starts with
+    that note is trimmed too: that can drop lines, never keep one.
 
-    This lives in the agent-facing reader rather than in :func:`_read_log_tail`,
-    which :func:`collect_bundle` shares. Unlike the hidden-character strip in
-    :func:`_scrub`, this DISCARDS data, and the only thing that justifies the loss
-    is the cross-session boundary -- which the bundle, a user-to-user path, does
-    not cross. Placement follows the boundary, not convenience.
+    :func:`collect_bundle` trims a cut member too, with *bundle*, which reads a record
+    start with :func:`diagnostics_bundle_names.starts_record`, the line test its name
+    rules end a value at. A cut can land inside a record whose credential NAME is gone
+    while the value's next lines remain, and no rule finds a value without its
+    name, so those lines are dropped as well. The line after the note is the cut
+    line :func:`_read_log_tail` keeps, always dropped; it and each non-blank line
+    dropped after it pass the next record start over too when
+    :func:`diagnostics_bundle_names.opens_value` says a value may start there. The
+    window then starts only where a value read from its name would have ended
+    anyway. The bundle splits lines at ``\\n`` alone, as its name rules read lines, and
+    judges each line as :func:`_scrub` will read it, hidden characters stripped; the
+    agent-facing reader's split is unchanged. The cost is the cut record's
+    remaining lines, or the whole window for a member whose lines never start a record.
     """
-    lines = text.splitlines(keepends=True)
+    lines = re.split(r"(?<=\n)", text) if bundle else text.splitlines(keepends=True)
     if not lines or not lines[0].startswith(_TRUNCATION_NOTE_PREFIX):
         return text
     note, rest = lines[0], lines[1:]
+    # The bundle drops the cut line, and a record after a dropped line that may open a value.
+    opens = False
+    if bundle and rest:
+        opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest.pop(0)), cut=True)
     for i, line in enumerate(rest):
-        # Must be a record START, not merely a line beginning with a digit: a
-        # frame's JSON array of bare numbers would satisfy the looser test and let
-        # the trim stop inside the frame.
-        if _starts_a_record(line):
+        seen = strip_hidden_unicode(line) if bundle else line
+        # A record START, not merely a leading digit: a frame's JSON array of bare
+        # numbers would pass that looser test and let the trim stop inside the frame.
+        if (bundle and not opens and diagnostics_bundle_names.starts_record(seen)) or (
+            not bundle and _record_timestamp(line) is not None
+        ):
             return note + "".join(rest[i:])
+        if bundle and seen.strip():
+            opens = diagnostics_bundle_names.opens_value(seen)
     return note
+
+
+def _cut_note(max_bytes: int) -> str:
+    """The line :func:`_read_log_tail` puts before the last *max_bytes* of a longer log."""
+    return f"{_TRUNCATION_NOTE_PREFIX}: showing last {max_bytes} bytes]...\n"
+
+
+def _scrub_member(text: str) -> tuple[str, int, int]:
+    """:func:`_scrub_bundle` for a log as :func:`_read_log_tail` read it for the bundle.
+
+    A rule finds a credential by what comes before it: a value by its name, a private key
+    by its BEGIN line. So a log this read cut is scrubbed whole first, and only then loses
+    its lead-in (:data:`_LEAD_IN_BYTES`) and starts at a record start
+    (:func:`_begin_at_event_boundary`): what the cut left of a secret lies in the lead-in,
+    unless it goes on for longer than that.
+
+    The lead-in goes by its LINES. The scrub changes lengths both ways, but it never adds a
+    line break, so the scrubbed text without that many lines never starts before the
+    lead-in's end in the log. Where it joins lines, as for a key, the lines after them go.
+
+    Any other text keeps the order trim, then scrub. A copy that was cut when it was kept
+    starts with the note of that cut, not of this read, and has no lead-in.
+    """
+    note = _cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)
+    if not text.startswith(note):
+        return _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
+    body = text[len(note) :]
+    clean, secrets, collapses = _scrub_bundle(body)
+    ended = body.encode()[:_LEAD_IN_BYTES].count(b"\n")
+    # The line the lead-in ends in stays for the trim to judge and drop, as a cut line.
+    kept = clean.split("\n", ended)[ended:]
+    clean = _cut_note(_MAX_MEMBER_BYTES) + (kept[0] if kept else "")
+    return _begin_at_event_boundary(clean, bundle=True), secrets, collapses
 
 
 def _looks_like_protocol_frames(text: str) -> bool:
@@ -913,9 +1066,9 @@ def read_kiro_cli_logs(
 ) -> str:
     """Redacted tail of kiro-cli's own PROTOCOL logs, for diagnosing a rejected turn.
 
-    Reads ONLY the ``kiro-log`` mcp/lsp log files — never the fenced identity
-    stores, and deliberately NOT the two conversation-bearing sources kiro-cli
-    also writes:
+    Reads ONLY kiro-cli's mcp/lsp logs in ``kiro-log`` and the per-process ``mcp.log``
+    of :mod:`diagnostics_kiro_home_logs` — never the fenced identity stores, and
+    deliberately NOT the two conversation-bearing sources kiro-cli also writes:
 
     * ``sessions/cli/<sid>.jsonl`` transcripts, and
     * ``kiro-chat.log``, which is never a per-session file: the shared one is ONE
@@ -965,7 +1118,10 @@ def read_kiro_cli_logs(
     total_redactions = 0
 
     # mcp/lsp only; no `kiro-chat.log`, shared or per-process — see the docstring.
-    sources: list[tuple[str, Path]] = [(p.name, p) for p in _kiro_cli_extra_logs()]
+    sources: list[tuple[str, Path]] = []
+    for p in _kiro_cli_extra_logs():
+        folder = diagnostics_kiro_home_logs.folder_of(p)
+        sources.append((f"{folder}/{p.name}" if folder else p.name, p))
 
     # Read the caps from the module at CALL time so a test can monkeypatch them.
     # Divide the response budget among the sources instead of giving each the
@@ -1021,7 +1177,8 @@ def read_kiro_cli_logs(
         return (
             "No kiro-cli protocol logs found. kiro-cli writes mcp.log / lsp.log "
             "under $XDG_RUNTIME_DIR|$TMPDIR|%TEMP%/kiro-log/ (kiro-log/logs/ on "
-            "Windows); none exist or are readable "
+            "Windows), and kiro-cli 3.x mcp.log under ~/.kiro/logs/<stamp>-<pid>/ "
+            "($KIRO_HOME/logs/ when set); none exist or are readable "
             "here. (kiro-chat.log can carry other sessions' conversations, so it "
             "is deliberately not a source for this tool.)"
         )
@@ -1081,16 +1238,19 @@ def _kiro_cli_version() -> str:
     argv0 would be re-resolved inside ``exec`` against a ``PATH`` that can lead
     with an agent-writable directory. No pin means no spawn.
 
-    Three answers, because a maintainer reads this line first: the version, a
+    Distinct answers, because a maintainer reads this line first: the version, a
     plain ``unavailable`` when no backend is installed or the probe failed, and
     a distinct line when kiro-cli exists only through ``PATH`` — that one names
     the operator's fix rather than misreporting a working install as absent.
+    Where nothing runs kiro-cli (``crewmate_harness.kiro_cli_outside_installation``)
+    an installed copy is named and not run: ``kas_engine:`` holds the version.
     Everything is contained: diagnostics must work precisely when the rest of
     the system is broken, so a raising lookup degrades like a failed spawn.
     """
     # Deferred: the bundle module brings the agent-SDK pin with it, which this
     # module -- imported on the dashboard's boot path -- does not need until a
     # bundle is collected.
+    from kiro_crew import crewmate_harness
     from kiro_crew.agent_sdk import kas_bundle
 
     try:
@@ -1098,12 +1258,17 @@ def _kiro_cli_version() -> str:
         if binary is None:
             if unpinned_exists:
                 return f"not pinned ({PATH_ONLY_INSTALL_NOTE})"
-            if kas_bundle.kas_bundle_route():
+            if (
+                kas_bundle.kas_selected_for_a_role()
+                and crewmate_harness.kiro_cli_outside_installation()
+            ):
                 # Absent AND not part of this installation: the selected harness
                 # runs Crew's own engine (``kas_engine:`` beside this line). A bare
                 # ``unavailable`` would read as the gap it is on the relay route.
                 return "unavailable (not used: KAS runs Kiro Crew's own engine bundle)"
             return "unavailable"
+        if crewmate_harness.kiro_cli_outside_installation():
+            return "installed, not run (nothing here runs kiro-cli; see kas_engine)"
         out = subprocess.run(
             [binary, "--version"],
             capture_output=True,
@@ -1129,10 +1294,10 @@ def _kas_engine_version() -> str:
     from kiro_crew.agent_sdk import kas_bundle
 
     try:
-        if not kas_bundle.kas_bundle_route():
+        if not kas_bundle.kas_selected_for_a_role():
             return "not selected"
         engine = kas_bundle.installed_engine_label()
-        pin = kas_bundle.KAS_PIN_VERSION
+        pin = kas_bundle.host_pin_version()
         if engine is None:
             return f"not installed (release pins KAS {pin}; kirocrew kas install)"
         return f"{engine} (release pins KAS {pin})"
@@ -1193,13 +1358,27 @@ _INSTALL_OPTIONS = {
 _CHANNEL_OPTIONS = release_channel.CHANNEL_FORM_OPTIONS
 
 
-#: ``versions.txt``'s ``version_alignment:`` in a bundle the gateway collects: its own
-#: files are not the selected package of a side-by-side install (a promoted update
-#: whose restart was put off, a desktop update), so comparing them would read aligned.
+#: ``versions.txt``'s ``version_alignment:`` in a bundle the gateway collects, but for an
+#: update it staged itself: its files are not the selected package of a side-by-side
+#: install (an update promoted from the CLI, a desktop update), so they would read aligned.
 _ALIGNMENT_NOT_CHECKED = (
     "not checked (collected inside the gateway, which cannot read a side-by-side"
     " install's selected package; `kirocrew doctor --bundle` compares them)"
 )
+
+
+def _machine_line() -> str:
+    """``versions.txt``'s ``machine:`` value: the process architecture, and on Windows
+    the host's beside it when they differ (``AMD64 (emulated on ARM64)``), the same
+    label the System page shows."""
+    machine = platform.machine()
+    if sys.platform != "win32":
+        return machine
+    # Lazy: this module loads in every chat helper server, whose module set is
+    # budgeted (test_mcp_helper_after_first_calls_budget), and only Windows needs it.
+    from kiro_crew.dashboard import system_windows_probes
+
+    return system_windows_probes.windows_machine_label(machine)
 
 
 def _versions_text(
@@ -1221,7 +1400,7 @@ def _versions_text(
         f"kas_engine: {_kas_engine_version()}",
         f"python: {platform.python_version()}",
         f"platform: {platform.platform()}",
-        f"machine: {platform.machine()}",
+        f"machine: {_machine_line()}",
         f"collected_at: {datetime.now(timezone.utc).isoformat()}",
         f"data_home: {config_dir()}",
     ]
@@ -1300,11 +1479,16 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
                 f"{result.total_redactions} secret(s) auto-redacted"
                 + (
                     f" and {result.path_collapses} path(s) collapsed to `~`"
-                    " or host name(s) replaced"
+                    " or host name(s) or login(s) replaced"
                     if result.path_collapses
                     else ""
                 )
                 + " before packaging.",
+                *(
+                    [diagnostics_login.residual_warning(result.login_residuals)]
+                    if result.login_residuals
+                    else []
+                ),
                 "",
                 f"kiro-cli: `{_kiro_cli_version()}`",
                 f"Host: `{platform.platform()}`",
@@ -1319,8 +1503,8 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
     if not prefill:
         # Terminal emission: drop the two free-form fields. `context` alone is
         # ~430 chars and `what-happened` carries the user's note, so with them
-        # the query is both over the exfil query-length threshold (200) and
-        # UNBOUNDED — a long note pushes any fixed budget back over. What
+        # the query is over the exfil query-length threshold (200) even with
+        # the note fitted to the dashboard link's 4,000-byte budget. What
         # remains comes from fixed option maps and the version stamp, so the
         # query is bounded by construction (~140 chars) and the printed link
         # survives `redact_exfiltration_urls` on any surface that scans it.
@@ -1329,6 +1513,15 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
         # output, which is everything `context` restates.
         params.pop("context", None)
         params.pop("what-happened", None)
+    else:
+        params["what-happened"] = diagnostics_issue_note.fit_note(
+            params["what-happened"], len(_encode_issue_url({**params, "what-happened": ""}))
+        )
+    return _encode_issue_url(params)
+
+
+def _encode_issue_url(params: dict[str, str]) -> str:
+    """The new-issue link for the form fields *params*."""
     # quote (not quote_plus): a literal `+` in a version stamp or path would
     # decode back as a space under form-encoding, and `%20` is unambiguous
     # everywhere GitHub parses this.
@@ -1375,7 +1568,8 @@ def terminal_issue_url(result: BundleResult, note: str = "") -> str:
     """Issue link shaped for printing to a terminal rather than for a browser.
 
     The dashboard renders `BundleResult.github_issue_url` out of a JSON response
-    that no redactor scans, so it keeps the full pre-filled body. A link PRINTED
+    that no redactor scans, so it keeps the pre-filled body, with a long note
+    shortened to GitHub's link budget (``diagnostics_issue_note``). A link PRINTED
     to stdout has no such guarantee — it gets selected into chat, captured from a
     shell tool, or relayed by an agent, and on those paths a long pre-filled query
     reads as data carried out (``security.exfil.scan_exfiltration_urls``). This
@@ -1408,18 +1602,23 @@ def collect_bundle(
     include_logs: bool = True,
     output_dir: Path | None = None,
     version_alignment: str | None = None,
+    outside_gateway: bool = False,
 ) -> BundleResult:
     """Collect, redact, and zip a diagnostics bundle.
 
     Args:
-        note: optional free-text description from the user (kept in the bundle
-            and pre-filled into the GitHub issue body).
+        note: optional free-text description from the user (kept whole in the
+            bundle and pre-filled into the GitHub issue body, shortened there
+            when it would make the link too long).
         include_logs: when False, only versions + crash reports are bundled
             (no full gateway / chat logs) for a lighter, lower-sensitivity zip.
         output_dir: where to write the zip. Defaults to ``<data_home>/diagnostics``.
         version_alignment: the running gateway's version against the selected
-            package's, as ``kirocrew doctor --bundle`` reads it. None, the
-            dashboard's collector, records it as not checked.
+            package's, as ``kirocrew doctor --bundle`` (or the dashboard, for an
+            update the gateway staged) reads it. None records it as not checked.
+        outside_gateway: True when the caller is not the gateway (``kirocrew
+            doctor --bundle``), so ``memory.txt`` finds the running gateway from
+            its lock instead of treating this process as the gateway.
 
     Returns:
         :class:`BundleResult` with the zip path and a pre-filled issue URL.
@@ -1438,11 +1637,13 @@ def collect_bundle(
     except OSError:
         pass
 
-    # Scrub the user-supplied note ONCE up front. It flows into versions.txt,
-    # manifest.json, AND the pre-filled GitHub issue URL — a user may paste a
-    # secret (bearer token, key) into "what happened?", so it needs the same
-    # redaction the log members get below.
-    note, _, _ = _scrub_bundle(note or "")
+    # Scrub the user-supplied note up front for manifest.json AND the pre-filled
+    # GitHub issue URL — a user may paste a secret (bearer token, key) into
+    # "what happened?", so it needs the same redaction the log members get
+    # below. versions.txt is built from the raw note and scrubbed as a whole, so
+    # the note's redactions land in that member's tally like every other member's.
+    raw_note = note or ""
+    note, _, _ = _scrub_bundle(raw_note)
 
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     filename = f"kirocrew-diagnostics-{stamp}-{uuid.uuid4().hex[:8]}.zip"
@@ -1476,8 +1677,11 @@ def collect_bundle(
         for log in _scratch_kiro_chat_logs():
             # Named for its scratch dir: every per-process log is `kiro-chat.log`.
             text_sources.append((f"kiro-chat/{_scratch_log_dir_name(log)}.log", log, True))
-        for extra in _kiro_cli_extra_logs():
-            text_sources.append((f"kiro-cli-{extra.name}", extra, True))
+        for extra in _kiro_cli_extra_logs(every_kept=True):
+            # Named for its folder, like the scratch chat logs above, when it has one.
+            folder = diagnostics_kiro_home_logs.folder_of(extra)
+            member = f"kiro-cli-{extra.stem}/{folder}.log" if folder else f"kiro-cli-{extra.name}"
+            text_sources.append((member, extra, True))
 
     # Crash artifacts are always useful and low-volume — include regardless.
     text_sources.append(("crash.log", home / "logs" / "crash.log", False))
@@ -1505,6 +1709,15 @@ def collect_bundle(
             text_sources.append((f"crash-dumps/{d.name}", d, False))
     for ips in _macos_crash_reports():
         text_sources.append((f"crash-reports/{ips.name}", ips, False))
+    # What the host's memory looked like when it last turned critical. Imported
+    # here: this module is on the dashboard's boot path, and ``kiro_crew.diag``
+    # stays off it (test_mcp_debug pins that).
+    from kiro_crew.diag import memory_snapshot
+
+    for snap in memory_snapshot.latest_critical(
+        home / memory_snapshot.DIAG_DIR_NAME, _MAX_MEMORY_SNAPSHOTS
+    ):
+        text_sources.append((f"memory-critical/{snap.name}", snap, False))
 
     # Create the archive 0o600 from the start (not chmod-after, which leaves a
     # world-readable window) — the bundle holds local diagnostic logs.
@@ -1522,7 +1735,7 @@ def collect_bundle(
     )
     with os.fdopen(_fd, "wb") as _raw, zipfile.ZipFile(_raw, "w", zipfile.ZIP_DEFLATED) as zf:
         # Generated members first.
-        versions = _versions_text(note, identity, version_alignment)
+        versions = _versions_text(raw_note, identity, version_alignment)
         # ``versions.txt`` carries the absolute ``data_home`` path
         # unconditionally, which embeds the OS login. Run it through the bundle
         # scrub stack so the archive does not ship a local path in a file whose
@@ -1532,6 +1745,20 @@ def collect_bundle(
         result.included.append("versions.txt")
         result.redaction_summary["versions.txt"] = versions_secrets
         result.path_collapses += versions_collapses
+        _tally_login_residuals(result, "versions.txt", versions)
+
+        # Who holds the memory right now: host total and the biggest processes,
+        # names and RSS only (memory_snapshot never writes a command line).
+        memory, memory_secrets, memory_collapses = _scrub_bundle(
+            memory_snapshot.render(
+                find_gateway=memory_snapshot.running_gateway_pid if outside_gateway else None
+            )
+        )
+        zf.writestr("memory.txt", memory)
+        result.included.append("memory.txt")
+        result.redaction_summary["memory.txt"] = memory_secrets
+        result.path_collapses += memory_collapses
+        _tally_login_residuals(result, "memory.txt", memory)
 
         for member, src, _gated in text_sources:
             try:
@@ -1548,15 +1775,16 @@ def collect_bundle(
             # /tmp/kiro-log, so the O_NOFOLLOW|O_NONBLOCK open plus the fstat
             # regular-file check are what make the bytes provably come from the
             # path that was validated. Returns None (skip) instead of raising.
-            text = _read_log_tail(src, _MAX_MEMBER_BYTES)
+            text = _read_log_tail(src, _MAX_MEMBER_BYTES + _LEAD_IN_BYTES, keep_cut_line=True)
             if text is None:
                 result.skipped.append(member)
                 continue
-            clean, secrets, collapses = _scrub_bundle(text)
+            clean, secrets, collapses = _scrub_member(text)
             zf.writestr(member, clean)
             result.included.append(member)
             result.redaction_summary[member] = secrets
             result.path_collapses += collapses
+            _tally_login_residuals(result, member, clean)
 
         # Manifest last so it reflects the final included/skipped/redaction state.
         # Its provenance keys are the machine-readable twin of ``versions.txt``,

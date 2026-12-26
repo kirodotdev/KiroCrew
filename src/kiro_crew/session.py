@@ -44,6 +44,8 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
     from kiro_crew.session_rss_rebound import RssHold
@@ -60,7 +62,7 @@ from kiro_crew.acp_backends import selectable_backends  # noqa: F401
 from kiro_crew.agent import kiro_agents_dir_path
 from kiro_crew.agent_discovery import _read_agent_spec, spec_model
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
-from kiro_crew.agent_sdk.backends import model_registry_namespace
+from kiro_crew.agent_sdk.backends import model_registry_namespace  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.cold_start_sizing import (
@@ -173,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -271,6 +274,19 @@ def _is_claude_backend(provider: Any) -> bool:
         return False
     backend = getattr(provider.client, "backend", "")
     return is_claude_backend_name(backend)
+
+
+def _provider_model_id_namespace(provider: Any) -> str:
+    """The model-id namespace of the harness *provider* drives.
+
+    Read as ``SessionCapabilities.model_id_namespace`` of the backend id the
+    provider's client carries, so a provider with no client, or a client naming
+    no backend, answers the native ``acp`` namespace.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    backend = getattr(getattr(provider, "client", provider), "backend", "") or ""
+    return capabilities_for(backend).model_id_namespace
 
 
 def _provider_label(provider: Any) -> str:
@@ -459,9 +475,7 @@ class SessionManager:
                 namespace,
                 advertised=advertised,
             ),
-            provider_model_namespace=lambda provider: model_registry_namespace(
-                getattr(getattr(provider, "client", provider), "backend", "") or ""
-            ),
+            provider_model_namespace=lambda provider: _provider_model_id_namespace(provider),
             resolve_pin_spelling=lambda model, advertised, provider: resolve_pin_spelling_on(
                 model,
                 advertised,
@@ -556,6 +570,7 @@ class SessionManager:
     _continuable_fallback = _views._continuable_fallback
     _compacting = _views._compacting
     _compact_cooldown_until = _views._compact_cooldown_until
+    _compact_timeout_backoff = _views._compact_timeout_backoff
     _compact_pending_verdict = _views._compact_pending_verdict
     _on_compacted = _views._on_compacted
     _pool_started = _views._pool_started
@@ -583,6 +598,7 @@ class SessionManager:
     _advance_session_generation = _claims._advance_session_generation
     session_keys = _claims.session_keys
     _has_allocation_reservation = _claims._has_allocation_reservation
+    restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
@@ -599,6 +615,7 @@ class SessionManager:
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -606,6 +623,7 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
     rearm_first_turn = _claims.rearm_first_turn
@@ -641,6 +659,8 @@ class SessionManager:
     is_busy = _claims.is_busy
     touch = _claims.touch
     enqueue = _claims.enqueue
+    has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -658,7 +678,9 @@ class SessionManager:
     start_pool = _runtimes.start_pool
     _ensure_background = _runtimes._ensure_background
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
+    _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -699,6 +721,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -708,16 +731,22 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
+    note_reinjection_landed = _turn_context.note_reinjection_landed
     remember_agent_spawn_context = _turn_context.remember_agent_spawn_context
     agent_spawn_context = _turn_context.agent_spawn_context
+    mark_agent_spawn_context_owed = _turn_context.mark_agent_spawn_context_owed
+    agent_spawn_context_owed_pending = _turn_context.agent_spawn_context_owed_pending
+    consume_agent_spawn_context_owed = _turn_context.consume_agent_spawn_context_owed
     provider_switch_replay_pending = _turn_context.provider_switch_replay_pending
     mark_provider_switch_replay = _turn_context.mark_provider_switch_replay
     provider_switch_replay_delivered = _turn_context.provider_switch_replay_delivered
     note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
     note_session_head = _turn_context.note_session_head
@@ -737,10 +766,15 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     channel_key_for_stem = _links.channel_key_for_stem
     set_mirror_link = _links.set_mirror_link
     get_mirror_link = _links.get_mirror_link
@@ -785,6 +819,7 @@ class SessionManager:
     teardown_scope = _teardown.teardown_scope
     tearing_down = _teardown.tearing_down
     set_child_teardown_handler = _teardown.set_child_teardown_handler
+    shared_session_keys_on_pid = _teardown.shared_session_keys_on_pid
     set_recycle_callback = _teardown.set_recycle_callback
     _fire_recycle_callback = _teardown._fire_recycle_callback
     remove = _teardown.remove
@@ -816,6 +851,7 @@ class SessionManager:
     _send_abort_for_session = _teardown._send_abort_for_session
     _eager_respawn = _teardown._eager_respawn
     drain_all_providers = _teardown.drain_all_providers
+    reset_after_turns = _teardown.reset_after_turns
     # -- The cleanup loop and its watchdog hooks (session_parts.sweeps).
     runtime_reconciler = _sweeps.runtime_reconciler
     _cleanup_deps = _sweeps._cleanup_deps
@@ -825,6 +861,10 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
+    set_rss_job_relief = _sweeps.set_rss_job_relief
+    _rss_job_relief_for = _sweeps._rss_job_relief_for
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -870,6 +910,10 @@ class SessionManager:
         # whatever the last load in this process happened to publish.
         self._adopted_autocompact_pct = published_autocompact_pct()
         self._provider_factory = provider_factory
+        # The config the factory was built from. A change outside the factory's
+        # paths adopts ``_cfg`` alone, so a check of where a new session starts
+        # reads this one (``_live_session_off_slot_backend``).
+        self._factory_cfg = cfg
         # Installed by the dashboard once its state exists (set_subagent_probe);
         # None means "no dashboard, so no children can be attached".
         self._subagent_probe: "Callable[[str], bool | Awaitable[bool]] | None" = None
@@ -893,9 +937,16 @@ class SessionManager:
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
+        # The named sources the idle hold unions (set_idle_hold).
+        self._idle_holds: "dict[str, Callable[[], Iterable[str]]]" = {}
+        # Installed by the dashboard (set_rss_job_relief); None recycles as before.
+        self._rss_job_relief: "Callable[[str, int, int, int], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
-        self._idle_compaction_probe: "Callable[[str], str | None] | None" = None
+        self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
         # Both cold-start widths are restart settings. Built on the gateway boot
         # path and the event loop, so "auto" is sized from the cached host
         # reading only (the floors until it exists); widen_cold_start_queues
@@ -949,13 +1000,21 @@ class SessionManager:
         # surface that can reach the user (a dashboard notification, a Slack DM)
         # decides what to do with it. Args: (session_key, parked_secs).
         self.on_stuck_turn: Callable[[str, float], None] | None = None
+        # Fired by the idle sweep after it reset a session on the idle clock
+        # (not an orphan reap). The same kind of seam as ``on_stuck_turn``: the
+        # dashboard checks the chat for a message whose turn never took the
+        # session. Args: (session_key,).
+        self.on_idle_expired: Callable[[str], None] | None = None
         # Fired once per turn by the RSS tick for a session over the ceiling whose
         # memory is held by processes outside its runtime's tree. Args: (key, notice).
         self.on_leftover_memory: Callable[[str, str], None] | None = None
         # Fired by the host memory guard (``session_memory_guard``) for the tree it
         # stopped, or could not stop, at critical memory. Args: (key, notice,
         # ledger summary or None when nothing was stopped).
-        self.on_memory_guard_stop: Callable[[str, str, str | None], None] | None = None
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
@@ -974,7 +1033,6 @@ class SessionManager:
             self,
             CompactionDeps(
                 logger=logger,
-                is_claude_backend=lambda provider: _is_claude_backend(provider),
                 is_cc_managed=lambda provider: bool(
                     ClaudeCodeProvider is not None
                     and isinstance(provider, ClaudeCodeProvider)
@@ -1013,6 +1071,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),
@@ -1042,8 +1101,10 @@ class SessionManager:
     async def _rebind_live_watchdogs(self, cfg: KiroCrewConfig) -> None:
         """Re-snapshot ``watchdog.*`` on every live session handle.
 
-        New sessions resolve the windows at spawn; a live handle keeps the
-        snapshot it was built with. The rebind runs ``_load_watchdog_settings``
+        That is each registered session's handle and each running shared
+        sub-agent's, a handle reachable both ways rebound once. New sessions
+        resolve the windows at spawn; a live handle keeps the snapshot it was
+        built with. The rebind runs ``_load_watchdog_settings``
         again for the handle's own crew identity -- override overlay and
         prompt-ceiling clamp included -- rather than copying raw values, and it
         reads the config the watcher already loaded, so nothing touches disk on
@@ -1051,12 +1112,22 @@ class SessionManager:
         windows govern the next check.
         """
         async with self._lock:
-            handles = [
-                handle
-                for handle in (_watchdog_handle_of(s.provider) for s in self._sessions.values())
-                if handle is not None
-            ]
-        for handle in handles:
+            providers = [s.provider for s in self._sessions.values()]
+        # A running sub-agent that shares its parent's runtime keeps its provider
+        # on its run record, outside this registry.
+        runs = self._lifecycle_boundary()._child_teardown
+        if runs is not None:
+            try:
+                providers.extend(runs.running_shared_providers())
+            except Exception:
+                # Visible: without this list the shared runs keep their old windows.
+                logger.warning("listing the shared sub-agent providers failed", exc_info=True)
+        handles: dict[int, Any] = {}
+        for provider in providers:
+            handle = _watchdog_handle_of(provider)
+            if handle is not None:
+                handles.setdefault(id(handle), handle)
+        for handle in handles.values():
             try:
                 crew = getattr(handle, "_crew_agent", "") or ""
                 handle.rebind_watchdog(crew, _load_allocation_watchdog_settings(crew, cfg))

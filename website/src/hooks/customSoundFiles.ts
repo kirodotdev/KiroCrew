@@ -14,6 +14,8 @@
  * that cannot be read is silence, never an error the user has to dismiss.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** Bounds an uploaded sound file must meet. */
 export const CUSTOM_FILE_LIMITS = {
   maxBytes: 256 * 1024,
@@ -29,6 +31,7 @@ let dbPromise: Promise<IDBDatabase | null> | null = null
 export function __resetSoundFilesForTests(): void {
   dbPromise = null
 }
+registerModuleStateReset(__resetSoundFilesForTests)
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise

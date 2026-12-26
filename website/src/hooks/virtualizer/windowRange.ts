@@ -193,15 +193,22 @@ export function useWindowState(
  * pin lands on their real bottom. Scoped to exactly that case: following a
  * tail that already holds rows (the first rows of an empty list are the
  * entry placement's) in a box with a real height, the committed window already
- * reaching the committed tail, the tail key changed (an append; a prepend
- * keeps the tail and is the follow owner's bulk-prepend shift or the re-base),
- * and a growth small enough not to be the hydration replace the follow owner
- * force-pins on its own (see useFollowPlacementPins). A reader who scrolled up
- * owns their window, and the row stays off it as before.
+ * reaching the committed tail, and a growth small enough not to be the
+ * hydration replace the follow owner force-pins on its own (see
+ * useFollowPlacementPins). A reader who scrolled up owns their window, and the
+ * row stays off it as before.
+ *
+ * A growth that keeps the tail key takes the same extension: rows that land
+ * ABOVE the tail, such as a prompt sent from another tab or device that reaches
+ * this page after its turn began. The follow owner's bulk-prepend shift moves
+ * the window onto the tail one commit later. Without the extension, the window
+ * of that commit keeps its old indices, which the landed rows moved the tail
+ * past, so the tail's rows unmount and the shift mounts them again as new
+ * nodes: a row's own state starts over (a live card's canvas, an MCP App's
+ * iframe). With it, the tail's rows keep their nodes, and the shift trims the
+ * window to the range it gives without it.
  */
-export function useTailAppendMount<T>(ctx: {
-  items: T[]
-  getKey: (item: T, index: number) => string
+export function useTailAppendMount(ctx: {
   itemCount: number
   overscan: number
   sessionId: string
@@ -212,11 +219,10 @@ export function useTailAppendMount<T>(ctx: {
   shift: Pick<ShiftCapture, 'shiftStageRef'>
   follow: Pick<FollowState, 'stickRef'>
 }): void {
-  const { items, getKey, itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange } = ctx
-  const tailKey = itemCount > 0 ? getKey(items[itemCount - 1], itemCount - 1) : null
-  // The committed tail, advanced at COMMIT for the same reason as the shift
+  const { itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange } = ctx
+  // The committed count, advanced at COMMIT for the same reason as the shift
   // capture's mirror: a discarded concurrent attempt must not move it.
-  const committedRef = useRef<{ session: string; count: number; tailKey: string | null } | null>(null)
+  const committedRef = useRef<{ session: string; count: number } | null>(null)
   const prev = committedRef.current
   if (
     prev !== null &&
@@ -227,7 +233,6 @@ export function useTailAppendMount<T>(ctx: {
     ctx.shift.shiftStageRef.current !== 'awaiting-rebase' &&
     itemCount > prev.count &&
     itemCount - prev.count <= overscan + 1 &&
-    tailKey !== prev.tailKey &&
     windowRange.end >= prev.count &&
     windowRange.end < itemCount &&
     // A collapsed box (backgrounded tab, display:none pane) writes no pin, so
@@ -242,7 +247,7 @@ export function useTailAppendMount<T>(ctx: {
     const target = resolveWindowRange({ start: windowRange.start, end: itemCount })
     if (windowRange.start !== target.start || windowRange.end !== target.end) setWindowRange(() => target)
   }
-  const next = { session: sessionId, count: itemCount, tailKey }
+  const next = { session: sessionId, count: itemCount }
   useLayoutEffect(() => {
     committedRef.current = next
   })
@@ -258,6 +263,53 @@ export function useTailAppendMount<T>(ctx: {
  *  pixel the reader sees; the visible rows are never capped. */
 export const LANDING_LEADING_STEPS: readonly number[] = [1, 3]
 
+/** While a session that opened at the bottom fills its viewport, how many
+ *  not-yet-measured rows one recompute may mount above the current window.
+ *  Unmeasured rows are priced at the estimate, which on entry is the average of
+ *  the few tail rows measured so far. When those are short status lines, a page
+ *  of long turns looks as if it fits in the viewport: every row counted as
+ *  visible and all of them mounted in one task, the longest of the page load.
+ *  This holds the "visible" rows as well as the overscan. Each step's rows measure
+ *  before the next frame paints, and the recompute that measurement triggers
+ *  mounts the next step only while the viewport plus overscan is still short at
+ *  the real heights. Rows already measured (a revisit's cached heights) are
+ *  never held back. The cap ends once the fill settles (entryFillSettled), after
+ *  ENTRY_FILL_MAX_MS, or when the view leaves the bottom. */
+export const FOLLOW_UNMEASURED_STEP = 3
+
+/** The start a recompute that wants `start` may take above `current`: at most
+ *  FOLLOW_UNMEASURED_STEP unmeasured rows further up. Measured rows are free. */
+export function unmeasuredStepStart(idx: HeightIndex, start: number, current: WindowRange): number {
+  if (start >= current.start || current.end <= current.start) return start
+  let unmeasured = 0
+  for (let i = current.start - 1; i >= start; i--) {
+    if (idx.peekMeasured(i) === undefined && ++unmeasured > FOLLOW_UNMEASURED_STEP) return i + 1
+  }
+  return start
+}
+
+/** The entry fill ends at the latest this long after a staged entry, so a row
+ *  that never measures (a hidden one) cannot keep the step on. */
+export const ENTRY_FILL_MAX_MS = 3000
+
+/** Whether the fill is done: the committed window already reaches the `start`
+ *  a recompute wants, and every row in it has its real height. A row that is
+ *  mounted but not yet measured still has an estimated price, so the window
+ *  it implies is not final yet. `liveHeight` is a mounted row's laid-out
+ *  height: an empty row (0 px) is never measured, so it does not hold the
+ *  fill open, and a row not in the DOM yet does. */
+export function entryFillSettled(
+  idx: HeightIndex, start: number, committed: WindowRange, liveHeight: (index: number) => number | undefined,
+): boolean {
+  if (start < committed.start) return false
+  for (let i = committed.start; i < committed.end; i++) {
+    if (idx.peekMeasured(i) !== undefined) continue
+    const h = liveHeight(i)
+    if (h === undefined || h > 0) return false
+  }
+  return true
+}
+
 export interface WindowOperations {
   recomputeWindow: (expandOnly?: boolean) => void
   lastRecomputeAtRef: Ref<number>
@@ -267,6 +319,10 @@ export interface WindowOperations {
   /** Mount the overscan above the reader over the next frames instead of in
    *  this task (see LANDING_LEADING_STEPS). */
   stageLeadingOverscan: () => void
+  /** True while a session that opened at the bottom fills its overscan (see
+   *  entryFillSettled); `entryFillAtRef` is when that fill began. */
+  entryFillRef: Ref<boolean>
+  entryFillAtRef: Ref<number>
   mountIndex: (index: number, opts?: { unionOnly?: boolean }) => boolean
   estimateRowTop: (index: number) => number | null
 }
@@ -314,6 +370,14 @@ export function useWindowOperations<T>(ctx: {
   const lastRecomputeAtRef = useRef<number>(Number.NEGATIVE_INFINITY)
   const leadingCapRef = useRef<number | null>(null)
   const stageRafRef = useRef<number | null>(null)
+  // The window's start when the current overscan stage began (null until the
+  // stage's first recompute reads it). See the staged entry at the tail.
+  const stageFromRef = useRef<number | null>(null)
+  // True from a staged entry at the bottom until the fill settles (see
+  // entryFillSettled), ENTRY_FILL_MAX_MS passes, or a recompute runs away
+  // from the bottom. Later resizes and width changes then mount at once.
+  const entryFillRef = useRef(false)
+  const entryFillAtRef = useRef(0)
 
   // ---- Window recomputation (pure; never touches scrollTop) ----
   //
@@ -355,11 +419,57 @@ export function useWindowOperations<T>(ctx: {
         // internally consistent: the last row is always mounted and the window
         // extends upward one viewport + overscan, in tree coordinates only.
         const viewTop = Math.max(0, idx.totalHeight() - Math.max(0, el.clientHeight))
+        const firstVisible = idx.indexAt(viewTop)
         next = {
-          start: Math.max(0, idx.indexAt(viewTop) - overscanN),
+          start: Math.max(0, firstVisible - overscanN),
           end: count,
         }
+        const cap = leadingCapRef.current
+        if (cap !== null && cap < overscanN) {
+          // Staged entry at the tail: the same split as the staged landing
+          // below, so opening a session mounts its overscan over a few frames.
+          const cappedStart = Math.max(0, firstVisible - cap)
+          const fullStart = next.start
+          // Held against the COMMITTED window: several recomputes can run in
+          // one task before any of their rows render and measure.
+          const committed = entryFillRef.current ? windowRangeRef.current : null
+          setWindowRange((prev) => {
+            let start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            // The window can already hold `cap` rows above the first visible
+            // one (the tail window it opened with, when the visible rows are
+            // tall). Then this step would mount nothing and leave the rest of
+            // the overscan to the last step, two frames per step later. Let it
+            // mount up to `cap` more rows toward the full overscan instead.
+            // Counted from where the window stood when this stage began:
+            // several recomputes run in the task that lands the page, and
+            // each stepping `cap` rows from the last one mounted a row per
+            // recompute in the frame right after the first paint.
+            if (start >= prev.start && prev.start > fullStart) {
+              stageFromRef.current ??= prev.start
+              start = Math.max(fullStart, Math.min(prev.start, stageFromRef.current - cap))
+            }
+            return mergeWindowRange(prev, { start: committed ? unmeasuredStepStart(idx, start, committed) : start, end: count }, grow)
+          })
+          return
+        }
+        if (entryFillRef.current && performance.now() - entryFillAtRef.current > ENTRY_FILL_MAX_MS) entryFillRef.current = false
+        if (entryFillRef.current) {
+          // Opening at the bottom: mount the rows above a few unmeasured ones
+          // at a time (see FOLLOW_UNMEASURED_STEP), until the fill settles.
+          const committed = windowRangeRef.current
+          let nodes: Map<number, HTMLElement> | null = null
+          const liveHeight = (i: number) => {
+            if (!nodes) {
+              nodes = new Map()
+              for (const [node, index] of elIndexRef.current) nodes.set(index, node as HTMLElement)
+            }
+            return nodes.get(i)?.offsetHeight
+          }
+          if (entryFillSettled(idx, next.start, committed, liveHeight)) entryFillRef.current = false
+          else next = { start: unmeasuredStepStart(idx, next.start, committed), end: count }
+        }
       } else {
+        entryFillRef.current = false
         // Convert the scroller's scrollTop into LIST content coordinates before
         // asking the offset tree: content above the list (page header, toolbars
         // — see leadingOffset) is not the tree's to know about.
@@ -422,7 +532,7 @@ export function useWindowOperations<T>(ctx: {
     // which cannot strand an anchor when this recompute's own update is merged
     // away to a no-op.
     setWindowRange((prev) => mergeWindowRange(prev, next, grow))
-  }, [getH, overscan, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, stickRef, setWindowRange])
+  }, [getH, overscan, scrollerRef, leadingOffset, itemsRef, heightIndexRef, elIndexRef, paintedHeightsRef, firedAnchorRef, stickRef, setWindowRange, windowRangeRef])
 
   // Each step lands on a LATER frame: a frame callback requested from this
   // task runs before this frame paints, so the step waits for the callback
@@ -436,6 +546,9 @@ export function useWindowOperations<T>(ctx: {
     if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current)
     let step = 0
     leadingCapRef.current = LANDING_LEADING_STEPS[0]
+    stageFromRef.current = null
+    entryFillRef.current = stickRef.current
+    entryFillAtRef.current = performance.now()
     const nextFrame = (fn: () => void) => {
       stageRafRef.current = requestAnimationFrame(() => {
         stageRafRef.current = requestAnimationFrame(() => { stageRafRef.current = null; fn() })
@@ -444,11 +557,12 @@ export function useWindowOperations<T>(ctx: {
     const advance = () => {
       step++
       leadingCapRef.current = step < LANDING_LEADING_STEPS.length ? LANDING_LEADING_STEPS[step] : null
+      stageFromRef.current = null
       recomputeRef.current(true)
       if (leadingCapRef.current !== null) nextFrame(advance)
     }
     nextFrame(advance)
-  }, [])
+  }, [stickRef])
   useEffect(() => () => {
     if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current)
     stageRafRef.current = null
@@ -510,7 +624,7 @@ export function useWindowOperations<T>(ctx: {
     [getH, leadingOffset, scrollerRef, itemsRef, heightIndexRef],
   )
 
-  return { recomputeWindow, lastRecomputeAtRef, leadingCapRef, stageLeadingOverscan, mountIndex, estimateRowTop }
+  return { recomputeWindow, lastRecomputeAtRef, leadingCapRef, stageLeadingOverscan, entryFillRef, entryFillAtRef, mountIndex, estimateRowTop }
 }
 
 export function useCoverageWatchdog<T>(ctx: {

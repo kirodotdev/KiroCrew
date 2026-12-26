@@ -60,6 +60,14 @@ def bots(monkeypatch, tmp_path):
 
 
 @pytest.fixture()
+def first_crewmate(bots):
+    """The ``bots`` config plus the first crewmate, never renamed. ``default`` is stock."""
+    cfg = live.snapshot()
+    cfg.agents["mate"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+    return cfg
+
+
+@pytest.fixture()
 def audit(monkeypatch):
     monkeypatch.setattr(_handler, "_owner_id", _OWNER)
     monkeypatch.setattr(_handler, "_hydrated_sessions", set())
@@ -109,7 +117,7 @@ class _Sessions(FakeSessions):
             session_key, agent=kwargs.get("agent"), channel_id=kwargs.get("channel_id")
         )
 
-    async def remove(self, session_key):
+    async def remove(self, session_key, *, forget_unused_start=False):
         self.removed.append(session_key)
         self.live.discard(session_key)
 
@@ -291,13 +299,33 @@ class TestBotMemory:
         agent, _project = _read_thread_overrides(_KEY, log)
         assert agent == "vault"
 
+    def test_a_bots_missing_memory_rings_the_dashboard_bell(self, vault, audit, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.memory_stores import MEMORY_DB_FILE, _named_store_dir
+
+        database = _named_store_dir(vault) / MEMORY_DB_FILE
+        database.unlink()
+        notes: list[tuple] = []
+        bell = SimpleNamespace(notify=lambda *args, **kwargs: notes.append(args))
+        monkeypatch.setattr(_handler, "_dashboard_state", bell)
+        _run(_first("!bot vault"), conversation_log=ConversationLog())
+        assert [note[1] for note in notes] == ["A Bot's memory was not found"]
+        assert database.exists()
+
     def test_a_thread_with_history_cannot_take_a_private_bot(self, vault, audit, monkeypatch):
         from kiro_crew.history import ConversationLog
 
         monkeypatch.setattr(ConversationLog, "has_messages", lambda self, key: True)
         slack, sessions = _run(_first("!bot vault"))
 
-        assert any(p.startswith("❌") for p in _posts(slack)), _posts(slack)
+        # The refusal ends with the next step, in Slack's words.
+        [refusal] = [p for p in _posts(slack) if p.startswith("❌")]
+        assert refusal.endswith(
+            "\nIf this thread already has answers, send `!bot vault` as the first message "
+            "of a new thread (in a channel, if this DM runs as one conversation)."
+        )
         assert _KEY not in _handler._thread_agents
         assert sessions.removed == []
 
@@ -308,6 +336,53 @@ class TestBotMemory:
         assert posts[1].startswith("❌ This thread's memory belongs to Bot 'vault'"), posts
         assert posts[2].startswith("❌ This thread's memory belongs to Bot 'vault'"), posts
         assert _handler._thread_agents[_KEY] == "vault"
+
+    @pytest.mark.parametrize(
+        "moves",
+        [
+            ["!ta off"],
+            ["!ta reviewer"],
+            ["/agent reviewer"],
+            ["!bot off", "!ta off"],
+            ["!ta reviewer", "!bot off"],
+            ["!bot research", "!ta reviewer", "!ta off"],
+        ],
+    )
+    @pytest.mark.parametrize("restart", [False, True])
+    def test_no_order_of_switches_moves_a_bound_thread_off_its_store(
+        self, vault, bots, audit, monkeypatch, moves, restart
+    ):
+        from kiro_crew.context import store_of_session
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.slack import thread_override_slots
+        from kiro_crew.slack.handler_runtime.inbound import _read_thread_overrides
+
+        monkeypatch.setattr(_handler, "_resolve_agent_name", lambda name, project=None: name)
+        log = ConversationLog()
+        _run(_first("!bot vault"), conversation_log=log)
+        if restart:
+            # A restart forgets every in-memory choice; the transcript and record remain.
+            _handler._thread_agents.clear()
+            _handler._hydrated_sessions.clear()
+            thread_override_slots.unpin(_KEY, "agent")
+            # The real hydration, which a fresh process runs on the thread's next message.
+            monkeypatch.setattr(
+                transport_dispatch, "_hydrate_thread_overrides", _handler._hydrate_thread_overrides
+            )
+        slack, sessions = _run(*(_reply(m) for m in moves), _reply("hello"), conversation_log=log)
+
+        refusals = [p for p in _posts(slack) if p.startswith("❌ This thread's memory belongs")]
+        assert len(refusals) == len(moves), _posts(slack)
+        assert store_of_session(log, _KEY) == vault
+        assert _read_thread_overrides(_KEY, log)[0] == "vault"
+        assert sessions.calls[-1][1].get("crew_agent") == "vault"
+        denied = [
+            c.kwargs
+            for c in audit.log_tool_invocation.call_args_list
+            if c.kwargs.get("outcome") == "agent_denied_memory_binding"
+        ]
+        assert len(denied) == len(moves), denied
+        assert all(d["metadata"]["user"] == _OWNER and d["metadata"]["reason"] for d in denied)
 
     def test_naming_the_same_bot_again_is_allowed(self, vault, audit):
         slack, _sessions = _run(_first("!bot vault"), _reply("!bot vault"))
@@ -435,10 +510,16 @@ class TestBotList:
         assert "`web-frontend`" in post
         assert "`research` (Research Bot)" in post
         assert "This thread runs as" not in post
+        assert post.endswith(
+            "`!bot <name>` runs this thread as a Bot; if the thread already has answers, "
+            "send it as the first message of a new thread (in a channel, if this DM "
+            "runs as one conversation).\n"
+            "`!bot off` goes back, unless the Bot keeps its own memory."
+        )
 
     def test_the_list_says_which_bot_the_thread_is_on(self, bots, audit):
         slack, _sessions = _run(_first("!bot research"), _reply("!bot"))
-        assert "This thread runs as Bot *research*." in _posts(slack)[-1]
+        assert "This thread runs as Bot *Research Bot*." in _posts(slack)[-1]
 
     def test_an_unknown_name_is_an_error_that_lists_the_bots(self, bots, audit):
         slack, sessions = _run(_first("!bot nope"), _reply("hello"))
@@ -459,26 +540,31 @@ class TestBotList:
         assert _posts(slack)[0].startswith("❌ Unknown Bot `kirocrew`.")
 
 
-class TestBotSwitchIsOwnerOnly:
-    def test_a_shared_user_is_refused_and_the_thread_is_unchanged(self, bots, audit):
+class TestBotSwitchIsForAllowedUsers:
+    def test_a_stranger_is_refused_and_the_thread_is_unchanged(self, bots, audit):
         slack, sessions = _run(_first("!bot research", user_id=_SHARED), _reply("hello"))
 
-        assert "⛔ Owner-only command." in _posts(slack)
+        assert "⛔ Not authorized." in _posts(slack)
         assert _KEY not in _handler._thread_agents
         assert sessions.removed == []
         assert "crew_agent" not in sessions.calls[0][1]
         audit.log_api_access.assert_any_call(
             caller=_SHARED,
-            operation="slack.owner_command",
+            operation="slack.allowed_command",
             outcome="denied",
             source="slack",
             resources="!bot",
             error="unauthorized sender",
         )
 
-    def test_a_shared_user_cannot_list_the_bots_either(self, bots, audit):
+    def test_a_stranger_cannot_list_the_bots_either(self, bots, audit):
         slack, _sessions = _run(_first("!bot", user_id=_SHARED))
-        assert _posts(slack) == ["⛔ Owner-only command."]
+        assert _posts(slack) == ["⛔ Not authorized."]
+
+    def test_a_shared_user_may_list_the_bots(self, bots, audit, monkeypatch):
+        monkeypatch.setattr(_handler, "is_shared_user", lambda user: user == _SHARED)
+        slack, _sessions = _run(_first("!bot", user_id=_SHARED))
+        assert _posts(slack)[0].startswith("Crew Bots: ")
 
 
 class TestLinkedThread:
@@ -594,3 +680,66 @@ class TestSlashBot:
 
     def test_help_lists_it(self):
         assert "bot" in events_slash.SLASH_REGISTRY
+
+
+class TestDashboardNames:
+    """The list names Bots as the dashboard's Bots page does (``agent_files.member_label``)."""
+
+    def test_the_first_crewmate_reads_bot_and_default_is_not_listed(self, first_crewmate, audit):
+        slack, _sessions = _run(_first("!bot"))
+
+        [post] = _posts(slack)
+        assert "`mate` (Bot)" in post
+        assert "`default`" not in post
+        assert "`web-frontend`" in post and "`research` (Research Bot)" in post
+
+    def test_the_refusal_and_the_slash_command_print_the_same_list(self, first_crewmate, audit):
+        slack, _sessions = _run(_first("!bot nope"))
+        [listed] = asyncio.run(_slash("bot"))
+        [slash_error] = asyncio.run(_slash("bot nope"))
+
+        for text in (_posts(slack)[0], listed, slash_error):
+            assert "`mate` (Bot)" in text and "`default`" not in text
+
+    def test_the_label_names_the_first_crewmate_in_any_case(self, first_crewmate, audit):
+        _slack, sessions = _run(_first("!bot Bot"), _reply("hello"))
+
+        assert sessions.calls[0][1]["crew_agent"] == "mate"
+        assert channel_crew.resolve_bot_name("bot") == "mate"
+
+    def test_a_name_a_person_chose_beats_the_stand_in_label(self, first_crewmate):
+        first_crewmate.agents["helper"] = KiroCrewAgentConfig(
+            kiro_agent="kirocrew", display_name="Bot"
+        )
+        assert channel_crew.resolve_bot_name("bot") == "helper"
+
+    def test_a_renamed_first_crewmate_goes_by_its_new_name_only(self, first_crewmate):
+        first_crewmate.agents["mate"].display_name = "Mia"
+
+        assert channel_crew.resolve_bot_name("mia") == "mate"
+        assert channel_crew.resolve_bot_name("bot") is None
+        assert "`mate` (Mia)" in channel_crew.bots_text()
+
+    @pytest.mark.parametrize(
+        ("typed", "shown"),
+        [("mate", "Bot"), ("research", "Research Bot"), ("web-frontend", "web-frontend")],
+    )
+    def test_a_reply_that_names_one_bot_uses_the_dashboard_name(
+        self, first_crewmate, audit, typed, shown
+    ):
+        slack, _sessions = _run(_first(f"!bot {typed}"), _reply("!bot"))
+
+        switched, listed = _posts(slack)
+        assert f"🤖 This thread now runs as Bot *{shown}*." in switched
+        assert listed.startswith(f"This thread runs as Bot *{shown}*.\n")
+        assert f"`{typed}`" in listed
+
+    def test_a_name_a_bot_gave_itself_cannot_page_the_channel(self, first_crewmate, audit):
+        # ``update_self`` lets a Bot choose its display name; Slack reads ``<!channel>``
+        # in message text as a broadcast, so the label is escaped at the Slack seam.
+        first_crewmate.agents["mate"].display_name = "<!channel>"
+        slack, _sessions = _run(_first("!bot mate"), _reply("!bot"))
+
+        assert all("<!channel>" not in post for post in _posts(slack))
+        assert "Bot *&lt;!channel&gt;*." in _posts(slack)[0]
+        assert "`mate` (&lt;!channel&gt;)" in _posts(slack)[1]

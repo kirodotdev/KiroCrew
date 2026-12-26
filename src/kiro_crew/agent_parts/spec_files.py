@@ -16,6 +16,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
@@ -27,12 +28,15 @@ if TYPE_CHECKING:
         _decline_shared_agent_home,
         _mc_config_path,
         _rebuild_spec_install_admitted,
+        _shared_agents_target,
+        _spec_provenance,
         _warn_declined_home_once,
         kiro_agents_dir,
         logger,
         platform_compat,
         replace_with_retry,
         sel,
+        shared_kiro_agents_writable,
     )
 
 
@@ -55,9 +59,10 @@ def _declined_foreign_spec_write(path: Path) -> bool:
     covered the day it is added, and such a writer cannot forget the check. It
     is NOT every spec write in the tree — ``apps/bridges_agents.py`` renders app agent
     specs into the same directory through :func:`atomic_write`, a different
-    primitive this guard never sees; that writer, the auto_improvement runner's
-    self-registration call this function themselves, under
-    :func:`agents_spec_lock`. What this covers on its own is the set that goes
+    primitive this guard never sees; that writer calls this function itself, under
+    :func:`agents_spec_lock`. App MCP writes and removals ask
+    :func:`_declined_foreign_spec_removal`, the ownership-only question, under
+    their own ``_mcp_lock``. What this covers on its own is the set that goes
     through
     :func:`_atomic_json_write`: ``worker_agent``, the conductor agents, the
     service agents, the default-spec commit, the fork refresh and the read-only
@@ -128,6 +133,15 @@ def _declined_foreign_spec_write(path: Path) -> bool:
         path.name,
         path.parent,
     )
+    _audit_denied_shared(
+        path,
+        "data home does not own the shared agent home; derived spec write refused",
+    )
+    return True
+
+
+def _audit_denied_shared(path: Path, error: str) -> None:
+    """Record a refused shared-home write without turning it into a write."""
     try:
         sel().log_api_access(
             caller="system",
@@ -135,10 +149,63 @@ def _declined_foreign_spec_write(path: Path) -> bool:
             outcome="denied",
             source="derived-spec",
             resources=str(path.parent),
-            error="data home does not own the shared agent home; derived spec write refused",
+            error=error,
         )
     except Exception:  # noqa: BLE001 — a lost record must not turn a refusal into a write
         logger.debug("SEL audit unavailable for a refused shared write", exc_info=True)
+
+
+def _declined_foreign_spec_removal(path: Path, *, write: bool = False) -> bool:
+    """Must this instance leave *path*'s agents directory untouched for an app write?
+
+    The ownership-only question, asked by app MCP writes and removals and by the app
+    agent removals. It keeps only the ownership arm of
+    :func:`_declined_foreign_spec_write`, without the ephemeral arms. A foreign home
+    is a settled no-op. Unreadable provenance is different: app entries stay in place
+    and the ``OSError`` reaches the lifecycle caller, which records an incomplete
+    write or cleanup and retries instead of reporting success. ``write=True`` names a
+    registration in the warning and the denied SEL record; the default names a removal.
+    """
+    action = "write" if write else "removal"
+    if path.parent.resolve() != kiro_agents_dir_path().resolve():
+        return False
+    shared = _shared_agents_target()
+    if shared is None:
+        return False
+    target, own_home = shared
+    if shared_kiro_agents_writable():
+        _audit_allowed_shared_write(path)
+        return False
+    provenance = _spec_provenance(target, own_home)
+    if provenance == "unreadable":
+        _warn_declined_home_once(
+            f"derived-spec-{action}-unverified",
+            path.parent,
+            "Not %s app entries in %s: ownership could not be verified, so the spec "
+            "was left unchanged.",
+            "writing" if write else "removing",
+            path.parent,
+        )
+        _audit_denied_shared(
+            path,
+            f"ownership of the shared agent home could not be verified; {action} refused",
+        )
+        raise OSError(f"cannot verify ownership of {target}; app entries were left in place")
+    if provenance != "foreign":
+        _audit_allowed_shared_write(path)
+        return False
+    _warn_declined_home_once(
+        f"derived-spec-{action}",
+        path.parent,
+        "Not %s app entries in %s: its specs belong to another data home, "
+        "so nothing in it was registered by this one.",
+        "writing" if write else "removing",
+        path.parent,
+    )
+    _audit_denied_shared(
+        path,
+        f"data home does not own the shared agent home; {action} refused",
+    )
     return True
 
 
@@ -209,8 +276,9 @@ def _atomic_json_write(path: Path, data: dict) -> None:
     file keeps its owner bits and loses every group/other bit). An agent spec
     is where the vault's secrets are projected for kiro-cli -- a pre-registered
     ``oauth.clientSecret``, remote ``headers`` credentials -- and kiro-cli runs
-    as the same user, so no reader needs more. On Windows
-    ``fchmod_safe`` is a no-op and the file inherits the directory's ACL.
+    as the same user, so no reader needs more. On Windows ``fchmod_safe`` is a
+    no-op, so the temp file gets an owner-only DACL
+    (``platform_compat.restrict_to_owner``) before any content is written.
     """
     if _declined_foreign_spec_write(path):
         raise SharedAgentHomeRefused(
@@ -228,9 +296,10 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     Private and NOT a general escape hatch -- a new caller of this instead of
     the guarded primitive is how the guard gets bypassed by accident.
 
-    A spec that already holds these exact bytes, as a single-link owner-only
-    file, is left as it is. Every rebuild rewrites ``kirocrew.json``, and the
-    worker records that file's inode in ``agent_model_state.json``, a file each
+    A spec that already holds these exact bytes, as a single-link file this
+    user owns with no group or other bits, is left as it is. Every rebuild
+    rewrites ``kirocrew.json``, and the worker records that file's inode in
+    ``agent_model_state.json``, a file each
     sandboxed spawn pins; a new inode for unchanged bytes made that record, and
     so the pinned file, change on every rebuild.
     """
@@ -241,6 +310,14 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if not platform_compat.IS_POSIX:
+                # Owner-only DACL on the still-empty temp, the step
+                # atomic_write(restrict_to_owner=True) takes, so the projected
+                # secrets never sit under the folder's inherited ACL. Inside
+                # the with, so a failure closes the descriptor before the
+                # unlink below; it refuses the write rather than publishing a
+                # readable spec.
+                platform_compat.restrict_to_owner(tmp_name)
             try:
                 mode = stat.S_IMODE(path.stat().st_mode) & 0o700
             except FileNotFoundError:
@@ -306,9 +383,14 @@ def one_spec_lock_wait() -> Iterator[None]:
         _SPEC_LOCK_REFUSALS.reset(token)
 
 
+#: The agent-spec lock files this thread holds, so a nested take of the same lock (a
+#: governed write inside an installer's critical section) does not wait on itself.
+_HELD_SPEC_LOCKS = threading.local()
+
+
 @contextlib.contextmanager
 def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
-    """Cross-process advisory lock serializing every template-spec write.
+    """Cross-process advisory lock serializing the template-spec writes that take it.
 
     One lock for the fork/publish endpoints, the agent-detail PATCH, and the
     background fork refresh: a read-modify-writer that skips it can interleave
@@ -328,6 +410,10 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
     is attempted; ``platform_compat.file_lock`` bounds the acquire itself.
     """
     lock_path = agents_dir / ".kirocrew-agents.lock"
+    held = _HELD_SPEC_LOCKS.__dict__.setdefault("paths", set())
+    if str(lock_path) in held:
+        yield  # this thread already holds it
+        return
     refusals = _SPEC_LOCK_REFUSALS.get()
     if refusals:
         # Already waited out once in this scope (see one_spec_lock_wait); the
@@ -369,7 +455,11 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
                     if refusals is not None:
                         refusals.append(exc)
                 raise
-            yield
+            held.add(str(lock_path))
+            try:
+                yield
+            finally:
+                held.discard(str(lock_path))
     finally:
         os.close(fd)
 

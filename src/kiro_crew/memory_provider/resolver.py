@@ -153,11 +153,13 @@ def reset_snapshot_cache() -> None:
 
 
 def _load_config(config: Any) -> Any:
+    """*config*, or the live config from ``config.load_memo`` (shared, only read)."""
     if config is not None:
         return config
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    return KiroCrewConfig.load()
+    return load_memo.memoized("memory_provider.resolver.config", KiroCrewConfig.load, lambda c: c)
 
 
 def _chosen(provider: Any) -> tuple[str, str]:
@@ -291,6 +293,33 @@ def inherit_snapshot(child_key: str, parent_key: str, config: Any = None) -> Non
         _snapshots.move_to_end(child_key)
         while len(_snapshots) > _SNAPSHOT_CACHE_MAX:
             _snapshots.popitem(last=False)
+
+
+#: The fields a record :func:`inherit_snapshot` created holds: a new metadata line
+#: and the inherited choice. A record holding anything else was written for more.
+_INHERITED_RECORD_FIELDS = frozenset({"_type", "created_at", "last_consolidated", SNAPSHOT_FIELD})
+
+
+def _only_the_inherited_choice(metadata: dict) -> bool:
+    return SNAPSHOT_FIELD in metadata and set(metadata) <= _INHERITED_RECORD_FIELDS
+
+
+def forget_inherited_snapshot(child_key: str) -> bool:
+    """Delete *child_key*'s record while it holds only the choice it inherited.
+
+    :func:`inherit_snapshot` writes a record for a child that had none, so a run
+    that ends leaves it behind; its run folder's reclaim calls this. A record
+    holding a message or any other field is kept, and a delete the platform refused
+    is tried again, since no later sweep finds the record once its folder is gone.
+    Blocking. True when deleted.
+    """
+    from kiro_crew.session_line_delete import delete_own_metadata_line
+
+    log = _metadata_log()
+    # Checked first: taking the transcript lock creates its sentinel file.
+    if not log.has_log(child_key):
+        return False
+    return delete_own_metadata_line(log, child_key, _only_the_inherited_choice)
 
 
 def _provider_app_version(provider_id: str) -> str:

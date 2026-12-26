@@ -15,6 +15,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_handlers, chat_merge_back, chat_persistence
 from kiro_crew.dashboard.chat_merge_back import (
     MERGE_NOTE_SOURCE,
@@ -297,7 +299,13 @@ async def _run_turn(
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="noted")
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
-    client = MagicMock(is_kiro_backend=True, stream=stream, stream_command=stream, exit_code=None)
+    client = MagicMock(
+        is_kiro_backend=True,
+        capabilities=capabilities_for(ACP_BACKEND_KIRO),
+        stream=stream,
+        stream_command=stream,
+        exit_code=None,
+    )
     client.context_usage_pct = MagicMock(return_value=10.0)
     client.shutdown = AsyncMock()
     state.sessions.get_or_create = AsyncMock(return_value=(client, False, False))
@@ -315,9 +323,13 @@ async def _run_turn(
     state.context_builder.build_message.side_effect = lambda text, *_a, **_k: (text, None)
     state._background_tasks = set()
     slot.append("user", message, "msg msg-u")
-    with patch(
-        "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
-        new=AsyncMock(return_value=False),
+    with (
+        patch(
+            "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+            new=AsyncMock(return_value=False),
+        ),
+        # *yolo* is the gateway grant, which ``yolo_reaches`` reads from the grant.
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=yolo),
     ):
         turn = asyncio.create_task(
             _run_chat(state, slot, message, _synthetic_payload=synthetic_payload)
@@ -454,13 +466,14 @@ def _queued_merge_context(index: int) -> dict:
 
 
 def _restrict_parent_chain(chats, mode: str = "temporary") -> str:
-    """Restrict the parent's requested member of its real transcript chain."""
-    from kiro_crew import history as history_mod
+    """Restrict the parent's requested member of its real transcript chain.
 
+    A coroutine awaits ``asyncio.to_thread(_restrict_parent_chain, chats)``: the
+    write's rename gets no Windows retry on the event loop.
+    """
     log = chats.state.conversation_log
     parent_key = slot_history_key(chats.parent)
-    with history_mod.allow_on_loop_persist():
-        log.update_metadata(parent_key, {"memory_mode": mode})
+    log.update_metadata(parent_key, {"memory_mode": mode})
     assert log.get_metadata(parent_key)["memory_mode"] == mode
     return parent_key
 

@@ -149,6 +149,21 @@ SLACK_MCP = "slack_mcp"
 MANIFEST_ONLY_FEATURES: tuple[str, ...] = (SLACK_MCP,)
 #: Every registered switch, in a fixed (display) order.
 FEATURES: tuple[str, ...] = (*FEATURE_SCOPES, *MANIFEST_ONLY_FEATURES)
+#: Bot scopes the manifest asks for that neither the gateway nor any switch needs to
+#: run: an install without one is not out of date (the drift check skips it). Without
+#: ``users:read.email`` only Share Slack access's add-by-email is refused, and its
+#: refusal names the scope.
+OPTIONAL_BOT_SCOPES: frozenset[str] = frozenset({"users:read.email"})
+#: The bot scope a Conductor thread's canvas of its channel's work needs. Code
+#: channels ask for it themselves; without them the manifest offers it on a
+#: commented line the owner uncomments (``slack.thread_conductor`` uses it).
+CONDUCTOR_CANVAS_SCOPE = "canvases:write"
+#: The bot scope that reads a private channel's messages. Code channels ask for
+#: it; without them the manifest offers it on a commented line, because an
+#: @mention in a private channel is answered without it. An install that holds
+#: it (every app made from an earlier manifest does) still uses it for thread
+#: replies and history there, so it is never a leftover to remove.
+PRIVATE_HISTORY_SCOPE = "groups:history"
 
 #: A gated template line: ``<content>  #@flag`` or ``#@flag1|flag2`` at line end;
 #: ``#@!flag`` gates on the switch being OFF (a line the switch replaces).

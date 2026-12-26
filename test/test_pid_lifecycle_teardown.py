@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from non_utf8_comm import BAD_COMM, write_stat
+from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew import platform_compat
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -41,16 +42,17 @@ class TestSignalOrphanedRuntimeGroup:
         """Record what each delivery seam sends, one list for either branch.
 
         There are two: a pidfd, which pins the process so a recycled number
-        cannot be reached, and the re-verified ``os.kill`` for a kernel without
+        cannot be reached, and the re-verified ``os.kill`` for a host without
         one. Both must satisfy the same assertions, so every test that checks
-        delivery runs against both.
+        delivery runs against both, and against the raw syscalls a Python built
+        without the pidfd wrappers makes.
         """
+        from kiro_crew import _process_group_supervisor
         from kiro_crew import session_pid as sp
 
         sent: list[tuple[int, int]] = []
+        monkeypatch.setattr(sp.platform_compat, "IS_LINUX", seam != "kill")
         if seam == "kill":
-            monkeypatch.delattr(sp.os, "pidfd_open", raising=False)
-            monkeypatch.delattr(sp.signal, "pidfd_send_signal", raising=False)
             monkeypatch.setattr(sp.os, "kill", lambda pid, sig: sent.append((pid, sig)))
             return sent
         fds = {}
@@ -60,13 +62,19 @@ class TestSignalOrphanedRuntimeGroup:
             fds[fd] = pid
             return fd
 
-        monkeypatch.setattr(sp.os, "pidfd_open", _open, raising=False)
-        monkeypatch.setattr(
-            sp.signal,
-            "pidfd_send_signal",
-            lambda fd, sig: sent.append((fds[fd], sig)),
-            raising=False,
-        )
+        def _send(fd, sig):
+            sent.append((fds[fd], sig))
+
+        def _raw(number, target, *args):
+            return _open(target) if number == 434 else _send(target, args[0])
+
+        if seam == "raw":
+            monkeypatch.delattr(sp.os, "pidfd_open", raising=False)
+            monkeypatch.delattr(sp.signal, "pidfd_send_signal", raising=False)
+            monkeypatch.setattr(_process_group_supervisor, "_syscall", _raw)
+        else:
+            monkeypatch.setattr(sp.os, "pidfd_open", _open, raising=False)
+            monkeypatch.setattr(sp.signal, "pidfd_send_signal", _send, raising=False)
         monkeypatch.setattr(sp.os, "close", lambda fd: fds.pop(fd, None))
         # A signal that went out through the descriptor must not also go out
         # through the number.
@@ -75,7 +83,7 @@ class TestSignalOrphanedRuntimeGroup:
         )
         return sent
 
-    @pytest.mark.parametrize("seam", ["kill", "pidfd"])
+    @pytest.mark.parametrize("seam", ["kill", "pidfd", "raw"])
     def test_signals_each_vouched_member_by_identity(self, monkeypatch, seam) -> None:
         from kiro_crew import session_pid as sp
 
@@ -115,6 +123,7 @@ class TestSignalOrphanedRuntimeGroup:
             raise OSError(getattr(errno_mod, err), err)
 
         numeric: list[tuple[int, int]] = []
+        monkeypatch.setattr(sp.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sp.os, "pidfd_open", _refuse, raising=False)
         monkeypatch.setattr(sp.signal, "pidfd_send_signal", lambda fd, sig: None, raising=False)
         monkeypatch.setattr(sp.os, "kill", lambda pid, sig: numeric.append((pid, sig)))
@@ -141,6 +150,7 @@ class TestSignalOrphanedRuntimeGroup:
             raise OSError(errno_mod.ENOSYS, "ENOSYS")
 
         numeric: list[tuple[int, int]] = []
+        monkeypatch.setattr(sp.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sp.os, "pidfd_open", lambda pid: 900, raising=False)
         monkeypatch.setattr(sp.signal, "pidfd_send_signal", _send, raising=False)
         monkeypatch.setattr(sp.os, "close", lambda fd: None)
@@ -165,6 +175,7 @@ class TestSignalOrphanedRuntimeGroup:
         def _refuse(pid):
             raise OSError(24, "Too many open files")
 
+        monkeypatch.setattr(sp.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sp.os, "pidfd_open", _refuse, raising=False)
         monkeypatch.setattr(sp.signal, "pidfd_send_signal", lambda fd, sig: None, raising=False)
         monkeypatch.setattr(
@@ -196,6 +207,7 @@ class TestSignalOrphanedRuntimeGroup:
             live[pid] = "someone-else"  # the number changes hands at this instant
             return 900
 
+        monkeypatch.setattr(sp.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sp.os, "pidfd_open", _open, raising=False)
         monkeypatch.setattr(
             sp.signal, "pidfd_send_signal", lambda fd, sig: sent.append((fd, sig)), raising=False
@@ -208,7 +220,7 @@ class TestSignalOrphanedRuntimeGroup:
         assert sp._signal_orphaned_runtime_group(100, 15, "inst") == {}
         assert sent == []
 
-    @pytest.mark.parametrize("seam", ["kill", "pidfd"])
+    @pytest.mark.parametrize("seam", ["kill", "pidfd", "raw"])
     def test_a_member_recycled_between_vouch_and_signal_is_skipped(self, monkeypatch, seam) -> None:
         """A pid that changed hands is not signalled.
 
@@ -227,7 +239,7 @@ class TestSignalOrphanedRuntimeGroup:
         assert sp._signal_orphaned_runtime_group(100, 15, "inst") == {101: "a"}
         assert sent == [(101, 15)]
 
-    @pytest.mark.parametrize("seam", ["kill", "pidfd"])
+    @pytest.mark.parametrize("seam", ["kill", "pidfd", "raw"])
     def test_escalation_re_signals_only_the_members_it_vouched(self, monkeypatch, seam) -> None:
         """A vouched member still alive under the same start id is the proof, and
         the only target."""
@@ -555,7 +567,8 @@ class TestResetStateUntracksParentPid:
 
         client = AcpClient.__new__(AcpClient)
         client._process = None
-        client._pid = 54321
+        gone = reaped_pid()
+        client._pid = gone
         # No identity was read at spawn: this pins the prefix-matched fallback,
         # which is what a root without a token keeps.
         client._spawn_start_token = None
@@ -584,7 +597,7 @@ class TestResetStateUntracksParentPid:
         assert len(client._stderr_lines) == 0
         assert client._stderr_task is None
         mock_task.cancel.assert_called_once()
-        mock_untrack.assert_called_once_with(54321)
+        mock_untrack.assert_called_once_with(gone)
 
     def test_reset_state_retires_by_identity_when_a_spawn_token_is_held(self, monkeypatch) -> None:
         """ "Confirmed dead" is a fact about the process, not its number: a root

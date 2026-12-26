@@ -4,7 +4,7 @@
  * the host app declared the endpoint behind each one.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, renderHook, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -36,7 +36,7 @@ import { AppSdkContext, type AppSdkContextValue } from '../app-sdk/scopedApi'
 import { EMBED_FILE_SEARCH_PATH, EMBED_SLASH_COMMANDS_PATH, embedPickerSource } from '../app-sdk/embedPickerSource'
 import { offers } from '../chat-core/composer/pickerSource'
 import { resetEmbedRecoveryForTests } from '../app-sdk/embedSendRecovery'
-import { stripPickedToken } from '../chat-core/composer/mention'
+import { stripPickedToken, useMentionSlice } from '../chat-core/composer/mention'
 
 let queryClient: QueryClient
 
@@ -176,6 +176,28 @@ describe('stripPickedToken', () => {
     const text = 'compare @report final.pdf with @report '
     expect(stripPickedToken(text, '@report', ['@report final.pdf'])).toBe('compare @report final.pdf with ')
     expect(stripPickedToken(text, '@report final.pdf', ['@report'])).toBe('compare with @report ')
+  })
+})
+
+describe('useMentionSlice', () => {
+  it('strips a picked file\'s mention on its chip remove after a stash and restore', () => {
+    const picked = `${ROOT}/src/app.ts`
+    let files: string[] = []
+    const setPendingFiles = (next: React.SetStateAction<string[]>) => {
+      files = typeof next === 'function' ? next(files) : next
+    }
+    const inputRef = { current: 'see @src/app.ts now' }
+    const onChange = vi.fn((text: string) => { inputRef.current = text })
+    const { result } = renderHook(() => useMentionSlice(setPendingFiles, 'slot-1', inputRef, onChange))
+    const slice = result.current!
+    slice.onFileSelect(picked, 'file', '@src/app.ts')
+    slice.onPendingFilesChange([])
+    expect(files).toEqual([])
+    slice.onPendingFilesChange([picked])
+    expect(files).toEqual([picked])
+    slice.onRemoveFile(picked)
+    expect(files).toEqual([])
+    expect(inputRef.current).toBe('see now')
   })
 })
 

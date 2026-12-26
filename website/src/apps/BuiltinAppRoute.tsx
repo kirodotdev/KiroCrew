@@ -234,7 +234,7 @@ export default function BuiltinAppRoute() {
   }
 
   // Both boundaries below are keyed by `path`, and that key is load-bearing.
-  // `App.tsx` serves all 21 builtin pages from ONE unkeyed
+  // `App.tsx` serves every builtin page from ONE unkeyed
   // `<Route path="/:builtinApp/*">`, so a builtin→builtin move is a param
   // change on a mounted component, not a fresh mount. Both branches return
   // `ErrorBoundary` as their root, so without a key React updates the SAME
@@ -244,7 +244,7 @@ export default function BuiltinAppRoute() {
   // reload: a contained crash turned into all of them. Keying by the resolved
   // path makes the move a remount, and keying by the RESOLVED path rather than
   // the full URL is what keeps an app's own sub-path navigation
-  // (`/aws-control/usage`) from remounting the page on every step.
+  // (`/my-app/usage`) from remounting the page on every step.
   if (!entry) {
     // Two different misses. An unknown path is a typo or a stale link and
     // belongs on the chat redirect. A path whose registration was REFUSED is a

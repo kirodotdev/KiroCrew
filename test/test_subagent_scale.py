@@ -71,7 +71,9 @@ def _wire_hold_settlement(orch, slot, mgr):
     settled: list[list[str]] = []
 
     async def _record_settle(deliveries):
-        settled.append([delivery.agent_id for delivery in deliveries])
+        # A held stopped or failed member rides for the give-up notice only, and
+        # the manager's settle skips it (``_settle_owed_reports``).
+        settled.append([delivery.agent_id for delivery in deliveries if not delivery.notice_only])
 
     mgr.settle_queued_delivery = MagicMock(side_effect=_record_settle)
     orch.dashboard_state.subagents = mgr
@@ -456,7 +458,10 @@ class TestWaveDigest:
         neither is a refusal, which resubmitting would only repeat."""
         import re
 
-        from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
+        from kiro_crew.subagent_wait_reasons import (
+            LANE_SHARE_NEVER_STARTED,
+            QUEUED_WAIT_EXPIRED_TEXT,
+        )
 
         orch = _make_orchestrator()
         orch.sessions = _mock_sessions()
@@ -471,7 +476,7 @@ class TestWaveDigest:
         slot._subagent_deliveries_inflight = 0
         orch.dashboard_state.get_slot = MagicMock(return_value=slot)
         mgr, on_done = self._capture_on_done(orch)
-        total = 4
+        total = 5
         injected: list[str] = []
 
         async def _fake_run_chat(_state, _slot, text, *, _directive_user_origin, **_kw):
@@ -486,6 +491,10 @@ class TestWaveDigest:
         refused = self._member(3, total, error="spawn refused: approval denied")
         refused.result = ""
         refused.result_path = ""
+        # The per-lane share held it to the bound: no memory was short.
+        share_held = self._member(4, total, error=LANE_SHARE_NEVER_STARTED)
+        share_held.result = ""
+        share_held.result_path = ""
         with (
             patch("kiro_crew.dashboard.chat_runner._run_chat", side_effect=_fake_run_chat),
             patch("kiro_crew.subagent_persistence.mark_delivered"),
@@ -494,22 +503,28 @@ class TestWaveDigest:
             # by its own count.
             mgr.batch_members_pending = MagicMock(return_value=True)
             mgr.wave_has_live_nested_spawns = MagicMock(return_value=nested_live)
-            for member in (ran, failed_after_running, never_started, refused):
+            for member in (ran, failed_after_running, never_started, refused, share_held):
                 await on_done(member)
                 await asyncio.sleep(0)
             await _settle(lambda: len(injected) >= 1, what="the wave-close digest injected")
             await _drain_injections(orch)
 
         body = "\n".join(injected)
-        assert "1 completed · 3 failed · 0 stopped" in body
-        assert "1 of the failed runs never started" in body
+        assert "1 completed · 4 failed · 0 stopped" in body
+        assert "1 of the failed runs never started, so their" in body
         # A member the spent episode ended is counted too, so the advice waits
         # for memory to ease rather than resubmitting into the same episode.
         assert "resubmit them once memory eases" in body
+        # The share-held member is counted apart, with its own way out.
+        assert (
+            "1 of the failed runs never started because subagents in another lane "
+            "held their turn, so their work was not done: resubmit them once a "
+            "running agent finishes"
+        ) in body
         if not nested_live:
             # The card's own parser still reads the tally line.
             assert re.search(
-                r"^Batch results \d+/\d+ — wave finished: 1 completed · 3 failed · 0 stopped of 4 agents\.",
+                r"^Batch results \d+/\d+ — wave finished: 1 completed · 4 failed · 0 stopped of 5 agents\.",
                 body,
                 re.M,
             )

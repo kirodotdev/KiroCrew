@@ -1,6 +1,6 @@
 /** The sidebar shell's interface: the props `ChatSidebar` takes, and the scope it
  *  hands the render owners it composes. */
-import type { useConnected } from '../../hooks/useConnected'
+import type { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import type { useDndSensors } from '../../hooks/useDndSensors'
 import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
@@ -18,7 +18,7 @@ import type { SessionRow } from './SessionRow'
 import type { useBoardColumnMutations, useBoardColumns, useBoardFolderCollapse, useColumnMatches, useColumnPopover } from './board'
 import type { useBulkModelSwitch } from './bulkModelSwitch'
 import type { useConductorLane } from './conductor'
-import type { useFolderChatCreate, useSessionCreate } from './create'
+import type { NewChatNotice, useFolderChatCreate, useSessionCreate } from './create'
 import type { useFolderDropOps, useNativeSessionDrag, useSidebarDragHandlers, useSidebarMoveUndo } from './dnd/useSidebarDrag'
 import type { useSessionFilterState, useSessionStatusFilters } from './filters'
 import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes, useUnfiledAboveFolders } from './folders'
@@ -34,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -161,7 +162,9 @@ export type FolderModalTarget = { mode: 'create'; parentId: string } | { mode: '
 export interface SidebarScope {
   // Its props
   localSlots: ChatSidebarProps['slots']
-  activeSlot: ChatSidebarProps['activeSlot']
+  /** The open session while a session drag is in flight, else null: the chat-pane
+   *  drop zone refuses a reference to the open chat itself. */
+  dragOpenSlot: string | null
   history: ChatSidebarProps['history']
   historyHasMore: ChatSidebarProps['historyHasMore']
   defaultAgent: ChatSidebarProps['defaultAgent']
@@ -169,9 +172,7 @@ export interface SidebarScope {
   onSelectSlot: ChatSidebarProps['onSelectSlot']
   onOpenSlotInNewTab: ChatSidebarProps['onOpenSlotInNewTab']
   collapsible: ChatSidebarProps['collapsible']
-  chatDropTarget: ChatSidebarProps['chatDropTarget']
   onDropSessionRef: ChatSidebarProps['onDropSessionRef']
-  canStageSessionRef: ChatSidebarProps['canStageSessionRef']
   onShowSessionInPane: ChatSidebarProps['onShowSessionInPane']
   staticRows: ChatSidebarProps['staticRows']
 
@@ -189,6 +190,8 @@ export interface SidebarScope {
   setFolderOfflineNotice: SetState<string>
   newChatError: string
   setNewChatError: SetState<string>
+  newChatNotice: NewChatNotice | null
+  setNewChatNotice: SetState<NewChatNotice | null>
   prStatusRefreshError: string
   setPrStatusRefreshError: SetState<string>
   remoteCrewErrorId: string
@@ -197,7 +200,14 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
+  /** The list may still be missing chats (`selectSlotListLoading`). */
+  slotListLoading: boolean
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean
@@ -223,6 +233,8 @@ export interface SidebarScope {
   setFolderCleanupOpen: SetState<boolean>
   /** Opens the folder cleanup on one folder's tree (folder ⋮ → "Close sessions and delete…"). */
   setFolderCleanupRoot: SetState<ChatFolder | null>
+  /** Opens the close-only panel on one folder's tree (folder ⋮ → "Close all sessions"); no folder is deleted. */
+  setFolderCloseAllRoot: SetState<ChatFolder | null>
   setManageTagsOpen: SetState<boolean>
   broadcastOpen: boolean
   setBroadcastOpen: SetState<boolean>
@@ -268,13 +280,18 @@ export interface SidebarScope {
   rowActions: React.ComponentProps<typeof SessionRow>['actions']
   tintAgents: AgentInfo[]
   rowViews: ReturnType<SidebarRows['views']>
-  isActiveRow: ReturnType<SidebarRows['views']>['isActive']
+  /** A code-channel worker that never folds under its conductor: the open one, or a pinned one. */
+  keepCrewWorkerShown: (worker: Slot) => boolean
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
+  /** Clearing them all is the Crew owner's, and this tab is not. */
+  clearSessionsHeld: boolean
   deleteColumnWithConfirm: (columnId: string) => void
   deleteFolderWithConfirm: (folder: ChatFolder) => void
   deleteHistorySessionWithConfirm: (key: string) => void
+  /** Whether this tab may delete that past session: the owner any, a teammate their own. */
+  mayDeleteHistorySession: (session: HistoryItem) => boolean
 
   // From `useAppDispatch`
   dispatch: ReturnType<typeof useAppDispatch>
@@ -292,6 +309,8 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
+  historyOlder: ReturnType<typeof useSessionSources>['historyOlder']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
@@ -348,9 +367,14 @@ export interface SidebarScope {
   selectRecentPreset: ReturnType<typeof useSessionStatusFilters>['selectRecentPreset']
   commitRecentAmount: ReturnType<typeof useSessionStatusFilters>['commitRecentAmount']
   changeRecentUnit: ReturnType<typeof useSessionStatusFilters>['changeRecentUnit']
+  /** The key of a tab here that reads an Older Sessions hit's transcript and that the
+   *  chat page can show, or null when there is none. */
+  openHitSlot: (hitKey: string) => string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
+  // From `useGatewayConnecting`: the first socket is still opening, not an outage
+  gatewayConnecting: ReturnType<typeof useGatewayConnecting>
 
   // From `useHistoryPane`
   historyOpen: ReturnType<typeof useHistoryPane>['historyOpen']
@@ -427,6 +451,8 @@ export interface SidebarScope {
   // From `useBoardColumns`
   rawColumns: ReturnType<typeof useBoardColumns>['rawColumns']
   columnsFailed: ReturnType<typeof useBoardColumns>['columnsFailed']
+  columnsReady: ReturnType<typeof useBoardColumns>['columnsReady']
+  boardColumnsLoading: ReturnType<typeof useBoardColumns>['boardColumnsLoading']
   columnsError: ReturnType<typeof useBoardColumns>['columnsError']
   refetchColumns: ReturnType<typeof useBoardColumns>['refetchColumns']
   tagColumnsEnabled: ReturnType<typeof useBoardColumns>['tagColumnsEnabled']
@@ -577,6 +603,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`
   navigate: ReturnType<typeof useNavigate>

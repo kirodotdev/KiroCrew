@@ -60,6 +60,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from kiro_crew.browser_harness.budgets import CREDENTIAL_FINGERPRINT_S
 from kiro_crew.browser_harness.credential_files import CredentialSourceError
@@ -309,7 +310,11 @@ _CookieKey = tuple[str, str, str]
 
 
 def _key(cookie: Mapping[str, Any]) -> _CookieKey:
-    return cookie["name"], cookie["domain"], cookie["path"]
+    # A host-only cookie names its host by ``url`` alone (``sign_in_guard``).
+    domain = cookie.get("domain") or cookie_host(
+        urlsplit(str(cookie.get("url", ""))).hostname or ""
+    )
+    return cookie["name"], domain, cookie["path"]
 
 
 class PlacedCookies:

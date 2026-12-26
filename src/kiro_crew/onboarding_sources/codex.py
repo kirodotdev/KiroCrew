@@ -1,9 +1,12 @@
 """Codex CLI adapter: ``$CODEX_HOME`` (default ``~/.codex``).
 
 ``config.toml`` supplies MCP servers, project workspaces and settings;
-``AGENTS.md`` is the instruction document; ``skills/`` holds packages (its
-``.system`` tree is Codex's own). The memory SQLite stores and the automations
-database are reported as unsupported, never parsed as memory.
+``AGENTS.md`` is the instruction document; ``memories/MEMORY.md`` and
+``memories/memory_summary.md``, the files Codex consolidates its memories into,
+are memories; ``skills/`` holds packages (its ``.system`` tree is Codex's own).
+The rest of ``memories/`` is Codex's own working state and is not read. The
+memory SQLite stores and the automations database are reported as unsupported,
+never parsed as memory.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from kiro_crew import onboarding_scan
 from kiro_crew.onboarding_plan import (
     _add_instruction_files,
     _add_mcp_configs,
+    _add_memory_files,
     _add_skills,
     _collect_project_paths,
     _diagnose_unsupported_config,
@@ -86,6 +90,12 @@ def _scan_codex(scan: _Scan) -> None:
         scan,
         [root / "skills"],
         excluded_parts=frozenset({".system"}),
+    )
+    # Only the consolidated files: raw_memories.md repeats what MEMORY.md
+    # consolidates, and phase2_workspace_diff.md is a git diff of the folder.
+    _add_memory_files(
+        scan,
+        [(root / "memories" / name, root) for name in ("MEMORY.md", "memory_summary.md")],
     )
     if any(root.glob("memories*.sqlite*")):
         scan.diagnostic("memories", "unstable_memory_store", unsupported=True)

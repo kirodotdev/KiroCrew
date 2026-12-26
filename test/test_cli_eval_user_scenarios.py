@@ -9,6 +9,7 @@ backend starts. Results land in the chdir'd ``tmp_path``.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import logging
 from pathlib import Path
@@ -26,6 +27,10 @@ from kiro_crew.eval.runner import ScenarioResult, SessionResult, TurnResult
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
 from kiro_crew.testing.links import make_dir_link
+
+#: An eval run's consolidation passes are background helper turns, which are refused
+#: while the host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 
 class _Scripted:
@@ -120,7 +125,6 @@ def factory_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with (
         patch.object(KiroCrewConfig, "load", return_value=KiroCrewConfig()),
         patch("kiro_crew.cli_commands.build_provider_factory", return_value=factory),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
     ):
         yield calls, replies
 
@@ -216,6 +220,30 @@ class TestUserScenarios:
         await cc._run_eval(_args(eval_file=str(mine)))
 
         assert [s["name"] for s in _saved_json(tmp_path)["scenarios"]] == ["mine"]
+
+    @pytest.mark.asyncio
+    async def test_a_scenario_saved_with_a_utf8_byte_order_mark_loads(
+        self, tmp_path: Path, factory_calls
+    ) -> None:
+        # What Notepad's "UTF-8 with BOM" writes; JSON text is also a YAML document.
+        _, replies = factory_calls
+        replies.extend(["ok", "ok", "ok"])
+        folder = tmp_path / "evals"
+        _write(folder, "plain.json", _scenario_doc("plain"))
+        for filename, name in (("marked.json", "marked"), ("marked.yaml", "marked_yaml")):
+            text = json.dumps(_scenario_doc(name)).encode("utf-8")
+            (folder / filename).write_bytes(codecs.BOM_UTF8 + text)
+
+        # A refused file prints why and loads nothing, so the run below would only
+        # exit 1; this names the refusal as the assertion that lost.
+        loaded = cc._load_eval_scenarios(_args(eval_dir=str(folder)))
+        assert loaded is not None, "a scenario file with a byte-order mark was refused"
+        assert sorted(s.name for s in loaded) == ["marked", "marked_yaml", "plain"]
+
+        await cc._run_eval(_args(eval_dir=str(folder)))
+
+        names = [s["name"] for s in _saved_json(tmp_path)["scenarios"]]
+        assert names == ["marked", "marked_yaml", "plain"]
 
     @pytest.mark.asyncio
     async def test_a_failing_scenario_exits_1_after_saving(
@@ -456,12 +484,15 @@ class TestAgentAndModel:
         self, tmp_path: Path, factory_calls
     ) -> None:
         calls, replies = factory_calls
-        replies.append("ok")
-        mine = _write(tmp_path, "mine.json", _scenario_doc("mine"))
+        replies.extend(["ok", "ok"])
+        doc = _scenario_doc("mine")
+        # Two sessions, so a consolidation pass runs between them.
+        doc["sessions"].append({**doc["sessions"][0], "name": "only_again"})
+        mine = _write(tmp_path, "mine.json", doc)
 
         await cc._run_eval(_args(eval_file=str(mine), agent="reviewer", model="model-x"))
 
-        assert _scenario_calls(calls) == [{"agent": "reviewer", "model_override": "model-x"}]
+        assert _scenario_calls(calls) == [{"agent": "reviewer", "model_override": "model-x"}] * 2
         data = _saved_json(tmp_path)
         assert (data["agent"], data["model"]) == ("reviewer", "model-x")
         # Memory consolidation is not the agent under test: it keeps the default.

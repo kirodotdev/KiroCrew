@@ -22,7 +22,6 @@ import functools
 import json
 import os
 import shutil
-import stat as _stat
 from contextlib import ExitStack, closing
 from contextvars import ContextVar
 from datetime import timezone
@@ -39,14 +38,21 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.settings_swap import (
+    NEVER_ABSENT,
+    install_settings_file,
+    put_back_settings_file,
+)
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
-    _recorded_skips,
-    _records_omission_of,
+    _could_not_carry,
+    _ntfs_case_key,
     _safe_name,
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
@@ -54,20 +60,36 @@ from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
     _MERGE_NEVER_INSTALLS_FILES,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
-    COMPONENT_TREES,
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_HOME_FILE,
+    SETTINGS_PICK_FILES,
     UnsafeComponentRoot,
     _facade,
     _want,
+    component_trees,
     is_product_tree_database,
     safe_tree_root,
 )
-from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting, strip_utf8_bom
+from kiro_crew.snapshot_left_out import brings_no_memory, never_missed, why_not_replace
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 -- re-exported
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
+)
+from kiro_crew.user_json import (
+    MAX_DOCUMENT_NESTING,
+    exceeds_nesting,
+    loads_user_json,
+    strip_utf8_bom,
+)
 
 host_local_installable: ContextVar[frozenset[str]] = ContextVar(
     "host_local_installable", default=frozenset()
@@ -287,6 +309,10 @@ class SourceComponentUnsound(Exception):
     """
 
 
+class LeftOutFilesHere(SourceComponentUnsound):
+    """The home still has files that the bundle goes without, so a Replace would lose them."""
+
+
 def _trees_absent_from_bundle(snap: Path, names: list[str], mc: Path) -> list[str]:
     """Return the declared trees of *names* that *snap* lacks while *mc* HAS them.
 
@@ -337,6 +363,93 @@ def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
     return absent
 
 
+def _keeps_live_settings(
+    mc: Path, f: str, include_settings: bool, *, config_was_live: bool | None = None
+) -> bool:
+    """True when Replace leaves the live settings document *f* alone.
+
+    Only an EXISTING live file is kept; a name with nothing at it is still filled from the
+    archive, so a fresh machine restores as before. The one exception is ``config.local.json``
+    beside a kept ``config.json``: that overlay outranks ``config.json``, so installing the
+    archive's would apply its settings anyway, and it is kept (left absent) too.
+
+    *config_was_live* is whether ``config.json`` existed BEFORE the replace began. A caller
+    that mutates files (``_backup_and_copy``) passes it, because once the loop has installed
+    ``config.json`` the live check would wrongly read it as a kept file; None reads it now.
+    """
+    if include_settings or f not in SETTINGS_PICK_FILES:
+        return False
+    if os.path.lexists(mc / f):
+        return True
+    if config_was_live is None:
+        config_was_live = os.path.lexists(mc / "config.json")
+    return f == "config.local.json" and config_was_live
+
+
+def _settings_kept_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents the archive carries that a Replace will leave in place.
+
+    Only files this install HAS: a file left absent is in `_settings_withheld_by_replace`.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and os.path.lexists(mc / f)
+    ]
+
+
+def _settings_withheld_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents a Replace does not install although this install lacks them.
+
+    That is the ``config.local.json`` overlay beside a kept ``config.json``: it outranks
+    that config, so installing it would apply the archive's settings anyway.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and not os.path.lexists(mc / f)
+    ]
+
+
+def _settings_installed_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents the archive carries that a Replace will install.
+
+    Those are the picked ones and the ones whose live file is absent.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file() and not _keeps_live_settings(mc, f, include_settings)
+    ]
+
+
+def _db_sidecars(name: str) -> tuple[str, ...]:
+    """SQLite's own files beside core database *name*, which move aside WITH it.
+
+    Left in place, the live ``-wal`` is replayed over the bundle's copy on its next open
+    (the restore's own integrity check is one), installing the old database's pages.
+    """
+    if not name.endswith(".db"):
+        return ()
+    return tuple(name + suffix for suffix in ("-wal", "-shm", "-journal"))
+
+
 def _backup_and_copy(
     mc: Path,
     backup: Path,
@@ -345,6 +458,7 @@ def _backup_and_copy(
     *,
     allow_unpinned: bool = False,
     installed: set[str] | None = None,
+    include_settings: bool = False,
 ) -> None:
     """Move the live core files aside, then restore the archive's, destination pinned.
 
@@ -362,6 +476,8 @@ def _backup_and_copy(
     caller explicitly marks one installable for its checked import. The others name
     paths on the machine that made the archive, so this install's copy stays.
     """
+    # Read before any file moves: the keep rule for the overlay depends on it.
+    config_was_live = os.path.lexists(mc / "config.json")
     installable = host_local_installable.get()
     host_local = frozenset(f for f in COMPONENTS[component].host_local if f not in installable)
     for f in host_local:
@@ -372,6 +488,17 @@ def _backup_and_copy(
                 f"that made it){kept}."
             )
     files = [f for f in CORE_FILES.get(component, ()) if f not in host_local]
+    # A kept settings document is skipped before anything moves, so it is never recorded
+    # in the rollback ledger and recovery leaves the live copy alone.
+    files = [
+        f
+        for f in files
+        if not _keeps_live_settings(mc, f, include_settings, config_was_live=config_was_live)
+    ]
+    # The unpicked settings documents that got past the filter had no live file then. They
+    # are only ever FILLED: a file that has appeared since belongs to whoever saved it, so
+    # it is left where it is, never moved to the backup, and never recorded for rollback.
+    fill_only = frozenset(f for f in files if f in SETTINGS_PICK_FILES and not include_settings)
     if not _facade()._staging_is_pinned(
         allow_unpinned=allow_unpinned, what=f"restore of {component!r}"
     ):
@@ -385,17 +512,48 @@ def _backup_and_copy(
                 if (snap / f).exists():
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
+            live = mc / f
+            if f in fill_only and os.path.lexists(live):
+                continue  # saved since the keep check: kept, not moved aside
+            # Both directories exist BEFORE the name is recorded: a mkdir that fails must
+            # not leave a file in the ledger that this run never touched, or recovery
+            # would delete the live copy.
+            (backup / f).parent.mkdir(parents=True, exist_ok=True)
+            live.parent.mkdir(parents=True, exist_ok=True)
+            if f in NEVER_ABSENT:
+                install_settings_file(
+                    live,
+                    backup / f,
+                    _read_at(None, str(snap / f)),
+                    fds=None,
+                    fill=f in fill_only,
+                    reached=functools.partial((set() if installed is None else installed).add, f),
+                )
+                continue
             # Past the skip, so this file WILL be mutated. Recorded now, before the move
             # below, so a crash mid-write still leaves the name known to have been reached
             # -- and, just as importantly, a file skipped above is never recorded at all.
             if installed is not None:
                 installed.add(f)
-            live = mc / f
-            if live.is_symlink() or pinned_fs.is_reparse_point(live):
-                print(f"⚠️  Moving symlinked core file aside during backup: {live}")
-                shutil.move(str(live), str(backup / f))
-            elif live.is_file():
-                shutil.move(str(live), str(backup / f))
+            try:
+                if f in fill_only:
+                    pass  # nothing to move aside; the create below is exclusive
+                elif live.is_symlink() or pinned_fs.is_reparse_point(live):
+                    print(f"⚠️  Moving symlinked core file aside during backup: {live}")
+                    shutil.move(str(live), str(backup / f))
+                elif live.is_file():
+                    shutil.move(str(live), str(backup / f))
+            except OSError:
+                # A move that raised left the live file in place, so recovery must not
+                # read the name as reached and delete it.
+                if installed is not None:
+                    installed.discard(f)
+                raise
+            # After the ledger's except: the file is moved, so a failure here must leave
+            # it recorded for recovery to put back, sidecars with it.
+            for side in _db_sidecars(f):
+                if os.path.lexists(mc / side):
+                    shutil.move(str(mc / side), str(backup / side))
             # Not `copy2`, which opens the destination by name and follows a symlink
             # planted after the move; copy_file_pinned uses O_CREAT|O_EXCL|O_NOFOLLOW.
             # Skips are fatal: the live file is already in the backup, so a skip would
@@ -408,6 +566,12 @@ def _backup_and_copy(
                     on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
                 )
             except FileExistsError as exc:
+                if f in fill_only:
+                    # Created by someone else between the check and this create: theirs
+                    # stays, and nothing of ours was written, so recovery must not touch it.
+                    if installed is not None:
+                        installed.discard(f)
+                    continue
                 raise pinned_fs.PinnedPathRefusal(
                     f"refusing to restore {f!r}: its name was recreated while the restore "
                     "was running, so writing it would overwrite that file. The previous "
@@ -425,97 +589,47 @@ def _backup_and_copy(
                 backup, what=f"pre-restore backup for {component!r}"
             )
             try:
+                groups: dict[str, list[tuple[str, str]]] = {}
                 for f in files:
-                    live = mc / f
-                    # Checked BEFORE the live file is touched: the archive is untrusted, and
-                    # finding a FIFO or directory only after the move would leave nothing
-                    # restored, reported as success. Asked through src_fd so a snapshot
-                    # root swapped after pinning cannot redirect the check.
-                    if not pinned_fs.is_regular_at(src_fd, f):
-                        continue
-                    # Same point as the fallback branch: past the skip, so this file is
-                    # about to be mutated and is recorded BEFORE the move. A file the
-                    # bundle does not carry never reaches here, so recovery correctly reads
-                    # it as never touched and leaves it alone.
-                    if installed is not None:
-                        installed.add(f)
-                    # A symlink at a core file's name is MOVED aside (the link, never its
-                    # target), not skipped: skipping would let the copy write through it,
-                    # or leave the archive's file unrestored. os.rename through both pinned
-                    # descriptors cannot be redirected by a swapped ancestor, and is atomic.
-                    live_st = pinned_fs.stat_at(dst_fd, f)
-                    if live_st is not None and _stat.S_ISLNK(live_st.st_mode):
-                        print(f"⚠️  Moving symlinked core file aside during backup: {live}")
-                        os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                    elif live_st is not None and _stat.S_ISREG(live_st.st_mode):
-                        os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                    try:
-                        copied = pinned_fs.copy_file_pinned(
-                            str(snap / f),
-                            dir_fd=src_fd,
-                            name=f,
-                            dst_dir_fd=dst_fd,
-                            dst_name=f,
-                            # Owner-only applied through the destination DESCRIPTOR in the
-                            # same call: a by-name lockdown could chmod a swapped-in link's
-                            # target, and the archive's own mode is untrusted (a tarball
-                            # can record 0o777 on telemetry_salt).
-                            force_mode=(
-                                0o600
-                                if component == "security" or f in _OWNER_ONLY_SETTINGS_FILES
-                                else None
-                            ),
-                            # The live file is already moved aside, so a skip here would
-                            # lose it AND never write the archive's version.
-                            on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
+                    rel = PurePosixPath(f)
+                    groups.setdefault(str(rel.parent), []).append((f, rel.name))
+                for parent, names in groups.items():
+                    if parent == ".":
+                        fds = (src_fd, dst_fd, backup_fd)
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
                         )
-                    except FileExistsError as exc:
-                        raise pinned_fs.PinnedPathRefusal(
-                            f"refusing to restore {f!r}: something still occupies that "
-                            "name in the data home after the backup pass, so it is a "
-                            "hardlink alias or a name this restore could not move "
-                            "aside. Writing to it could follow whatever it points at. "
-                            "Remove it and re-run."
-                        ) from exc
-                    if copied and component == "security":
-                        # Nothing to re-apply: force_mode above already set owner-only
-                        # through the descriptor. On Windows the by-name branch still
-                        # needs restrict_to_owner for its DACL, which is why that call
-                        # survives there and not here.
-                        pass
-                    if copied:
-                        _endorse_restored(live, functools.partial(_read_at, src_fd, f))
+                        continue
+                    # A core file one directory down (the cron store). Absent from the
+                    # bundle: nothing to restore there, as for an absent top-level file.
+                    if not (snap / parent).is_dir():
+                        continue
+                    sub: list[int] = []
+                    try:
+                        sub.append(
+                            pinned_fs.open_dir_pinned(snap / parent, what=f"snapshot {parent!r}")
+                        )
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(mc / parent, what=repr(parent))
+                        )
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(
+                                backup / parent, what=f"pre-restore backup of {parent!r}"
+                            )
+                        )
+                        fds = (sub[0], sub[1], sub[2])
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
+                        )
+                    finally:
+                        for fd in sub:
+                            os.close(fd)
             finally:
                 os.close(backup_fd)
         finally:
             os.close(dst_fd)
     finally:
         os.close(src_fd)
-
-
-def _endorse_restored(live: Path, read: Callable[[], bytes]) -> None:
-    """Endorse the archive bytes just installed at *live* when it is a sealed keystone file.
-
-    A restore is the owner's own write, so the restored ``config.json`` /
-    ``config.local.json`` takes effect instead of being held as pending behind the
-    endorsed copy of the file it replaced (``config.loosening_provenance``). *read* reads
-    the SOURCE, never the installed destination. Anything else is left alone, unread.
-    """
-    if loosening_provenance.leaf_for(live) is not None:
-        loosening_provenance.endorse_installed(live, read())
-
-
-def _read_at(dir_fd: int, name: str) -> bytes:
-    """The bytes of regular file *name* under the pinned *dir_fd*, never following a link."""
-    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as handle:
-        return handle.read()
-
-
-#: Settings documents whose own writers create them owner-only. The config overlay can
-#: hold channel tokens, so a restored copy must not inherit a looser directory ACL
-#: on Windows, or the umask default on POSIX, from the copy that installed it.
-_OWNER_ONLY_SETTINGS_FILES = frozenset({"config.json", "config.local.json", "ui-prefs.json"})
 
 
 def _lock_down_restored(path: Path, component: str) -> None:
@@ -585,7 +699,7 @@ def _refuse_unsafe_destination_roots(mc: Path, components: list[str] | None) -> 
     for comp in COMPONENTS:
         if not _want(components, comp):
             continue
-        for tree in COMPONENTS[comp].trees:
+        for tree in component_trees(comp):
             d = mc / tree
             if safe_tree_root(d, what="destination root", home=mc) is None:
                 offenders.append(f"{comp}:{tree}")
@@ -634,7 +748,7 @@ def _refuse_corrupt_source_databases(
         assert mc_for_merge is not None
         if rel in _MERGE_NEVER_INSTALLS_FILES:
             return False  # merge never installs it, so its bundle copy cannot refuse
-        if rel == "crons.json":
+        if rel in (CRONS_HOME_FILE, SKILL_USAGE_FILENAME):  # the ledger: parsed, never copied
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
@@ -647,6 +761,29 @@ def _refuse_corrupt_source_databases(
         if mc_for_merge is None:
             return True  # replace installs everything the bundle carries
         return _merge_reads(rel)
+
+    def _product_in_another_case(rel: str) -> str:
+        """The product database that *rel* spells in another case, or ``""``.
+
+        NTFS matches names without case, so ``workspace/knowledge/KNOWLEDGE.DB`` is
+        opened as ``knowledge.db`` once installed. A store's folder is matched the same way.
+        Only names are read here: no file is touched.
+        shortcut: product paths are lower case; compare key to key if one ever is not.
+        """
+        parts = PurePosixPath(rel).parts
+        if len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME:
+            # A store keeps the root memory files' names under its own. Asked here so
+            # that no other name loads the module that owns the store layout.
+            if parts[2].lower() not in CORE_FILES["memory"]:
+                return ""
+            lower = f"{parts[0]}/{parts[1].lower()}/{parts[2].lower()}"
+            if _ntfs_case_key(lower) != _ntfs_case_key(rel):
+                return ""  # asked before the store layout is, which loads its module
+        else:
+            lower = rel.lower()
+        if lower == rel or not is_product_tree_database(lower):
+            return ""
+        return lower if _ntfs_case_key(lower) == _ntfs_case_key(rel) else ""
 
     for component, files in CORE_FILES.items():
         if not _want(components, component):
@@ -676,9 +813,14 @@ def _refuse_corrupt_source_databases(
                 # the bundle's file verbatim when the destination is ABSENT (the fresh
                 # machine case), and a JSON array there makes the cron loader read zero jobs.
                 will_install = mc_for_merge is None or not (mc_for_merge / name).is_file()
+                if mc_for_merge is not None and name == SKILL_USAGE_FILENAME:
+                    will_install = False  # merged per skill, never copied
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])
+            elif name in COMPONENT_JSON_LISTS:
+                if mc_for_merge is None or not (mc_for_merge / name).is_file():
+                    _refuse_unless_json_list(src, name)
 
     # A document inside a component tree is validated by ITS OWN reader. The tree is copied
     # wholesale on replace and file-by-file where the destination lacks the file on merge,
@@ -705,10 +847,12 @@ def _refuse_corrupt_source_databases(
     # Component TREES carry databases too (`workspace/knowledge/knowledge.db`). Strictness
     # is per PATH: a database this product owns is strict wherever it lives, while an
     # incidental `.db` in a tree (a Windows `Thumbs.db`) may legitimately not be SQLite.
-    for component, trees in COMPONENT_TREES.items():
+    for component in COMPONENTS:
         if not _want(components, component):
             continue
-        for tree in trees:
+        # Read from the bundle only, never a live root.
+        bundle_trees = component_trees(component)
+        for tree in bundle_trees:
             root = snap / tree
             if not root.exists() and not platform_compat.is_link_or_junction(root):
                 continue  # absent from a selective bundle; nothing to validate
@@ -721,12 +865,55 @@ def _refuse_corrupt_source_databases(
             for src in sorted(root.rglob("*")):
                 # Sidecars (`.db-wal`, `.db-shm`) do not match these suffixes, so they
                 # need no separate exclusion.
-                if not src.is_file() or not src.name.endswith((".db", ".sqlite3")):
+                named = src.name.endswith((".db", ".sqlite3"))
+                # On Windows a product database spelled in another case is installed as
+                # that database, so it is picked too, whatever its suffix's case.
+                any_case = platform_compat.IS_WINDOWS and src.name.lower().endswith(
+                    (".db", ".sqlite3")
+                )
+                if not src.is_file() or not (named or any_case):
                     continue
                 rel = src.relative_to(snap).as_posix()
+                product = _product_in_another_case(rel) if any_case else ""
+                if not (named or product):
+                    continue  # no database of ours: dropped before the home is asked
                 if not _will_install(rel):
                     continue
-                _refuse_unless_sound(src, rel, strict=is_product_tree_database(rel))
+                # It is ours only where the product's own name would be installed as
+                # well: a merge that keeps the live database does not read this copy.
+                ours = bool(product)
+                if ours:
+                    # A store is installed whole, under the folder name the bundle gives:
+                    # the question above was the one. Any other product path is asked.
+                    parts = PurePosixPath(rel).parts
+                    if not (len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME):
+                        ours = _will_install(product)
+                if not (named or ours):
+                    continue
+                _refuse_unless_sound(src, rel, strict=ours or is_product_tree_database(rel))
+
+
+def _refuse_unless_json_list(src: Path, label: str) -> None:
+    """Raise unless *src*, about to be installed, parses as a JSON list.
+
+    The sidebar stores read anything else as unknown or empty, so a damaged bundle copy
+    would replace the live folders or tags with nothing while the restore reports success.
+    """
+    try:
+        text = src.read_text(encoding="utf-8")
+        # Parsed as its own reader parses it: the recents reader is plain `json.loads`.
+        strict = src.name in _STRICT_JSON_LISTS
+        parsed = json.loads(text) if strict else loads_user_json(text)
+    except (OSError, ValueError, RecursionError) as e:
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot could not be read as JSON ({e}).\n"
+            "   Refusing to restore it over live state: its reader would treat it as empty."
+        ) from e
+    if not isinstance(parsed, list):
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot is a JSON {type(parsed).__name__}, not a list.\n"
+            "   Refusing to restore it over live state: its reader expects a list."
+        )
 
 
 def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> None:
@@ -742,13 +929,18 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
 
     Only structure is checked, not schema: field-level checks would duplicate each
     consumer's validation and refuse bundles those consumers accept. For the same reason
-    a leading byte-order mark is accepted where the file's readers accept one.
+    a leading byte-order mark is accepted where the file's readers accept one, and
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        text = src.read_text(encoding="utf-8")
-        if src.name in _BOM_TOLERANT_JSON_OBJECTS:
-            text = strip_utf8_bom(text)
-        parsed = json.loads(text)
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
+            parsed = json.loads(src.read_bytes())
+        else:
+            text = src.read_text(encoding="utf-8")
+            if src.name in _BOM_TOLERANT_JSON_OBJECTS:
+                text = strip_utf8_bom(text)
+            parsed = json.loads(text)
     except (OSError, ValueError, RecursionError) as e:
         if not installed:
             return
@@ -897,8 +1089,53 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
             )
 
 
+def _refuse_left_out_files(snap: Path, mc: Path, components: list[str] | None) -> None:
+    """Refuse a Replace that would remove a live file the bundle goes without.
+
+    Only what this Replace clears counts, as `_do_replace_mutations` does it: of a
+    locked-document tree its document, a memory tree always, but the named stores only from
+    a bundle that carries them, and any other tree only when the bundle has it.
+    """
+    cleared = []
+    for comp in COMPONENTS:
+        for tree in component_trees(comp) if _want(components, comp) else ():
+            if tree in _LOCKED_DOCUMENT_TREES:
+                if not _could_not_carry(snap, _LOCKED_DOCUMENT_TREES[tree]):
+                    cleared.append(_LOCKED_DOCUMENT_TREES[tree])
+            elif tree == MEMORY_STORES_DIR_NAME:
+                if _bundle_carries_named_stores(snap):
+                    cleared.append(tree)
+            elif comp == "memory" or (snap / tree).is_dir():
+                cleared.append(tree)
+    if refusal := why_not_replace(snap, mc, cleared):
+        raise LeftOutFilesHere(refusal)
+    # Its manifest does not declare memory, so the guard for a bundle that declares it and
+    # holds none does not see this one. Memory below a tree that goes would go with it.
+    held = [
+        tree
+        for tree in component_trees("memory")
+        if brings_no_memory(snap)
+        and any(PurePosixPath(tree).is_relative_to(path) for path in cleared)
+        and any(
+            os.path.isfile(p) and not never_missed(p.relative_to(mc).as_posix())
+            for p in (mc / tree).rglob("*")
+        )
+    ]
+    if held:
+        raise LeftOutFilesHere(
+            f"This backup brings no memory, and this home has some in {', '.join(held)}. A "
+            "replace would remove it. Nothing has been changed. Move it out of the home, run "
+            "the replace again, and put it back."
+        )
+
+
 def _do_replace(
-    snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
+    snap: Path,
+    mc: Path,
+    components: list[str] | None,
+    *,
+    allow_unpinned: bool = False,
+    include_settings: bool = False,
 ) -> None:
     """Replace the selected components, with a complete rollback set taken first.
 
@@ -926,6 +1163,7 @@ def _do_replace(
     # Before anything is created or copied: a destination tree root that does not resolve
     # inside the data home would have the restore write outside it.
     facade._refuse_unsafe_destination_roots(mc, components)
+    _refuse_left_out_files(snap, mc, components)
     backup = facade._allocate_rollback_dir(mc)
     print("🔄 Replace mode — backing up current state...")
 
@@ -1044,7 +1282,7 @@ def _do_replace(
         for comp in _WHOLE_TREE_COMPONENTS:
             if not _want(components, comp):
                 continue
-            for dirname in COMPONENTS[comp].trees:
+            for dirname in component_trees(comp):
                 d = mc / dirname
                 if dirname in _LOCKED_DOCUMENT_TREES:
                     # Saved in phase two instead, inside the lock hold that replaces it
@@ -1055,6 +1293,8 @@ def _do_replace(
                 # Saved only when phase two will REPLACE it (the archive carries the tree);
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
         phase_one_done = True
 
@@ -1068,7 +1308,7 @@ def _do_replace(
         for comp in _WHOLE_TREE_COMPONENTS:
             if _want(components, comp):
                 targets.extend(
-                    _LOCKED_DOCUMENT_TREES.get(tree, tree) for tree in COMPONENTS[comp].trees
+                    _LOCKED_DOCUMENT_TREES.get(tree, tree) for tree in component_trees(comp)
                 )
         targets.extend(tree for tree, _ in mem_roots)
 
@@ -1087,6 +1327,7 @@ def _do_replace(
                     mem_roots,
                     installed,
                     allow_unpinned=allow_unpinned,
+                    include_settings=include_settings,
                 )
         except BaseException as e:
             # `BaseException`, not `Exception`: `PinnedPathRefusal` and `KeyboardInterrupt`
@@ -1125,7 +1366,9 @@ def _do_replace(
     print("✅ Replace complete.")
 
 
-def _component_payload_absent(snap: Path, component: str) -> bool:
+def _component_payload_absent(
+    snap: Path, component: str, *, besides: Callable[[str], bool] = lambda _name: False
+) -> bool:
     """Does *snap* carry nothing this component could actually restore?
 
     Declared-but-hollow: the manifest says a component rode and the bundle holds none of its
@@ -1134,7 +1377,7 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
     A DERIVED index is not payload. A tree counts only when it holds at least one FILE: the
     staging walk can leave an empty directory (``memory_stores/`` holding only sandbox
     runtime state), which is nothing to restore. Derived from `COMPONENTS`, never a
-    hand-written list.
+    hand-written list. A file that *besides* says yes to counts as nothing.
     """
     spec = COMPONENTS.get(component)
     if spec is None:
@@ -1144,9 +1387,13 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
             continue
         if (snap / rel).exists():
             return False
-    for rel in getattr(spec, "trees", ()) or ():
+    # The BUNDLE's trees: nothing here reaches a live root, so no chokepoint is needed.
+    bundle_trees = component_trees(component)
+    for rel in bundle_trees:
         root = snap / rel
-        if root.is_dir() and any(p.is_file() for p in root.rglob("*")):
+        if root.is_dir() and any(
+            p.is_file() and not besides(p.relative_to(snap).as_posix()) for p in root.rglob("*")
+        ):
             return False
         if root.exists() and not root.is_dir():
             return False  # a non-directory at a tree's name is judged by the soundness check
@@ -1175,13 +1422,22 @@ def _drop_derived_indexes_absent_from_bundle(
         # needs. Adding the name before a save is known is what let recovery delete an
         # occupant it had never saved.
         installed.add(rel)
-        if platform_compat.is_link_or_junction(live) and not live.is_symlink():
-            # A junction is a directory reparse point; `shutil.move` on it is not the
-            # pairing this repo uses. Remove the link itself -- there is nothing to save,
-            # because the link's target is not ours and stays where it is.
-            platform_compat.unlink_link_or_junction(live)
-        else:
-            shutil.move(str(live), str(backup / rel))
+        try:
+            if platform_compat.is_link_or_junction(live) and not live.is_symlink():
+                # A junction is a directory reparse point; `shutil.move` on it is not the
+                # pairing this repo uses. Remove the link itself -- there is nothing to save,
+                # because the link's target is not ours and stays where it is.
+                platform_compat.unlink_link_or_junction(live)
+            else:
+                shutil.move(str(live), str(backup / rel))
+        except OSError:
+            # Nothing was removed, so the live index is not reached and recovery keeps it.
+            installed.discard(rel)
+            raise
+        # A rebuilt index would otherwise replay the old one's log on first open.
+        for side in _db_sidecars(rel):
+            if os.path.lexists(mc / side):
+                shutil.move(str(mc / side), str(backup / side))
         print(f"  ↩️  {rel} is not in the archive — moved aside so it can be rebuilt")
 
 
@@ -1227,6 +1483,7 @@ def _do_replace_mutations(
     installed: set[str],
     *,
     allow_unpinned: bool = False,
+    include_settings: bool = False,
 ) -> None:
     """Every mutation replace mode performs, so one handler can revert all of them.
 
@@ -1245,7 +1502,13 @@ def _do_replace_mutations(
     for comp in _CORE_FILE_COMPONENTS:
         if _want(components, comp):
             facade._backup_and_copy(
-                mc, backup, snap, comp, allow_unpinned=allow_unpinned, installed=installed
+                mc,
+                backup,
+                snap,
+                comp,
+                allow_unpinned=allow_unpinned,
+                installed=installed,
+                include_settings=include_settings,
             )
             print(f"  ✅ {comp}")
 
@@ -1255,10 +1518,12 @@ def _do_replace_mutations(
         _drop_derived_indexes_absent_from_bundle(snap, mc, backup, installed)
 
     for comp in _WHOLE_TREE_COMPONENTS:
-        if not _want(components, comp):
+        # A component with no trees this run (`named-workspaces` in a bundle without it)
+        # has nothing to replace and reports nothing.
+        if not _want(components, comp) or not component_trees(comp):
             continue
         kept_live = False
-        for dirname in COMPONENTS[comp].trees:
+        for dirname in component_trees(comp):
             d = mc / dirname
             # Required by `test_each_trees_loop_is_guarded`: the pre-flight runs in the
             # CALLER, a whole backup phase earlier, so this loop calls the chokepoint itself.
@@ -1270,7 +1535,7 @@ def _do_replace_mutations(
                 # so this is not gated on `sd.is_dir()`. Only the document moves, under its
                 # owner's lock; the directory is never swapped.
                 rel = _LOCKED_DOCUMENT_TREES[dirname]
-                if not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel):
+                if _could_not_carry(snap, rel):
                     # Except where the bundle's own manifest says it could not carry the
                     # document (a sandboxed run, an unreadable tree): its absence then says
                     # nothing about the live document, and removing that would lose it.
@@ -1296,6 +1561,9 @@ def _do_replace_mutations(
                 installed.add(dirname)
                 if d.is_dir():
                     _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
                 # Skips are fatal: the live tree is gone. `must_create` refuses a root
                 # recreated between the rmtree and the copy.
                 facade._copytree_safe(
@@ -1423,7 +1691,11 @@ def _restore_everything_from_rollback(
         saved = store_backup if rel == MEMORY_STORES_DIR_NAME and store_backup else backup / rel
         target = mc / rel
         try:
-            if platform_compat.is_link_or_junction(saved):
+            if rel in NEVER_ABSENT and (
+                os.path.lexists(saved) or (target.is_file() and not target.is_symlink())
+            ):
+                put_back_settings_file(saved, target)
+            elif platform_compat.is_link_or_junction(saved):
                 # FIRST, because both tests below DEREFERENCE: a relative symlink moved into
                 # the rollback directory stops resolving, so it would match no branch.
                 # `_backup_and_copy` moves symlinked core FILES aside on purpose.
@@ -1515,6 +1787,19 @@ def _restore_everything_from_rollback(
                     # the helper: `Path.unlink` cannot remove a Windows junction, and the
                     # helper falls through to `unlink` for an ordinary file anyway.
                     platform_compat.unlink_link_or_junction(target)
+            # Only once the database itself is back, and only for a sidecar this run saved:
+            # one that never moved aside is the live database's own and stays. COPIED, so a
+            # failure here still leaves the rollback directory holding database and log.
+            for side in _db_sidecars(rel) if rel in CORE_FILES_FLAT else ():
+                if not os.path.lexists(backup / side):
+                    continue
+                if os.path.lexists(mc / side):
+                    platform_compat.unlink_link_or_junction(mc / side)
+                pinned_fs.copy_file_pinned(
+                    str(backup / side),
+                    str(mc / side),
+                    on_skip=pinned_fs.fatal_skip_reporter(f"rollback of {side!r}"),
+                )
         # `PinnedPathRefusal` is not an OSError. Recorded per target: aborting the loop
         # would strand every remaining target.
         except (OSError, pinned_fs.PinnedPathRefusal) as e:

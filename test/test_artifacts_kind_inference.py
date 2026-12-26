@@ -443,7 +443,9 @@ class TestContentRedactedFlag:
     no credential-shaped literal.
     """
 
-    def _serialize(self, monkeypatch, content: str) -> dict:
+    def _serialize(
+        self, monkeypatch, content: str, *, name: str = "Board", tags: list[str] | None = None
+    ) -> dict:
         from types import SimpleNamespace
 
         from kiro_crew.dashboard.handlers.artifacts_parts import record_serialization as rs
@@ -457,8 +459,9 @@ class TestContentRedactedFlag:
         art = SimpleNamespace(
             to_dict=lambda include_content=False: {
                 "slug": "board",
-                "name": "Board",
+                "name": name,
                 "content": content,
+                "tags": tags or [],
             }
         )
         return rs._serialize(art, include_content=True)
@@ -471,3 +474,16 @@ class TestContentRedactedFlag:
     def test_untouched_content_carries_no_flag(self, monkeypatch) -> None:
         out = self._serialize(monkeypatch, '{"note": "plain"}')
         assert "content_redacted" not in out
+
+    def test_masked_name_and_tags_are_flagged(self, monkeypatch) -> None:
+        out = self._serialize(monkeypatch, "plain", name="Deploy SECRET", tags=["ops", "SECRET"])
+        assert out["name"] == "Deploy [REDACTED: credential]"
+        assert out["tags"] == ["ops", "[REDACTED: credential]"]
+        assert out["name_redacted"] is True
+        assert out["tags_redacted"] is True
+
+    def test_untouched_name_and_tags_carry_no_flag(self, monkeypatch) -> None:
+        out = self._serialize(monkeypatch, "plain", name="Report [REDACTED appendix]", tags=["ops"])
+        assert out["name"] == "Report [REDACTED appendix]"
+        assert "name_redacted" not in out
+        assert "tags_redacted" not in out

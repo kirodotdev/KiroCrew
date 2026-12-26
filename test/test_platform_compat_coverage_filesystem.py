@@ -33,9 +33,7 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Filesystem helpers
-# ---------------------------------------------------------------------------
 
 
 class TestRmtreeForce:
@@ -252,14 +250,13 @@ class TestChmodHelpers:
         pc.fchmod_safe(3, 0o600)
 
 
-# ---------------------------------------------------------------------------
 # Windows SIDs
-# ---------------------------------------------------------------------------
 
 
 def _token_dlls(
     *,
     sid: str = "S-1-5-21-1-2-3-1000",
+    label: str = "S-1-16-4096",
     open_process: int = 55,
     open_token: bool = True,
     size: int = 64,
@@ -270,11 +267,12 @@ def _token_dlls(
 
     Returns ``(kernel32, advapi32, closed)`` where ``closed`` records which
     handles the product closed — the pseudo-handle from ``GetCurrentProcess``
-    must never be one of them.
+    must never be one of them. A ``TokenIntegrityLevel`` read converts to
+    *label*, any other class to *sid*.
     """
 
     closed: list[str] = []
-    info_calls: list[int] = []
+    classes: list[int] = []
 
     def _open_process_token(_process: Any, _access: Any, token: Any) -> int:
         if not open_token:
@@ -282,10 +280,10 @@ def _token_dlls(
         token._obj.value = 4242
         return 1
 
-    def _get_token_information(_token: Any, _cls: Any, buf: Any, _len: Any, out_size: Any) -> int:
-        info_calls.append(1)
-        if len(info_calls) == 1:
-            # First call sizes the buffer and is expected to "fail".
+    def _get_token_information(_token: Any, cls: Any, buf: Any, _len: Any, out_size: Any) -> int:
+        classes.append(cls.value)
+        if buf is None:
+            # The sizing call is expected to "fail".
             out_size._obj.value = size
             return 0
         return 1 if read_info else 0
@@ -293,7 +291,7 @@ def _token_dlls(
     def _convert(_sid: Any, out: Any) -> int:
         if not convert:
             return 0
-        out._obj.value = sid
+        out._obj.value = label if classes[-1] == 25 else sid  # 25: TokenIntegrityLevel
         return 1
 
     kernel32 = types.SimpleNamespace(
@@ -389,6 +387,31 @@ class TestProcessTokenSid:
         monkeypatch.setattr(pc, "_process_token_sid_unguarded", _boom)
         assert pc.process_owner_sid(7) is None
 
+    def test_owner_and_integrity_come_from_one_handle_of_the_pid(self, monkeypatch):
+        kernel32, advapi32, closed = _token_dlls()
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(1234) == ("S-1-5-21-1-2-3-1000", 0x1000)
+        assert closed == ["4242", "55"]
+
+    def test_owner_and_integrity_of_this_process(self, monkeypatch):
+        kernel32, advapi32, closed = _token_dlls(label="S-1-16-8192")
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(None) == ("S-1-5-21-1-2-3-1000", 0x2000)
+        assert closed == ["4242"]
+
+    @pytest.mark.parametrize("label", ["S-1-5-21-1-2-3-1000", "S-1-16-", "S-1-16-x"])
+    def test_a_label_that_is_not_an_integrity_level_is_unverifiable(self, monkeypatch, label):
+        kernel32, advapi32, _ = _token_dlls(label=label)
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(1234) is None
+
+    def test_owner_and_integrity_is_none_on_posix_or_failure(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", True)
+        assert pc.process_owner_sid_and_integrity(7) is None
+        kernel32, advapi32, _ = _token_dlls(read_info=False)
+        _fake_windows(monkeypatch, kernel32=kernel32, advapi32=advapi32)
+        assert pc.process_owner_sid_and_integrity(7) is None
+
 
 class TestRestrictToOwner:
     def test_posix_applies_owner_only_mode(self, tmp_path):
@@ -466,9 +489,22 @@ class TestRestrictToOwner:
 
     def test_make_owner_only_dir_warns_instead_of_raising(self, monkeypatch, caplog, tmp_path):
         target = tmp_path / "secrets"
+        # Loose first, so the tighten has a write to make: an already owner-only
+        # directory takes no chmod, and the failing one below would never run.
+        target.mkdir()
+        # A deliberately loose fixture under tmp_path, so the tighten has a write to make.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(target, 0o755)
+        real_chmod = os.chmod
+        under_test = pc.restrict_dir_to_owner.__code__
 
-        def _boom(*_a: Any, **_k: Any) -> None:
-            raise OSError("no perms")
+        def _boom(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+            # Only restrict_dir_to_owner's own chmod fails: pc.os IS the stdlib os, so
+            # every other call, the SEL writer thread's lockdown of its log among them,
+            # goes to the real chmod.
+            if sys._getframe(1).f_code is under_test:
+                raise OSError("no perms")
+            real_chmod(path, mode, *args, **kwargs)
 
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
         # The POSIX tightening now goes through restrict_dir_to_owner, which
@@ -479,7 +515,7 @@ class TestRestrictToOwner:
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc.make_owner_only_dir(target)
         assert target.is_dir()
-        assert any("owner-only" in r.getMessage() for r in caplog.records)
+        assert any("could not restrict directory" in r.getMessage() for r in caplog.records)
 
     def test_make_owner_only_dir_uses_the_dacl_on_windows(self, monkeypatch, tmp_path):
         called: list[Any] = []
@@ -502,10 +538,28 @@ class TestRestrictToOwner:
         assert called and str(called[0]) == str(target)
         assert wrong == []
 
+    def test_make_owner_only_dir_can_claim_a_fresh_name(self, monkeypatch, tmp_path):
+        tightened: list[str] = []
+        test_thread = threading.get_ident()
 
-# ---------------------------------------------------------------------------
+        def _record(p):
+            if threading.get_ident() == test_thread:
+                tightened.append(str(p))
+
+        monkeypatch.setattr(pc, "restrict_dir_to_owner", _record)
+        taken = tmp_path / "taken"
+        taken.mkdir()
+        with pytest.raises(FileExistsError):
+            pc.make_owner_only_dir(taken, parents=False, exist_ok=False)
+        with pytest.raises(FileNotFoundError):
+            pc.make_owner_only_dir(tmp_path / "absent" / "leaf", parents=False, exist_ok=False)
+        fresh = tmp_path / "fresh"
+        pc.make_owner_only_dir(fresh, parents=False, exist_ok=False)
+        assert fresh.is_dir()
+        assert tightened == [str(fresh)]
+
+
 # Executable / interpreter discovery
-# ---------------------------------------------------------------------------
 
 
 class TestExecutableDiscovery:

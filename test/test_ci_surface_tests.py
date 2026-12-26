@@ -86,11 +86,6 @@ _BACKEND_GUARDS = (
     "test/test_artifact_import_parity.py",
     "test/test_knowledge_formats_parity.py",
     "test/test_windows_signing_contract.py",
-    "test/test_meetings_routes.py",
-    # Under the third testpath root, src/kiro_crew/apps/builtins in _BACKEND_ROOTS.
-    "src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_claim_and_slot.py",
 )
 
 _FRONTEND_GUARDS = (
@@ -350,7 +345,8 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
     ``test_pod_windows_boot.py`` is listed because it needs a built ``.venv`` the
     shards never create; its own ci.yml job names it on the command line. The two
     ``*_posix.py`` suites run real bash against stub files, which WSL bash and NTFS
-    ``chmod`` cannot support on Windows.
+    ``chmod`` cannot support on Windows. The host pod job suites import
+    ``cloud/host_pod_job.py``, which runs on POSIX hosts and imports ``fcntl``.
     """
     assert _ignore_names() == {
         "test_ci_fork_windows_scope_posix.py",
@@ -371,6 +367,16 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_pid_lifecycle_teardown.py",
         "test_pid_lifecycle_tracking_integrity.py",
         "test_process_tree_kill.py",
+        "test_app_host_pods_sdk.py",
+        "test_app_host_pods_sdk_links.py",
+        "test_cloud_host_pod_job.py",
+        "test_cloud_host_pod_runner.py",
+        "test_host_pod_attached_sign_in_floor.py",
+        "test_host_pod_driver.py",
+        "test_host_pod_job_env.py",
+        "test_host_pod_key_rules.py",
+        "test_host_pod_overlap.py",
+        "test_host_pod_upstream.py",
         "test_source_providers.py",
         "test_source_providers_app_contributors.py",
         "test_source_providers_chip_status.py",
@@ -407,13 +413,8 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_dev_fleet_app_make_live_cutover.py",
         "test_dev_fleet_app_trusted_helpers.py",
         "test_dev_fleet_app_context.py",
-        "test_dev_fleet_app_prune.py",
         "test_dev_fleet_app_fleet_cache.py",
-        "test_dev_fleet_app_teardown.py",
         "test_dev_fleet_app_foreground.py",
-        "test_dev_fleet_app_pull_build.py",
-        "test_dev_fleet_app_worktrees.py",
-        "test_dev_fleet_app_sync.py",
         "test_dev_fleet_app_guards.py",
         "test_pod_windows_boot.py",
     }
@@ -686,16 +687,7 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
 # NOT skip when all are present, or the suite stops running everywhere.
 
 _CONTAINER_CONFTEST = (
-    _REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "container_tests"
-    / "conftest.py"
+    _REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "container_tests" / "conftest.py"
 )
 
 
@@ -1156,3 +1148,173 @@ def test_the_suite_has_a_module_that_declares_no_test() -> None:
         "yield an item; a tree where every matching file declares a test leaves this "
         "exemption unexercised and the pin stops measuring it"
     )
+
+
+# -- the fast path answers as the pattern does -------------------------------
+
+
+def _reference(selector, text: str) -> bool:
+    """What the rule means: the pattern, searched over the whole text."""
+    return bool(selector._BACKEND_FOREIGN.search(text))
+
+
+def test_every_alternative_starts_with_its_literal_and_the_pattern_is_built_from_them(
+    selector,
+) -> None:
+    parts = selector._BACKEND_FOREIGN_PARTS
+    joined = "|".join(f"(?:{pattern})" for _literal, pattern in parts)
+    assert selector._BACKEND_FOREIGN.pattern == joined
+    assert selector._BACKEND_FOREIGN.flags & re.IGNORECASE
+    for literal, pattern in parts:
+        # Lower-case ASCII, and a match of the alternative on its own.
+        assert literal == literal.lower() and literal.isascii(), literal
+        whole = re.compile(pattern, re.IGNORECASE).fullmatch(literal)
+        assert whole, f"{pattern!r} does not match its own literal {literal!r}"
+        # No way to match without it: optional or alternative leading text would break the
+        # search for places a match can start.
+        stripped = pattern.replace(r"\b", "")
+        assert stripped.startswith(re.escape(literal)), (literal, pattern)
+        assert not re.search(r"[|()\[\]*+{]", stripped[: len(re.escape(literal))]), pattern
+
+
+def test_the_characters_searched_whole_are_all_that_ignorecase_folds_to_ascii(selector) -> None:
+    letters = re.compile("[a-z]", re.IGNORECASE)
+    folds = {
+        chr(point) for point in range(128, sys.maxunicode + 1) if letters.fullmatch(chr(point))
+    }
+    assert folds == set(selector._FOLDS_TO_ASCII)
+    # Lower-casing keeps every other character in its place.
+    grows = {chr(p) for p in range(sys.maxunicode + 1) if len(chr(p).lower()) != 1}
+    assert grows <= set(selector._FOLDS_TO_ASCII)
+
+
+def _texts_around(literal: str) -> list[str]:
+    """`literal` in each case, at each edge, beside word and non-word characters, cut short,
+    doubled, and with each character IGNORECASE folds to an ASCII letter put in."""
+    cases = {literal, literal.upper(), literal.title(), literal.swapcase()}
+    for fold, plain in (("ſ", "s"), ("K", "k"), ("ı", "i"), ("İ", "i")):
+        cases.update(c.replace(plain, fold) for c in list(cases))
+        cases.update(c.replace(plain.upper(), fold) for c in list(cases))
+    edges = ["", " ", "x", "_", "9", ".", "/", "'", "\n", "é", "İ", "s", "x."]
+    texts = []
+    for case in cases:
+        for before in edges:
+            for after in edges:
+                texts.append(f"{before}{case}{after}")
+                texts.append(f"import os\n{before}{case}{after}\nassert 1\n")
+        texts.append(case[:-1])
+        texts.append(case[1:])
+        texts.append(case + case)
+        texts.append(case[:-1] + " " + case)
+        # A place a match cannot start, then one where it can.
+        texts.append(f"x{case}x {case}")
+    return texts
+
+
+def test_the_fast_path_and_the_pattern_agree_on_every_shape_of_a_mention(selector) -> None:
+    disagree = []
+    yes = no = 0
+    for literal, _pattern in selector._BACKEND_FOREIGN_PARTS:
+        for text in _texts_around(literal):
+            want = _reference(selector, text)
+            yes, no = yes + want, no + (not want)
+            if selector._mentions_backend_foreign(text) != want:
+                disagree.append((literal, text))
+    assert not disagree, disagree[:5]
+    # Both answers are exercised: a test of matches alone would pass a path that says yes.
+    assert yes > 1000 and no > 1000
+    for text in ("", "plain python\n", "x" * 5000, "İ" * 3, "WEBſITE", "Kubernetes"):
+        assert selector._mentions_backend_foreign(text) == _reference(selector, text), text
+
+
+def test_the_fast_path_and_the_pattern_agree_on_every_test_file_of_the_tree(selector) -> None:
+    root = selector._repo_root()
+    seen, disagree, must = 0, [], set()
+    for rel_dir in selector._BACKEND_ROOTS:
+        for path in selector._iter_files(root, rel_dir, selector._BACKEND_GLOBS):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            want = _reference(selector, text)
+            seen += 1
+            if want:
+                must.add(path.relative_to(root).as_posix())
+            if selector._mentions_backend_foreign(text) != want:
+                disagree.append(path.name)
+    assert seen > 1000 and 0 < len(must) < seen
+    assert not disagree, disagree[:5]
+    # And so the list every caller gets is the pattern's, file for file.
+    if not selector._is_windows():
+        assert selector.collect("backend") == sorted(must)
+
+
+# One mention of each kind the backend rule keeps running, and near misses it does not.
+_BACKEND_MENTIONS = (
+    "open('website/src/utils/sanitize')",
+    "ELECTRON_RUN_AS_NODE",
+    "Path('packaging') / 'build-desktop.sh'",
+    "node_modules",
+    "the repo-root skills tree",
+    "['docker', 'run']",
+    "sanitize.ts",
+    "App.tsx",
+    "bench-render.mjs",
+    "Info.plist",
+    "tsconfig.json",
+    "entitlements.mac",
+    "['npm', 'ci']",
+    "vitest.config",
+    "Playwright",
+)
+_BACKEND_NEAR_MISSES = (
+    "import os\n",
+    "skillset",
+    "upskills",
+    "dockerfile",
+    "npmrc",
+    "rows.tsv",
+    "a.mjsx",
+    "a.plists",
+)
+
+
+def test_each_kind_of_mention_keeps_a_backend_file_running(selector) -> None:
+    # As many kinds as the rule has alternatives: one that is dropped leaves a mention unmatched.
+    assert len(_BACKEND_MENTIONS) >= len(selector._BACKEND_FOREIGN_PARTS)
+    for text in _BACKEND_MENTIONS:
+        assert _reference(selector, text) and selector._mentions_backend_foreign(text), text
+    for text in _BACKEND_NEAR_MISSES:
+        assert not _reference(selector, text), text
+        assert not selector._mentions_backend_foreign(text), text
+
+
+# Names `read_targets` would cut (`str.splitlines`) or change (its strip); Windows
+# refuses control characters in a file name.
+_UNLISTABLE_STEMS = ("new\nline", "carriage\rreturn", "crlf\r\nname", "nel\x85name", "ls name")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+@pytest.mark.parametrize("surface", ["backend", "frontend"])
+@pytest.mark.parametrize("stem", _UNLISTABLE_STEMS, ids=ascii)
+def test_a_name_one_line_cannot_carry_leaves_the_run_to_the_full_suite(
+    tmp_path, monkeypatch, capsys, surface, stem
+) -> None:
+    """A must-run file whose name the targets file cannot carry prints no list and
+    exits 3, which every caller in ci.yml reads as "run the full suite"."""
+    selector = _load_selector()
+    monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    guard = "import os\n\n\ndef test_x():\n    assert os.path.isfile('website/src/a.ts')\n"
+    if surface == "backend":
+        plain, odd = "test/test_plain.py", f"test/test_{stem}.py"
+        text = guard
+    else:
+        plain, odd = "website/src/plain.test.ts", f"website/src/{stem}.test.ts"
+        text = "import '../../src/kiro_crew/x.py'\nconst p = 'src/kiro_crew/'\n"
+    _seed(tmp_path / plain, text)
+    assert selector.main(["--surface", surface]) == 0
+    assert capsys.readouterr().out.splitlines() == [plain]
+    _seed(tmp_path / odd, text)
+    assert odd in selector.collect(surface)
+    assert selector.main(["--surface", surface]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be listed one per line" in captured.err

@@ -207,11 +207,11 @@ def test_every_session_composition_reads_pi_s_array_before_its_pooled_stubs() ->
     through ``_mirrorless_member_mounts`` -- before the pooled stubs.
     """
     # session/new and session/load are composed in the session start, the
-    # substitution retry in the claude client's own session module.
-    from kiro_crew.acp import client_claude_session
+    # substitution retry in the claude client's re-issue owner.
+    from kiro_crew.acp import client_claude_session_reissue
 
     total = 0
-    for module in (client_start, client_claude_session):
+    for module in (client_start, client_claude_session_reissue):
         source = Path(module.__file__).read_text(encoding="utf-8")
         pooled = [m.start() for m in re.finditer(r"self\._pooled_mcp_servers\b", source)]
         total += len(pooled)

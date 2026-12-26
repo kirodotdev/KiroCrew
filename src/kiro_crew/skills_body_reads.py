@@ -14,21 +14,30 @@ Instance fields read: ``_dir``, ``_extra_paths``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
 import logging
 import re
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.sel import sel
 from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
+from kiro_crew.user_json import strip_utf8_bom
+
+if TYPE_CHECKING:
+    from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -80,6 +89,23 @@ def kas_read_capacity(key: str, capacity: int) -> int:
     1,000 plus 3 per key character covers it.
     """
     return max(1, min(capacity, KAS_SKILL_READ_CAPACITY - 1_000 - 3 * len(key)))
+
+
+def kas_read_budget(sessions: Any, session_key: str) -> dict[str, int]:
+    """What a read route adds to its answer for a caller whose session runs on KAS.
+
+    ``{"read_budget": KAS_SKILL_READ_CAPACITY}`` then, and ``{}`` for a session on
+    another engine, a key with no live provider, or no session manager (*sessions*
+    is ``None``). The MCP tool that carries the route's answer to a model fits its
+    reply under that bound, as it fits any read over budget.
+    """
+    from kiro_crew.agent_discovery import served_provider_label
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+
+    served = sessions.get_provider(session_key) if sessions is not None else None
+    if is_kas_provider_label(served_provider_label(served)):
+        return {"read_budget": KAS_SKILL_READ_CAPACITY}
+    return {}
 
 
 # Why an exact-key read delivered no body. Three values because the caller acts
@@ -208,8 +234,9 @@ _TOOL_READ_PATH_KEYS = ("path", "file_path", "filePath", "paths", "files")
 
 #: A whitespace/quote-delimited token ending in the skill basename — how a skill
 #: read appears inside a shell command (``cat /x/SKILL.md``). Anchored on the
-#: basename so it cannot match an arbitrary argument.
-_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
+#: basename so it cannot match an arbitrary argument, nor another file's or an
+#: NTFS stream's longer name (``SKILL.md.bak``, ``SKILL.md:Zone.Identifier``).
+_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md(?![\w.:])""")
 
 
 #: Shell commands that deliver a file's CONTENT to the model. Deliberately
@@ -217,17 +244,16 @@ _SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
 #: merely names a path — ``rm``, ``mv``, ``wc``, ``chmod`` — earns nothing, and
 #: neither does ``grep``, which emits matching lines rather than the body.
 #: ``head``/``tail`` deliver a prefix, which is still a body the model read.
-_SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "view", "type"})
+#: PowerShell's ``Get-Content`` and its ``gc`` alias print the file too; names
+#: are compared lower-case.
+_SHELL_READ_VERBS = frozenset(
+    {"cat", "bat", "head", "tail", "less", "more", "view", "type", "get-content", "gc"}
+)
 
 #: Tools whose result hands the model a file's content. ``grep``/``glob`` are
 #: read-KIND but return matches and names, not bodies, so they are excluded for
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
-
-#: Splits a shell command into independently-invoked segments, so the verb that
-#: applies to a given path is the one that precedes it in ITS segment — without
-#: this, ``cat a.txt && rm x/SKILL.md`` would read as a ``cat`` of the skill.
-_SHELL_SEGMENT_RE = re.compile(r"(?:\|\||&&|[;|&\n]|\$\(|`)")
 
 
 def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
@@ -253,9 +279,30 @@ def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
     (``update_auto_skill`` carries version metadata across a rewrite). Callers
     that only render text pass ``strict=False``.
     """
-    text = raw.decode("utf-8-sig") if strict else raw.decode("utf-8-sig", errors="replace")
+    return _normalize_skill_text(
+        raw.decode("utf-8") if strict else raw.decode("utf-8", errors="replace")
+    )
+
+
+def _normalize_skill_text(text: str) -> str:
+    """The SKILL.md text every reader sees: one leading BOM dropped, newlines folded.
+
+    The single definition :func:`_decode_skill_text` applies to bytes, for a
+    reader that already holds decoded text (``read_auto_skill_body`` reads
+    through ``safe_read_file``). Dropping exactly one leading U+FEFF is what the
+    ``utf-8-sig`` codec does.
+    """
     # Universal newlines, matching TEXT-mode reads: CRLF and lone CR both fold.
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_crlf_text(raw: bytes) -> bool:
+    """Whether *raw* has a line break and every one of them is CRLF.
+
+    A file that mixes endings is not CRLF: writing its folded text back as CRLF
+    would rewrite the LF lines its author kept.
+    """
+    return b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n") == raw.count(b"\r")
 
 
 def _trusted_project_key(self, project_dir: str | Path | None) -> str:
@@ -399,7 +446,19 @@ def _read_enumerated_skill_bytes(
         #
         # A direct read also keeps the failure policy intact for free: an
         # unreadable file raises OSError here, which writers must hear.
-        return path.read_bytes()
+        if max_bytes is None:
+            return path.read_bytes()
+        # A bounded caller gets the cap on the read itself: a size taken
+        # earlier (a stat) says nothing about the file this open reaches, so
+        # at most one byte past the cap is ever read.
+        with path.open("rb") as handle:
+            bounded = bounded_read(handle, max_bytes + 1)
+        if len(bounded) > max_bytes:
+            if refusal_reasons is not None:
+                refusal_reasons.append("size_cap")
+            logger.warning("Skipping oversized skill file: %s", path)
+            return None
+        return bounded
     try:
         confined_max = (
             hooks_module.MAX_FILE_BYTES
@@ -530,6 +589,7 @@ def load_skill(
     *,
     max_bytes: int | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """Load a single skill's content by name (supports nested paths).
 
@@ -541,6 +601,11 @@ def load_skill(
     *refusal_reasons*, when given, receives why a candidate that was found
     could not be served (``size_cap``, or a reader's refusal); a ``None``
     with nothing appended means no tier holds the name at all.
+
+    The text is newline-folded (see :func:`_decode_skill_text`). *crlf_out*,
+    when given, receives one bool for a global or extra-path skill that was
+    served: whether its file on disk is all CRLF, so an editor can write it
+    back with the ending it was found with. A project skill appends nothing.
     """
     if not self._safe_name(name):
         return None
@@ -548,7 +613,7 @@ def load_skill(
     skill_file = self._dir / name / "SKILL.md"
     if skill_file.exists():
         content = self._read_global_skill_text(
-            skill_file, max_bytes, refusal_reasons=refusal_reasons
+            skill_file, max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
         )
         if content is None:
             return None
@@ -564,7 +629,7 @@ def load_skill(
                     refusal_reasons.append("sensitive_path")
                 continue
             content = self._read_global_skill_text(
-                Path(resolved), max_bytes, refusal_reasons=refusal_reasons
+                Path(resolved), max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
             )
             if content is None:
                 return None
@@ -598,33 +663,135 @@ def load_skill(
             # drift apart again -- the previous round hardened this site
             # alone and left its sibling reading the same cached paths
             # unchecked.
-            if refusal_reasons is None:
-                refusal_reasons = []
-            confined_max = (
-                PROJECT_SKILL_BODY_CAP
-                if max_bytes is None
-                else min(max_bytes, PROJECT_SKILL_BODY_CAP)
+            content = _read_project_skill_text(
+                self, skill_file, _within, max_bytes, refusal_reasons=refusal_reasons
             )
-            raw = self._read_enumerated_skill_bytes(
-                skill_file,
-                _within,
-                max_bytes=confined_max,
-                refusal_reasons=refusal_reasons,
-            )
-            if raw is None:
-                if "outside_vetted_root" in refusal_reasons:
-                    logger.warning(
-                        "Refusing project skill outside its granted root: %s", skill_file
-                    )
-                break
-            # Decoded explicitly: an implicit read would use the platform's
-            # locale encoding and mangle non-ASCII bodies on Windows.
-            content = _decode_skill_text(raw, strict=False)
-            if _html_skill_refused(self._parse_frontmatter_text(content), skill_file):
+            if content is None:
                 break
             self._emit_lazy_load_metric(_t0, hit=True, skill=name)
             return content
     self._emit_lazy_load_metric(_t0, hit=False, skill=name)
+    return None
+
+
+def _read_project_skill_text(
+    loader: Any,
+    skill_file: Path,
+    within: str,
+    max_bytes: int | None,
+    *,
+    refusal_reasons: list[str] | None = None,
+) -> str | None:
+    """A confined project skill body, read under the project body cap, or ``None``."""
+    if refusal_reasons is None:
+        refusal_reasons = []
+    confined_max = (
+        PROJECT_SKILL_BODY_CAP if max_bytes is None else min(max_bytes, PROJECT_SKILL_BODY_CAP)
+    )
+    raw = loader._read_enumerated_skill_bytes(
+        skill_file,
+        within,
+        max_bytes=confined_max,
+        refusal_reasons=refusal_reasons,
+    )
+    if raw is None:
+        if "outside_vetted_root" in refusal_reasons:
+            logger.warning("Refusing project skill outside its granted root: %s", skill_file)
+        return None
+    # Decoded explicitly: an implicit read would use the platform's
+    # locale encoding and mangle non-ASCII bodies on Windows.
+    content = _decode_skill_text(raw, strict=False)
+    if _html_skill_refused(loader._parse_frontmatter_text(content), skill_file):
+        return None
+    return content
+
+
+def load_selected_skill(
+    self,
+    key: str,
+    path: str | Path,
+    project_root: str | None,
+    mapping_root: str | None = None,
+    *,
+    project_dir: str | Path | None = None,
+    max_bytes: int | None = None,
+    refusal_reasons: list[str] | None = None,
+) -> str | None:
+    """The body of one catalog row a caller selected, read from that row's own file.
+
+    :meth:`load_skill` finds a body by *key*, global copy first, so it can open a
+    different file from the row a caller chose: a project row whose key also names
+    a global link the walk refused is the case it gets wrong. This reads *path*
+    under the fence of the tier the row came from, or returns ``None``:
+
+    - a project row (*project_root*) only while that project is still trusted,
+      through the confined reader;
+    - a mapped row under its *mapping_root*, as the exact read does;
+    - any other row under the admitted root that holds its target, the same roots
+      the walk admits a target under. The fence is on the opened descriptor, so a
+      link re-pointed out of those roots after selection is refused.
+
+    An unmapped row whose key :meth:`load_skill` would refuse is refused here too; a
+    mapped row's key is derived from its folder and never names a path.
+    """
+    if mapping_root is None and not self._safe_name(key):
+        return None
+    started = time.monotonic()
+    skill_file = Path(path)
+    if project_root is not None:
+        if self._trusted_project_key(project_dir) != project_root:
+            content = None
+        else:
+            content = _read_project_skill_text(
+                self, skill_file, project_root, max_bytes, refusal_reasons=refusal_reasons
+            )
+    else:
+        canonical_root = mapping_root
+        if canonical_root is None:
+            target = validate_file_path(str(skill_file))
+            admitted = (
+                ()
+                if target is None
+                else [
+                    root for root in self._snapshot_admitted_roots() if _within_any(target, (root,))
+                ]
+            )
+            # The descriptor fence compares against the kernel's spelling, which
+            # carries no extended-length prefix; the admission above ignores it.
+            canonical_root = (
+                strip_extended_length_prefix(max(admitted, key=len)) if admitted else None
+            )
+        if canonical_root is None:
+            logger.warning("Refusing a selected skill outside every admitted root: %s", path)
+            content = None
+        else:
+            content = self._read_global_skill_text(
+                skill_file,
+                max_bytes,
+                canonical_root=canonical_root,
+                refusal_reasons=refusal_reasons,
+            )
+    self._emit_lazy_load_metric(started, hit=content is not None, skill=key)
+    return content
+
+
+def load_visible_skill(
+    self,
+    key: str,
+    project_dir: str | Path | None = None,
+    *,
+    max_bytes: int | None = None,
+) -> str | None:
+    """The body of the visible catalog row for *key*: the row trigger matching selects.
+
+    ``None`` when no visible row holds *key*, or when :meth:`load_selected_skill`
+    refuses that row.
+    """
+    for name, skill_file, within in self._iter_visible(project_dir):
+        if name == key:
+            return self.load_selected_skill(
+                key, skill_file, within, project_dir=project_dir, max_bytes=max_bytes
+            )
     return None
 
 
@@ -635,6 +802,7 @@ def _read_global_skill_text(
     *,
     canonical_root: str | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """A global skill body, bounded by *max_bytes* and decode-safe.
 
@@ -683,7 +851,28 @@ def _read_global_skill_text(
             refusal_reasons.append("reader_refused")
         return None
     text = _decode_skill_text(raw, strict=max_bytes is None)
-    return None if _html_skill_refused(self._parse_frontmatter_text(text), path) else text
+    if _html_skill_refused(self._parse_frontmatter_text(text), path):
+        return None
+    if crlf_out is not None:
+        crlf_out.append(_is_crlf_text(raw))
+    return text
+
+
+#: ``False`` while a body is read for something other than a load: ``skill_search``
+#: reads bodies only to match its query terms, and delivers none of them.
+_READ_IS_LOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "skill_read_is_load", default=True
+)
+
+
+@contextlib.contextmanager
+def reads_are_not_loads() -> Iterator[None]:
+    """Read skill bodies inside this block without counting them as loads."""
+    token = _READ_IS_LOAD.set(False)
+    try:
+        yield
+    finally:
+        _READ_IS_LOAD.reset(token)
 
 
 def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) -> None:
@@ -691,8 +880,11 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
 
     The counter also carries ``skill``: the skill's id when Kiro Crew ships it,
     ``custom`` for any other name (``metrics.feature_usage.skill_label``). The
-    duration histogram keeps ``hit`` alone.
+    duration histogram keeps ``hit`` alone. Nothing is emitted inside
+    :func:`reads_are_not_loads`.
     """
+    if not _READ_IS_LOAD.get():
+        return
     try:
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         attrs: dict[str, str | int | bool | float] = {"hit": hit}
@@ -702,7 +894,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": skill_label(skill)})
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 
@@ -725,6 +920,27 @@ def read_scoped_skill(
     return self._read_exact_key(
         key, only=only, project_dir=project_dir, max_bytes=max_bytes
     ).content
+
+
+def key_of_row_file(
+    loader: SkillsLoader,
+    key: str,
+    *,
+    only: list[str] | None = None,
+    project_dir: str | Path | None = None,
+) -> str:
+    """The catalog key of the skill whose file *key* is, else *key* unchanged.
+
+    A startup index row shows a skill's key and its file, and a model at times passes the
+    file. The path is compared with the files of the scope's own rows and never opened, so
+    it admits nothing its key does not. A confined project row shows no file and is not
+    matched.
+    """
+    path = Path(key)
+    if path.name != "SKILL.md":
+        return key
+    entries = loader._scoped_entries(project_dir, only)
+    return next((e.key for e in entries if e.project_root is None and e.path == path), key)
 
 
 def read_scoped_skill_page(
@@ -791,21 +1007,36 @@ def _read_exact_key(
     entry = next(
         (entry for entry in self._scoped_entries(project_dir, only) if entry[0] == key), None
     )
+    return _read_entry(self, key, entry, only=only, project_dir=project_dir, max_bytes=max_bytes)
+
+
+def _read_entry(
+    loader: SkillsLoader,
+    key: str,
+    entry: _ScopedSkillEntry | None,
+    *,
+    only: list[str] | None,
+    project_dir: str | Path | None,
+    max_bytes: int,
+) -> _ExactRead:
+    """:func:`_read_exact_key` once *key* is resolved to *entry*, ``None`` when the scope
+    does not hold it. A caller that reads many keys resolves the scope once."""
     confined = entry is not None and entry.project_root is not None
     reasons: list[str] = []
     if entry is None:
-        content = self._exact_read_while_building(
+        content = loader._exact_read_while_building(
             key, only, project_dir, max_bytes, refusal_reasons=reasons
         )
-    elif entry.mapping_root is not None:
-        content = self._read_global_skill_text(
+    else:
+        content = loader.load_selected_skill(
+            key,
             entry.path,
-            max_bytes,
-            canonical_root=entry.mapping_root,
+            entry.project_root,
+            entry.mapping_root,
+            project_dir=project_dir,
+            max_bytes=max_bytes,
             refusal_reasons=reasons,
         )
-    else:
-        content = self.load_skill(key, project_dir, max_bytes=max_bytes, refusal_reasons=reasons)
     if content is None:
         if "size_cap" in reasons:
             refusal = SKILL_READ_OVER_CAPACITY
@@ -815,11 +1046,11 @@ def _read_exact_key(
             # While the first walk is unfinished the building-time resolver
             # withholds the confined project tier by design, so a miss here
             # cannot tell a correct project key from an absent one.
-            building = self.catalog_status(project_dir) == "building"
+            building = loader.catalog_status(project_dir) == "building"
             return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined, building)
         return _ExactRead(None, refusal, confined)
-    meta = self._parse_frontmatter_text(content)
-    if meta.get("repo_scope") and not self._repo_scope_satisfied(meta["repo_scope"], project_dir):
+    meta = loader._parse_frontmatter_text(content)
+    if meta.get("repo_scope") and not loader._repo_scope_satisfied(meta["repo_scope"], project_dir):
         return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined)
     # The description a search row shows for this key: the frontmatter value,
     # else the key (``skill_runtime.listing`` builds its rows the same way).

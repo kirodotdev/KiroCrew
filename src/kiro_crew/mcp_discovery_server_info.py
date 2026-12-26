@@ -62,9 +62,12 @@ def _mcp_sources() -> tuple[tuple[Path, str], ...]:
     """
     if _MCP_SOURCES is not None:
         return _MCP_SOURCES
+    from kiro_crew.config.paths import kiro_home
+
     return (
         (data_home() / "mcp.json", SCOPE_KIROCREW),
-        (Path.home() / ".kiro" / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
+        # kiro-cli's global MCP file, under ``KIRO_HOME`` when it is set.
+        (kiro_home() / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
     )
 
 
@@ -280,6 +283,19 @@ def _configured_value_spans(error: str, values: dict[str, bool]) -> list[tuple[i
     return [m.span() for m in re.finditer(pattern, error, flags=re.IGNORECASE)]
 
 
+def crew_grant_refused(key: str, held: bool | None) -> bool:
+    """Whether the grant Crew holds under *key* is the one its proxy found refused. Blocking.
+
+    The proxy's ``needs_auth`` record (``connect_card_raise.note_dead_grant``),
+    keyed by vault revision, so a fresh sign-in never reads as refused.
+    """
+    if held is not True:
+        return False
+    from kiro_crew.dashboard.connect_card_raise import grant_needs_auth
+
+    return grant_needs_auth(key)
+
+
 @dataclass
 class McpServerInfo:
     """Metadata for a single MCP server (local stdio or remote HTTP)."""
@@ -312,6 +328,15 @@ class McpServerInfo:
     # (``mcp_oauth_projection.oauth_withheld``: it names a ``clientSecret``, or
     # keeps nothing Crew sends). A flag only; the block itself never leaves here.
     oauth_withheld: bool = False
+    # The entry's own ``oauth`` block names a ``clientSecret`` (a flag only, never
+    # serialized): it wins over one entered on the MCP Servers row.
+    config_client_secret: bool = False
+    # The entry's own ``oauth.issuer``, or "" (never serialized): a secret entered
+    # on the row is kept for this url, client id and issuer together.
+    oauth_issuer: str = ""
+    # The entry's own ``oauth.mode`` is ``client-credentials`` (a flag only, never
+    # serialized): it always needs a client secret.
+    oauth_client_credentials: bool = False
     # unknown | ok | error | probing | outdated | disabled | needs_auth | registry
     # | routed (a secret:// server the running gateway starts; not probed here)
     status: str = "unknown"
@@ -378,7 +403,9 @@ class McpServerInfo:
     # in-process fallback for a managed server whose probe could not spawn —
     # the tool list is correct (same declaration the server serves) but nothing
     # verified the server can start. Surfaced so the UI can tell the two
-    # apart instead of rendering both as an identical green badge.
+    # apart instead of rendering both as an identical green badge. "refused" is
+    # a handshake the server answered with a JSON-RPC error (signed out, say):
+    # it started and spoke, so the probe quarantine does not count it.
     probe_mode: str = "handshake"
     # Wall-clock time (``time.time()``) of the probe that produced ``status``,
     # or 0.0 when no probe has run. Carried through the caches and into the
@@ -403,6 +430,9 @@ class McpServerInfo:
     # Crew holds this server's sign-in (``dashboard.feature_previews.crew_oauth`` on KAS), so
     # ``auth_grant_present`` is Crew's vault, and a KAS chat uses it via Crew.
     auth_crew_held: bool = False
+    # Crew holds this grant and its proxy found the provider refusing it
+    # (:func:`crew_grant_refused`): the row offers Sign in again.
+    auth_grant_refused: bool = False
     # Spec-declared temp keys the local probe refused, one dict per key:
     # ``key``, ``path`` (redacted like the WARNING) and ``cause`` (``sealed``,
     # ``unclassifiable`` or ``check-failed``). Same facts as the journal line,
@@ -485,6 +515,14 @@ class McpServerInfo:
                     d["authGrantPresent"] = self.auth_grant_present
                 if self.auth_crew_held:
                     d["authCrewHeld"] = True
+                    if self.auth_grant_refused:
+                        d["authGrantRefused"] = True
+            elif self.status in ("ok", "error") and self.auth_crew_held and self.auth_grant_refused:
+                # A server that answered the anonymous handshake but whose
+                # Crew-held grant the provider refused on a tool call, or whose
+                # anonymous tools/list answered 401.
+                d["authCrewHeld"] = True
+                d["authGrantRefused"] = True
         # Omitted when empty, like ``authChallenge``: absent means no refusal.
         if self.temp_refusals:
             d["tempRefusals"] = [dict(r) for r in self.temp_refusals]

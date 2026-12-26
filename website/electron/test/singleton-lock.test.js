@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { parseLockTarget, describeSingletonLock } = require("../singleton-lock");
+const { parseLockTarget, describeSingletonLock, describeLostLock } = require("../singleton-lock");
 
 const HOST = "test-host.local";
 const posixOnly = { skip: process.platform === "win32" };
@@ -130,5 +130,32 @@ describe("describeSingletonLock failure handling", () => {
     );
     const badFs = { readlinkSync: () => ({ toString() { throw new Error("weird"); } }) };
     assert.doesNotThrow(() => describeSingletonLock({ userDataDir: "/x", fs: badFs, hostname: HOST, kill: killAlive }));
+  });
+});
+
+describe("describeLostLock", () => {
+  it("on Windows names both causes of a refused lock and claims no forward", () => {
+    assert.equal(
+      describeLostLock({ userDataDir: "C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop", platform: "win32" }),
+      "single-instance lock not acquired; exiting. Either a Kiro Crew process already running with userData "
+        + "C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop holds it (it may still be starting or installing an "
+        + "update), or Chromium could not create C:\\Users\\me\\AppData\\Roaming\\kirocrew-desktop\\lockfile.",
+    );
+  });
+
+  it("on macOS and Linux keeps the stale-lock hint and the SingletonLock probe", () => {
+    const noLock = {
+      readlinkSync() {
+        throw errno("ENOENT");
+      },
+    };
+    for (const platform of ["darwin", "linux"]) {
+      assert.equal(
+        describeLostLock({ userDataDir: "/u", platform, fs: noLock, hostname: HOST, kill: killAlive }),
+        "single-instance lock held by another process; exiting. If no Kiro Crew window is open, "
+          + "a crash may have left a stale SingletonLock in /u. no SingletonLock file",
+        platform,
+      );
+    }
   });
 });

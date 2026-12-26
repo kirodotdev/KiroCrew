@@ -2,9 +2,10 @@
 
 ``test_crew_log_routes.py`` and its ``_dispatch_fence``, ``_unit_door_audit`` and
 ``_listing_workspace`` siblings import these by name. Three are autouse, so each of
-those modules imports all three: ``_isolated_home`` (a per-test ``KIROCREW_HOME``),
-``_is_owner`` (every call is the dashboard owner's unless a test says otherwise) and
-``_fresh_dispatch_scan`` (the read side's per-unit caches cleared around each test).
+those modules imports all three: ``_isolated_home`` (a per-test ``KIROCREW_HOME``, and
+the emitter's cached handles dropped at teardown), ``_is_owner`` (every call is the
+dashboard owner's unless a test says otherwise) and ``_fresh_dispatch_scan`` (the read
+side's per-unit caches cleared around each test).
 The rest are the session and unit names the suites share, builders for a unit's log
 and its entries, the internal-transport request with its slot and state doubles, and
 the conductor's four-unit dispatch tree.
@@ -30,6 +31,12 @@ GATEWAY = "gateway"
 def _isolated_home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     yield
+    # The emitter keeps its handle, and a kept handle holds the unit's write lease
+    # process-wide; drop it so a later test on this xdist worker is not handed a
+    # lease another test opened.
+    from kiro_crew.crew_log import emit
+
+    emit.reset_caches()
 
 
 @pytest.fixture(autouse=True)

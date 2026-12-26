@@ -46,7 +46,11 @@ export function kiroPrerequisiteIsBlocking(
   // too-old latch only when the probe finds a different binary). Only when a
   // loaded config runs a Kiro harness (*kiroGated*): another harness's user sees
   // the dashboard, not this card, and must not drive host probes behind it.
-  if (status.acp_supported === false && kiroGated) return true
+  // On Crew's own engine (`kas_bundle_route`), or where nothing runs kiro-cli
+  // (`kiro_cli_unused`), an old kiro-cli is not what runs and the gate shows no
+  // card for it, so it blocks nothing.
+  if (status.acp_supported === false && kiroGated && status.kas_bundle_route !== true
+    && status.kiro_cli_unused !== true) return true
   return !status.initial_setup_complete
 }
 
@@ -66,8 +70,11 @@ export function kiroPrerequisiteIsBlocking(
 export function useKiroPrerequisite({
   kiroGated = () => false,
   poll = true,
-}: { kiroGated?: () => boolean; poll?: boolean } = {}) {
+  leftSetup = false,
+}: { kiroGated?: () => boolean; poll?: boolean; leftSetup?: boolean } = {}) {
   const queryClient = useQueryClient()
+  // Left for Settings, no setup screen is waiting on the host; a closed LTS gate still is.
+  const latchOnly = (status?: KiroPrerequisiteStatus) => leftSetup && status?.lts_login_required !== true
   const statusQuery = useQuery({
     queryKey: KIRO_PREREQUISITE_KEY,
     queryFn: () => {
@@ -75,28 +82,29 @@ export function useKiroPrerequisite({
       // kiroPrerequisiteIsBlocking for why a latch-reading poll cannot lift that
       // gate on its own. The automatic poll is coalesced server-side so several
       // open tabs do not multiply the gateway's kiro-cli spawns.
-      const refresh = kiroPrerequisiteIsBlocking(
-        queryClient.getQueryData<KiroPrerequisiteStatus>(KIRO_PREREQUISITE_KEY),
-        kiroGated(),
-      )
+      const status = queryClient.getQueryData<KiroPrerequisiteStatus>(KIRO_PREREQUISITE_KEY)
+      const refresh = !latchOnly(status) && kiroPrerequisiteIsBlocking(status, kiroGated())
         ? 'auto' as const
         : false
       return api.kiroPrerequisite(refresh)
     },
     refetchInterval: poll
-      ? (query) => kiroPrerequisiteRefetchInterval(query.state.data, kiroGated())
+      ? (query) => (latchOnly(query.state.data) ? 30_000 : kiroPrerequisiteRefetchInterval(query.state.data, kiroGated()))
       : false,
   })
-  const checkAgain = useCallback(async () => {
+  // Resolves to the explicit probe's own answer, or null when it failed or was
+  // replaced, so a caller never mistakes a later latch read for this probe.
+  const checkAgain = useCallback(async (): Promise<KiroPrerequisiteStatus | null> => {
     await queryClient.cancelQueries({ queryKey: KIRO_PREREQUISITE_KEY })
     try {
-      await queryClient.fetchQuery({
+      return await queryClient.fetchQuery({
         queryKey: KIRO_PREREQUISITE_KEY,
         queryFn: () => api.kiroPrerequisite('explicit'),
         staleTime: 0,
       })
     } catch {
       // The failure is on the shared entry: its readers render it.
+      return null
     }
   }, [queryClient])
   return { statusQuery, checkAgain, checking: statusQuery.isFetching }

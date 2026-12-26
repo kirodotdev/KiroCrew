@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The AI review hold: before ci.yml's heavy jobs start, read the verdict the two
 # blocking line reviewers have ALREADY published for this head, and hold the
-# heavy jobs when one of them is a BLOCK. Invoked from the `ai-block-hold` job
-# in .github/workflows/ci.yml with:
+# heavy jobs when one of them is a BLOCK. Invoked from the hold steps of the
+# `lint-gate` job in .github/workflows/ci.yml with:
 #
 #   GH_TOKEN REPO SHA MODE
 #
 # MODE is the repository variable CI_AI_BLOCK_HOLD: `shadow` reads and reports
-# what it would do and always releases; `enforce` holds. The job does not start
+# what it would do and always releases; `enforce` holds. The hold steps skip
 # on any other value, and this script releases on any other value too.
 #
 # ## What counts as a published BLOCK
@@ -53,7 +53,7 @@ SHA="${SHA:-}"
 
 # The check names the same-repository lanes publish (claude-review.yml and
 # codex-review.yml `name:`), and the words both gate steps print on a BLOCK.
-LANES=("Opus 5.5 Review" "GPT 6.1 Review")
+LANES=("Opus 5.5 Review" "GPT 6.2 Review")
 BLOCK_PHRASE="review flagged a blocking issue on"
 
 summary() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }

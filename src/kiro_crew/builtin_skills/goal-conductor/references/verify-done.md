@@ -4,7 +4,8 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
 
    `accept_eval` tool with NO arguments, or with `item_id=<id>` for the one item
    a wake named. It reads the bar of each item whose status is `done` from your
-   ledger and returns the evaluator's own `{"results": [...]}` document, one
+   ledger (with no arguments, not one you ruled `fail` until its worker's next
+   `done`) and returns the evaluator's own `{"results": [...]}` document, one
    `{id, verdict, evidence}` per item, with any `done` item it cannot judge
    under `skipped` and the reason. Each answer carries `reported`, the worker's
    own `summary` and claimed `pr`: a claim to read, never the bar; `summary` is
@@ -42,6 +43,13 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    never try to route around a
    refusal. `error` is a broken spec or environment — fix the spec.
 
+   When you record `pending`, set `pending_wake_at` to when the condition should
+   have settled (a check run: a few minutes ahead), and your patrol wakes you then
+   to run `accept_eval` again. If it reads `pending` again, set a later time,
+   doubling the wait; after about an hour, leave the field off so the patrol's
+   floor turn rechecks it. Never set it on a `human_approval` item, which reads
+   `pending` until the person answers.
+
    **Two-phase acceptance: the server omits the item, you promote the value.** A
    condition may name a value that only exists after the item starts — a PR number for
    `pr_checks` is the common case. Store the condition with the value marked TBD
@@ -55,7 +63,8 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    the bar is `pr_merged`, as your prompt's rule on landed code says.
 
    **A reviewer grills your plan and what no lane reviews**, as your prompt's
-   plan-reviewer rule says. Its seed carries your plan (items, acceptance,
+   plan-reviewer rule says, for a goal of more than one item only: a one-item
+   goal gets no reviewer or review item unless the person asks. Its seed carries your plan (items, acceptance,
    assumptions, what the last round produced). A `pr_*` item in a repo with
    review CI lanes needs no review here, since those lanes are part of its
    checks. It reports in ≤500 chars with paths in `artifacts` and the full list

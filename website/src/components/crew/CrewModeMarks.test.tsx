@@ -4,6 +4,7 @@ import type { ReactElement } from 'react'
 import { ConductorModeTitleMark, CrewGhostBadge, CrewModeComposerChip, CrewStatusDot, CrewWorkerStack } from './CrewModeMarks'
 import { OPEN_DELAY_MS } from '../InstantTip'
 import { ContextMenuContent, ContextMenuItem, ContextMenuStableTrigger } from '../ui/context-menu'
+import { pressMouse } from '../../test/mousePress'
 
 const reducedMotion = vi.hoisted(() => ({ value: false }))
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => reducedMotion.value }))
@@ -225,7 +226,7 @@ describe('CrewModeMarks', () => {
       fireEvent.pointerDown(mark, { pointerType: 'touch' })
       fireEvent.pointerUp(mark, { pointerType: 'touch' })
       expect(screen.getByRole('tooltip')).toHaveTextContent('This chat runs in conductor mode')
-      fireEvent.mouseDown(mark)
+      pressMouse(mark)
       fireEvent.click(mark)
       expect(heard).toEqual(['pointerdown', 'mousedown', 'click'])
       // The press is inside the anchor, so it does not close its own tip.
@@ -253,7 +254,7 @@ describe('CrewModeMarks', () => {
       const heard = documentHears('pointerdown')
       const mark = renderInParent(<ConductorModeTitleMark />, 'conductor-mode-title-mark')
       pressEverything(mark)
-      fireEvent.mouseDown(mark, { button: 1 })
+      pressMouse(mark, { button: 1 })
       fireEvent.click(mark, { detail: 2 })
       expect(parent.onMouseDown).not.toHaveBeenCalled()
       expect(parent.onTouchStart).not.toHaveBeenCalled()
@@ -261,7 +262,7 @@ describe('CrewModeMarks', () => {
       expect(parent.onAuxClick).not.toHaveBeenCalled()
       expect(parent.onPointerDown).toHaveBeenCalledTimes(1)
       expect(parent.onPointerUp).toHaveBeenCalledTimes(1)
-      expect(parent.onMouseUp).toHaveBeenCalledTimes(1)
+      expect(parent.onMouseUp).toHaveBeenCalledTimes(2)
       expect(parent.onDoubleClick).toHaveBeenCalledTimes(1)
       expect(heard).toEqual(['pointerdown'])
       // The row itself still hears a press on its own area.

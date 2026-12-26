@@ -310,7 +310,7 @@ def test_csv_safe_neutralizes_leading_formula_triggers() -> None:
 
 from unittest.mock import AsyncMock  # noqa: E402
 
-import kiro_crew.dashboard.handlers_system as _hsys  # noqa: E402
+import kiro_crew.dashboard.handlers._shared as _shared  # noqa: E402
 import kiro_crew.wakatime.oauth as wt_oauth  # noqa: E402
 
 
@@ -324,7 +324,7 @@ def _oauth_app() -> web.Application:
 
 
 def _allow_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_hsys, "_require_owner", AsyncMock(return_value=None))
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", AsyncMock(return_value=None))
 
 
 @pytest.mark.asyncio
@@ -387,7 +387,7 @@ async def test_authorize_409_when_started_off_the_configured_host(
         assert resp.status == 409
         body = await resp.json()
         assert body["code"] == "wrong_host"
-        assert body["dashboard_url"] == "https://kiro.example.com/settings/overview?view=wakatime"
+        assert body["dashboard_url"] == "https://kiro.example.com/settings/usage?view=wakatime"
         assert "wakatime_oauth_state" not in resp.cookies
     assert built == []
     assert wt._pending_oauth_states == {}
@@ -541,7 +541,7 @@ async def test_callback_redirects_error_on_state_mismatch(monkeypatch: pytest.Mo
             "/api/wakatime/oauth/callback?code=abc&state=forged", allow_redirects=False
         )
         assert resp.status == 302
-        assert resp.headers["Location"].startswith("/settings/overview?view=wakatime&")
+        assert resp.headers["Location"].startswith("/settings/usage?view=wakatime&")
         assert "wakatime_oauth=error" in resp.headers["Location"]
         assert "state_mismatch" in resp.headers["Location"]
 
@@ -565,9 +565,7 @@ async def test_callback_exchanges_and_redirects_connected(monkeypatch: pytest.Mo
             "/api/wakatime/oauth/callback?code=abc&state=good", allow_redirects=False
         )
         assert resp.status == 302
-        assert (
-            resp.headers["Location"] == "/settings/overview?view=wakatime&wakatime_oauth=connected"
-        )
+        assert resp.headers["Location"] == "/settings/usage?view=wakatime&wakatime_oauth=connected"
         # The state is single-use: replaying the same callback is refused.
         replay = await client.get(
             "/api/wakatime/oauth/callback?code=abc&state=good", allow_redirects=False
@@ -592,6 +590,25 @@ async def test_callback_refuses_a_planted_cookie_state_the_gateway_never_issued(
         )
         assert resp.status == 302
         assert "state_mismatch" in resp.headers["Location"]
+    exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_callback_refuses_a_non_ascii_state_cookie_as_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_owner(monkeypatch)
+    exchange = AsyncMock()
+    monkeypatch.setattr(wt_oauth, "exchange_code", exchange)
+    monkeypatch.setattr(wt, "_pending_oauth_states", {})
+    wt._remember_oauth_state("good")
+    async with TestClient(TestServer(_oauth_app())) as client:
+        resp = await client.get(
+            "/api/wakatime/oauth/callback?code=abc&state=good",
+            headers={"Cookie": "wakatime_oauth_state=g\u00f6od"},
+            allow_redirects=False,
+        )
+        assert (resp.status, "state_mismatch" in resp.headers.get("Location", "")) == (302, True)
     exchange.assert_not_awaited()
 
 
@@ -742,7 +759,7 @@ async def test_sub_path_dashboard_scopes_the_state_cookie_and_start_link(
     resp = await wt.api_wakatime_oauth_authorize(request)
     assert resp.status == 409
     assert json.loads(resp.body)["dashboard_url"] == (
-        "https://gateway.example.com/proxy/kirocrew/settings/overview?view=wakatime"
+        "https://gateway.example.com/proxy/kirocrew/settings/usage?view=wakatime"
     )
 
     # A finished callback clears the cookie on the same external path.
@@ -761,7 +778,7 @@ async def test_sub_path_dashboard_scopes_the_state_cookie_and_start_link(
         await wt.api_wakatime_oauth_callback(request)
     assert done.value.cookies["wakatime_oauth_state"]["path"] == external_path
     # The return lands inside the sub-path, on success and on failure.
-    panel = "https://gateway.example.com/proxy/kirocrew/settings/overview?view=wakatime"
+    panel = "https://gateway.example.com/proxy/kirocrew/settings/usage?view=wakatime"
     assert done.value.location == panel + "&wakatime_oauth=connected"
     request = make_mocked_request(
         "GET",

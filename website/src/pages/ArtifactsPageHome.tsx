@@ -26,6 +26,7 @@ import { timeAgo } from '../utils/timeAgo'
 import { i18nT } from '../i18n/t'
 import { ArtifactMiniThumb } from '../components/library/ArtifactThumbs'
 import { LiveSiteLink } from '../components/library/LiveSiteLink'
+import { ArtifactActionDetails, ArtifactActionMenuItems, ArtifactActionsMenu } from '../components/library/artifactActions'
 import { PublicationMark, PublicationSyncError } from './ArtifactsPageGallery'
 
 /** How many entries each group shows before "Show all". */
@@ -81,8 +82,8 @@ function StarToggle({ a, busy, onToggle }: { a: Artifact; busy: boolean; onToggl
 
 /** Pop-out and remove behind one "⋯" trigger, so a card's row holds two
  *  controls (this and the star). Home leaves it off; the library grid (All
- *  artifacts, a folder) passes `onDelete`. */
-function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Artifact) => void; deleting: boolean }) {
+ *  artifacts, a folder) shows it, without Remove where `onDelete` is absent. */
+function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete?: (a: Artifact) => void; deleting: boolean }) {
   return (
     // `relative z-10` lifts the trigger above the card's open button.
     <div className="relative z-10 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity">
@@ -101,9 +102,12 @@ function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Art
           <DropdownMenuItem onSelect={() => openPopout(a.slug, a.name)}>
             <ExternalLink size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.pop_out_to_window')}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => { if (!deleting) onDelete(a) }}>
-            <X size={13} className="text-danger shrink-0" /> {i18nT('pages.artifactsPage.remove_from_library')}
-          </DropdownMenuItem>
+          <ArtifactActionMenuItems artifact={a} surface="list" />
+          {onDelete && (
+            <DropdownMenuItem onSelect={() => { if (!deleting) onDelete(a) }}>
+              <X size={13} className="text-danger shrink-0" /> {i18nT('pages.artifactsPage.remove_from_library')}
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -113,12 +117,14 @@ function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Art
 /** One artifact as a same-size card: a preview cropped to a fixed height, then
  *  its name and one meta line. Home and the library grid share it, so every
  *  card on the page has the same shape and a row scans straight across. */
-export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
+export function ArtifactCard({ a, meta, output, h, menu = false, onDelete, deletingSlug }: {
   a: Artifact
   meta: string
   /** Dashed border: an output the sweep could still take. */
   output: boolean
   h: HomeHandlers
+  /** Show the pop-out and remove menu. */
+  menu?: boolean
   onDelete?: (a: Artifact) => void
   deletingSlug?: string | null
 }) {
@@ -155,6 +161,7 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
                 * description (one line) and the tags (one line). */}
               <LiveSiteLink slug={a.slug} />
               <PublicationSyncError a={a} />
+              <ArtifactActionDetails artifact={a} surface="list" />
               {a.description && <div className="text-[12px] text-muted mt-1 truncate">{a.description}</div>}
               {a.tags && a.tags.length > 0 && (
                 <div className="flex gap-1 mt-1.5 overflow-hidden">
@@ -164,7 +171,10 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
                 </div>
               )}
             </div>
-            {onDelete && <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} />}
+            {/* Home's card has no menu; it gets one only when an edition adds actions. */}
+            {menu
+              ? <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} />
+              : <ArtifactActionsMenu artifact={a} />}
             <StarToggle a={a} busy={h.pinningSlug === a.slug} onToggle={h.onTogglePin} />
           </div>
         </div>
@@ -179,7 +189,7 @@ export function ArtifactCardGrid({ artifacts, folders, h, onDelete, deletingSlug
   artifacts: Artifact[]
   folders: ArtifactFolder[]
   h: HomeHandlers
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
 }) {
   const folderNames = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders])
@@ -192,6 +202,7 @@ export function ArtifactCardGrid({ artifacts, folders, h, onDelete, deletingSlug
           meta={artifactMeta(a, folderNames)}
           output={!!a.sweepable}
           h={h}
+          menu
           onDelete={onDelete}
           deletingSlug={deletingSlug}
         />
@@ -261,8 +272,10 @@ function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandler
         {/* A failed publish sync shows its reason and hand-off here, as the
           * library table and the cards do, not only as the red mark. */}
         <PublicationSyncError a={a} />
+        <ArtifactActionDetails artifact={a} surface="list" />
       </div>
       <span className="shrink-0 max-w-[30%] min-w-0"><LiveSiteLink slug={a.slug} /></span>
+      <ArtifactActionsMenu artifact={a} />
       <KindPill kind={a.kind} />
       <span className="shrink-0 max-w-[45%] text-[11px] text-muted truncate">{meta}</span>
     </motion.li>

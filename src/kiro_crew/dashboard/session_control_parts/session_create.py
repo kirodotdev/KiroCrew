@@ -30,9 +30,8 @@ from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
     _folder_declared_project,
-    _resolve_folder_project_dir,
+    _resolve_project_dir,
     _unhide_folder,
-    _validate_project_dir,
 )
 from kiro_crew.dashboard.chat_utils import (
     _normalize_model,
@@ -41,6 +40,8 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
+from kiro_crew.dashboard.ready_worker import edge_waits_for_take
+from kiro_crew.dashboard.session_control_parts import session_create_guards as create_guards
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -50,6 +51,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _delegation_lineage_fenced,
     _dispatch_bypass,
     _member_caller,
+    _store_s_crewmate,
     caller_slot_key,
     prewarm_enabled_check,
     session_control_enabled,
@@ -62,22 +64,29 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _crew_filing_answer,
     _in_turned_on_crew_tree,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_folder import (
+    folder_project_for_create,
+    inherited_project_folder,
+)
 from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
+    _child_model_pin,
     _inherited_pin_foreign_to_child,
+    _model_pin_refusal,
 )
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
 )
+from kiro_crew.dashboard.session_control_parts.worker_skills import trigger_skills_for_child
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
     SlotOrigin,
     _safe_folder_tree,
+    bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
     note_new_worker,
-    own_worker_member,
     worker_cap_refusal,
 )
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
@@ -93,9 +102,10 @@ from kiro_crew.execution_context import (
     revouch_at_verified_admission,
 )
 from kiro_crew.history import metadata_now_iso
+from kiro_crew.mate_worker_conducts import holds_conducting_kit
 from kiro_crew.memory_stores import named_store_or_empty
-from kiro_crew.security import redact, refuses
-from kiro_crew.validation import _MODEL_NAME_RE, MAX_ACP_SESSION_ID_LEN, MAX_SHORT_STRING
+from kiro_crew.security import redact
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
@@ -127,11 +137,11 @@ def _refuse_if_crew_paused(caller_key: str, caller_slot: Any) -> None:
     Every verb that opens a session (create, fork) asks it: a paused crew starts
     no new member until Resume all, from its root or from any member of its crew.
     """
-    from kiro_crew import crew_mode, crew_pause
+    from kiro_crew import bot_pause, crew_pause
 
-    if crew_pause.blocks_create(caller_key, lambda: crew_mode.slot_is_crew_mode_root(caller_slot)):
+    if crew_pause.blocks_create(caller_key, lambda: crew_pause.slot_is_pause_root(caller_slot)):
         raise SessionControlError(
-            "the person paused this crew; nothing new starts until they resume it",
+            bot_pause.paused_text(caller_slot, "create"),
             code="crew_paused",
             status=409,
         )
@@ -145,12 +155,15 @@ async def create_session(
     agent: str = "",
     agent_kind: str = "",
     folder_id: str = "",
+    folder_inherited: bool = False,
     model: str = "",
     reasoning_effort: str | None = None,
     autocompact_pct: float | None = None,
     caller_fenced: bool | None = None,
     dry_run: bool = False,
     backend: str | None = None,
+    trigger_skills: object = None,
+    context_withheld: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -190,9 +203,9 @@ async def create_session(
     all (`app_scoped_caller`).
 
     ``model`` pins the model the child starts on, as the person's own pick in the
-    model dropdown would: same rejection guard, same pick-generation bump, and
-    recorded in the persist-at-birth metadata so an idle child keeps it across a
-    restart. It is not a privilege the caller lacks -- ``spawn_run`` already
+    model dropdown would: ``session_set_model``'s guard (:func:`_child_model_pin`),
+    the same pick-generation bump, and recorded in the persist-at-birth metadata
+    so an idle child keeps it across a restart. It is not a privilege the caller lacks -- ``spawn_run`` already
     takes a per-run ``model`` -- and it moves no memory boundary.
     ``reasoning_effort`` pins the level the same way, one of the five canonical
     levels ``session_set_model`` takes; any other value is refused
@@ -205,7 +218,7 @@ async def create_session(
     ``reasoning_effort`` pin (:func:`worker_session_defaults`). With no matching
     profile pin, the child remains unpinned and its own agent's or the global
     default decides. An explicit argument always wins, and the inherited model
-    runs the same guard an explicit one does.
+    runs the same guard an explicit one does; one it fails is dropped, not refused.
 
     ``autocompact_pct`` gives the child its own compaction threshold, the same
     per-session override a person sets with "Auto-compact at" in the context
@@ -257,6 +270,10 @@ async def create_session(
     pin exactly as ``spawn_run(backend=...)`` does. ``model`` is judged against
     the pick, and a Bot's own worker is refused a pick that cannot carry its kit.
 
+    ``trigger_skills`` is a worker's trigger list (``worker_skills``), checked
+    against the child's scope before the dry-run return and kept on the slot.
+    ``context_withheld`` is the context groups the caller left out (``session_context_scope``).
+
     ``dry_run`` runs every gate up to the allocation, including the two slot
     ceilings, and returns ``{"dry_run": True}`` instead of minting a slot. It
     spends no rate-limit token and writes nothing. The MCP ``session_create``
@@ -302,6 +319,9 @@ async def create_session(
     caller_slot = state.get_slot(caller_key)
     if caller_slot is None:
         raise SessionControlError("caller session is not open", code="caller_not_open", status=404)
+    # A Bot's conducting worker dispatches as its session started, never by the live
+    # switch: the kit its running handle took (rfc-bot-workers-conduct.md 5.2).
+    caller_conducts = holds_conducting_kit(state, caller_slot)
     via_code_channel = _refuse_ineligible_creator(state, caller_slot)
     # A code channel's conductor files its workers in the channel's own folder --
     # the folder its session is filed in -- beside that session, so the sidebar
@@ -388,20 +408,38 @@ async def create_session(
     # person's folder it names still supplies the project directory. No other
     # caller may file into a mate's home.
     project_folder_id = folder_id
+    # A code channel's folder is its own rule above, never an inherited one.
+    inherited_folder = folder_id if folder_inherited and not via_code_channel else ""
     if not in_crew_tree:
+        from kiro_crew.dashboard import mate_folders
         from kiro_crew.dashboard.mate_folders import (
             MateFolderError,
             MateHomeLockedError,
+            execution_principal,
             mate_home_filing,
         )
 
+        if inherited_folder:
+            # As a fork keeps its source's folder: one deleted before this read, or
+            # in a Bot's home the caller may not write into, files the child nowhere
+            # instead of refusing the create; a delete after it still refuses at the
+            # late re-check.
+            principal = execution_principal(caller_execution)
+            kept = await state.read_folders(
+                lambda folders: (
+                    mate_folders.inherited_folder(folders, inherited_folder, principal)
+                    if any(str(f.get("id") or "") == inherited_folder for f in folders)
+                    else ""
+                )
+            )
+            folder_id = inherited_folder = kept
         # The conductor test the worker hand-off below uses, off the loop: it
         # reads the config and may rescan the installed agents inline.
         # A code channel's worker is filed in the channel's own folder (set above),
         # never moved home by a mate's conductor rule; a mate's home it would land
         # in is still refused below.
         conductor = not via_code_channel and await asyncio.to_thread(
-            _conducts_for_a_worker, caller_execution
+            _conducts_for_a_worker, caller_execution, caller_conducts
         )
         try:
             folder_id, project_folder_id = await mate_home_filing(
@@ -413,28 +451,11 @@ async def create_session(
             raise SessionControlError(
                 "this folder belongs to a Bot", status=403, code="mate_home_locked"
             ) from None
+    project_folder_id = inherited_project_folder(inherited_folder, folder_id, project_folder_id)
     if folder_id:
-        folder_snapshot = await state.read_folders(
-            lambda folders: [dict(folder) for folder in _safe_folder_tree(folders)]
+        folder_project_raw, folder_project = await folder_project_for_create(
+            state, folder_id, project_folder_id
         )
-        if not {folder_id, project_folder_id} <= {str(f.get("id") or "") for f in folder_snapshot}:
-            raise SessionControlError("folder not found", code="folder_not_found")
-        folder_project_raw, folder_project_error = _folder_declared_project(
-            folder_snapshot, project_folder_id
-        )
-        if folder_project_error:
-            raise SessionControlError(
-                f"invalid folder project: {folder_project_error}",
-                code="folder_project_invalid",
-            )
-        folder_project, folder_project_error = await asyncio.to_thread(
-            _resolve_folder_project_dir, folder_snapshot, project_folder_id
-        )
-        if folder_project_error:
-            raise SessionControlError(
-                f"invalid folder project: {folder_project_error}",
-                code="folder_project_invalid",
-            )
     # An unnamed agent inherits the CALLER'S, not the global default: the caller is
     # already running in this workspace, so its agent is the one bound here, and
     # falling to the global default would put the child on another workspace's
@@ -462,7 +483,7 @@ async def create_session(
         not via_code_channel
         and agent_kind in ("", "template")
         and await asyncio.to_thread(
-            _hands_off_to_own_worker, caller_execution, agent.strip(), agent_kind
+            _hands_off_to_own_worker, caller_execution, agent.strip(), agent_kind, caller_conducts
         )
     )
     if own_worker:
@@ -651,7 +672,7 @@ async def create_session(
 
     # The model and effort the child starts on, checked BEFORE anything is
     # allocated, where refusing loses nothing (the model guard is
-    # `_model_pin_refusal`, the picker's own).
+    # `_child_model_pin`, the one `session_set_model` runs).
     #
     # The level is validated BEFORE the inheritance below fills the gaps: a malformed
     # explicit level is the caller's error and must be reported as such, not
@@ -678,7 +699,7 @@ async def create_session(
     effort_is_crewmates_own = False
     child_is_crewmate = bool(agent.strip()) and bindings.selection_kind == "member"
     if (not model.strip() or not reasoning_effort) and not child_is_crewmate:
-        crewmate = _dispatching_crewmate(cfg, caller_execution)
+        crewmate = _dispatching_crewmate(cfg, caller_execution, caller_conducts)
         if crewmate is not None:
             worker_model, worker_effort = worker_session_defaults(crewmate)
             explicit_worker_effort = coerce_effort(crewmate.worker_reasoning_effort)
@@ -720,6 +741,7 @@ async def create_session(
     from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
 
     backend_stored = backend_to_stored(backend) if backend is not None else ""
+    _worker_member = (getattr(caller_execution, "member_id", None) or "") if own_worker else ""
     crew = crew_for_member_id(cfg, getattr(caller_execution, "member_id", None) or "")
     try:
         if backend is not None:
@@ -737,7 +759,7 @@ async def create_session(
         )
         if backend_reason is not None:
             raise SessionControlError(backend_reason, code="capability_harness_unsupported")
-    model_reason = _model_pin_refusal(model_name, child_backend) if model_name else None
+    model_name, model_reason = _child_model_pin(model_name, child_backend)
     if model_reason is None and "model" in inherited_fields:
         model_reason = _inherited_pin_foreign_to_child(
             model_name,
@@ -835,8 +857,12 @@ async def create_session(
         raise SessionControlError(
             "selected execution context is unavailable", code="memory_unavailable"
         ) from None
-    if own_worker_member(child_execution):
+    if bot_member(child_execution):
         await count_restored_workers(state)
+    listed = await trigger_skills_for_child(
+        state, trigger_skills, child_execution, project_dir, backend
+    )
+    withheld_meta = {"context_withheld": sorted(context_withheld)} if context_withheld else {}
 
     # ONE authorization for the child's PRIVATE binding, at the single point where
     # every branch above has already produced its final route. A per-branch check
@@ -1022,6 +1048,12 @@ async def create_session(
                     status=403,
                 )
 
+    # Refused when the backend runs the agent the chat really runs without guards of
+    # its own file and nothing configures it; else the line to say once it exists.
+    chat = (child_execution, agent_name)
+    guard_line = await create_guards.judge_create_backend(
+        caller_session_key, chat, project_dir, child_backend, cfg, _worker_member
+    )
     # SlotOrigin.USER, not SYSTEM: the visibility semantics must match an
     # ordinary session, because the point of creating it here is that the user
     # can see and take over the work. SYSTEM-origin slots fall outside the
@@ -1200,9 +1232,10 @@ async def create_session(
     # everyone's 500.
     if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
         raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
-    # Then the Bot's own limit (`max_workers`, owner-set): asked of the child's
-    # own record, so a worker's own create is held to it too.
-    if (worker_reason := worker_cap_refusal(state, child_execution)) is not None:
+    # Then the Bot's own limit (`max_workers`, owner-set; 0 sets none): asked of the
+    # child's own record, so a worker is held to it too.
+    worker_reason = worker_cap_refusal(state, child_execution)
+    if worker_reason is not None:
         raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
     # The dry run ends HERE, after the last refusal and before the first write.
     # Any new refusal gate belongs above this line, or the preview would pass a
@@ -1328,10 +1361,8 @@ async def create_session(
         slot._trust = slot._trust_reads = False
         profile_worker = own_worker and bool(crewmate_name_for(cfg, child_execution))
         if not profile_worker:
-            # A trust granted from a Crew Mode conductor's approval card ("Trust
-            # this crew member", ``_trust_card_scoped``) covers that crew member and
-            # the subagents it spawns, not the sessions it creates: those are born
-            # asking, on that same card (``trust_carries``).
+            # Any trust the creator holds, one granted from a Crew Mode conductor's
+            # approval card included ("Trust this crew member", ``trust_carries``).
             # Marked inherited, so a later mode change on the creator reaches this
             # child too (``approval_inheritance``), not only the posture held now.
             inherit_posture(slot, live_caller)
@@ -1392,6 +1423,8 @@ async def create_session(
             # On the slot, so the birth record below and every later save write
             # it. The live gate is seeded after that record lands.
             slot.autocompact_pct = pct_override
+        slot.trigger_skills = listed
+        slot.context_withheld = context_withheld
         if clean_title:
             slot.title = clean_title
             slot._titled = True
@@ -1434,10 +1467,14 @@ async def create_session(
             bind_session_execution(session_key, child_execution, vouch=True)
             if own_worker:
                 # Before its first turn allocates: the worker runs on the
-                # crewmate's backend (``members.select_provider_backend``).
+                # crewmate's backend (``members.select_provider_backend``), and
+                # one the crewmate's own thread opened is thread-born, so it
+                # conducts when the crewmate's switch is on (``worker_conducts``).
                 from kiro_crew.mate_worker import note_worker_session
+                from kiro_crew.members import note_worker_lineage
 
                 note_worker_session(session_key, child_execution)
+                note_worker_lineage(session_key, caller_key)
             if via_code_channel:
                 # A code channel's worker: its lineage goes into the code-channel
                 # store, which the session cannot write, BEFORE the birth commits.
@@ -1490,7 +1527,9 @@ async def create_session(
                         "workspace": slot.workspace,
                         "agent": slot.agent or "",
                         "project": slot.project or "",
-                        "title": slot.title or "",
+                        # Only the caller's title: an untitled slot holds its key as
+                        # `title`, and a restore reads any title on this line as set.
+                        "title": slot.title if slot._titled else "",
                         "memory_mode": getattr(slot, "memory_mode", "persistent"),
                         # The committed selection namespace, only when the caller
                         # stated one -- the metadata codec writes `agent_kind` the same
@@ -1503,14 +1542,16 @@ async def create_session(
                         # the filing would not survive a restart: for an idle newborn
                         # THIS dict is the only record of the placement on disk.
                         **({"folder_id": slot.folder_id} if slot.folder_id else {}),
-                        # The pinned model, only when one was asked for -- the normal
-                        # save path writes `model` too, but for an idle newborn this
-                        # dict is the only record, and without it a restart would
-                        # bring the session back on the default model.
-                        **({"model": slot.model} if model_name else {}),
+                        # The pinned model, "" when none was asked for, as every save
+                        # writes it: for an idle newborn this dict is the only record,
+                        # and a restore reads a line with no `model` key as a legacy
+                        # line and pins the agent spec's model (`_read_model`).
+                        "model": slot.model or "",
                         # The picked harness, on the same grounds: restore reads it
                         # back, so an idle worker still starts on it after a restart.
                         **({"backend": backend_stored} if backend_stored else {}),
+                        **({"trigger_skills": list(listed)} if listed else {}),
+                        **withheld_meta,
                         # The pinned effort, on the same grounds: the metadata codec
                         # restores `reasoning_effort` from this line, and a canonical
                         # level needs no validated-effort marker to come back.
@@ -1611,8 +1652,9 @@ async def create_session(
     # import is what binds the eager-spawn module's names (``chat_turn.compose``).
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
+    await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
-    lineage_recorded = await _record_spawn(caller_key, slot)
+    lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
         operation="create",
@@ -1654,10 +1696,13 @@ async def create_session(
         "ok": True,
         "target": slot.key,
         "title": slot.title or slot.key,
+        **({"folder_id": slot.folder_id} if slot.folder_id else {}),
         **({"model": model_name} if model_name else {}),
         **({"reasoning_effort": effort_name} if effort_name else {}),
         **({"backend": backend_stored} if backend_stored else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
+        **({"skills": list(listed)} if listed else {}),
+        **withheld_meta,
         **({"inherited": inherited_fields} if inherited_fields else {}),
         **({"inherited_model_dropped": True} if inherited_model_dropped else {}),
         **_crew_filing_answer(folder_named=bool(folder_id), in_crew_tree=in_crew_tree),
@@ -1672,32 +1717,8 @@ async def create_session(
     }
 
 
-def _model_pin_refusal(model_name: str, backend: str) -> str | None:
-    """Why ``model_name`` may not be pinned on a new session, or ``None`` to allow it.
-
-    The same guard the dashboard's model picker runs (``_model_rejected_reason``),
-    against *backend*, the harness the child runs on, so an id the picker would
-    refuse is refused here too. Length and charset are bounded
-    HERE, not left to the MCP schema: ``SESSION_CREATE_SCHEMA`` runs only in
-    ``mcp_dashboard``, and the HTTP route forwards the body's model string as-is,
-    so without this bound an internal-secret caller could persist, broadcast and
-    audit-log an arbitrarily long or arbitrarily shaped value. A credential-shaped
-    id is refused without being echoed: the reason is stored and broadcast.
-    """
-    if len(model_name) > MAX_SHORT_STRING or not _MODEL_NAME_RE.fullmatch(model_name):
-        return "model id is too long or contains characters outside the model-id charset"
-    # Never persist or broadcast a value the security scrubber classifies.
-    if refuses(model_name, redact):
-        return "model id looks like a credential and was refused"
-    # circular import: chat_handlers imports session_control lazily, and this
-    # module is imported by the dashboard package before chat_handlers loads.
-    from kiro_crew.dashboard.chat_handlers import _model_rejected_reason
-
-    return _model_rejected_reason(model_name, backend or "")
-
-
 def _dispatching_crewmate(
-    cfg: KiroCrewConfig, caller_execution: ExecutionContext | None
+    cfg: KiroCrewConfig, caller_execution: ExecutionContext | None, kit: bool = False
 ) -> KiroCrewAgentConfig | None:
     """The ``config.agents`` record of the crewmate the caller runs as, or ``None``.
 
@@ -1708,15 +1729,23 @@ def _dispatching_crewmate(
     a crewmate dispatched keeps that crewmate's store but runs as the template,
     and its own children must not re-inherit a profile it does not carry; the
     id-less member's worker keeps ``member`` as its selection, so there the
-    template is what tells it apart. A caller with no record is no crewmate:
-    its slot's agent name is metadata a later write can change, not an
-    attested identity.
+    template is what tells it apart. The one template caller that IS answered as
+    its crewmate is the Bot's own worker holding the conducting kit (*kit*,
+    ``mate_worker_conducts.holds_conducting_kit``: thread-born, and its running
+    handle took the session-control mount at start), so until its next start its
+    children are the Bot's own workers as the thread's are. A caller with no
+    record is no crewmate: its slot's agent name is metadata a later write can
+    change, not an attested identity.
 
     Read-only: a lookup miss is ``None``, never a refusal, because inheriting a
     model is a convenience and a missing record simply leaves the default.
     """
+    from kiro_crew.mate_worker import is_own_worker_execution
+
     if caller_execution is not None:
-        if caller_execution.selection_kind != "member":
+        if caller_execution.selection_kind != "member" and not (
+            kit and is_own_worker_execution(caller_execution)
+        ):
             return None
         if caller_execution.member_id is not None:
             try:
@@ -1746,21 +1775,22 @@ def _inherited_project_dir(raw: str, workspace: str) -> str:
     *raw* is the caller's stored project, read once by the caller of this helper so
     the late gate compares against exactly the value validated here. Blocking
     (realpath, stat, sensitive-path screen): run it off the loop. An empty or no
-    longer valid project gives the workspace default.
+    longer valid project gives the workspace default. A share is kept: the caller works in it.
     """
     if raw:
-        resolved, error = _validate_project_dir(raw)
+        resolved, error = _resolve_project_dir(raw)
         if resolved and error is None:
             return resolved
     return default_project_dir(workspace)
 
 
-def _conducts_for_a_worker(caller_execution: ExecutionContext | None) -> bool:
-    """Whether the caller is a crewmate's own chat running on the mate conductor.
+def _conducts_for_a_worker(caller_execution: ExecutionContext | None, kit: bool = False) -> bool:
+    """Whether the caller dispatches a crewmate's worker: its own chat on the mate
+    conductor, or a worker holding the conducting kit (*kit*, ``_dispatching_crewmate``).
 
-    That chat hands its work to the crewmate's worker (``kiro_crew.mate_worker``).
+    That caller hands its work to the crewmate's worker (``kiro_crew.mate_worker``).
     Read from the caller's protected execution record through
-    :func:`_dispatching_crewmate`, so a worker the crewmate already opened (a
+    :func:`_dispatching_crewmate`, so a plain worker the crewmate opened (a
     template selection) is not a conductor and its own children keep today's
     inheritance. Blocking config read; callers run it off the loop. Any failure
     answers False, which keeps the plain inheritance.
@@ -1769,14 +1799,14 @@ def _conducts_for_a_worker(caller_execution: ExecutionContext | None) -> bool:
 
     try:
         cfg = KiroCrewConfig.load()
-        crewmate = _dispatching_crewmate(cfg, caller_execution)
+        crewmate = _dispatching_crewmate(cfg, caller_execution, kit)
         return crewmate is not None and member_template_id(crewmate) == MATE_CONDUCTOR_AGENT
     except Exception:  # noqa: BLE001 - "not a conductor" is the conservative answer
         return False
 
 
 def _hands_off_to_own_worker(
-    caller_execution: ExecutionContext | None, requested: str, agent_kind: str
+    caller_execution: ExecutionContext | None, requested: str, agent_kind: str, kit: bool = False
 ) -> bool:
     """Whether this ``session_create`` opens the calling crewmate's own worker.
 
@@ -1788,13 +1818,13 @@ def _hands_off_to_own_worker(
     a name nothing resolves -- is the crewmate's worker. False for every caller
     that is not a conductor. Blocking config read; callers run it off the loop.
     """
-    if not _conducts_for_a_worker(caller_execution):
+    if not _conducts_for_a_worker(caller_execution, kit):
         return False
     if agent_kind == "template" or not requested:
         return True
     try:
         cfg = KiroCrewConfig.load()
-        own = _dispatching_crewmate(cfg, caller_execution)
+        own = _dispatching_crewmate(cfg, caller_execution, kit)
     except Exception:  # noqa: BLE001 - unreadable config: keep the named resolution
         return False
     named = cfg.agents.get(requested)
@@ -1823,33 +1853,6 @@ def _caller_member_workspace(
         return None
     name = crewmate.workspace or ""
     return name if name in cfg.workspaces else None
-
-
-def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -> Any | None:
-    """The crewmate whose own store *caller_execution* runs on, or ``None``.
-
-    A crewmate's worker runs as a template, so :func:`_dispatching_crewmate`
-    does not name it, but its attested record keeps the crewmate's id (or, for
-    an id-less crewmate, its selection) and store. Only the workspace is read
-    from the answer: the child then runs where its worker runs, on the same
-    store. A store that is not that crewmate's own answers ``None``.
-    """
-    from kiro_crew.memory_stores import require_member_memory_store
-
-    try:
-        if caller_execution.member_id is not None:
-            alias, record = member_config_for_id(cfg, caller_execution.member_id)
-        elif caller_execution.selection_kind == "member":
-            alias = caller_execution.selection_name
-            record = cfg.agents.get(alias)
-        else:
-            return None
-        if record is None:
-            return None
-        store = require_member_memory_store(cfg, alias, require_directory=False)
-    except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
-        return None
-    return record if store == caller_execution.store.store_id else None
 
 
 async def _record_spawn(caller_key: str, child: Any) -> bool:

@@ -14,6 +14,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -33,13 +34,26 @@ from kiro_crew.apps.git_install import (
     validate_subdirectory,
 )
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, _read_installed
-from kiro_crew.cli_commands import _handle_app, _print_git_update_hint, _shell_quoted
+from kiro_crew.cli_commands import _handle_app, _print_git_update_hint
 from kiro_crew.cli_parser_agent import register_app_parser
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import default_timeout
 
 APP = "git-test-app"
 URL = "git@github.com:example/git-test-app.git"
+
+
+def _shell_quoted(path: str | Path) -> str:
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return shell_quoted(path)
+
+
+def _update_step() -> str:
+    """The hint's last step on this platform: the CLI verb, or the dashboard button."""
+    if hasattr(socket, "AF_UNIX"):
+        return f"then kirocrew app update {APP}"
+    return "then press Update (or Sync) on the app's page in the dashboard"
 
 
 def _write_app(folder: Path, name: str = APP) -> Path:
@@ -79,6 +93,29 @@ def _stub_clone(monkeypatch, layout, calls: list | None = None, branch: str = "m
 
     monkeypatch.setattr(git_install, "_run_clone", fake)
     monkeypatch.setattr(git_install, "_cloned_head", lambda _checkout: ("a" * 40, branch))
+
+
+class _FakeClone:
+    """A ``Popen`` stand-in whose ``wait`` answers from *outcomes* in turn."""
+
+    pid = 4242
+
+    def __init__(self, outcomes: list, events: list) -> None:
+        self._outcomes = outcomes
+        self._events = events
+
+    def wait(self, timeout=None):
+        self._events.append(("wait", timeout))
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _stub_popen(monkeypatch, outcomes: list, events: list | None = None) -> _FakeClone:
+    proc = _FakeClone(outcomes, [] if events is None else events)
+    monkeypatch.setattr(git_install.subprocess, "Popen", lambda *_a, **_k: proc)
+    return proc
 
 
 def _root_entries(home: Path) -> set[str]:
@@ -223,20 +260,56 @@ class TestCloneCommand:
     def test_a_failed_clone_says_to_check_the_operators_own_git(
         self, tmp_path, monkeypatch
     ) -> None:
-        monkeypatch.setattr(
-            git_install.subprocess,
-            "run",
-            lambda *a, **k: subprocess.CompletedProcess(a[0], 128),
-        )
+        _stub_popen(monkeypatch, [128])
         with pytest.raises(GitInstallError, match=r"exit 128.*`git clone`"):
             git_install._run_clone(URL, tmp_path / "dest", None)
 
-    def test_a_hung_clone_is_stopped(self, tmp_path, monkeypatch) -> None:
-        def hang(argv, **kwargs):
-            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-
-        monkeypatch.setattr(git_install.subprocess, "run", hang)
+    def test_a_hung_clone_has_its_tree_ended_and_waited_for(self, tmp_path, monkeypatch) -> None:
+        events: list = []
+        proc = _stub_popen(monkeypatch, [subprocess.TimeoutExpired("git", 600), -9], events)
+        monkeypatch.setattr(git_install, "kill_popen_tree", lambda p: events.append(("tree", p)))
         with pytest.raises(GitInstallError, match="did not finish"):
+            git_install._run_clone(URL, tmp_path / "dest", None)
+        assert events == [
+            ("wait", git_install.CLONE_TIMEOUT_S),
+            ("tree", proc),
+            ("wait", git_install._CLONE_EXIT_WAIT_S),
+        ]
+
+    def test_a_clone_that_outlives_the_first_wait_is_killed_again(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        events: list = []
+        expired = subprocess.TimeoutExpired("git", 10)
+        proc = _stub_popen(
+            monkeypatch, [subprocess.TimeoutExpired("git", 600), expired, -9], events
+        )
+        monkeypatch.setattr(git_install, "kill_popen_tree", lambda p: events.append(("tree", p)))
+        with pytest.raises(GitInstallError, match=r"10 minutes$"):
+            git_install._run_clone(URL, tmp_path / "dest", None)
+        assert events.count(("tree", proc)) == 2
+
+    def test_a_clone_that_never_exits_is_named_in_the_error(self, tmp_path, monkeypatch) -> None:
+        expired = subprocess.TimeoutExpired("git", 10)
+        _stub_popen(monkeypatch, [subprocess.TimeoutExpired("git", 600), expired, expired])
+        monkeypatch.setattr(git_install, "kill_popen_tree", lambda p: None)
+        with pytest.raises(GitInstallError, match=r"did not finish.*pid 4242\) is still running"):
+            git_install._run_clone(URL, tmp_path / "dest", None)
+
+    def test_an_interrupted_clone_has_its_tree_ended(self, tmp_path, monkeypatch) -> None:
+        events: list = []
+        proc = _stub_popen(monkeypatch, [KeyboardInterrupt(), -2], events)
+        monkeypatch.setattr(git_install, "kill_popen_tree", lambda p: events.append(("tree", p)))
+        with pytest.raises(KeyboardInterrupt):
+            git_install._run_clone(URL, tmp_path / "dest", None)
+        assert ("tree", proc) in events
+
+    def test_a_missing_git_binary_says_git_is_needed(self, tmp_path, monkeypatch) -> None:
+        def missing(*_a, **_k):
+            raise FileNotFoundError("git")
+
+        monkeypatch.setattr(git_install.subprocess, "Popen", missing)
+        with pytest.raises(GitInstallError, match="needs git"):
             git_install._run_clone(URL, tmp_path / "dest", None)
 
 
@@ -349,10 +422,24 @@ class TestFetch:
         (existing / "kept.txt").write_text("kept", encoding="utf-8")
         monkeypatch.setattr(git_install, "get_app", lambda name: {"name": name})
         _stub_clone(monkeypatch, _write_app)
-        with pytest.raises(GitInstallError, match=f"kirocrew app update {APP}"):
+        with pytest.raises(GitInstallError, match="is already installed; update it") as raised:
             fetch_app_from_git(URL)
+        if hasattr(socket, "AF_UNIX"):
+            assert f"`kirocrew app update {APP}`, or uninstall it first" in str(raised.value)
         assert (existing / "kept.txt").is_file()
         assert _root_entries(home) == {existing.name}
+
+    def test_with_no_unix_socket_an_installed_app_names_the_dashboard_button(
+        self, home, monkeypatch
+    ) -> None:
+        # Native Windows: `kirocrew app update` refuses there, so the refusal must not name it.
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+        monkeypatch.setattr(git_install, "get_app", lambda name: {"name": name})
+        _stub_clone(monkeypatch, _write_app)
+        with pytest.raises(GitInstallError) as raised:
+            fetch_app_from_git(URL)
+        assert "kirocrew app update" not in str(raised.value)
+        assert "pressing Update (or Sync) on the app's page in the dashboard" in str(raised.value)
 
     def test_a_failed_clone_leaves_nothing(self, home, monkeypatch) -> None:
         def fail(dest: Path) -> None:
@@ -363,6 +450,22 @@ class TestFetch:
         with pytest.raises(GitInstallError, match="exit 128"):
             fetch_app_from_git(URL)
         assert _root_entries(home) == set()
+
+    def test_a_clone_that_cannot_be_removed_is_named_in_the_refusal(
+        self, home, monkeypatch
+    ) -> None:
+        def fail(dest: Path) -> None:
+            raise GitInstallError("git clone did not finish within 10 minutes")
+
+        _stub_clone(monkeypatch, fail)
+        monkeypatch.setattr(git_install, "rmtree_force", lambda _path: False)
+        with pytest.raises(GitInstallError) as raised:
+            fetch_app_from_git(URL)
+        (left,) = _root_entries(home)
+        assert "did not finish" in str(raised.value)
+        assert f"{home / git_install.GIT_CHECKOUTS_DIRNAME / left} could not be removed" in str(
+            raised.value
+        )
 
     def test_an_invalid_app_name_leaves_nothing(self, home, monkeypatch) -> None:
         _stub_clone(monkeypatch, lambda dest: _write_app(dest, name="../escape"))
@@ -475,7 +578,7 @@ class TestCli:
         out = capsys.readouterr().out
         assert f"Cloning {URL}" in out
         assert f"kirocrew app enable {APP}" in out
-        assert f"git -C {checkout} pull, then kirocrew app update {APP}" in out
+        assert f"git -C {_shell_quoted(checkout)} pull, {_update_step()}" in out
 
     def test_hands_the_cloned_folder_to_a_running_gateway(self, cli, monkeypatch, capsys) -> None:
         sent: list[str] = []
@@ -489,7 +592,7 @@ class TestCli:
         [checkout] = (cli / git_install.GIT_CHECKOUTS_DIRNAME).iterdir()
         assert sent == [str(checkout / "app")]
         assert _read_installed(APP) is None
-        assert f"kirocrew app update {APP}" in capsys.readouterr().out
+        assert _update_step() in capsys.readouterr().out
 
     def test_a_tag_install_says_how_to_move_the_tag(self, cli, monkeypatch, capsys) -> None:
         _stub_clone(monkeypatch, lambda dest: _write_app(dest / "app"), branch="")
@@ -499,8 +602,9 @@ class TestCli:
         _handle_app(_parse(["app", "install", URL, "--ref", "v1"]))
         [checkout] = (cli / git_install.GIT_CHECKOUTS_DIRNAME).iterdir()
         out = capsys.readouterr().out
-        assert f"git -C {checkout} fetch --depth 1 origin tag <tag>" in out
-        assert f"git -C {checkout} checkout <tag>, then kirocrew app update {APP}" in out
+        shown = _shell_quoted(checkout)
+        assert f"git -C {shown} fetch --depth 1 origin tag <tag>" in out
+        assert f"git -C {shown} checkout <tag>, {_update_step()}" in out
         assert " pull," not in out
 
     @pytest.mark.skipif(os.sep != "/", reason="a control character is not a Windows name")
@@ -534,6 +638,21 @@ class TestCli:
         quoted = _shell_quoted(str(checkout))
         assert quoted != str(checkout)
         assert out.count(f"git -C {quoted} ") == (1 if branch else 2)
+
+    @pytest.mark.parametrize("branch", ["main", ""])
+    def test_with_no_unix_socket_the_hint_names_the_dashboard_button(
+        self, tmp_path, monkeypatch, capsys, branch: str
+    ) -> None:
+        # Native Windows: `kirocrew app update` refuses there, so the hint must not name it.
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+        checkout = tmp_path / "my-app-x1"
+        fetched = git_install.FetchedApp(
+            name=APP, checkout=checkout, app_dir=checkout, commit="", branch=branch
+        )
+        _print_git_update_hint(fetched)
+        out = capsys.readouterr().out
+        assert "kirocrew app update" not in out
+        assert out.count("then press Update (or Sync) on the app's page in the dashboard") == 1
 
     @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX shell quoting")
     def test_a_quoted_checkout_splits_back_to_one_argument(self, tmp_path) -> None:

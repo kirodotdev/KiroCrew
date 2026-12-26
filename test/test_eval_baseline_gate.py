@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -24,6 +24,7 @@ from kiro_crew import cli_parser_admin
 from kiro_crew.acp.types import AcpEvent as LLMEvent
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.eval import baseline
+from kiro_crew.eval.judge import JudgeVerdict
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 from kiro_crew.testing.links import make_dir_link
 
@@ -102,7 +103,6 @@ def replies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with (
         patch.object(KiroCrewConfig, "load", return_value=KiroCrewConfig()),
         patch("kiro_crew.cli_commands.build_provider_factory", return_value=factory),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
     ):
         yield script
 
@@ -200,11 +200,11 @@ class TestTheGate:
         assert "Regression" not in capsys.readouterr().out
 
     @pytest.mark.asyncio
-    async def test_a_scenario_that_passed_before_and_fails_at_the_same_score_exits_1(
+    async def test_a_turn_that_errors_lowers_the_score_and_is_a_regression(
         self, tmp_path: Path, replies: list[str], capsys: pytest.CaptureFixture[str]
     ) -> None:
-        # Turn one holds its assertion and turn two errors, which records no assertion
-        # result, so the score stays 1/1 = 1.00 while the scenario fails.
+        # Turn one holds its assertion and turn two errors, which fails the assertion it
+        # would have checked, so the score falls to 1/2 = 0.50 against a saved 1.00.
         doc = {
             "name": "alpha",
             "sessions": [
@@ -224,7 +224,7 @@ class TestTheGate:
                 baseline=str(_baseline(tmp_path, alpha="2/2")),
             )
         assert exc.value.code == 1
-        assert "no worse than the baseline" not in capsys.readouterr().out
+        assert "Regression: alpha: 1.00 -> 0.50 (allowed drop 0.00)" in capsys.readouterr().out
 
     @pytest.mark.asyncio
     async def test_a_failure_the_baseline_has_no_score_for_still_exits_1(
@@ -322,6 +322,16 @@ class TestAnUnusableBaselineKeepsMainsOutcome:
             pytest.param('{"scenarios": []}', "it is not an eval result file", id="no-scores"),
             pytest.param('{"scenarios": [{"name": "alpha"}]}', "it is not an eval", id="no-score"),
             pytest.param("[" * 5000, "it is not an eval result file", id="deeply-nested"),
+            pytest.param('{"summary": []}', "it is not an eval result file", id="tasks-summary"),
+            pytest.param(
+                '{"scenarios": [{"not_evaluated": true}]}', "it is not an eval", id="unnamed"
+            ),
+            pytest.param(
+                '{"scenarios": [{"name": "beta", "not_evaluated": true},'
+                ' {"name": "alpha", "assertions": "1/?"}]}',
+                "it is not an eval result file",
+                id="unevaluated-beside-unreadable",
+            ),
         ],
     )
     async def test_one_warning_names_the_file_and_the_reason_class(
@@ -474,6 +484,133 @@ class TestMaxDrop:
         replies.append("ok")
         await _run(eval_dir=str(_scenarios(tmp_path, _doc("alpha", ["ok"]))), max_drop="0.1")
         assert capsys.readouterr().err.count("--max-drop ignored: it needs --baseline") == 1
+
+
+def _judge_only(name: str) -> dict[str, Any]:
+    """A one-turn scenario whose only assertion is a judge one."""
+    turns = [{"user": "say it", "assertions": [{"type": "judge", "value": "is kind"}]}]
+    return {"name": name, "sessions": [{"name": "only", "turns": turns}]}
+
+
+async def _saved_run_without_judge(
+    tmp_path: Path, replies: list[str], folder: Path, turns: int
+) -> Path:
+    """Run *folder* once without --judge; return a copy of the eval_<ts>.json it wrote."""
+    replies.extend(["ok"] * turns)
+    with pytest.raises(SystemExit):  # its judge-only scenario is not evaluated
+        await _run(eval_dir=str(folder))
+    main = tmp_path / "main.json"
+    main.write_bytes(next((tmp_path / "eval_results").glob("eval_*.json")).read_bytes())
+    return main
+
+
+def _passing_judge() -> Any:
+    """Stand in for LLMJudge: every judge assertion scores 5 of 5."""
+    judge = MagicMock(pass_threshold=3.0, start=AsyncMock(), shutdown=AsyncMock())
+    judge.judge_turn = AsyncMock(return_value=JudgeVerdict(score=5, reason="fine"))
+    return patch("kiro_crew.cli_commands.LLMJudge", return_value=judge)
+
+
+class TestNotEvaluated:
+    """A scenario whose only assertions are judge ones checks nothing without --judge."""
+
+    @pytest.mark.asyncio
+    async def test_it_is_never_a_pass_and_exits_1(
+        self, tmp_path: Path, replies: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        replies.append("ok")
+        with pytest.raises(SystemExit) as exc:
+            await _run(eval_dir=str(_scenarios(tmp_path, _judge_only("alpha"))))
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "## SKIP alpha" in out and "## PASS alpha" not in out
+        assert "Overall: 0/1 scenarios passed, 1 not evaluated" in out
+        saved = json.loads(next((tmp_path / "eval_results").glob("*.json")).read_text("utf-8"))
+        row = saved["scenarios"][0]
+        assert (row["passed"], row["assertions"], row["not_run"]) == (False, "0/0", 1)
+        assert row["not_evaluated"] is True
+        assert baseline.scenario_score(row) is None
+
+    @pytest.mark.asyncio
+    async def test_against_a_baseline_that_scored_it_it_is_a_regression(
+        self, tmp_path: Path, replies: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        replies.append("ok")
+        target = tmp_path / "eval.xml"
+        with pytest.raises(SystemExit):
+            await _run(
+                eval_dir=str(_scenarios(tmp_path, _judge_only("alpha"))),
+                baseline=str(_baseline(tmp_path, alpha="1/1")),
+                junit=str(target),
+            )
+        out = capsys.readouterr().out
+        assert "Regression: alpha: 1.00 -> not evaluated" in out
+        assert "Not compared: alpha" not in out
+        text = target.read_text(encoding="utf-8")
+        assert 'failures="1"' in text and "<skipped" not in text
+        assert 'message="not evaluated; the baseline scored 1.00"' in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("judge", [False, True], ids=["again-without-judge", "with-judge"])
+    async def test_a_baseline_that_did_not_evaluate_it_says_so_not_that_it_is_missing(
+        self, judge: bool, tmp_path: Path, replies: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        folder = _scenarios(tmp_path, _doc("alpha", ["ok"]), _judge_only("beta"))
+        main = await _saved_run_without_judge(tmp_path, replies, folder, turns=2)
+        replies.extend(["ok", "ok"])
+        with _passing_judge():
+            if judge:  # beta passes now, so the run exits 0
+                await _run(eval_dir=str(folder), baseline=str(main), judge=judge)
+            else:
+                with pytest.raises(SystemExit) as exc:
+                    await _run(eval_dir=str(folder), baseline=str(main), judge=judge)
+                assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert ("## PASS beta" if judge else "## SKIP beta") in out
+        assert "Not compared: beta (not evaluated in the baseline)" in out
+        assert "(not in the baseline)" not in out and "Regression" not in out
+
+    @pytest.mark.asyncio
+    async def test_a_baseline_that_evaluated_nothing_is_not_called_not_a_result_file(
+        self, tmp_path: Path, replies: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        folder = _scenarios(tmp_path, _judge_only("beta"))
+        main = await _saved_run_without_judge(tmp_path, replies, folder, turns=1)
+        replies.append("ok")
+        with _passing_judge():
+            await _run(eval_dir=str(folder), baseline=str(main), judge=True)
+        err = capsys.readouterr().err
+        assert "--baseline main.json ignored: none of its scenarios was evaluated." in err
+        assert "not an eval result file" not in err
+
+    @pytest.mark.asyncio
+    async def test_junit_skips_it_when_nothing_scored_it_before(
+        self, tmp_path: Path, replies: list[str]
+    ) -> None:
+        replies.extend(["ok", "ok"])
+        target = tmp_path / "eval.xml"
+        with pytest.raises(SystemExit):
+            await _run(
+                eval_dir=str(_scenarios(tmp_path, _judge_only("a"), _doc("b", ["ok"]))),
+                junit=str(target),
+            )
+        text = target.read_text(encoding="utf-8")
+        assert 'tests="2" failures="0" skipped="1"' in text
+        assert '<skipped message="1 judge assertion(s) not checked without --judge"/>' in text
+
+    @pytest.mark.asyncio
+    async def test_an_errored_one_is_a_failure_not_a_skip(
+        self, tmp_path: Path, replies: list[str]
+    ) -> None:
+        replies.append(_BROKEN_TURN)
+        target = tmp_path / "eval.xml"
+        with pytest.raises(SystemExit):
+            await _run(eval_dir=str(_scenarios(tmp_path, _judge_only("alpha"))), junit=str(target))
+        saved = json.loads(next((tmp_path / "eval_results").glob("*.json")).read_text("utf-8"))
+        row = saved["scenarios"][0]
+        assert "not_evaluated" not in row and baseline.scenario_score(row) == 0.0
+        text = target.read_text(encoding="utf-8")
+        assert 'failures="1"' in text and "<skipped" not in text
 
 
 class TestJunit:
@@ -731,6 +868,9 @@ class TestScores:
             ({"passed": False, "assertions": "x/y"}, 0.0),
             ({"passed": False, "assertions": "1" * 40 + "/3"}, 0.0),
             ({"assertions": "1/2"}, 0.5),
+            ({"passed": False, "assertions": "0/0", "not_run": 2, "not_evaluated": True}, None),
+            ({"passed": False, "assertions": "0/0", "not_run": 2}, 0.0),
+            ({"passed": False, "assertions": "1/2", "not_run": 1}, 0.5),
             ({"name": "n"}, None),
             ("text", None),
         ],

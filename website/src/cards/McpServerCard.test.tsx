@@ -1,10 +1,11 @@
 /**
  * The `mcp.server` card: an agent's ask to add, change or remove an MCP server.
  * Its title names the action and the server in the reader's language, its
- * buttons are Apply and Cancel, its reason row reads Why, and its options
+ * buttons are Apply (Add <server> to this project for a project add) and Cancel, its reason row reads Why, and its options
  * re-preview the card: Share this server with other chats and Bots (with Learn
  * more, offered only for a server that is safe to share, ticked on an add card)
- * and Restart open chats to use it.
+ * and Restart open chats to use it, with a cost line when Apply restarts open
+ * chats whatever that box says.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -57,6 +58,13 @@ describe('mcp.server card', () => {
     expect(spec.primary()).toBe('Apply')
     expect(spec.decline?.()).toBe('Cancel')
     expect(spec.reasonLabel?.()).toBe('Why')
+  })
+
+  it('names a project add button by what it adds where', () => {
+    const card = serverCard({
+      params: { ...params, target: 'project', project_folder: '/w/app', project_file: '.kiro/settings/mcp.json' },
+    })
+    expect(CARD_REGISTRY['mcp.server'].primary(card)).toBe('Add weather to this project')
   })
 
   it('draws the sharing offer as its option, not as a change line', () => {
@@ -113,6 +121,24 @@ describe('mcp.server card', () => {
     renderOptions(serverCard({ changes: [offer(true)] }), preview)
     fireEvent.click(screen.getByTestId('change-card-mcp-share-box'))
     expect(preview).toHaveBeenLastCalledWith({ ...params, share: false })
+  })
+
+  const step = (path: string, body: unknown = {}) => ({ method: 'POST', path, body })
+  const stub = (on: boolean) => step('/api/mcp-gateway/servers/stub', { name: 'weather', stub: on })
+  const write = step('/api/mcp/custom')
+  const restart = step('/api/sessions/restart')
+  it.each([
+    ['a sharing add with the restart box ticked', true, [write, stub(true), restart], true],
+    ['a sharing add with the restart box unticked', false, [write, stub(true)], true],
+    ['a stop-sharing card with the restart box unticked', false, [write, stub(false), restart], true],
+    ['an add kept per chat with the restart box ticked', true, [write, stub(false), restart], false],
+    ['an add kept per chat with the restart box unticked', false, [write, stub(false)], false],
+  ])('names what Apply restarts on %s only when the plan restarts chats anyway', (_, useNow, apply, shown) => {
+    renderOptions(serverCard({ params: { ...params, use_now: useNow }, plan: { apply, undo: null } }))
+    const line = screen.queryByTestId('change-card-mcp-restart-cost')
+    expect(line?.textContent ?? null).toBe(shown
+      ? 'Because this server is shared, or stops being shared, pressing Apply restarts your open chats, even with the restart box unticked. A busy chat restarts when its reply ends.'
+      : null)
   })
 
   it('cannot be changed once the card is applied', () => {

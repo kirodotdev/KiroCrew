@@ -28,10 +28,11 @@ import stat as _stat
 import threading
 import time
 from datetime import date as _date
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import (
     FTS5_UNAVAILABLE_HINT,
     fts5_available,
@@ -41,9 +42,10 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
+from kiro_crew.messaging.split import cut_head_fence_safe
 from kiro_crew.metrics.db_metrics import timed, timed_query
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.platform_compat import IS_POSIX, restrict_to_owner
@@ -72,6 +74,20 @@ PROJECTS_FILE = "projects.md"
 
 _DEFAULT_PREFERENCES = "# User Preferences\n\n<!-- Learned from conversations -->\n"
 _DEFAULT_PROJECTS = "# Active Projects\n\n<!-- Current work context -->\n"
+
+
+def _entry_starts(content: str) -> list[int]:
+    """Offsets of the ``#### HH:MM %Z`` stamp lines ``append_history`` wrote.
+
+    A ``#### Findings`` line inside an entry is body text, not a boundary.
+    """
+    starts: list[int] = []
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        if is_history_stamp(line.rstrip("\r\n")):
+            starts.append(pos)
+        pos += len(line)
+    return starts
 
 
 # Explicit history readers can stat and read many daily files. The assembled
@@ -151,16 +167,21 @@ def legacy_memory_present() -> bool:
 
     Shared by the /api/memory/stats handler and the gateway's boot-time
     auto-migration so both agree on what "there is something to migrate" means:
-    any ``- `` bullet in preferences.md/projects.md, any ``history/*.md`` file,
-    or a non-trivial ``lessons.jsonl``.
+    any ``- `` bullet in preferences.md/projects.md (read ``utf-8-sig``, so a BOM
+    hides no bullet), either file when it is not UTF-8 text (a UTF-16 save: the
+    migration skips it with a warning naming it), any ``history/*.md`` file, or a
+    non-trivial ``lessons.jsonl``.
     """
     md = memory_dir()
     for name in (PREFERENCES_FILE, PROJECTS_FILE):
         f = md / name
-        if f.is_file() and any(
-            line.strip().startswith("- ")
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
-        ):
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return True
+        if any(line.strip().startswith("- ") for line in text.splitlines()):
             return True
     history = md / HISTORY_DIR_NAME
     if history.is_dir() and any(history.glob("*.md")):
@@ -207,9 +228,13 @@ def normalize_projects_document(content: str, *, today: str) -> str:
 
 
 def _cap_text(text: str, limit: int) -> str:
-    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged."""
+    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged.
+
+    A cut inside a code block closes that block, so the marker is not read as code.
+    """
     if len(text) > limit:
-        return text[:limit] + f"\n…[truncated] ({len(text) - limit} chars omitted)"
+        kept, carried = cut_head_fence_safe(text, limit)
+        return kept + f"\n…[truncated] ({len(text) - carried} chars omitted)"
     return text
 
 
@@ -241,6 +266,62 @@ def _normalize_newlines(text: str) -> str:
     same universal-newline shape ``read_text`` produces on every platform.
     """
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _unencodable_name(path: Path) -> str | None:
+    """*path* spelled in ASCII escapes when it cannot be bound to SQLite, else ``None``.
+
+    A file name whose bytes are not valid UTF-8 (``notes-caf\\xe9.md``) reaches Python
+    with a lone surrogate, and sqlite3 refuses to encode that as a bound parameter.
+    The escaped spelling (a quoted ``ascii()`` repr) is the only one safe to log: a raw
+    surrogate in a log record breaks the handler that writes it, and a newline in a
+    hand-made name would start a second log line.
+    """
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return ascii(str(path))
+    return None
+
+
+def memory_zone(*, refresh: bool = True) -> tzinfo | None:
+    """The zone memory names its history days in: the ``[CURRENT DATE]`` zone.
+
+    That is ``KiroCrewConfig.timezone``, else the host zone as last detected, so a
+    history day and its stamps are the day and time the agent is told even on a
+    UTC host or after a host zone change. ``None`` when neither names a zone that
+    loads (no setting and the host zone not yet detected, or a zone that cannot be
+    loaded): the caller then uses the process's local time, as it always did.
+
+    Finding the zone can read the host's zone files (a stale host zone is read
+    again) and load a zone file. ``refresh=False`` reads only the host zone
+    already published, for a caller that holds a lock and found the zone once,
+    with ``refresh`` on, before taking it.
+    """
+    from zoneinfo import ZoneInfo
+
+    from kiro_crew import cron as seams  # imports kiro_crew.cron, which holds the patched names
+    from kiro_crew import host_timezone
+
+    if refresh:
+        name = seams.resolve_timezone_name()
+    else:
+        name = (seams.published_config_timezone() or "").strip()
+        if not name or host_timezone.is_local_timezone(name):
+            # The last zone published, whatever the wall clock says.
+            name = host_timezone.host_timezone_at(float("inf"))
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return None
+
+
+def memory_now() -> datetime:
+    """Now, aware, in :func:`memory_zone` (the process's local zone when it is None)."""
+    zone = memory_zone()
+    return datetime.now(zone).astimezone(zone)
 
 
 class MemoryStore:
@@ -481,7 +562,7 @@ class MemoryStore:
         Locking and ``expected_baseline`` (compare-and-swap) semantics: see
         :meth:`write_preferences`.
         """
-        full = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
+        full = normalize_projects_document(content, today=memory_now().strftime("%Y-%m-%d"))
         with self._files.lock(self._memory_dir):
             if not self._files.replace_if(self._projects_file, full, base=expected_baseline):
                 return False
@@ -499,7 +580,7 @@ class MemoryStore:
             raise ValueError("A validated member profile target is required")
         if filename == "projects.md":
             normalized = normalize_projects_document(
-                content, today=datetime.now().strftime("%Y-%m-%d")
+                content, today=memory_now().strftime("%Y-%m-%d")
             )
             target = self._projects_file
         else:
@@ -545,7 +626,7 @@ class MemoryStore:
     # ── Daily History ──
 
     def _today_history_file(self) -> Path:
-        date = datetime.now().strftime("%Y-%m-%d")
+        date = memory_now().strftime("%Y-%m-%d")
         return self._history_dir / f"{date}.md"
 
     @named_store_operation
@@ -564,8 +645,11 @@ class MemoryStore:
         if self._memory_version == 2:
             self._member_store().append_history(entry)
             return
-        path = self._today_history_file()
-        timestamp = datetime.now().astimezone().strftime("%H:%M %Z")
+        # One reading for the file, its header and the stamp, before the lock:
+        # finding the zone can read the host's zone files.
+        now = memory_now()
+        path = self._history_dir / f"{now.strftime('%Y-%m-%d')}.md"
+        timestamp = now.strftime("%H:%M %Z")
 
         with self._files.lock(self._history_dir):
             # The leaf link / lone-inode admission is part of reading a file
@@ -573,7 +657,7 @@ class MemoryStore:
             # ``read_text_for_rewrite`` with the rest of the read hardening.
             content = self._files.read_text_for_rewrite(path)
             if not content:
-                date = datetime.now().strftime("%Y-%m-%d")
+                date = now.strftime("%Y-%m-%d")
                 content = f"# {date}\n"
 
             content += f"\n#### {timestamp}\n{entry.strip()}\n"
@@ -611,7 +695,10 @@ class MemoryStore:
             return self._member_store().replace_today_history(
                 content, expected_baseline=expected_baseline, validate_current=validate_current
             )
+        # Before the lock: finding the zone can read the host's zone files. The
+        # comparison window ends on the day of the file this edit replaces.
         path = self._today_history_file()
+        today = _date.fromisoformat(path.stem)
         wrote = False
         try:
             with self._files.lock(self._history_dir):
@@ -629,7 +716,7 @@ class MemoryStore:
                 # edit baseline so hidden or unreadable bytes can never be
                 # overwritten, regardless of the displayed history scope.
                 validate_current(current_today)
-                current = self._read_recent_history_uncached(14, datetime.now().date())
+                current = self._read_recent_history_uncached(14, today)
                 if current != expected_baseline:
                     logger.info(
                         "Skipping stale history write: recent history changed since the "
@@ -659,7 +746,7 @@ class MemoryStore:
         require_memory_ready(self._memory_store_name)
         if self._memory_version == 2:
             return 0
-        cutoff = datetime.now().date() - timedelta(days=keep_days)
+        cutoff = memory_now().date() - timedelta(days=keep_days)
         deleted = 0
         # ``glob`` answers empty for a missing directory, so the pre-check the old
         # code needed is now the implementation's business -- which matters because
@@ -714,7 +801,7 @@ class MemoryStore:
         self._read_recent_history_v1(days, warm=True)
 
     def _read_recent_history_v1(self, days: int, *, warm: bool) -> str:
-        today = datetime.now().date()
+        today = memory_now().date()
         today_iso = today.strftime("%Y-%m-%d")
         if not warm:
             cached = self._history_cache.get(days)
@@ -822,18 +909,20 @@ class MemoryStore:
             elif i < 61:
                 parts.append(self._summarize_day(content))
             else:
-                n = content.count("####")
+                n = len(_entry_starts(content))
                 parts.append(f"# {day.strftime('%Y-%m-%d')}\n_{n} conversation(s)_")
         return "\n\n".join(parts)
 
     @staticmethod
     def _summarize_day(content: str) -> str:
         """Extract header + first entry from a daily history file."""
-        sections = content.split("####")
-        header = sections[0].strip()
-        first = sections[1].strip() if len(sections) > 1 else ""
+        starts = _entry_starts(content)
+        if not starts:
+            return content.strip()
+        header = content[: starts[0]].strip()
+        first = content[starts[0] + len("####") : starts[1] if len(starts) > 1 else None].strip()
         result = header + ("\n#### " + first if first else "")
-        n_more = len(sections) - 2
+        n_more = len(starts) - 1
         if n_more > 0:
             result += f"\n_…{n_more} more entries_"
         return result
@@ -1008,7 +1097,7 @@ class MemoryStore:
         if self._memory_version == 1:
             try:
                 history = self._read_recent_history_uncached(
-                    days, datetime.now().date(), lookback_days=days
+                    days, memory_now().date(), lookback_days=days
                 )
             except OSError:
                 # The per-day read skips a single unreadable day file itself;
@@ -1029,7 +1118,7 @@ class MemoryStore:
             entries.extend(
                 (entry["date"], entry["content"])
                 for entry in reversed(
-                    self.read_history_entries(since=_date.today() - timedelta(days=days - 1))
+                    self.read_history_entries(since=memory_now().date() - timedelta(days=days - 1))
                 )
             )
         lines = ["[Memory activity index — reference data; use these names with memory_recall]\n"]
@@ -1159,13 +1248,11 @@ class MemoryStore:
     # Each activity section is spelled once here; get_context and
     # get_activity_context both assemble their block from these.
 
-    def _projects_section(
-        self, cap: int, gate: Callable[[str, str, int], str] | None = None
-    ) -> str:
+    def _projects_section(self, cap: int, gate: Callable[[str], str] | None = None) -> str:
         """The ``## Active Projects`` section, or "" when the file is default.
 
         *gate* is the activity block's relevance gate (``get_activity_context``):
-        it takes ``("projects", text, cap)`` and returns the text to cap.
+        it takes the file's text and returns the text to cap.
 
         This is a startup INJECTION read, not a read-modify-write baseline, so
         it goes through :meth:`_guarded_entry` rather than :meth:`read_projects`:
@@ -1188,7 +1275,7 @@ class MemoryStore:
         if not projects.strip() or projects.strip() == _DEFAULT_PROJECTS.strip():
             return ""
         if gate is not None:
-            projects = gate("projects", projects, cap)
+            projects = gate(projects)
             if not projects.strip():
                 return ""
         return (
@@ -1197,10 +1284,10 @@ class MemoryStore:
             f"{_cap_text(projects, cap)}"
         )
 
-    def _history_section(self, cap: int, gate: Callable[[str, str, int], str] | None = None) -> str:
+    def _history_section(self, cap: int, gate: Callable[[str], str] | None = None) -> str:
         """The ``## Recent History`` section over 14 days, or "" when empty.
 
-        *gate* works as in :meth:`_projects_section`, named ``"history"``.
+        *gate* works as in :meth:`_projects_section`.
         """
         try:
             history = self.read_recent_history(days=14)
@@ -1214,7 +1301,7 @@ class MemoryStore:
         if not history.strip():
             return ""
         if gate is not None:
-            history = gate("history", history, cap)
+            history = gate(history)
             if not history.strip():
                 return ""
         history_scope = (
@@ -1264,25 +1351,18 @@ class MemoryStore:
         (:mod:`kiro_crew.memory_relevance_rule`). With a request, ``enforce``
         keeps only the projects and history sections that share a significant
         token with it, and gates task facts the same way the private store
-        does; ``shadow`` keeps today's block and records the section ids and
-        fact keys that would change. Without a request nothing is gated.
+        does. Without a request nothing is gated.
         """
-        from kiro_crew import injection_receipts
         from kiro_crew import memory_relevance_rule as _relevance_rule
         from kiro_crew.config.memory_sections import relevance_rule_mode_from
 
         mode = relevance_rule_mode_from(relevance_rule)
-        gate: Callable[[str, str, int], str] | None = None
-        add: list[str] = []
-        drop: list[str] = []
+        gate: Callable[[str], str] | None = None
         if mode != _relevance_rule.MODE_OFF and query:
             tokens = _relevance_rule.request_tokens(query)
 
-            def _gate(name: str, text: str, cap: int) -> str:
-                kept, would_add, would_drop = _relevance_rule.gate_document(name, text, tokens, cap)
-                add.extend(would_add)
-                drop.extend(would_drop)
-                return kept if mode == _relevance_rule.MODE_ENFORCE else text
+            def _gate(text: str) -> str:
+                return _relevance_rule.gate_document(text, tokens)
 
             gate = _gate
 
@@ -1294,16 +1374,6 @@ class MemoryStore:
             )
             if section
         ]
-        if gate is not None:
-            shadow = mode == _relevance_rule.MODE_SHADOW
-            injection_receipts.record_stage(
-                injection_receipts.RELEVANCE_RULE,
-                mode=mode,
-                policy=_relevance_rule.POLICY_VERSION,
-                would_add=add if shadow else (),
-                would_drop=drop if shadow else (),
-                part=_relevance_rule.PART_ACTIVITY,
-            )
 
         # Facts and episodes are relevance-ranked against the request. Without a
         # request (the eval runner, a bare session open) there is nothing to rank
@@ -1546,6 +1616,8 @@ class MemoryStore:
                 unread = True
                 logger.debug("FTS drift scan: history glob failed; fixed only", exc_info=True)
             for path in paths:
+                if _unencodable_name(path) is not None:
+                    continue  # rebuild_index skips it too, so it has no row to drift from
                 path_str = str(path)
                 if path_str in self._index_stale:
                     continue  # already queued; the read happens under the catch-up lock
@@ -1617,6 +1689,11 @@ class MemoryStore:
 
         def _indexable(path: Path, *, require_present: bool) -> None:
             nonlocal refused
+            if (bad_name := _unencodable_name(path)) is not None:
+                # The index path is bound as UTF-8 text, so one name that is not
+                # would fail the whole transaction below. Skip just that file.
+                logger.warning("memory file %s has a non-UTF-8 name; skipped", bad_name)
+                return
             try:
                 text = self._files.read_text(path)
             except UnicodeDecodeError:
@@ -1710,6 +1787,44 @@ class MemoryStore:
             if conn is not None:
                 conn.close()
 
+    def notebook_is_empty(self) -> bool:
+        """Whether no notebook source file exists on disk (V1): nothing to index, not a fault."""
+        fixed = (self._preferences_file, self._projects_file)
+        return not any(self._files.exists(path) for path in fixed) and not any(
+            True for _ in self._files.glob(self._history_dir, "*.md")
+        )
+
+    @named_store_operation
+    def catch_up_index(self) -> None:
+        """Bring the notebook index up to date with its files, by the catch-up
+        :meth:`search` runs first, so a file edited on disk is read as it is now.
+
+        Raises when a path is still stale afterwards: its row differs from the file, so
+        reading the index would answer from text the file does not hold. V1 only.
+        """
+        require_memory_ready(self._memory_store_name)
+        if self._memory_version == 2:
+            raise ValueError("The notebook index belongs to a V1 store.")
+        self._mark_ondisk_drift_stale()
+        if self._index_stale:
+            self._catch_up_stale_index()
+        if self._index_stale:
+            raise ValueError("The notebook index is behind its files.")
+
+    def iter_index_documents(self) -> Iterator[tuple[str, str]]:
+        """Every indexed notebook document as ``(path, content)``, read a few at a time on
+        one connection, so only those few are held. Raises when the index cannot be
+        read; no documents is a notebook with no files, never a failed read. Run
+        :meth:`catch_up_index` first. V1 only."""
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
+
     @named_store_operation
     def search(
         self, query: str, limit: int = 5, *, match_any: bool = False, strict: bool = False
@@ -1752,20 +1867,39 @@ class MemoryStore:
                     terms = sorted(recall_terms(query))
                     if not terms:
                         return []
+                    # The terms are NFKC + casefold; unicode61 and lower() are not
+                    # ("Straße" stays "straße", "ｶﾀ" stays half-width), so each term
+                    # also matches the words the question spells it with, as one
+                    # alternative, and a snippet opens at whichever comes first.
+                    spellings = recall_spellings(query)
                     conn = self._get_db()
                     # unicode61 stores original Chinese runs. Query its content
                     # with CJK pairs without rebuilding or adding another index.
+                    # It also cuts an Indic word at each vowel sign, so the word's
+                    # phrase would match any page with its consonants in a row
+                    # ("डेटा" in "डिटेल"), and a text match any word that holds it
+                    # ("दिन" in "दिनों"): an Indic term is matched against the
+                    # page's own terms, as member memory matches a row's.
+                    conn.create_function("holds_term", 2, memory_v2.holds_term, deterministic=True)
                     expressions = []
                     parameters = []
+                    indic = set()
                     for term in terms:
+                        spelled = [term, *sorted(spellings.get(term, ()))]
                         if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", term):
-                            expressions.append("(instr(lower(content), ?) > 0)")
+                            checks = " OR ".join(["instr(lower(content), ?) > 0"] * len(spelled))
+                            expressions.append(f"({checks})")
+                            parameters.extend(spelled)
+                        elif memory_v2.is_indic_term(term):
+                            indic.add(term)
+                            expressions.append("holds_term(content, ?)")
                             parameters.append(term)
                         else:
                             expressions.append(
                                 "(rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?))"
                             )
-                            parameters.append("content : " + fts5_quote_tokens(term)[0])
+                            words = " OR ".join(fts5_quote_tokens(" ".join(spelled)))
+                            parameters.append(f"content : ({words})")
                     score = " + ".join(expressions)
                     # Majority coverage first. A natural question carries many
                     # task terms ("Why did we pick Terraform for Quartz?
@@ -1787,9 +1921,20 @@ class MemoryStore:
                     matched = cursor.fetchall()
                     if any(hits >= majority for _, _, hits in matched):
                         matched = [row for row in matched if row[2] >= majority]
+                    needles = [
+                        *(term for term in terms if term not in indic),
+                        *(
+                            w.lower()
+                            for t, words in spellings.items()
+                            if t not in indic
+                            for w in words
+                        ),
+                    ]
                     results = []
                     for path, content, hits in matched:
-                        positions = [content.lower().find(term) for term in terms]
+                        positions = [content.lower().find(needle) for needle in needles]
+                        if indic:
+                            positions.append(memory_v2.indic_word_at(content, indic))
                         start = max(0, min((p for p in positions if p >= 0), default=0) - 120)
                         snippet = content[start : start + 1000]
                         results.append(
@@ -1804,6 +1949,9 @@ class MemoryStore:
                     # its file was admitted, so "decided" still counts for "decide".
                     shown = sqlite3.connect(":memory:")
                     try:
+                        shown.create_function(
+                            "holds_term", 2, memory_v2.holds_term, deterministic=True
+                        )
                         shown.execute(
                             "CREATE VIRTUAL TABLE memory_fts USING fts5("
                             "path, content, tokenize='porter unicode61')"

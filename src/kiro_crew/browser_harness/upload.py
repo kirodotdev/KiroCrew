@@ -17,9 +17,13 @@ files; a leading ``~/`` is the user's home. ``via`` says how the page takes them
 Neither of the last two delivers into a frame from another page: a chooser that
 opens in one, or a drop point over one, is ``frame_refused``.
 
-A folder goes only to a drop zone, where the page gets its files under their paths
-inside it; an input or a chooser refuses one (``_fits``). A glob gives its matching
-files, as if each were listed.
+A folder goes to a drop zone, where the page gets its files under their paths inside
+it, or to a folder field (``webkitdirectory``, the walker's ``directory``), where each
+file's ``webkitRelativePath`` is ``<folder>/<path inside>``; a plain field and a
+chooser refuse one (``_fits``). The browser lists the staged folder into the field
+itself, and a field whose own ``input`` event never fires is
+``folder_field_unsupported``, nothing reported sent. A glob gives its matching files,
+as if each were listed.
 
 The gateway and the browser run outside the agent's sandbox, so a file the browser
 reads is one the agent itself might not be allowed to read. The op therefore never
@@ -35,7 +39,8 @@ most :data:`UPLOAD_MAX_BYTES`.
 Inside a folder or a glob's matches, dot entries, links and anything not a
 regular file are skipped (counted in ``skipped``), never followed; a protected file
 or folder refuses the whole call, naming that folder, never a child of it. With no
-card (a person's act site grant, ``OpContext.upload_grant_host``) a path in the strict
+card (a person's act site grant, or a chat that trusts all tools or that YOLO
+reaches: ``OpContext.upload_strict``) a path in the strict
 sandbox's hidden folders answers ``needs_card``, and the route asks on the card. One call is at most :data:`UPLOAD_MAX_TREE_FILES` files and
 :data:`UPLOAD_MAX_BYTES` together, and a folder walk reads at most
 :data:`UPLOAD_MAX_WALK` entries. Two delivered names that differ only by case are
@@ -67,7 +72,9 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import browser_host_trust
+from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness import pointer_ops
 from kiro_crew.browser_harness.frames import split_frame_ref
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
@@ -144,23 +151,30 @@ def _folded(path: str) -> str:
 #: the gateway's environment. Never sent without a card.
 _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev")
 
+#: gh's and gcloud's Windows folders, under ``%APPDATA%`` when it is an absolute path.
+_APPDATA_HIDDEN: tuple[str, ...] = ("GitHub CLI", "gcloud")
+
 
 def _strict_hidden(path: str) -> bool:
-    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), or in
-    a kernel pseudo file system (:data:`_PSEUDO_FS`).
+    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in
+    gh's or gcloud's Windows folder (:data:`_APPDATA_HIDDEN`), or in a kernel pseudo
+    file system (:data:`_PSEUDO_FS`).
 
     The floor's own sensitive list fences only some files of those folders (a
     ``~/.config/gh`` token, a ``~/.docker`` or ``~/.kube`` file beside the config),
     and the card is the person's check on the rest; an upload with no card has none.
     Both sides are taken as spelled and as resolved (a home that is itself a link,
-    a link on the way), and compared without case, as the floor compares. The list
-    is the platform seam's, so an edition that hides more refuses more.
+    a link on the way), and compared without case, as the floor compares. The
+    strict list is the platform seam's, so an edition that hides more refuses more.
     """
     from kiro_crew.sandbox_tiers import _sandbox_policy
 
     home = os.path.expanduser("~")
     seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
+    appdata = os.environ.get("APPDATA", "")
+    if os.path.isabs(appdata):
+        roots += [os.path.join(appdata, leaf) for leaf in _APPDATA_HIDDEN]
     for root in [*roots, *_PSEUDO_FS]:
         for base in {_folded(os.path.abspath(root)), _folded(os.path.realpath(root))}:
             if any(c == base or c.startswith(base + os.sep) for c in seen):
@@ -670,21 +684,43 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
         "not_folder_input",
         "this file field takes files, not a folder; give a glob like <folder>/* for its files",
     ),
+    "folder_field_unsupported": (
+        "folder_field_unsupported",
+        "the browser left the folder field empty: give it one folder, or drop the files "
+        "on the page's drop zone (via: drop)",
+    ),
 }
+
+
+async def _landing(
+    ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The refusal of files that would now go to a page the session may not use, or ``None``.
+    A point is put in *found* as it is judged."""
+    if via == "input":
+        return await frame_check.refuse_refs(ctx, ref)
+    aimed = await frame_check.aim(ctx, (found["x"], found["y"]))
+    if isinstance(aimed, dict):
+        return aimed
+    ((found["x"], found["y"]),) = aimed
+    return None
 
 
 async def _target(ctx: _ops.OpContext, via: str, ref: str, args: dict[str, Any]) -> dict[str, Any]:
     """What *ref* (or, for a chooser or a drop, the ``x``, ``y`` point) is for *via*:
     ``{"ok": True, ...}`` or a refusal."""
     if via != "input":
-        if ref:
-            return await _ops._resolve(ctx, ref)
         # A drop zone is often a plain element the snapshot gives no ref: the point,
         # in the same pixels ``click`` takes, is checked by the helper's own hit test.
-        point = await _ops._point(ctx, args, "ref", "x", "y")
+        point = await pointer_ops.point(ctx, args, "ref", "x", "y")
         if isinstance(point, dict):
             return point
-        return {"ok": True, "x": point[0], "y": point[1]}
+        aimed = await frame_check.aim(ctx, point)  # before a file is read
+        if isinstance(aimed, dict):
+            return aimed
+        return {"ok": True, "x": aimed[0][0], "y": aimed[0][1]}
+    if refused := await frame_check.refuse_refs(ctx, ref):
+        return refused
     found = await _ops._page(ctx, "fileInput", ref)
     code = found.get("code") if isinstance(found, dict) else None
     if isinstance(found, dict) and found.get("ok"):
@@ -709,25 +745,15 @@ def _fits(via: str, found: dict[str, Any], groups: list[_Group]) -> dict[str, An
         return _ops.refusal("not_multiple", "a file field takes one folder, on its own")
     if via == "chooser":
         if has_folder:
-            # A chooser is filled the way a field's own set is, which the browsers on
-            # some hosts leave empty for a folder; a drop fills it on all of them.
+            # The chooser's input is never read back, so a folder the browser left
+            # out of it would be reported sent; the field's own set reads it back.
             return _ops.refusal(
                 "not_folder_input",
                 "a file picker takes files here, not a folder: drop the folder on the "
                 "page's drop zone (via: drop), or give a glob like <folder>/*",
             )
         return None  # the chooser's own mode is known only once it opens
-    if has_folder and found.get("directory"):
-        # Neither ``DOM.setFileInputFiles`` nor a drop on the field fills a folder
-        # field on every build: both answered ok on some and left it empty, with no
-        # change event, on others. Refused rather than reported as sent.
-        return _ops.refusal(
-            "folder_field_unsupported",
-            "a folder field cannot be filled from a folder here: drop the folder on the "
-            "page's drop zone (via: drop), or give its files as a list or a glob like "
-            "<folder>/* to a field that takes several",
-        )
-    if has_folder:
+    if has_folder and not found.get("directory"):
         return _ops.refusal(*_DELIVERY_REFUSALS["not_folder_input"])
     if len(groups) > 1 and not found.get("multiple"):
         return _ops.refusal("not_multiple", "the file input takes one file")
@@ -738,6 +764,17 @@ async def _deliver(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any], staged: Staged
 ) -> Any:
     files = [str(path) for path in staged.deliver]
+    if via == "chooser" and ctx.sites:
+        # The picker's input can be in another page than the button that opened it.
+        picker = await ctx.helper("chooser_files", x=found["x"], y=found["y"])
+        opened = picker.get("opened") if isinstance(picker, dict) else None
+        if not opened:
+            return picker
+        if refused := await frame_check.chooser_address_refusal(ctx, opened["address"]):
+            return refused
+        if len(files) > 1 and opened["mode"] != "selectMultiple":
+            return {"ok": False, "code": "not_multiple"}
+        return await ctx.helper("chooser_files", files=files, opened=opened)
     if via == "chooser":
         return await ctx.helper("chooser_files", x=found["x"], y=found["y"], files=files)
     if via == "drop":
@@ -792,7 +829,10 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(_still_allowed, groups, ctx.read_allowed)
         else:
             groups, skipped = await asyncio.to_thread(
-                expand, entries, strict=bool(ctx.upload_grant_host), read_allowed=ctx.read_allowed
+                expand,
+                entries,
+                strict=ctx.upload_strict,
+                read_allowed=ctx.read_allowed,
             )
     except _PathRefused as exc:
         for path in shown:
@@ -804,30 +844,35 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             _audit(path, None, str(unfit.get("code")))
         return unfit
     try:
-        staged = await asyncio.to_thread(
-            stage, groups, upload_dir, strict=bool(ctx.upload_grant_host)
-        )
+        staged = await asyncio.to_thread(stage, groups, upload_dir, strict=ctx.upload_strict)
     except _PathRefused as exc:
         for path in shown:
             _audit(path, None, exc.code)
         return _ops.refusal(exc.code, exc.error)
-    if ctx.upload_grant_host:
-        # Staging takes a while; a chooser or a drop acts on whatever page is there.
-        moved = await browser_host_trust.recheck(ctx.upload_grant_host, "upload", args, ctx.helper)
-        if moved is not None:
-            await asyncio.to_thread(_drop_staged, staged.folder)
-            _audit_all(staged, str(moved.get("code")))
-            return moved
     names = ", ".join(path.name for path in staged.deliver)
-    await _ops._step(ctx, f"Upload {names} to {where}"[:120])
+    refused = None
     try:
-        result = await _deliver(ctx, via, ref, found, staged)
+        if ctx.upload_grant_host:
+            # Staging takes a while; a chooser or a drop acts on whatever page is there.
+            refused = await browser_host_trust.recheck(
+                ctx.upload_grant_host, "upload", args, ctx.helper
+            )
+        refused = refused or await _landing(ctx, via, ref, found)
+        if refused is None:
+            await _ops._step(ctx, f"Upload {names} to {where}"[:120])
+            result = await _deliver(ctx, via, ref, found, staged)
+            if isinstance(result, dict) and result.get("code") == "site_not_allowed":
+                refused = result
     except BaseException:
         # Off the loop and not awaited: a folder tree can be large, and a cancelled
         # op must still unwind at once.
         asyncio.get_running_loop().run_in_executor(None, _drop_staged, staged.folder)
         _audit_all(staged, "browser_error")
         raise
+    if refused is not None:
+        await asyncio.to_thread(_drop_staged, staged.folder)
+        _audit_all(staged, str(refused.get("code")))
+        return refused
     if not isinstance(result, dict) or not result.get("ok"):
         await asyncio.to_thread(_drop_staged, staged.folder)
         code = result.get("code") if isinstance(result, dict) else None

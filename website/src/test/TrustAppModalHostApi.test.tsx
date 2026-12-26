@@ -19,7 +19,7 @@ vi.mock('../i18n/t', () => ({
     vars && Object.keys(vars).length ? `${key} ${Object.values(vars).join(' ')}` : key,
 }))
 
-import TrustAppModal, { callsChat, hostApiPaths, type TrustAppTarget } from '../components/appstore/TrustAppModal'
+import TrustAppModal, { callsChat, callsHostsAttach, hasOneSegmentWildcard, hostApiPaths, listedGrantsConsent, type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
 import { useAppActions } from '../pages/apps/useAppActions'
 
@@ -59,6 +59,33 @@ describe('hostApiPaths', () => {
   })
 })
 
+describe('listedGrantsConsent', () => {
+  it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
+    expect(listedGrantsConsent('crew-app', {
+      pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
+    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], ownerActions: [] })
+  })
+
+  it('sends back the hosts entry only when the dialog shows the hosts box', () => {
+    expect(listedGrantsConsent('crew-app', { hosts: true }).hosts).toEqual(['ownLaunches'])
+    expect(listedGrantsConsent('crew-app', { hosts: 'yes' }).hosts).toEqual([])
+  })
+
+  it('sends back nothing for a flag that is not true or no permissions', () => {
+    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
+  })
+
+  it('sends back the entry of each owner action the dialog lists', () => {
+    const rows = [
+      { kind: 'host.attach', performer: 'core', words: '', risk: 'high', entry: 'host.attach@aa' },
+      { kind: 'main.pull_build', performer: 'app', words: 'build main', risk: 'low', entry: 'main.pull_build@bb' },
+      { kind: 'no.entry', performer: 'app', words: '', risk: 'low' },
+    ]
+    expect(listedGrantsConsent('crew-app', undefined, rows).ownerActions).toEqual(['host.attach@aa', 'main.pull_build@bb'])
+  })
+})
+
 describe('callsChat', () => {
   it('reads /api/chat and the paths below it, plain or exact, as chat', () => {
     expect(callsChat(['/api/chat'])).toBe(true)
@@ -69,6 +96,40 @@ describe('callsChat', () => {
   it('reads a look-alike or another path as not chat', () => {
     expect(callsChat(['/api/chatx', '/api/source/pull-request', '/api/*'])).toBe(false)
     expect(callsChat([])).toBe(false)
+  })
+})
+
+describe('callsHostsAttach', () => {
+  it('reads an entry that admits the attach route, plain or exact, as attach', () => {
+    expect(callsHostsAttach(['=/api/hosts/attached'])).toBe(true)
+    expect(callsHostsAttach(['/api/hosts/attached'])).toBe(true)
+  })
+
+  it('reads a check-only or detach-only grant as not attach, as the gateway refuses attach to it', () => {
+    expect(callsHostsAttach(['/api/hosts/attached/*/check', '/api/hosts/attached/*/detach'])).toBe(false)
+  })
+
+  it('reads an entry above the attached-host paths as attach, as the gateway admits it', () => {
+    for (const entry of ['/api/hosts', '/api/hosts/*', '/api/*', '/api', '/api/host*', '/api/*/attached', '/api/*/att*', '/*']) {
+      expect(callsHostsAttach([entry])).toBe(true)
+    }
+  })
+
+  it('reads a look-alike or another path as not attach', () => {
+    expect(callsHostsAttach(['/api/hosts/attachedx', '=/api/hosts', '/api/chat', '/api/hosts/launch', '/api/hostsx'])).toBe(false)
+    expect(callsHostsAttach([])).toBe(false)
+  })
+})
+
+describe('hasOneSegmentWildcard', () => {
+  it('reads a `*` part before the last one as one segment', () => {
+    expect(hasOneSegmentWildcard(['/api/crons/*/enable'])).toBe(true)
+    expect(hasOneSegmentWildcard(['/api/chat', '/api/crons/*/history/*'])).toBe(true)
+  })
+
+  it('reads a trailing wildcard, a `*` inside a part or an exact entry as no such part', () => {
+    expect(hasOneSegmentWildcard(['/api/chat/*', '/api/status*', '/api/crons/j*/enable', '=/api/crons/*/enable'])).toBe(false)
+    expect(hasOneSegmentWildcard([])).toBe(false)
   })
 })
 
@@ -83,7 +144,7 @@ describe('TrustAppModal host endpoint disclosure', () => {
     expect(box.getByText('/api/chat')).toBeTruthy()
     expect(box.queryByText('/apps/crew-app/api/*')).toBeNull()
     // The three-row ceiling is still there, unchanged.
-    expect(dialog.getByText(`${K}.capability_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.capability_shell`)).toBeTruthy()
   })
 
   it('leaves the chat sentence out when no listed path is a chat path', () => {
@@ -91,6 +152,30 @@ describe('TrustAppModal host endpoint disclosure', () => {
     const box = within(dialog.getByTestId('trust-app-host-api'))
     expect(box.getByText('/api/source/pull-request')).toBeTruthy()
     expect(box.queryByText(`${K}.host_api_chat`)).toBeNull()
+  })
+
+  it('says in plain words that the app may attach a machine, only for the attach entries', () => {
+    const entries = ['=/api/hosts/attached', '/api/hosts/attached/*/check', '/api/hosts/attached/*/detach']
+    const box = within(renderModal({ ...BASE, api: entries }).getByTestId('trust-app-host-api'))
+    expect(box.getByText(`${K}.host_api_hosts_attach`)).toBeTruthy()
+    expect(box.getByText('=/api/hosts/attached')).toBeTruthy()
+    expect(box.queryByText(`${K}.host_api_chat`)).toBeNull()
+  })
+
+  it('leaves the attach sentence out when no listed path is an attach path', () => {
+    const box = within(renderModal({ ...BASE, api: ['/api/chat'] }).getByTestId('trust-app-host-api'))
+    expect(box.queryByText(`${K}.host_api_hosts_attach`)).toBeNull()
+  })
+
+  it('says in plain words what an inner `*` stands for, only when a path has one', () => {
+    const narrow = within(renderModal({ ...BASE, api: ['/api/crons/*/enable'] }).getByTestId('trust-app-host-api'))
+    expect(narrow.getByText('/api/crons/*/enable')).toBeTruthy()
+    expect(narrow.getByText(`${K}.host_api_one_segment`)).toBeTruthy()
+  })
+
+  it('leaves the one-segment sentence out for any other path', () => {
+    const dialog = renderModal({ ...BASE, api: ['/api/crons/*'] })
+    expect(within(dialog.getByTestId('trust-app-host-api')).queryByText(`${K}.host_api_one_segment`)).toBeNull()
   })
 
   it('shows no such box when every entry is in the app namespace', () => {

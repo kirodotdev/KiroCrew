@@ -1,4 +1,4 @@
-"""``kirocrew chat --list`` and ``--continue``: the run record and the restore."""
+"""``kirocrew chat --list/--continue/--resume/--or-new``: the run record and the restore."""
 
 import json
 import logging
@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import cli_chat, cli_chat_runs
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config import KiroCrewConfig
 
 #: ``_chat`` builds a ``SkillsLoader``, whose index and catalog worker outlive the test.
@@ -24,6 +26,7 @@ class _Provider:
     """
 
     is_kas_backend = True
+    capabilities = capabilities_for(ACP_BACKEND_KAS)
 
     def __init__(self, session_id: str, *, restores: bool = True) -> None:
         self.session_id = session_id
@@ -257,7 +260,9 @@ async def test_a_record_that_cannot_be_written_does_not_stop_the_chat(
 
     chat_home.send.assert_awaited_once()
     assert not (tmp_path / "home" / cli_chat_runs.RUNS_FILE).exists()
-    assert "Could not record this terminal chat for --continue: read-only data home" in caplog.text
+    assert "Could not record this terminal chat for --continue/--resume: read-only data home" in (
+        caplog.text
+    )
 
 
 @pytest.mark.asyncio
@@ -313,7 +318,7 @@ async def test_a_turn_that_did_not_complete_records_nothing(
     assert not (tmp_path / "home" / cli_chat_runs.RUNS_FILE).exists()
 
 
-@pytest.mark.parametrize("flag", ["--list", "--continue"])
+@pytest.mark.parametrize("flag", ["--list", "--continue", "--resume=sess-1", "--or-new"])
 def test_the_new_flags_are_refused_with_headless(monkeypatch, capsys, flag) -> None:
     from kiro_crew import cli
 
@@ -321,4 +326,89 @@ def test_the_new_flags_are_refused_with_headless(monkeypatch, capsys, flag) -> N
     with pytest.raises(SystemExit) as exited:
         cli.main()
     assert exited.value.code == 2
-    assert "--list and --continue are not --headless flags" in capsys.readouterr().err
+    assert "--resume and --or-new are not --headless flags" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_resume_reopens_the_chat_with_that_id_from_another_directory(
+    monkeypatch, chat_home, tmp_path
+) -> None:
+    here = chat_home.project.resolve()
+    _write(tmp_path / "home", [_entry("sess-here", here), _entry("sess-there", tmp_path)])
+    provider = _Provider("sess-fresh")
+    _serve(monkeypatch, provider)
+    run = cli_chat_runs.ChatRun()
+    cli_chat_runs.pick_resume(run, "sess-there")
+    await cli_chat._chat("and the lexer?", None, run=run)
+
+    assert provider.asked == "sess-there"
+    chat_home.send.assert_awaited_once()
+    assert [(e.session_id, e.cwd) for e in cli_chat_runs.read_runs()][0] == (
+        "sess-there",
+        str(here),
+    )
+
+
+def test_resume_refuses_an_unrecorded_id_and_another_agents_chat(chat_home, tmp_path) -> None:
+    _write(tmp_path / "home", [_entry("sess-1", tmp_path, agent="reviewer")])
+
+    with pytest.raises(cli_chat_runs.CannotContinue, match="No terminal chat has that id"):
+        cli_chat_runs.choose_resume(None, "sess-dashboard")
+    with pytest.raises(cli_chat_runs.CannotContinue, match="started with --agent reviewer"):
+        cli_chat_runs.choose_resume(None, "sess-1")
+    assert cli_chat_runs.choose_resume("reviewer", "sess-1").session_id == "sess-1"
+
+
+def test_or_new_starts_a_new_chat_when_there_is_none_to_reopen(
+    monkeypatch, chat_home, capsys
+) -> None:
+    from kiro_crew import cli
+
+    runs = []
+    monkeypatch.setattr(cli, "_run_chat", lambda *args, run, **kwargs: runs.append(run))
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "chat", "--continue", "--or-new", "-m", "x"])
+    cli.main()
+
+    assert runs == [cli_chat_runs.ChatRun(or_new=True)]
+    err = capsys.readouterr().err
+    assert "No earlier terminal chat in this directory started without --agent." in err
+    assert "Starting a new chat instead." in err
+
+
+@pytest.mark.parametrize(
+    ("kas", "said"),
+    [
+        (True, "could not be restored; nothing was sent to it."),
+        (False, "KAS and Kiro CLI backends only."),
+    ],
+    ids=["not-restored", "another-harness"],
+)
+def test_or_new_goes_on_in_a_new_chat_and_hands_back_the_claim(
+    monkeypatch, chat_home, tmp_path, capsys, kas, said
+) -> None:
+    _write(tmp_path / "home", [_entry("sess-1", chat_home.project.resolve())])
+    compat = cli_chat_runs.platform_compat
+    monkeypatch.setattr(compat, "process_incarnation_id", {os.getpid(): "me"}.get)
+    monkeypatch.setattr(compat, "own_process_start_time", lambda: "me")
+    provider = _Provider("sess-fresh", restores=False)
+    provider.is_kas_backend = kas
+    _serve(monkeypatch, provider)
+    run = cli_chat_runs.ChatRun(or_new=True)
+    cli_chat_runs.pick_resume(run, None)
+    cli_chat._run_chat("hello", None, run=run)
+
+    chat_home.send.assert_awaited_once()
+    assert f"{said} Starting a new chat instead." in capsys.readouterr().err
+    assert [e.session_id for e in cli_chat_runs.read_runs()] == ["sess-fresh", "sess-1"]
+    # This run still lives, and the chat it gave up reads as free to reopen.
+    assert cli_chat_runs.choose_resume(None, "sess-1").session_id == "sess-1"
+
+
+def test_or_new_without_continue_or_resume_is_refused(monkeypatch, capsys) -> None:
+    from kiro_crew import cli
+
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "chat", "--or-new", "-m", "x"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == 2
+    assert "--or-new needs --continue or --resume" in capsys.readouterr().err

@@ -9,10 +9,12 @@ re-exports every name here.
 
 from __future__ import annotations
 
+import json
 import string
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp.harness_tool_names import (
     claude_fused_mcp_tool,
     opencode_fused_mcp_tool,
@@ -133,8 +135,9 @@ class ToolCallState:
     # ``silence_server`` is the MCP server the harness's frame named, kept only so
     # Kiro Crew's own keepalive can be matched to a call it served; it is never an
     # identity anything trusts. ``last_activity_ts`` is when a frame attributable
-    # to this call last arrived (monotonic; the dispatch instant until one does),
-    # and ``activity_parked`` is the turn's consumer park banked at that moment,
+    # to this call last arrived (on ``platform_compat.awake_now()``, which a host
+    # sleep does not advance; the dispatch instant until one does), and
+    # ``activity_parked`` is the turn's consumer park banked at that moment,
     # so the timer subtracts only parks that came after it.
     silence_class: str = ""
     silence_server: str = ""
@@ -301,6 +304,56 @@ class ToolCallState:
             self.dispatch_ts = now
         return True
 
+    @staticmethod
+    def _names_no_command(rendered: str) -> bool:
+        """Whether a rendered shell input carries no command: empty, or a JSON
+        object whose top-level ``command`` is missing, blank, or not a string or
+        a list of non-blank strings. Any other text, a brace group that is not
+        JSON included, is a command as it stands."""
+        text = (rendered or "").strip()
+        if not text:
+            return True
+        if not text.startswith("{"):
+            return False
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        command = payload.get("command")
+        if isinstance(command, str):
+            return not command.strip()
+        if isinstance(command, list):
+            return not command or not all(isinstance(a, str) and a.strip() for a in command)
+        return True
+
+    def refine_shell_input(self, tool_input: object) -> bool:
+        """Take a later frame's *tool_input* as a shell call's command, once.
+
+        Some harnesses send a shell ``tool_call`` before its arguments: opencode's
+        carries only ``rawInput: {"cwd": ...}`` and claude-agent-acp's ``{}``, and
+        the command arrives on a ``tool_call_update``. Without it the oracle's
+        match key is whatever the first rendering held (opencode's working
+        directory path, which a compiler or test process under that path also
+        names). Only a shell call whose retained input names no ``command`` takes
+        an input that does, so a later frame cannot replace a command already read.
+
+        The command is taken as liveness evidence only. The refinement grants no
+        process-cleanup authority: before it the call could not match its own
+        shell root, so the latch, set before the command so a walk running off
+        the loop never reads one without the other, keeps what a tool-stall
+        recovery may signal as it was. ``interactive_risk`` stays the dispatch
+        frame's verdict. Returns whether the command was taken.
+        """
+        if not (self.is_shell and isinstance(tool_input, str)):
+            return False
+        if not self._names_no_command(self.command) or self._names_no_command(tool_input):
+            return False
+        self.shell_cleanup_disqualified = True
+        self.command = bounded_command_text(tool_input)
+        return True
+
     def is_trusted_keepalive_tool(self) -> bool:
         """True when the adapter-authored identity names a kirocrew-core tool
         that pings ``/api/session-keepalive`` while it runs.
@@ -347,6 +400,8 @@ class InFlightToolTracker:
     * **a terminal result** drops its call; if it was judged, the NEWEST
       remaining dispatch (insertion order) becomes judged, else none. Progress
       frames change nothing.
+    * **a refined shell input** (the command first named on an update) changes
+      the judged call's match key; see :meth:`refine_shell`.
     * **prompt start** clears everything.
 
     Every operation returns whether the JUDGED call changed. When it does the
@@ -364,7 +419,7 @@ class InFlightToolTracker:
     classification, or ``None``).
     """
 
-    __slots__ = ("_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
+    __slots__ = ("_spent", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
 
     def __init__(self, max_calls: int | None = None) -> None:
         # Insertion order IS dispatch order, so the newest remaining call is
@@ -372,6 +427,8 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
+        # The calls that vouch for no request (:meth:`spend`). None: no call does.
+        self._spent: set[str] | None = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
         # native-child call that will never get a terminal frame here) is the
@@ -540,10 +597,40 @@ class InFlightToolTracker:
             self._current_id = next(reversed(self._calls))
         return True
 
+    def refine_shell(self, call_id: str, tool_input: object) -> bool:
+        """Give the stored call *call_id* the shell command a later frame names.
+
+        :meth:`ToolCallState.refine_shell_input` decides whether the input is
+        taken. Returns whether the JUDGED call's match key changed, so a refined
+        sibling leaves the caller's oracle alone.
+        """
+        entry = self._calls.get(call_id or "")
+        if entry is None or not entry[0].refine_shell_input(tool_input):
+            return False
+        return call_id == self._current_id
+
+    def spend(self, call_id: str) -> bool:
+        """Let *call_id* vouch for no request of its tool until the next prompt
+        (``agent_sdk.open_calls``), also when the harness repeats a frame. Past the bound
+        on the calls of one turn no call of it vouches for any. Returns whether this one
+        could."""
+        if self.is_spent(call_id):
+            return False
+        assert self._spent is not None
+        if len(self._spent) >= MAX_ACTIVE_TOOL_CALLS:
+            self._spent = None
+            return False
+        self._spent.add(call_id)
+        return True
+
+    def is_spent(self, call_id: str) -> bool:
+        return self._spent is None or call_id in self._spent
+
     def clear(self) -> bool:
         """Drop every call (prompt start). Returns whether a judged call existed."""
         had = bool(self._current_id) or bool(self._calls) or self._idless is not None
         self._calls.clear()
+        self._spent = set()
         self._current_id = ""
         self._idless = None
         self._evicted_count = 0

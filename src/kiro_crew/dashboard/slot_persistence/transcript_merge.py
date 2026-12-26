@@ -24,13 +24,18 @@ import marshal
 import os
 import re
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
-from kiro_crew.history import _archive_lines, latest_transcript_ts, transcript_sort_key
+from kiro_crew.history import (
+    _archive_lines,
+    _is_header,
+    latest_transcript_ts,
+    transcript_sort_key,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,11 +53,31 @@ FILE_CHANGES_OLDER_TURN = "older_turn"
 FILE_CHANGES_ARCHIVE_REASON = "file-changes"
 
 # A row carrying a non-empty ``file_changes`` list, and a non-empty before/after
-# string anywhere in it. Both match only an unescaped JSON key, never the same
+# string (an inline copy, or the id of a whole copy in the snapshot store)
+# anywhere in it. Both match only an unescaped JSON key, never the same
 # words inside a string value (whose quotes are escaped), so they are cheap byte
 # pre-filters ahead of the one ``json.loads`` that decides.
 _FILE_CHANGES_ROW = re.compile(r'"file_changes"\s*:\s*\[\s*\{')
-_FILE_CHANGE_COPY = re.compile(r'"(?:before|after)"\s*:\s*"(?!")')
+_FILE_CHANGE_COPY = re.compile(r'"(?:before|after)(?:_blob)?"\s*:\s*"(?!")')
+# The keys naming an entry's whole sides in the snapshot store.
+_FILE_CHANGE_BLOB_KEYS = ("before_blob", "after_blob")
+_FILE_CHANGES_ROW_BYTES = re.compile(_FILE_CHANGES_ROW.pattern.encode())
+_FILE_CHANGE_COPY_BYTES = re.compile(_FILE_CHANGE_COPY.pattern.encode())
+# Bytes the full read folds or splits on besides ``\n`` (``\r`` and the other
+# ``str.splitlines`` breaks, raw or UTF-8 encoded). A prefix holding one is read
+# the full way, so both reads always yield the same lines. The six single-byte
+# breaks come first: an ASCII chunk can hold only those.
+_OTHER_LINE_BREAKS = (
+    b"\r",
+    b"\x0b",
+    b"\x0c",
+    b"\x1c",
+    b"\x1d",
+    b"\x1e",
+    b"\xc2\x85",
+    b"\xe2\x80\xa8",
+    b"\xe2\x80\xa9",
+)
 
 
 def _is_file_change_row(entry: object) -> bool:
@@ -65,7 +90,8 @@ def _is_file_change_row(entry: object) -> bool:
 def _without_file_change_copies(line: str) -> str | None:
     """*line* with its file-change copies dropped, or None to keep it as it is.
 
-    Each entry that still holds a before or after copy takes the shape the turn
+    Each entry that still holds a before or after copy, inline or as a
+    snapshot-store id (``before_blob`` / ``after_blob``), takes the shape the turn
     budget already gives a path-only entry (``content_omitted``), plus
     ``omitted_reason`` naming why. Its path and every other field stay. A line
     that does not parse, or has no copy left to drop, is kept unchanged.
@@ -78,8 +104,14 @@ def _without_file_change_copies(line: str) -> str | None:
         return None
     dropped = False
     for entry in row["meta"]["file_changes"]:
-        if not isinstance(entry, dict) or not (entry.get("before") or entry.get("after")):
+        if not isinstance(entry, dict) or not any(
+            entry.get(key) for key in ("before", "after", *_FILE_CHANGE_BLOB_KEYS)
+        ):
             continue
+        # The ids go with the copies: the turn keeps neither, and the store's
+        # budget reclaims a copy no newer turn names.
+        for key in _FILE_CHANGE_BLOB_KEYS:
+            entry.pop(key, None)
         entry.update(
             before="",
             after="",
@@ -138,6 +170,37 @@ def _file_changes_keep_turns() -> int:
     return value
 
 
+def rows_before_kept_file_changes(lines: list[str]) -> int:
+    """How many leading *lines* a size rotation may move out of a chat's live file.
+
+    All of them, unless ``session.file_changes_keep_turns`` is on: the oldest turn
+    still inside it that holds file copies stays, with every row after it. A segment
+    is never cut back to the limit, so a copy archived early would be kept for good.
+
+    shortcut: an append's rotation does not ask; do so if channel chats get the bound.
+    """
+    keep_turns = _file_changes_keep_turns()
+    first = len(lines)
+    seen = 0
+    for index in range(len(lines) - 1, -1, -1):
+        if seen >= keep_turns:
+            break
+        if _FILE_CHANGES_ROW.search(lines[index]):
+            seen += 1
+            if _FILE_CHANGE_COPY.search(lines[index]):
+                first = index
+    return first
+
+
+def _file_change_keep_rows(window_entries: list[dict[str, Any]]) -> int | None:
+    """Prefix file-change rows the bound leaves whole, or None when it is off."""
+    keep_turns = _file_changes_keep_turns()
+    if keep_turns <= 0:
+        return None
+    in_window = sum(1 for e in window_entries if _is_file_change_row(e))
+    return max(0, keep_turns - in_window)
+
+
 def _file_change_prefix_bound(
     state: DashboardState,
     history_key: str,
@@ -160,13 +223,10 @@ def _file_change_prefix_bound(
     """
 
     def bound(lines: list[str]) -> list[str]:
-        keep_turns = _file_changes_keep_turns()
-        if keep_turns <= 0:
+        keep_rows = _file_change_keep_rows(window_entries)
+        if keep_rows is None:
             return lines
-        in_window = sum(1 for e in window_entries if _is_file_change_row(e))
-        compacted, originals = compact_older_file_change_copies(
-            lines, keep_rows=max(0, keep_turns - in_window)
-        )
+        compacted, originals = compact_older_file_change_copies(lines, keep_rows=keep_rows)
         if not originals:
             return lines
         base = state.conversation_log._dir if state.conversation_log else None
@@ -187,7 +247,7 @@ def _file_change_prefix_bound(
         logger.info(
             "Dropped the file-change copies of %d row(s) older than the newest %d in %s",
             len(originals),
-            keep_turns,
+            _file_changes_keep_turns(),
             history_key,
         )
         return compacted
@@ -205,7 +265,7 @@ def _diff_dropped_message_lines(old_lines: list[str], new_lines: list[str]) -> l
     ``ConversationLog.rewrite_session`` applies; it is factored out here so the
     dashboard rewrite path and ``rewrite_session`` share one definition.
     """
-    if old_lines and '"_type"' in old_lines[0]:
+    if old_lines and _is_header(old_lines[0]):
         old_lines = old_lines[1:]
     kept_serialized: set[str] = set()
     for ln in new_lines[1:]:
@@ -632,6 +692,95 @@ def _verified_prefix_source(path: Path, where: tuple, size: int) -> tuple[Prefix
     return PrefixSource(path, start, psize, crc, msgs), text
 
 
+def _checked_prefix_rows(rows: bytes, copies: list[bool]) -> bool:
+    """Whether whole prefix *rows* read the same split on ``\\n`` as the full read.
+
+    Notes on *copies*, in file order, whether each file-change row still holds
+    a before/after copy.
+    """
+    # Rows are written with ``json.dumps``' default ASCII escaping, so the usual
+    # chunk is pure ASCII: valid UTF-8 with no multi-byte break, which leaves
+    # only the single-byte ones to look for. Each check holds the GIL, and on a
+    # 110 MB transcript the full set cost the event loop ~250 ms against ~16 ms.
+    if rows.isascii():
+        if any(brk in rows for brk in _OTHER_LINE_BREAKS[:6]):
+            return False
+    else:
+        if any(brk in rows for brk in _OTHER_LINE_BREAKS):
+            return False
+        try:
+            rows.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+    at = rows.find(b'"file_changes"')
+    while at >= 0:
+        start = rows.rfind(b"\n", 0, at) + 1
+        end = rows.find(b"\n", at) + 1
+        if _FILE_CHANGES_ROW_BYTES.search(rows, start, end):
+            copies.append(bool(_FILE_CHANGE_COPY_BYTES.search(rows, start, end)))
+        at = rows.find(b'"file_changes"', end)
+    return True
+
+
+def _streamed_prefix_source(
+    path: Path, disk_older: int, keep_rows: int | None
+) -> tuple[PrefixSource, str] | None:
+    """The frozen prefix of a file with no cached range, found by reading it in chunks.
+
+    The prefix is the *disk_older* rows after the metadata line. They are read
+    a chunk at a time and checked, never held together, and only the rows after
+    them come back decoded. None sends the caller to the full read: a damaged
+    head, a row that is not UTF-8 or carries a line break the full read treats
+    differently, a file with fewer rows, or an older file-change row that still
+    holds a copy the bound (*keep_rows*) would drop.
+    """
+    copies: list[bool] = []
+    try:
+        with open(path, "rb") as fh:
+            head = fh.readline()
+            if not head.endswith(b"\n") or b'"_type"' not in head:
+                return None
+            head.decode("utf-8")
+            start, psize, left = len(head), 0, disk_older
+            pending: list[bytes] = []  # an unfinished row, in pieces
+            while left:
+                chunk = fh.read(_PREFIX_CHUNK)
+                if not chunk:
+                    return None
+                if b"\n" not in chunk:
+                    pending.append(chunk)
+                    continue
+                buf = b"".join([*pending, chunk]) if pending else chunk
+                end = buf.rfind(b"\n") + 1
+                count = buf.count(b"\n", 0, end)
+                if count > left:
+                    end = 0
+                    for _ in range(left):
+                        end = buf.index(b"\n", end) + 1
+                    count = left
+                if not _checked_prefix_rows(buf[:end], copies):
+                    return None
+                psize += end
+                left -= count
+                pending = [buf[end:]] if end < len(buf) else []
+            rest = b"".join([*pending, fh.read()])
+    except (OSError, UnicodeDecodeError):
+        return None
+    if keep_rows is not None and any(copies[: max(0, len(copies) - keep_rows)]):
+        return None
+    try:
+        text = rest.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    del rest
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # The copy computes the CRC as it reads, for the next save to find this range.
+    # The prefix's row count stays unknown, as after the full read: counting it
+    # here would parse every row after it once more.
+    return PrefixSource(path, start, psize, None, None), text
+
+
 def post_write_span(meta_str: str, frozen_prefix: str | tuple | PrefixSource) -> tuple:
     """The cache entry for the frozen prefix of the file a save just wrote."""
     if isinstance(frozen_prefix, PrefixSource):
@@ -726,8 +875,8 @@ def _frozen_prefix_and_foreign_appends(
     fold. Only an **id-less** disk line resolves
     through the legacy timestamp-first ladder, unchanged: it is treated as
     ours when
-    its ``ts`` matches a window entry (covers in-place edits, which keep ``ts``
-    but change content) OR — as a COUNT-BOUNDED tiebreak — its
+    its ``ts`` and role match an id-less window entry (covers in-place edits,
+    which keep ``ts`` but change content) OR — as a COUNT-BOUNDED tiebreak — its
     ``(role, content)`` matches an as-yet-unconsumed window entry (covers a
     same-process ``append_if_absent`` copy persisted with a FRESH ``ts``
     distinct from the window entry's in-memory ``ts``). The tiebreak is bounded
@@ -818,6 +967,29 @@ def _frozen_prefix_and_foreign_appends(
             archive_dedup=archive_dedup,
             retired_entries=retired_entries,
         )
+    if stream and verified is None and collect_foreign:
+        # No usable cached range (the first save after a restart): find the
+        # prefix by reading row by row instead of holding the whole file, its
+        # text and its lines at once.
+        first = _streamed_prefix_source(
+            path,
+            disk_older,
+            _file_change_keep_rows(window_entries) if bound_prefix is not None else None,
+        )
+        if first is not None:
+            prefix, rest = first
+            return _scan_foreign(
+                slot,
+                path,
+                mtime,
+                size,
+                disk_older,
+                window_entries,
+                prefix,
+                rest.splitlines(keepends=True),
+                archive_dedup=archive_dedup,
+                retired_entries=retired_entries,
+            )
     try:
         # Bytes, so a first line that is not UTF-8 (which the save is about to
         # rewrite as CORRUPT) does not raise here; the rows decode strictly.
@@ -861,6 +1033,16 @@ def _frozen_prefix_and_foreign_appends(
     )
 
 
+class _DiskMsg(NamedTuple):
+    """One parsed on-disk window-region message line."""
+
+    norm: str
+    ts: object
+    role: object
+    content: object
+    mid: str | None
+
+
 def _scan_foreign(
     slot: _ChatSlot,
     path,
@@ -899,10 +1081,10 @@ def _scan_foreign(
     #   (b) ts only — an in-place edit (same ``ts``, changed content: window wins);
     #   (c) (role, content) only — a same-content copy persisted with a FRESH
     #       ``ts`` (the ``append_if_absent`` case), routed to the archive.
-    # Tiers (a)-(c) see only id-less disk lines, but every window entry stays
-    # indexed in all of them regardless of whether it carries an id: a legacy
-    # (pre-id) disk line must still fold into its window row even though the
-    # restore minted that row a fresh id.
+    # Tiers (a)-(c) see only id-less disk lines. (a) and (c) index every window
+    # entry, so a legacy (pre-id) line folds into its row even if it got an id.
+    # (b) indexes only id-less entries, by (ts, role): a saved row keeps its id
+    # on disk, so pass 0 folds its edit, and an id-less line is another row.
     # Keying every tier by COUNT (deques of entry indices guarded by a shared
     # ``consumed`` flag) — rather than a ``ts -> entry`` dict plus a per-``ts``
     # ``set`` — is what makes this correct when several messages share one ``ts``.
@@ -918,7 +1100,7 @@ def _scan_foreign(
         window_entries = [*window_entries, *retired_entries]
     mid_idx: dict[str, "deque[int]"] = {}
     exact_idx: dict[tuple[object, object, object], "deque[int]"] = {}
-    ts_idx: dict[object, "deque[int]"] = {}
+    ts_idx: dict[tuple[object, object], "deque[int]"] = {}
     rc_idx: dict[tuple[object, object], "deque[int]"] = {}
     for _i, e in enumerate(window_entries):
         _ets = e.get("ts")
@@ -929,7 +1111,8 @@ def _scan_foreign(
             mid_idx.setdefault(_emid, deque()).append(_i)
         if _ets:
             exact_idx.setdefault((_ets, _erole, _econtent), deque()).append(_i)
-            ts_idx.setdefault(_ets, deque()).append(_i)
+            if not _emid:
+                ts_idx.setdefault((_ets, _erole), deque()).append(_i)
         rc_idx.setdefault((_erole, _econtent), deque()).append(_i)
     consumed = [False] * len(window_entries)
 
@@ -946,9 +1129,7 @@ def _scan_foreign(
 
     # Parse the on-disk window-region lines once (skipping blank/corrupt/transient
     # lines exactly as before), so the matching passes share one parse.
-    disk_msgs: list[tuple[str, object, object, object, str | None]] = (
-        []
-    )  # (norm, ts, role, content, mid)
+    disk_msgs: list[_DiskMsg] = []
     for ln in region:
         if not ln.strip():
             continue
@@ -962,7 +1143,15 @@ def _scan_foreign(
         if role is None or role in _TRANSIENT_ROLES:
             continue
         norm = ln if ln.endswith("\n") else ln + "\n"
-        disk_msgs.append((norm, entry.get("ts"), role, entry.get("content", ""), row_mid(entry)))
+        disk_msgs.append(
+            _DiskMsg(
+                norm=norm,
+                ts=entry.get("ts"),
+                role=role,
+                content=entry.get("content", ""),
+                mid=row_mid(entry),
+            )
+        )
 
     # Pass 0 — ``meta.mid``: id-first identity, resolved across ALL disk lines
     # before any heuristic tier so a greedy lower-confidence match can never
@@ -1081,12 +1270,12 @@ def _scan_foreign(
         # ts-match: an in-place edit keeps the ``ts`` but changes content, so the
         # window's version wins and the disk line is dropped silently — but ONLY
         # when the ``ts`` group is an unambiguous 1:1 (else a colliding foreign
-        # append could be mistaken for the edit and lost).
+        # append could be mistaken for the edit and lost); ``ts_idx`` is above.
         if (
             ts
             and w_unmatched_ts.get(ts, 0) == 1
             and d_unmatched_ts.get(ts, 0) == 1
-            and _take(ts_idx.get(ts))
+            and _take(ts_idx.get((ts, role)))
         ):
             continue
         # content tiebreak (bounded): a window entry with this exact

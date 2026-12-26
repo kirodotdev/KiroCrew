@@ -180,6 +180,15 @@ describe('chat sidebar — the agent is waiting on your answer', () => {
     expect(queryByText('Thinking…')).toBeNull()
   })
 
+  it('says Queued, not Thinking, while the turn waits in fair admission', () => {
+    const slots: ChatSlot[] = [
+      { key: 'k-wait', title: 'waiting', running: true, messages: 3, admission_queued: true },
+    ]
+    const { getByText, queryByText } = renderSidebar(slots)
+    expect(getByText('Queued')).toBeTruthy()
+    expect(queryByText('Thinking…')).toBeNull()
+  })
+
   it('keeps showing live turn status on a running session that is not asking', () => {
     // The ask branch outranks `running`, so anything that raises the flag on an
     // ordinary turn takes the row's live status with it.

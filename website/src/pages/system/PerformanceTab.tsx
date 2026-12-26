@@ -7,7 +7,7 @@
  */
 import { type CSSProperties, type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
@@ -27,8 +27,15 @@ const HISTORY_LEN = 30
 /** Seconds between samples — must match the query's `refetchInterval` below, and
  *  is what turns a sample count into the window label under each graph. */
 const SAMPLE_INTERVAL_S = 2
+/** The window a full buffer is captioned with ("last 60s"). A hidden browser tab,
+ *  a plane flip or an unreachable gateway takes no samples, so a new sample can
+ *  come this long or longer after the one before it; the readings from before
+ *  such a gap are no part of the window it starts. */
+const HISTORY_WINDOW_MS = HISTORY_LEN * SAMPLE_INTERVAL_S * 1000
 
 interface HistoryPoint {
+  /** `dataUpdatedAt` of the poll the sample came from. */
+  at: number
   cpu: number
   mem: number
   disk: number
@@ -97,14 +104,16 @@ export default function PerformanceTab({ planeStateRef }: { planeStateRef: Mutab
   // the same reason the plane itself does.
   const [params, setParams] = useSearchParams()
   const showStorage = params.get('view') === 'storage'
+  // The replace keeps the entry's state, as SystemPage's plane write does.
+  const entryState: unknown = useLocation().state
   const setStorageView = useCallback((on: boolean) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
       if (on) next.set('view', 'storage')
       else next.delete('view')
       return next
-    }, { replace: true })
-  }, [setParams])
+    }, { replace: true, state: entryState })
+  }, [setParams, entryState])
   const openStorage = useCallback(() => setStorageView(true), [setStorageView])
   const closeStorage = useCallback(() => setStorageView(false), [setStorageView])
   // Restored, not zeroed: see PerformancePlaneState.lastSampleAt.
@@ -147,6 +156,7 @@ export default function PerformanceTab({ planeStateRef }: { planeStateRef: Mutab
     const memTotal = metricNumber(data.mem_total_gb)
     const diskTotal = metricNumber(data.disk_total_gb)
     const point: HistoryPoint = {
+      at: dataUpdatedAt,
       cpu: metricNumber(data.cpu_pct),
       mem: memTotal > 0 ? (metricNumber(data.mem_used_gb) / memTotal) * 100 : 0,
       disk: diskTotal > 0 && isMetricNumber(data.disk_free_gb)
@@ -155,8 +165,15 @@ export default function PerformanceTab({ planeStateRef }: { planeStateRef: Mutab
       netRx: metricNumber(data.net_rx_kbs),
       netTx: metricNumber(data.net_tx_kbs),
     }
+    // A sample stamped after this one means the clock was set back; it goes. A
+    // whole window since the newest one left means a gap, and the graph starts
+    // again from this sample rather than join readings from before the gap onto
+    // it. Any other sample is appended as before, so a run that is only slower
+    // than one sample per 2s keeps every point it had.
     setHistory(prev => {
-      const next = [...prev, point]
+      const kept = prev.filter(p => p.at <= dataUpdatedAt)
+      const lastAt = kept.length > 0 ? kept[kept.length - 1].at : undefined
+      const next = lastAt !== undefined && dataUpdatedAt - lastAt < HISTORY_WINDOW_MS ? [...kept, point] : [point]
       return next.length > HISTORY_LEN ? next.slice(-HISTORY_LEN) : next
     })
   }, [data, dataUpdatedAt])

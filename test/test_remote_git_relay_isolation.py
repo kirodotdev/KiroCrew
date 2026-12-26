@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import socket
 import sys
 
@@ -91,12 +92,16 @@ async def test_a_workspace_credential_helper_is_never_asked_about_the_relay(
     )
     asked = tmp_path / "helper-ran"
     helper = tmp_path / "helper.sh"
-    helper.write_text(f'#!/bin/sh\necho "$1" >> {asked}\n')
+    helper.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(asked))}\n')
     helper.chmod(0o755)
     try:
         env = _client_env(tmp_path, port_file)
-        # The workspace's own, general helper, in its global config.
-        (tmp_path / "client-home" / ".gitconfig").write_text(f"[credential]\n\thelper = {helper}\n")
+        # The workspace's own, general helper, in its global config. git takes a value
+        # as a program path only when it starts with "/", so the quoted path goes
+        # after "!", which git runs as shell text.
+        (tmp_path / "client-home" / ".gitconfig").write_text(
+            f"[credential]\n\thelper = !{shlex.quote(str(helper))}\n"
+        )
         result = await _in_thread(
             _git,
             "clone",

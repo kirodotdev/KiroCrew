@@ -32,6 +32,8 @@ from kiro_crew.session_pid_harness import (
     _MANAGED_AGENT_RUNTIME_BASENAMES,
     _argv_tokens,
     _basename_names_a_harness,
+    _names_a_running_program_by_pid,
+    _without_dynamic_loader,
     _work_orphan_basename,
 )
 from kiro_crew.session_pid_tracking import (
@@ -44,6 +46,19 @@ from kiro_crew.session_pid_tracking import (
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
 #: ``caplog`` assertions use.
 logger = logging.getLogger("kiro_crew.session_pid")
+
+
+def _trusted_ps() -> str:
+    """The ``ps`` these sweeps run, from the system directories and never ``PATH``.
+
+    The gateway's ``PATH`` can lead with a directory the agent can write
+    (``~/.local/bin``), so a bare ``"ps"`` would run a file planted there,
+    outside the sandbox. With no system ``ps`` this answers ``/bin/ps``, a path
+    the lookup just found absent, so the spawn raises the same
+    ``FileNotFoundError`` a missing bare ``ps`` did and every caller's handling
+    is unchanged.
+    """
+    return platform_compat.trusted_system_bin("ps") or "/bin/ps"
 
 
 # ── Untracked orphan MCP sweep (defense-in-depth) ──────────
@@ -145,7 +160,7 @@ _GATEWAY_MARKERS = (
 # shell can produce identical cmdlines), so matching them requires the
 # ``KIROCREW_SPAWNED`` environ marker as positive identity — the public fork's
 # only fingerprint-less launcher is the public ``@playwright/mcp`` server, which
-# runs as ``npx @playwright/mcp`` -> node (see ``mcp_playwright_proxy``): neither
+# runs as ``npx @playwright/mcp`` -> node: neither
 # its argv0 (``npx``/``node``) nor its args mention Kiro Crew, so a grandchild
 # escaping the probe/session tree evades the cmdline-fingerprint sweep entirely.
 _MARKED_MCP_LAUNCHER_MARKERS = (
@@ -218,14 +233,23 @@ def _accepted_subreaper_pids() -> set[int]:
     return accepted
 
 
+#: Whether this process has said the orphan scan does not run here (Windows).
+_orphan_scan_skip_logged = False
+
+
 def _our_orphan_pids() -> list[int]:
     """PIDs owned by current user whose parent is init (pid 1) or systemd --user.
 
     POSIX-only: relies on ``os.getuid`` and either ``/proc`` (Linux) or ``ps``
     (macOS). On Windows there is no init/systemd concept and no ``os.getuid``;
-    the orphan-sweep is inactive there and returns an empty list.
+    the orphan-sweep is inactive there and returns an empty list, saying so once
+    per process so a log can tell "no orphans" from "not looked".
     """
+    global _orphan_scan_skip_logged
     if platform_compat.IS_WINDOWS:
+        if not _orphan_scan_skip_logged:
+            _orphan_scan_skip_logged = True
+            logger.info("orphan scan skipped: not supported on this platform")
         return []
     my_uid = os.getuid()
     # Pass 1 detects the accepted reparent targets (init + systemd --user
@@ -252,7 +276,7 @@ def _our_orphan_pids() -> list[int]:
         else:
             result = []
             out = subprocess.check_output(
-                ["ps", "-o", "pid=,ppid=", "-U", str(my_uid)],
+                [_trusted_ps(), "-o", "pid=,ppid=", "-U", str(my_uid)],
                 stderr=subprocess.DEVNULL,
                 timeout=5,
             )
@@ -277,12 +301,21 @@ def _is_orphan_mcp(cmdline: bytes) -> bool:
     args = cmdline.split(b"\x00")
     if len(args) == 1:
         args = cmdline.split(b" ")
+    # A runtime started through the dynamic loader names the loader first.
+    args = _without_dynamic_loader(args)
+    if not args:
+        return False
     argv0 = args[0].rsplit(b"/", 1)[-1]
     # A sandbox/worker script exec'd directly via its shebang puts the script
     # (not a python interpreter) in argv0 — match the marker there too so such
     # orphans aren't missed.
     if any(marker in argv0 for marker in _MCP_ENTRYPOINT_MARKERS):
         return True
+    # The sandbox launcher started as the gateway's own program, ``/proc/<pid>/exe``,
+    # which is how its argv0 reads once the gateway's runtime was replaced while it ran
+    # (``supervised_tree.running_interpreter_path``). Only the launcher starts so.
+    if _names_a_running_program_by_pid(args[0]):
+        return any(_SANDBOX_LAUNCHER_MARKER in a for a in args[1:])
     # Otherwise require python interpreter + known entrypoint in remaining args
     if b"python" not in argv0:
         return False
@@ -995,7 +1028,7 @@ def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
                 # whitespace-free, so split(None, 1) cleanly separates the
                 # two fields.
                 ps_out = subprocess.check_output(
-                    ["ps", "-o", "etime=", "-o", "command=", "-p", str(pid)],
+                    [_trusted_ps(), "-o", "etime=", "-o", "command=", "-p", str(pid)],
                     stderr=subprocess.DEVNULL,
                     timeout=2,
                 )

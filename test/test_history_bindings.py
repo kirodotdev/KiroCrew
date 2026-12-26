@@ -58,6 +58,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_TAIL_MAX_GROWTHS": ("data", "", ""),
     "_TAIL_MIN_BYTES": ("data", "", ""),
     "__init__": ("function", "8c32ef45d37b", "history"),
+    "archived_file_change_reader": ("function", "8b5ae431959a", "history"),
     "_attempts_describe_current_span": ("function", "70a892aa42ac", "history_marker"),
     "_build_folded": ("function", "0e70f010552c", "history"),
     "_bump_cache_gen": ("function", "10bd08640d34", "history"),
@@ -90,12 +91,12 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_holds_identical_row": ("function", "1e57c2998c87", "history_append"),
     "_intent_summary_cache_path": ("function", "445450696709", "history_summaries"),
     "_invalidate_cache": ("function", "958babeb61c8", "history"),
-    "_iter_message_texts": ("function", "6a8b4191d1b9", "history"),
+    "_iter_message_texts": ("function", "97c93003fad8", "history"),
     "_last_row_ts": ("function", "4b576121a346", "history"),
     "_lock_path": ("function", "445450696709", "history_locks"),
     "_locked": ("function", "e1e3936a7475", "history_locks"),
     "_locked_stem": ("function", "e1e3936a7475", "history_locks"),
-    "_maybe_rotate": ("function", "f1cc2ed06af8", "history"),
+    "_maybe_rotate": ("function", "8a18eef507d3", "history"),
     "_path": ("function", "445450696709", "history"),
     "_pause_for_transient_retry": ("function", "b60c5fea256e", "history"),
     "_persist_inline_attachments": ("function", "c18505814ef3", "history_append"),
@@ -132,17 +133,24 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "consolidated_offset": ("function", "028659ce42ac", "history_marker"),
     "consolidation_counts": ("function", "286ecf2c0fe3", "history_marker"),
     "consolidation_retry_state": ("function", "945c2956ab9c", "history_marker"),
+    "_deleted_tab_files": ("data", "", ""),
+    "_note_tab_delete": ("function", "0912890f72d3", "history"),
     "delete_in_flight": ("function", "1eda252b53bd", "history_locks"),
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
+    "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
-    "delete_session": ("function", "822cf7171de0", "history"),
+    "delete_session": ("function", "645f31524fff", "history"),
+    "deleted_tab_files": ("function", "6fcb46b96bc9", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),
     "derive_messages": ("function", "d4d3f09b758c", "history_derivation"),
+    "derive_messages_full": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained_with_keys": ("function", "81471b1c6628", "history_derivation"),
     "derive_messages_chained_full_with_keys": ("function", "81471b1c6628", "history_derivation"),
     "_read_messages_with_rotated_head": ("function", "d4d3f09b758c", "history_derivation"),
     "_derive_settled_chain_rows": ("function", "5b8db63436a5", "history_derivation"),
+    "_settled_chain_hold": ("function", "23516d88bc0c", "history_derivation"),
+    "derive_within_chain": ("function", "e6dc3f2f3657", "history_derivation"),
     "derive_recent": ("function", "cac529f460f5", "history_derivation"),
     "get_cached_intent_summary": ("function", "ffa13bebb6bc", "history_summaries"),
     "get_cached_summary": ("function", "4b576121a346", "history_summaries"),
@@ -166,10 +174,12 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "list_sessions_status": ("function", "5af52b05ca7f", "history"),
     "locked_stems": ("function", "dfeef8bbc1c0", "history_locks"),
     "mark_consolidated": ("function", "82b842603c08", "history_marker"),
+    "mark_prefs_consolidated": ("function", "a98c94dfc3a3", "history_marker"),
     "metadata_line_state": ("function", "f1d40e624ae4", "history"),
     "mtime_of": ("function", "eed46331c744", "history"),
     "newest_session_stems": ("function", "37c4401320a5", "history"),
     "note_tab_id": ("function", "d619a539dc08", "history"),
+    "prefs_position": ("function", "8a8352d8863e", "history_marker"),
     "publication_hold": ("function", "71bd4ae68dce", "history_derivation"),
     "read_file_change_messages": ("function", "8e98e41596fe", "history"),
     "read_intent_summary": ("function", "ed187f9bbc5a", "history_summaries"),
@@ -178,6 +188,8 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "read_messages_chained_full": ("function", "d4d3f09b758c", "history"),
     "read_messages_chained_page": ("function", "053fbeec09b6", "history"),
     "read_messages_chained_tail": ("function", "ce37b325fd52", "history"),
+    "read_newest_first": ("function", "1111990ea365", "history"),
+    "read_oldest_first": ("function", "1111990ea365", "history"),
     "read_rotated_messages": ("function", "d4d3f09b758c", "history"),
     "read_rotated_messages_chained": ("function", "d4d3f09b758c", "history"),
     "read_threads": ("function", "fc4954d3d484", "history_threads"),
@@ -189,19 +201,20 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "record_consolidation_failure": ("function", "fe8a2b418865", "history_marker"),
     "rewrite_session": ("function", "b67b482624a6", "history"),
     "rotation_generation": ("function", "028659ce42ac", "history_marker"),
-    "search_sessions": ("function", "ee42f42a88f4", "history"),
+    "search_sessions": ("function", "2b84258e340c", "history"),
     "session_mtime": ("function", "eed46331c744", "history"),
-    "set_cached_intent_summary": ("function", "271ca4530d1f", "history_summaries"),
+    "set_cached_intent_summary": ("function", "f329008c4fab", "history_summaries"),
     "set_cached_summary": ("function", "1d6bdfb57c5e", "history_summaries"),
     "set_title": ("function", "e8c95d28974e", "history"),
     "sliding_window": ("function", "fa03f21e682f", "history"),
-    "snapshot_for_consolidation": ("function", "3943122bc725", "history_marker"),
+    "snapshot_for_consolidation": ("function", "292ce0e4f9e4", "history_marker"),
     "store_ingested_images": ("function", "4fec4fb083b9", "history_append"),
     "thread_transcript_identity": ("function", "4b576121a346", "history_threads"),
     "threads_sidecar_path": ("function", "445450696709", "history_threads"),
     "unconsolidated_count": ("function", "028659ce42ac", "history_marker"),
     "update_metadata": ("function", "5e1ab1217b61", "history"),
     "update_metadata_if": ("function", "316452efe533", "history"),
+    "watch_tab": ("function", "81c54ada7061", "history"),
     "warm_listing_index": ("function", "a0bbc81108fa", "history"),
     "warm_search": ("function", "b60c5fea256e", "history"),
 }
@@ -523,9 +536,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, r"class attributes of\s+``ConversationLog``") == registries
 
 
-# --------------------------------------------------------------------------- #
 # ``type(self).<registry>`` reads the class's object only while no subclass binds its own.
-# --------------------------------------------------------------------------- #
 
 
 def _class_names_binding_registries(source: str) -> list[str]:
@@ -622,9 +633,7 @@ def test_no_subclass_binds_its_own_registry() -> None:
         assert not _REGISTRIES & set(vars(sub)), f"{sub.__qualname__} binds a registry"
 
 
-# --------------------------------------------------------------------------- #
 # Identity: the logger and the moved classes.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", history._OWNERS)
@@ -653,9 +662,7 @@ def test_every_moved_exception_is_one_class_named_through_the_facade() -> None:
     assert issubclass(history.TranscriptBusy, history.TranscriptWithheld)
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _reads(module: ModuleType) -> set[str]:

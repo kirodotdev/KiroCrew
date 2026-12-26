@@ -4,7 +4,11 @@
 summary (the ``eval_<timestamp>.json`` the command already writes) and names every
 scenario whose score fell by more than the allowed amount. A scenario's score is its
 share of passed assertions (``assertions`` is ``"passed/total"`` in the summary), or
-1 or 0 from ``passed`` when it has no assertions.
+1 or 0 from ``passed`` when it has no assertions. A turn that errored or was cut before
+it finished counts every assertion it would have checked as failed. A scenario that
+checked nothing because its assertions were left out (judge assertions without
+``--judge``, the row's ``not_evaluated``) has no score, and against a baseline that
+scored it, that is named as a failure too.
 
 Nothing here refuses a run. A baseline that cannot be used, or a bad ``--max-drop``,
 is dropped with one warning and the command goes on as it would without them.
@@ -12,22 +16,20 @@ is dropped with one warning and the command goes on as it would without them.
 The gate only adds to the exit code, never takes from it: every failed scenario
 still fails the run, as it does without a baseline, and a score that fell past the
 allowance is named a regression and fails the run too. The baseline cannot excuse a
-failure, because a score alone cannot tell a known failure from a new one (a turn
-that errors records no assertion result, so its scenario can fail at an unchanged
-score).
+failure, because a score alone cannot tell a known failure from a new one.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.user_json import loads_user_json
 
 # Float noise from a division must not turn an exact allowed drop into a regression.
 _EPSILON = 1e-9
@@ -51,20 +53,25 @@ class BaselineGate:
 
     scores: dict[str, float]
     max_drop: float
+    #: Scenarios the saved run holds but did not evaluate (``not_evaluated``), so no score.
+    unscored: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class Comparison:
     """What differs between a run and its baseline.
 
-    ``regressions`` holds ``(name, was, now)``; ``reasons`` maps each of them to the
-    line its JUnit failure carries.
+    ``regressions`` holds ``(name, was, now)``; ``not_evaluated`` holds ``(name, was)``
+    for a scenario this run ran but could not score; ``reasons`` maps each of them to
+    the line its JUnit failure carries.
     """
 
     regressions: list[tuple[str, float, float]]
+    not_evaluated: list[tuple[str, float]]
     reasons: dict[str, str]
     not_in_baseline: list[str]
     not_in_run: list[str]
+    not_evaluated_in_baseline: list[str] = field(default_factory=list)
 
 
 def _warn(text: str) -> None:
@@ -82,6 +89,9 @@ def scenario_score(entry: object) -> float | None:
         if sep and all(d.isascii() and d.isdecimal() and len(d) <= _MAX_DIGITS for d in digits):
             if int(total) > 0:
                 return min(int(done) / int(total), 1.0)
+    if entry.get("not_evaluated") is True:
+        # It defined assertions and checked none of them, so 0 or 1 would both be wrong.
+        return None
     passed = entry.get("passed")
     if not isinstance(passed, bool):
         return None
@@ -119,18 +129,57 @@ def _read_failure_class(exc: Exception) -> str:
     return "the file could not be read"
 
 
-def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
-    """Read a saved run through the sensitive-path gate: ``(scores, "")`` or ``(None, reason)``."""
+def is_not_evaluated(entry: object) -> bool:
+    """Whether a scenario summary checked nothing because its assertions were left out."""
+    return isinstance(entry, dict) and entry.get("not_evaluated") is True
+
+
+def _not_evaluated_names(doc: object) -> frozenset[str]:
+    """The names of a run summary's rows that checked nothing (``not_evaluated``)."""
+    rows = doc.get("scenarios") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return frozenset()
+    return frozenset(
+        r["name"] for r in rows if is_not_evaluated(r) and isinstance(r.get("name"), str)
+    )
+
+
+def _read_baseline(path: str) -> tuple[dict[str, float] | None, frozenset[str], str]:
+    """``load_baseline``, plus the names the saved run holds but did not evaluate."""
     from kiro_crew.hooks import safe_read_file
 
     try:
         text = safe_read_file(path)
     except (OSError, UnicodeDecodeError) as exc:
-        return None, _read_failure_class(exc)
+        return None, frozenset(), _read_failure_class(exc)
+    # A saved run re-saved "UTF-8 with BOM" (Windows PowerShell 5.1, Notepad) starts
+    # with U+FEFF, which plain json.loads refuses; loads_user_json drops that one mark.
     try:
-        return scores_by_name(json.loads(text)), ""
+        doc = loads_user_json(text)
     except (ValueError, RecursionError):
-        return None, "it is not an eval result file"
+        return None, frozenset(), "it is not an eval result file"
+    unscored = _not_evaluated_names(doc)
+    try:
+        return scores_by_name(doc), unscored, ""
+    except ValueError:
+        # A run of only judge-only scenarios without --judge is a result file with no score;
+        # a row that is neither scored nor a named unevaluated scenario makes it unreadable.
+        rows = doc.get("scenarios") if isinstance(doc, dict) else None
+        only_unscored = bool(unscored) and all(
+            is_not_evaluated(r) and isinstance(r.get("name"), str) for r in rows or ()
+        )
+        why = (
+            "none of its scenarios was evaluated"
+            if only_unscored
+            else "it is not an eval result file"
+        )
+        return None, frozenset(), why
+
+
+def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
+    """Read a saved run through the sensitive-path gate: ``(scores, "")`` or ``(None, reason)``."""
+    scores, _, why = _read_baseline(path)
+    return scores, why
 
 
 def parse_max_drop(text: str) -> float | None:
@@ -155,42 +204,53 @@ def gate_from_args(args: Any) -> BaselineGate | None:
     if drop is None:
         _warn(f"--baseline {name} ignored: --max-drop must be a number from 0 to 1.")
         return None
-    scores, why = load_baseline(path)
+    scores, unscored, why = _read_baseline(path)
     if scores is None:
         _warn(f"--baseline {name} ignored: {why}.")
         return None
-    return BaselineGate(scores, drop)
+    return BaselineGate(scores, drop, unscored)
 
 
 def compare(gate: BaselineGate, scenarios: list[dict[str, Any]]) -> Comparison:
     """Set the run's scenario summaries against the gate's saved scores."""
+    ran = [s["name"] for s in scenarios]
     now = {s["name"]: sc for s in scenarios if (sc := scenario_score(s)) is not None}
     regressions = [
         (name, gate.scores[name], score)
         for name, score in now.items()
         if name in gate.scores and gate.scores[name] - score > gate.max_drop + _EPSILON
     ]
+    # A scenario the baseline scored and this run ran but could not score has lost
+    # what the baseline measured, so it counts against the gate like a fall.
+    unscored = [(n, gate.scores[n]) for n in ran if n not in now and n in gate.scores]
     failures = {n: f"score fell from {was:.2f} to {cur:.2f}" for n, was, cur in regressions}
+    failures.update({n: f"not evaluated; the baseline scored {was:.2f}" for n, was in unscored})
     return Comparison(
         regressions=regressions,
+        not_evaluated=unscored,
         reasons=failures,
-        not_in_baseline=[n for n in now if n not in gate.scores],
-        not_in_run=[n for n in gate.scores if n not in now],
+        not_in_baseline=[n for n in ran if n not in gate.scores and n not in gate.unscored],
+        not_in_run=[n for n in gate.scores if n not in ran],
+        not_evaluated_in_baseline=[n for n in ran if n not in gate.scores and n in gate.unscored],
     )
 
 
 def print_comparison(result: Comparison, max_drop: float) -> None:
-    """One line per regression, then the scenarios only one of the two runs has."""
+    """One line per regression, then the scenarios that could not be compared."""
     for name, was, now in result.regressions:
         print(
             safe_terminal_line(
                 f"Regression: {name}: {was:.2f} -> {now:.2f} (allowed drop {max_drop:.2f})"
             )
         )
+    for name, was in result.not_evaluated:
+        print(safe_terminal_line(f"Regression: {name}: {was:.2f} -> not evaluated"))
     for name in result.not_in_baseline:
         print(safe_terminal_line(f"Not compared: {name} (not in the baseline)"))
     for name in result.not_in_run:
         print(safe_terminal_line(f"Not compared: {name} (not in this run)"))
+    for name in result.not_evaluated_in_baseline:
+        print(safe_terminal_line(f"Not compared: {name} (not evaluated in the baseline)"))
 
 
 def _xml_char(c: str) -> bool:
@@ -211,23 +271,32 @@ def junit_xml(scenarios: list[dict[str, Any]], reasons: dict[str, str] | None) -
     """A JUnit report: one test case per scenario, a failure for each failed one.
 
     *reasons* gives the failure line for a scenario the baseline names a regression;
-    any other failed scenario's line is its assertion count.
+    a scenario that checked nothing is skipped; any other failed scenario's line is
+    its assertion count. The turns that errored or were cut follow either line.
     """
     cases: list[str] = []
     failed = 0
+    skipped = 0
     for s in scenarios:
         name = str(s.get("name", ""))
         why = (reasons or {}).get(name, "")
         body = ""
-        if why or not s.get("passed"):
+        if not why and is_not_evaluated(s):
+            skipped += 1
+            line = f"{s.get('not_run')} judge assertion(s) not checked without --judge"
+            body = f'<skipped message="{_xml(line)}"/>'
+        elif why or not s.get("passed"):
             failed += 1
-            line = why or f"assertions {s.get('assertions')}"
+            line = "; ".join(
+                [why or f"assertions {s.get('assertions')}", *s.get("turn_errors", ())]
+            )
             body = f'<failure message="{_xml(line)}"/>'
         cases.append(
             f'<testcase classname="kirocrew.eval" name="{_xml(name)}" '
             f'time="{float(s.get("elapsed_secs") or 0):.2f}">{body}</testcase>'
         )
-    head = f'<testsuite name="kirocrew-eval" tests="{len(cases)}" failures="{failed}">'
+    skips = f' skipped="{skipped}"' if skipped else ""
+    head = f'<testsuite name="kirocrew-eval" tests="{len(cases)}" failures="{failed}"{skips}>'
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + head + "".join(cases) + "</testsuite>\n"
 
 

@@ -20,13 +20,14 @@
  * headless Linux box, which a browser behind an `ssh -L` tunnel still reaches as
  * direct-local): there every click could only copy the path.
  *
- * The in-app items ("Open in side panel", "Show folder in side panel") render
- * whenever the host passes the matching handler, in every deployment, as their
- * own group above the native rows. They act on the viewer's own screen, so they
- * are the menu's one action that works whether or not the browser shares a
- * machine with the gateway, including an `ssh -L` tunnel that `directLocal`
- * cannot tell apart from a local browser. They need no locality gate and do not
- * change the native rows' gates.
+ * The in-app items ("Open in side panel", "Pop out to window", "Show folder in
+ * side panel") render whenever the host passes the matching handler, in every
+ * deployment, as their own group above the native rows. "Pop out to window" also
+ * needs a side-panel host above (`FilePopoutHost`). They act on the viewer's own
+ * screen, so they are the menu's one action that works whether or not the
+ * browser shares a machine with the gateway, including an `ssh -L` tunnel that
+ * `directLocal` cannot tell apart from a local browser. They need no locality
+ * gate and do not change the native rows' gates.
  *
  * The reveal label is platform-aware — it reuses the same gatewayPlatform-driven
  * wording MarkdownPanel's overflow menu uses, so the two menus name the identical
@@ -42,13 +43,14 @@
  * so the backend degrades an `open` to a clipboard copy), which would make the
  * row promise a launch it can never perform. Reveal still works on Windows.
  */
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ExternalLink, FolderOpen, FolderTree, Copy, Check, AlertCircle, PenLine, PanelRight } from 'lucide-react'
+import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { ExternalLink, FolderOpen, FolderTree, Copy, Check, AlertCircle, PenLine, SquareArrowOutUpRight, PanelRight } from 'lucide-react'
 import {
   ContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
 } from './ui/context-menu'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -58,6 +60,9 @@ import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
 import { canOpenFileInEditor, openFileInEditor } from '../lib/electron'
 import { parentDir } from '../utils/parentDir'
+import { useOpenInEditor as useEditorLink } from './largeDiff/useOpenInEditor'
+import { useFilePopout } from './filePopoutContext'
+import { ChatRunsHereCtx } from './markdown/contexts'
 import { i18nT } from '../i18n/t'
 
 /** What the wrapped path is on disk. Directories cannot be "opened".
@@ -245,6 +250,9 @@ interface FilePathMenuItemsProps extends InAppPathHandlers {
   /** Whether the path is a file or a directory. The Open item is suppressed for
    *  directories, which the reveal endpoint cannot `open`. */
   kind?: FilePathKind
+  /** The line a reference such as `service.py:447` cites, which the IDE row opens
+   *  the file at. Line 1 when the reference cites none. */
+  line?: number
 }
 
 /**
@@ -324,20 +332,25 @@ export function useCopyAck(filePath: string, copy: () => Promise<boolean> = () =
  * Renders the file-path action items (in-app open / Open / Reveal / Copy path)
  * as ContextMenu items. Drop these into any ContextMenuContent.
  */
-function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePathMenuItemsProps) {
+function FilePathMenuItems({ filePath, kind, line, onFileOpen, onFolderOpen }: FilePathMenuItemsProps) {
   const revealErrorId = useId()
   const editorErrorId = useId()
+  // `/api/reveal` refuses a path with a `..` segment and cannot expand `~`, and
+  // the shell's open-file handler cannot expand `~` either (editorAcceptsPath),
+  // so a path spelled that way (a home or document-relative link) gets no
+  // native row that is sure to fail.
+  const revealable = !filePath.startsWith('~') && !filePath.split('/').flatMap(part => part.split('\\')).includes('..')
   // The one shared Reveal gate (see useCanReveal): the browser on the gateway
   // host AND a host that can open a file manager, so no row offers one that is
   // not there.
-  const canReveal = useCanReveal()
+  const canReveal = useCanReveal() && revealable
   // Shared owner of the platform-aware reveal label (see useRevealLabel) — the
   // same wording MarkdownPanel's overflow and FileViewer's overflow use.
   const revealLabel = useRevealLabel()
   const openLabel = i18nT('components.markdownPanel.open_with_default_app')
   // The one shared Open gate (see useCanOpenFile) — the same predicate the two
   // overflow menus consume, so a Windows/dir target hides Open identically.
-  const canOpen = useCanOpenFile(kind)
+  const canOpen = useCanOpenFile(kind) && revealable
 
   // In-app rows: gated on the host's handler alone, never on locality, so a
   // viewer on another machine always has an entry that acts on its own screen.
@@ -352,6 +365,18 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
   const containingFolder = !isDir && onFolderOpen ? parentDir(filePath) : null
   const openInPanelLabel = i18nT('components.filePathMenu.open_in_side_panel')
   const openFolderLabel = i18nT('components.filePathMenu.show_folder_in_side_panel')
+  // The side panel's own "Pop out to window", one click sooner: for a file the
+  // host can also open in its panel, under a side-panel host (FilePopoutHost).
+  // Its label and its disabled title are the panel row's own strings, and like
+  // that row it waits while the chat's panel holds unsaved edits for this file:
+  // the window reads the file from disk. shortcut: a cited `:line` is dropped,
+  // since the pop-out window opens a file with no line; pass it once the window
+  // takes one.
+  const popoutHost = useFilePopout(filePath)
+  const popout = !isDir && onFileOpen ? popoutHost : null
+  const popoutUnsaved = !!popout?.unsaved
+  const popoutLabel = i18nT('components.markdownPanel.pop_out_to_window')
+  const popoutReason = i18nT('components.markdownPanel.save_or_discard_changes_first')
 
   // Copy path's whole acknowledgment is the glyph flipping to a tick and back
   // (see useCopyAck, shared with the Office card). The Copy item keeps the menu
@@ -368,6 +393,20 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
   // own error line separate from the gateway reveal's.
   const { canOpenInEditor, openInEditor, editorError, clearEditorError } = useOpenInEditor(filePath, kind)
   const openInEditorLabel = i18nT('components.markdownPanel.open_in_editor')
+
+  // The IDE row: this path in Kiro IDE (or the editor Settings names) through its
+  // `<editor>://file` link, for any file the editor can read. It sits beside the
+  // shell's default-app row above, which takes a short list of text types only. It
+  // is the local link only, offered once the desktop shell confirms this window's
+  // gateway runs on this computer (a tunnel from another machine does not) and the
+  // path's chat is confirmed to run here too (ChatRunsHereCtx), and never the SSH
+  // link: a path in a transcript may name a file on another machine.
+  const chatRunsHere = useContext(ChatRunsHereCtx)
+  const editorLink = useEditorLink(isDir || filePath.startsWith('~') || !chatRunsHere ? null : filePath, { remote: false })
+  const editorHref = editorLink?.hrefAt(line ?? 1) ?? null
+  const ideLabel = editorLink
+    ? i18nT('components.markdownPanel.open_in_remote_editor', { editor: editorLink.editorName })
+    : ''
 
   return (
     <>
@@ -409,6 +448,22 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
           {openInPanelLabel}
         </ContextMenuItem>
       )}
+      {popout && (
+        <ContextMenuItem
+          onSelect={popout.open}
+          disabled={popoutUnsaved}
+          title={popoutUnsaved ? popoutReason : undefined}
+          aria-label={popoutLabel}
+        >
+          <ExternalLink size={14} className="lucide-inline" aria-hidden="true" />
+          {popoutLabel}
+          {/* Inline as well: a disabled Radix item takes no pointer events, so
+              its `title` never shows on hover. */}
+          {popoutUnsaved && (
+            <span className="ml-auto pl-3 text-[10px] text-muted">{popoutReason}</span>
+          )}
+        </ContextMenuItem>
+      )}
       {containingFolder && onFolderOpen && (
         <ContextMenuItem
           onSelect={() => onFolderOpen(containingFolder)}
@@ -421,7 +476,18 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
       {/* The in-app rows are their own group, so they do not read as variants of
           the native rows below that act on the gateway host. */}
       {(openInPanel || containingFolder) && <ContextMenuSeparator />}
-      {canOpenInEditor && (
+      {editorHref && (
+        <ContextMenuItem
+          // A new window: the desktop app confirms an editor link before it
+          // hands it to the OS, and refuses an in-window navigation to one.
+          onSelect={() => { window.open(editorHref, '_blank', 'noopener,noreferrer') }}
+          aria-label={ideLabel}
+        >
+          <SquareArrowOutUpRight size={14} className="lucide-inline" aria-hidden="true" />
+          {ideLabel}
+        </ContextMenuItem>
+      )}
+      {canOpenInEditor && !filePath.startsWith('~') && (
         <ContextMenuItem
           // preventDefault keeps the menu open so a launch failure can render
           // in place through editorError rather than vanishing with the menu.
@@ -492,6 +558,14 @@ export interface FilePathMenuProps extends InAppPathHandlers {
   children: ReactNode
   /** File or directory — directories hide the Open item (see FilePathMenuItems). */
   kind?: FilePathKind
+  /** The line a reference cites; the IDE row opens the file there (see FilePathMenuItems). */
+  line?: number
+  /** Head the menu with the path, which also names it: for a trigger whose
+   *  text is not the path (a Markdown link), so the reader knows the target. */
+  showPath?: boolean
+  /** No menu for now (the trigger's own `disabled`): for a trigger that may
+   *  become a path later, so it keeps one element when it does. */
+  disabled?: boolean
 }
 
 /**
@@ -503,16 +577,30 @@ export interface FilePathMenuProps extends InAppPathHandlers {
  * </FilePathMenu>
  * ```
  */
-export default function FilePathMenu({ filePath, children, kind, onFileOpen, onFolderOpen }: FilePathMenuProps) {
+export default function FilePathMenu({ filePath, children, kind, line, onFileOpen, onFolderOpen, showPath, disabled }: FilePathMenuProps) {
+  const pathLabelId = useId()
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>
+      {/* Radix turns the iOS long-press callout off on every trigger; one
+          with no menu keeps the element's own (see MessageContextMenu). */}
+      <ContextMenuTrigger asChild disabled={disabled} style={disabled ? { WebkitTouchCallout: 'inherit' } : undefined}>
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent className="min-w-[180px]" onClick={e => e.stopPropagation()}>
+      <ContextMenuContent className="min-w-[180px]" onClick={e => e.stopPropagation()} aria-labelledby={showPath ? pathLabelId : undefined}>
+        {showPath && (
+          <>
+            {/* Only a width on the primitive (shadcn/no-restyle): the path wraps
+                in full on its own span, so its end is never cut off. */}
+            <ContextMenuLabel id={pathLabelId} className="max-w-[260px]">
+              <span className="break-all font-mono font-normal">{filePath}</span>
+            </ContextMenuLabel>
+            <ContextMenuSeparator />
+          </>
+        )}
         <FilePathMenuItems
           filePath={filePath}
           kind={kind}
+          line={line}
           onFileOpen={onFileOpen}
           onFolderOpen={onFolderOpen}
         />

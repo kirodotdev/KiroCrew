@@ -493,6 +493,7 @@ class TestFlushFileChanges:
             "before": "before",
             "after": "after",
             "before_fragment": False,
+            "after_read": True,
         }
 
     def test_dedup_keeps_first_before(self, short_tmp_dir: Path):

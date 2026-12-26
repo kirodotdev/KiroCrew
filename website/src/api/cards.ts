@@ -10,6 +10,8 @@
  */
 import type { QueryClient } from '@tanstack/react-query'
 import { apiTransport } from './apiTransport'
+import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
+import { MEMBER_GOALS_QUERY_PREFIX } from './membersQuery'
 
 export type CardStatus = 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone'
 export type CardRisk = 'normal' | 'tighten' | 'widen' | 'code_exec'
@@ -27,12 +29,18 @@ export const CARD_KINDS = [
   'crewmate.key_results',
   'crewmate.check_ins',
   'crewmate.dashboard_page',
+  'crewmate.memory',
+  'memory.send',
   'template.update',
   'template.mcp_server',
   'mcp.install',
   'mcp.add_custom',
   'mcp.toggle',
   'mcp.server',
+  'mcp.project_server',
+  'owner.action',
+  'owner.grant',
+  'owner.revoke',
   'connection.connect',
   'secret.save',
   'trust.app',
@@ -40,6 +48,7 @@ export const CARD_KINDS = [
   'folder.steering',
   'workflow.save',
   'workflow.update',
+  'hook.create',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -64,6 +73,11 @@ export interface CardChange {
   interval?: number
   /** The same row: the most runs a day at that interval. */
   per_day?: number
+  /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
+  index?: number
+  memory_kind?: 'fact' | 'episode' | 'directive'
+  action?: 'delete' | 'edit' | 'send'
+  included?: boolean
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */
@@ -122,13 +136,22 @@ export interface Card {
   params: Record<string, unknown>
   plan: { apply: CardPlanStep[]; undo: CardPlanStep[] | null }
   undo_unavailable_reason?: string | null
+  /** Set on an applied card whose write the gateway serves only after a restart (a Bot's new gateway-routed MCP server). */
+  gateway_restart_required?: boolean
   undo_label?: CardUndoLabel
   progress?: { op: CardOp; done: number; total: number; waiting?: boolean } | null
   /** Present while `applying`: where an interrupted apply continues, and what earlier steps returned. */
   resume?: { step: number; responses: unknown[] }
+  /** Present (true) while the gateway runs one of the card's steps: no view offers a press until it reports back. */
+  step_running?: boolean
   /** Present when an Undo stopped between two of its steps: where it continues. */
   undo_resume?: { step: number; responses: unknown[] }
-  result?: { summary: string; details?: string } | null
+  result?: {
+    summary?: string
+    details?: string
+    /** How a `memory.send` card's copy or undo ended short (`CardStore.settle_send_end`). */
+    copy_outcome?: { failed?: number; undo_left?: number; reason?: string | null }
+  } | null
   error?: { code: string; message: string; step?: number; op?: CardOp } | null
   created_at: string | number
   expires_at: string | number
@@ -282,10 +305,40 @@ export function wroteWorkflowLibrary(card: Pick<Card, 'kind' | 'status'>): boole
   return card.kind.startsWith('workflow.') && (card.status === 'applied' || card.status === 'partial')
 }
 
+/** The Hooks tab's list query (`pages/HooksPage`), which a hook card's create changes. */
+export const HOOKS_QUERY_KEY = ['hooks'] as const
+
+/** Whether *card* is a hook card whose create has changed the hook list. */
+export function changedHooks(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return card.kind === 'hook.create' && (card.status === 'applied' || card.status === 'partial')
+}
+
+/** The cards that rewrite a Bot's goal record (goals, milestones, check-ins). */
+const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crewmate.check_ins'])
+
+/** Whether *card* changed a Bot's goal record: applied, partly applied or undone. */
+export function changedGoals(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return GOALS_CARD_KINDS.has(card.kind) && (card.status === 'applied' || card.status === 'partial' || card.status === 'undone')
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
   queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
   // The library list is cached without expiry; a save another tab pressed must
   // show there without a reload.
   if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+  // The Hooks list is cached without expiry too: a hook another tab created or undid must show there.
+  if (changedHooks(card)) void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
+  // A goal card the gateway applied for its Bot, or another tab pressed, rewrote the
+  // record an open Goals tab is showing: that tab re-reads it.
+  if (changedGoals(card)) void queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
+  if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
+    void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
+    void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
+  // A Send started a copy into another bot's memory: that bot's lists and copy rows.
+  if (card.kind === 'memory.send' && card.status !== 'pending') {
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
 }

@@ -17,7 +17,12 @@ import re
 
 from kiro_crew import platform_compat
 
-from .denied_rules import _INERT_SEARCH_VERBS, BUILTIN_DENIED_RULES, _exception_eligible
+from .denied_rules import (
+    _INERT_SEARCH_VERBS,
+    _SHELL_TITLE_PREFIX,
+    BUILTIN_DENIED_RULES,
+    _exception_eligible,
+)
 from .shell_commands import pipelines as _pipelines
 from .shell_commands import read_commands as _read_commands
 
@@ -41,8 +46,8 @@ from .shell_commands import read_commands as _read_commands
 # that does NOT interpret a leading `@` as a file reference, so `--data-raw @x`
 # posts the literal string `@x` (never reads a file) — including it would only
 # add false positives. Multipart uploads use a glob (`-F *=@`) so ANY field name
-# matches, not just a field literally named `file` (`curl -F x=@secret` exfils
-# just as well).
+# matches (`curl -F x=@secret` exfils just as well). A glob holding a capital
+# keeps its case: `-f` is curl's `--fail` and gh's plain-text field.
 _BASH_EXFIL_PATTERNS: list[str] = [
     "-d @",  # curl POST body read from a local file (space + `=` separators)
     "-d@",
@@ -141,22 +146,43 @@ def _exfil_rule_id_for_match(label: str, matched: str, rule_ids: tuple[str, ...]
 # subcommand, so a `-d @` in it cannot reach an HTTP client.
 _DATA_EXFIL_FILE_BODY_RULE = "data-exfil-curl-file-body"
 
-#: `date` plus the inert-search verbs. `date` is local, not added to
-#: `_INERT_SEARCH_VERBS`, which must not grow the `rm -rf /` deny-exception.
+#: The catalog regex for the ``-d @`` / ``--data @`` file-body row. The deny
+#: gate's regex tier matches it as plain text, so a `curl --data-binary @` written
+#: inside a search PATTERN is refused there even though no curl runs. The same
+#: inert-line carve-out that relaxes the substring tier below is wired onto this
+#: pattern in ``deny_gate_narrowing`` (see ``_file_body_narrows``), keyed off this string.
+_FILE_BODY_PATTERN = next(
+    rule.pattern for rule in BUILTIN_DENIED_RULES if rule.id == _DATA_EXFIL_FILE_BODY_RULE
+)
+
+#: `date` and the inert-search verbs (`grep`). Neither runs the `-d @` text it is
+#: handed as a program, so an invocation of one cannot reach an HTTP client. Search
+#: tools that can run another program -- `rg`, `ag`, `sed`, `awk`, `printf` -- are
+#: deliberately absent. These verbs are NOT added to `_INERT_SEARCH_VERBS`, which
+#: must not grow the `rm -rf /` deny-exception.
 _CARVEOUT_VERBS = frozenset((*_INERT_SEARCH_VERBS, "date"))
+
+#: PowerShell's search cmdlet, named in any letter case there. Single plain command
+#: only: not in `_CARVEOUT_VERBS`, so never in `_inert_line_allows`, and never its
+#: alias `sls`, which is also the Serverless Framework's CLI.
+_POWERSHELL_SEARCH_VERB = "select-string"
 
 
 def _data_at_carveout_allows(command: str) -> bool:
-    """A `-d @` hit in a benign `date`/`grep` command, not an upload: reuses
-    `denied_rules._exception_eligible` (the blessed single-plain-command test)
-    and requires a first word in `_CARVEOUT_VERBS`, which runs no subcommand.
+    """A `-d @` hit in a benign `date`/`grep`/`Select-String` command, not an
+    upload: reuses `denied_rules._exception_eligible` (the blessed
+    single-plain-command test) and requires a first word in `_CARVEOUT_VERBS`, or
+    `_POWERSHELL_SEARCH_VERB` in any case, which runs no subcommand.
 
     The first word is the shared reader's RAW word, split at live space and tab
     only (never NBSP), with its quotes kept: `'date'` is not the verb `date`."""
     if not _exception_eligible(command):
         return False
     words = _read_commands(command)[0].words
-    return bool(words) and words[0].raw in _CARVEOUT_VERBS
+    if not words:
+        return False
+    first = words[0].raw
+    return first in _CARVEOUT_VERBS or first.lower() == _POWERSHELL_SEARCH_VERB
 
 
 def _inert_line_allows(command: str) -> bool:
@@ -249,7 +275,7 @@ _NC_FILE_REDIRECT_PATTERN = next(
 )
 
 
-def _nc_redirect_line_allows(command: str) -> bool:
+def _nc_redirect_line_allows(command: str, *, posix_shell_only: bool = False) -> bool:
     """A line naming nc whose every input redirect feeds a pipeline without nc.
 
     Reads the shared reader's commands and fails closed: quoting, an escape (a
@@ -262,8 +288,9 @@ def _nc_redirect_line_allows(command: str) -> bool:
     the line can make a later command run nc. Then a pipeline that holds such a
     word must be one command with no input redirect (any redirect word with ``<``).
     False on Windows: a script hook runs there under cmd.exe, which does not split
-    on ``;``, so the bash reading this relies on is not the one that runs."""
-    if platform_compat.IS_WINDOWS:
+    on ``;``, so the bash reading this relies on is not the one that runs. A
+    remote workspace's command (*posix_shell_only*) runs in the guest's POSIX shell."""
+    if platform_compat.IS_WINDOWS and not posix_shell_only:
         return False
     # shortcut: refuses any quoted or expanded line, upgrade only if a real line needs it.
     if any(ch in command for ch in "\\#'\"$`^(){}*?[") or "<<" in command:
@@ -312,8 +339,28 @@ def _nc_redirect_line_allows(command: str) -> bool:
     return True
 
 
+def _file_body_line_is_inert(command: str) -> bool:
+    """Whether a ``-d @`` / ``--data @`` hit on *command* is a benign search, not
+    an upload: a single ``date``/``grep`` command, or a chain/pipe/quoted
+    ``$(…)``/locale-prefixed line every command of which runs nothing that could
+    reach an HTTP client. Shared by both tiers that enforce the file-body row --
+    the substring tier in :func:`audit_bash_exfiltration` and the catalog-regex
+    tier in :mod:`~kiro_crew.security.deny_gate`.
+
+    kiro-cli titles a shell call ``Running: <command>`` and the deny tiers judge
+    that title as a subject of its own, so one recognized display prefix is read
+    through before the inertness check -- the same way :func:`_exception_applies`
+    does. The caller still matches the original target for the deny and the audit;
+    only this inertness verdict reads past the prefix. Stripping it cannot widen
+    what passes: ``Running: curl --data @f`` strips to a non-inert ``curl`` line
+    and stays refused, and bash would run no program named ``Running:`` anyway."""
+    if command[: len(_SHELL_TITLE_PREFIX)].lower() == _SHELL_TITLE_PREFIX:
+        command = command[len(_SHELL_TITLE_PREFIX) :]
+    return _data_at_carveout_allows(command) or _inert_line_allows(command)
+
+
 def audit_bash_exfiltration(
-    command: str, *, enabled_ids: "frozenset[str] | None" = None
+    command: str, *, enabled_ids: "frozenset[str] | None" = None, posix_shell_only: bool = False
 ) -> str | None:
     """Return a denial reason if *command* matches a data-egress / reverse-shell
     shape that must be blocked at the tool-invocation gate, else None.
@@ -324,9 +371,11 @@ def audit_bash_exfiltration(
 
     Every branch carries the id of the catalog rule it enforces, so *enabled_ids*
     lets the caller honour an operator opt-out: a branch whose rule the operator
-    disabled is skipped. ``None`` (the default) means ALL enabled — fail-closed,
-    which is what keeps the callers that hold no effective set (cron command
-    vetting, computer-use input vetting) at full strength without a change.
+    disabled is skipped. Every built-in row ships off, so each enforcing caller
+    (the hook gate, cron command vetting, computer-use input vetting) passes the
+    rule ids its resolved effective set turns on. ``None`` (the default) means ALL
+    enabled: the catalog's own reading of a command, not what any gate enforces.
+    *posix_shell_only* is :func:`_nc_redirect_line_allows`' own flag.
     """
     lower = command.lower()
 
@@ -349,16 +398,14 @@ def audit_bash_exfiltration(
         pat = pattern.lower()
         reason = f"Blocked: command matches data-exfiltration pattern '{pattern}'"
         if "*" in pat:
-            if fnmatch.fnmatch(lower, f"*{pat}*"):
+            if fnmatch.fnmatchcase(lower if pattern.islower() else command, f"*{pattern}*"):
                 return _exfil_denial(reason, rule_id, command, None)
         elif pat in lower:
             # Fail-closed denial, except an inert `date`/`grep` command (computed
             # once per command and reused).
             if rule_id == _DATA_EXFIL_FILE_BODY_RULE:
                 if carveout_allows is None:
-                    carveout_allows = _data_at_carveout_allows(command) or _inert_line_allows(
-                        command
-                    )
+                    carveout_allows = _file_body_line_is_inert(command)
                 if carveout_allows:
                     continue
             # Offsets into *command* itself: lowercasing can change a line's length.
@@ -381,7 +428,9 @@ def audit_bash_exfiltration(
         for m in rx.finditer(command):
             matched_id = _exfil_rule_id_for_match(label, m.group(0), rule_ids)
             # The redirect belongs to a later command, not to nc: see the reader.
-            if matched_id == _NC_FILE_REDIRECT_RULE and _nc_redirect_line_allows(command):
+            if matched_id == _NC_FILE_REDIRECT_RULE and _nc_redirect_line_allows(
+                command, posix_shell_only=posix_shell_only
+            ):
                 break
             if _on(matched_id):
                 return _exfil_denial(reason, matched_id, command, m.span())

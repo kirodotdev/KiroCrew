@@ -42,6 +42,14 @@ What was changed relative to the upstream wheel:
   theirs runs on our CPU-only ggml. `.text` and `.rodata` stay byte-identical
   to the unpatched files; patchelf moves the dynamic strings into an added load
   segment.
+- The Windows `ggml.dll`, `ggml-base.dll` and `ggml-cpu.dll` carry private names
+  for the same reason: each file is renamed `<stem>-<hash>.dll` and the import
+  tables of `llama.dll` and the ggml DLLs name the new files (see "Private ggml
+  names on Windows" below). Windows resolves a DLL's imports by module name
+  against the modules already loaded, so under upstream's names whichever
+  `ggml.dll` loaded first served both runtimes. Every existing section keeps
+  its bytes except the import descriptors' 4-byte name fields; the new names
+  sit in one added read-only section.
 - `llama_cpp.llama_cache`'s module-level `import diskcache` is satisfied by a
   `sys.modules` stub installed in `kiro_crew.embeddings._install_diskcache_stub`
   (KiroCrew never uses disk-backed LLM state caching; a real installed
@@ -51,11 +59,13 @@ What was changed relative to the upstream wheel:
 platform, extracted from the official prebuilt CPU wheels
 (https://abetlen.github.io/llama-cpp-python/whl/cpu) — except `macos_x86_64/`
 and `linux_aarch64_dotprod/`, which upstream does not publish and are built
-from the pinned PyPI sdist (see below):
+from the pinned PyPI sdist (see below), and `linux_x86_64/libllama.so`, which
+is built from that sdist with one patch (see "LM head skipped on
+linux_x86_64" below):
 
 | Dir | Source wheel |
 |-----|--------------|
-| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366) |
+| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366); `libllama.so` built from sdist `llama_cpp_python-0.3.34.tar.gz` with a patch — see below |
 | `linux_aarch64/` | `llama_cpp_python-0.3.34-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl` (sha256 725d8a324032b3f1143c20eee62e47415476eb85127e8a134e3a431d666d21d1) |
 | `linux_aarch64_dotprod/` | built from sdist `llama_cpp_python-0.3.34.tar.gz` with `+dotprod` — see below |
 | `macos_arm64/`   | `llama_cpp_python-0.3.34-py3-none-macosx_11_0_arm64.whl` (sha256 d42e069db63c11494f429589fb0b7b5d3862d72d4ad5e8ef311e0ece7865b33d) |
@@ -126,8 +136,10 @@ closure still contains that dylib.
 
 `GGML_NATIVE=OFF` avoids `-march=native`, but the enabled upstream x86 CPU
 kernels still require AVX, AVX2, BMI2, F16C, FMA, SSE3, and SSSE3. The loader
-checks that baseline before using the bundled Linux x86_64 or macOS x86_64
-runtime and degrades to keyword search when the host cannot execute it. An operator-set
+checks that baseline before using the bundled Linux x86_64, macOS x86_64 or
+Windows x64 runtime and degrades to keyword search when the host cannot execute it
+(on Windows through `IsProcessorFeaturePresent`, which has no FMA or F16C id, so
+AVX2 stands in for BMI2, F16C and FMA). An operator-set
 `LLAMA_CPP_LIB_PATH` bypasses that bundled-runtime gate so a compatible custom
 build remains usable.
 `LLAMA_BUILD_COMMON=OFF` + the OpenSSL/curl switches drop llama-common (not
@@ -194,6 +206,40 @@ a45ca40cab2825576218359bcee9de11ba46c00216074ace5ba052642a4d3321  libggml-cpu.so
 bd0f8bc6b22d5cde4365332ba87c1151416bfc6fa4c51c6f669308de507bd35f  libgomp-d22c30c5.so.1.0.0
 ```
 
+### LM head skipped on linux_x86_64
+
+In pooled-embedding mode 0.3.34 still multiplies every output token by the
+151,669-wide output matrix (`result_output`), and nothing reads those logits:
+about a quarter of each decode for the shipped Qwen3-Embedding-0.6B.
+`scripts/llama-cpp/qwen3-lmhead-skip.patch` returns before that node in the
+qwen3 graph when the context has embeddings on and a pooling type other than
+NONE; the embeddings come from the node before it, so they keep every bit. It
+is a qwen3-only backport of ggml-org/llama.cpp#30445: 0.3.34 builds the LM head
+inside each of its 115 model graphs, so the general change does not apply.
+A context without embeddings (generation) builds the same graph as before.
+Drop the patch on a bump to a llama.cpp that has #30445.
+
+Only `libllama.so` is rebuilt; the ggml and `libgomp` files keep upstream's
+bytes. `scripts/build-vendored-libllama.sh` runs upstream's own Linux wheel
+job (`build-and-release.yaml` in the sdist: cibuildwheel's manylinux2014 image,
+`CMAKE_ARGS=-DGGML_NATIVE=off`, `auditwheel repair`, source at `/project`)
+with the patch, takes `libllama.so` from the repaired wheel and points its
+`NEEDED` entries at the private ggml names. `.github/workflows/build-vendored-libllama.yml`
+runs it on a pull request that touches the script or a patch, twice: with the
+patch and without. Without the patch it gives upstream's file byte for byte
+(9c1b95c4… before the rename, 4ea570af… after), so the patch is the only
+difference:
+
+```
+# sdist sha256 d849d286d808284f1d3ec1bd6875572430d29d1f9574a010232caa4e9cef0e35
+# image quay.io/pypa/manylinux2014_x86_64:2026.03.20-1 (gcc 10.2.1)
+86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202  libllama.so (before the rename)
+40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b  libllama.so (shipped)
+```
+
+The other five directories still compute the LM head: their builds have not
+been checked for byte-identical vectors with the patch.
+
 ### Private ggml names on Linux
 
 Applied to `linux_x86_64/`, `linux_aarch64/` and `linux_aarch64_dotprod/` after
@@ -244,7 +290,7 @@ every upgrade):
 
 | Dir | Before | After |
 |-----|--------|-------|
-| `linux_x86_64/` | `libllama.so` 9c1b95c4b475cceb91a65e5685befcb798f0921dcc81c28fec8793442bc6ffbb | `libllama.so` 4ea570afcc181e027127c955aa4cc5a70c4a846dab2473ca42d899766e54c4b2 |
+| `linux_x86_64/` | `libllama.so` 86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202 (patched build) | `libllama.so` 40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b |
 | `linux_x86_64/` | `libggml.so.0` f8c1924a465a5cb65beab9a441472ad6404c47da946ea4fb07f0f5b4c3324832 | `libggml-f8c1924a.so.0` b2aac95dfa2da41086d6a72fd70f0fdcfceac5e8105b3d77673c7aeaea0f221c |
 | `linux_x86_64/` | `libggml-base.so.0` 5cdc9aad31bf77160b64bd1275a55bec4e809408cd8e26427bd8e035ffffd3b2 | `libggml-base-5cdc9aad.so.0` d67918267231fcf4f35dc2aac76733d078f3f9b8180e5e27a8919dd3c0dad483 |
 | `linux_x86_64/` | `libggml-cpu.so.0` c29a841c67b6ac4df1e8acbfd20fab16345eaad816b6e421e3dd2b18456cd97c | `libggml-cpu-c29a841c.so.0` 7295b019b79af98aa55fcfee179f85cb604227eb1d86714a06ae295d9d39197a |
@@ -259,12 +305,71 @@ every upgrade):
 
 The `libgomp` files keep their names and bytes.
 
+### Private ggml names on Windows
+
+Applied to `win_amd64/` after the closure is extracted, with
+`scripts/rename_vendored_win_dlls.py` (standard library only; it parses and
+rewrites the files and never loads them, so it runs on any host). The new name
+is the scheme the Linux files use: `<stem>-<first 8 hex of the sha256 of the
+UNPATCHED file>.dll`. `llama.dll` keeps its file name (ctypes opens it by base
+name).
+From the repository root:
+
+```
+python scripts/rename_vendored_win_dlls.py
+```
+
+It renames `ggml.dll`, `ggml-base.dll` and `ggml-cpu.dll`, and in each DLL that
+imports one of them (`llama.dll`, the ggml DLL and the ggml-cpu DLL: five
+import descriptors in all) it appends one read-only section, `.kcname`, holding
+the new names and points those descriptors' name fields at it. The old name
+strings stay in `.rdata`, unreferenced, and the export tables are untouched, so
+the step is undone exactly:
+
+```
+python scripts/rename_vendored_win_dlls.py --restore-to <empty dir>
+```
+
+writes the four files as they were, under upstream's names, and prints their
+sha256s, which equal the Before column below. The script refuses a file it was
+not written for: one with an Authenticode signature (upstream's are unsigned),
+bound or delay-load imports, or data after the last section. Two runs from the
+same inputs give byte-identical files. `test/test_vendored_windows_dll_names.py`
+parses the committed files on every platform and fails if an upstream ggml name
+comes back as a file name or in an import table, if an import names a file the
+directory lacks, if the exports differ from the restored files', or if
+restoring does not give the Before hashes; on Windows it also loads the
+restored files as a second, upstream-named set beside the vendored one, in both
+orders, and checks which files the process maps.
+
+Windows looks an imported DLL up by module name among the modules already
+loaded before it searches any directory, and does so even when the importing
+DLL was opened by full path, so no loader flag or search-path call separates
+two sets that share names; only the names do. The step assumes every ggml file
+is reached through an import table: a runtime that adds a ggml DLL, or uses
+ggml's dynamically loaded backends (`GGML_BACKEND_DL`), needs it revisited.
+
+sha256 before and after the rename (the after column equals the manifest;
+re-record both columns on every upgrade):
+
+| Before | After |
+|--------|-------|
+| `llama.dll` 4de986137563abb682ef339dadd86768368ded12aa76ee9f41450c195741f209 | `llama.dll` dadc4c07be552c06734dc11a1e5215f5f88415e75cd76d1e0c3f00dd03c69f75 |
+| `ggml.dll` fd531597881fc6a070dcc70756648d37e19177f72c338c932ae8b99ad31f3ace | `ggml-fd531597.dll` 4ab4ac294723a42abf32e0cb4fe49f2167c844d70413daec2686bb21442354bb |
+| `ggml-base.dll` ff7c22159b5f261f787d8b7c3f4b6bfad7e576ad78c7f549b45a3ad9a9d8a790 | `ggml-base-ff7c2215.dll` ff7c22159b5f261f787d8b7c3f4b6bfad7e576ad78c7f549b45a3ad9a9d8a790 |
+| `ggml-cpu.dll` e54cfb14e37e68a9144685c5cea158d83cd7aad1833f3e305e00861ba213641f | `ggml-cpu-e54cfb14.dll` addcce71522af39a84d4cd7c0c8689d1756e0f8ffc407cfc53af15b1e10605aa |
+
+The `ggml-base` file has no ggml import, so only its name changes.
+
 To upgrade: download the four wheels for the new version (plus rebuild
 `macos_x86_64/` from the new sdist with the CMAKE_ARGS above, and
-`linux_aarch64_dotprod/` with the recipe above), re-extract the
+`linux_aarch64_dotprod/` with the recipe above, and drop or rebuild the
+patched `linux_x86_64/libllama.so` as "LM head skipped on linux_x86_64"
+says), re-extract the
 same closure (`libllama` + `libggml*` + vendored `libgomp` on Linux; top-level
 dylibs on macOS), apply the rename step in "Private ggml names on Linux" to the
-three Linux directories and update their names in `_REQUIRED_VENDORED_LIBS`,
+three Linux directories and the one in "Private ggml names on Windows" to
+`win_amd64/`, update their names in `_REQUIRED_VENDORED_LIBS`,
 replace `llama_cpp/` with the new wheel's Python code (minus
 `lib/` and `server/`), re-mirror the cache-less architecture set (below), and
 re-run the embedding smoke test in `test/test_embeddings.py`.
@@ -298,8 +403,9 @@ The upgrade step above replaces `llama_cpp/` wholesale with the new wheel's
 Python code, which would silently drop the patches below. Each is marked in
 source with a `kiro_crew DIVERGENCE FROM UPSTREAM` comment, so
 `grep -rn 'kiro_crew DIVERGENCE' llama_cpp/` lists what must be re-applied.
-That grep cannot find a binary patch: the Linux ggml rename is re-applied by
-the step in "Private ggml names on Linux".
+That grep cannot find a binary patch: the Linux and Windows ggml renames are
+re-applied by the steps in "Private ggml names on Linux" and "Private ggml
+names on Windows".
 
 - `llama_cpp/llama.py`, `Llama.__init__` — the eager `self.scores` per-token
   logits buffer is allocated with **zero rows** when the model is opened in
@@ -330,6 +436,15 @@ the step in "Private ggml names on Linux".
   `kiro_crew.embeddings` passes `False` only when `memory.embedding_weight_repack`
   is `false`. `test/test_embeddings_weight_repack.py` parses this file and fails
   if the divergence goes missing.
+- `llama_cpp/llama.py`, `Llama.__init__` — an `n_seq_max` keyword (default
+  `None`) caps an embedding context's parallel sequences. llama.cpp reserves its
+  output buffer for `n_seq_max` outputs of `n_vocab + n_embd` floats when the
+  context is created, before it knows the graph, and never shrinks it: 149.11 MiB
+  at upstream's 256 for the shipped model. `embed()` decodes at most `n_seq_max`
+  sequences at once, and `kiro_crew.embeddings` sends at most
+  `_MAX_EMBED_BATCH_TEXTS` (8) texts per call, so it passes that value. `None`
+  keeps upstream's value; `__getstate__` carries it. `test/test_embed_seq_cap.py`
+  parses this file and fails if the divergence goes missing.
 - `llama_cpp/llama_cpp.py`, module level — the library directory is resolved
   from the process-local seam first (`sys.modules["_kiro_crew_llama_cpp_lib_path"].LIBS_DIR`,
   registered by `kiro_crew.embeddings._publish_lib_path_for_import`), then from

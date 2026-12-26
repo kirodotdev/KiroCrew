@@ -5,7 +5,7 @@ import { appPopoutPath, appPopoutRouteOf } from './appPopoutRoute'
 /**
  * Cross-window coordination for popped-out app pages.
  *
- * A "pop out" opens an app (a builtin like `/dev-fleet`, or an installed one at
+ * A "pop out" opens an app (a builtin like `/workflows`, or an installed one at
  * `/apps/<name>`) in a dedicated same-origin browser window under
  * `/popout/app/<route>`, so the user can keep chatting in the main window while
  * the app stays on screen. The window is its own JS context with its own store
@@ -37,7 +37,7 @@ export function popoutWindowName(route: string): string {
  * build (`KIROCREW_BASE_PATH`) opens the window under its mount too.
  *
  * `initialPath` is the app-space path and query the window opens at (the page
- * the user is on, `/aws-control/usage?tab=x`); without it the window opens at
+ * the user is on, `/my-app/usage?tab=x`); without it the window opens at
  * the app's root. A hash is dropped, and a path the window would not pin to
  * `route` falls back to the root, so the window always registers under the
  * route the opener keyed it by.
@@ -85,8 +85,14 @@ export const focusPopout = controller.focusPopout
  * the app's main dashboard page instead.
  */
 export const returnSelfToMain = controller.returnSelfToMain
-/** Register THIS window as the live pop-out for `route` (responder role). Returns cleanup. */
+/**
+ * Register THIS window as the live pop-out for `route` (responder role).
+ * `onNavigate` gets the app-space path of each {@link navigatePopout} for it.
+ * Returns cleanup.
+ */
 export const registerPopout = controller.registerPopout
+/** Ask the pop-out window of `route` to show the app-space `path` (its `onNavigate`). */
+export const navigatePopout = controller.navigatePopout
 /**
  * From inside an app pop-out: forward a navigation that LEAVES the app (a "go
  * to chat" button, a link to another page) to a main dashboard window instead

@@ -51,6 +51,13 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import edition
+from kiro_crew.dashboard.crew_api_errors import (
+    REQUEST_ID_HEADER,
+    VERSION_HEADER,
+    answers_refusals_in_contract_shape,
+    contract_error,
+    request_id_for,
+)
 from kiro_crew.dashboard.token_auth_paths import _is_spa_shell_request
 from kiro_crew.lts_gate import (
     GATE_CLOSED_CODE,
@@ -86,6 +93,7 @@ ALLOWED_WHILE_CLOSED: dict[str, frozenset[str]] = {
     # dashboard session that refresh above could otherwise keep renewing.
     "/api/auth/logout": _POST,
     "/api/logout": _POST,
+    "/api/logout/link": _POST,
     # Local token mint the desktop app and CLI open the dashboard with; the
     # handler requires loopback plus the local secret.
     "/api/token/local": _GET,
@@ -110,7 +118,7 @@ ALLOWED_WHILE_CLOSED: dict[str, frozenset[str]] = {
 #: Static bundle prefixes served while the gate is closed (GET/HEAD only).
 ALLOWED_PREFIXES_WHILE_CLOSED: tuple[str, ...] = ("/assets/", "/fonts/")
 
-_PWA_ICON_RE = re.compile(r"^/icon-\d+\.png$")
+_PWA_ICON_RE = re.compile(r"^/icon-\d+\.png\Z")
 
 ERROR_CODE = GATE_CLOSED_CODE
 
@@ -124,7 +132,7 @@ def allowed_while_closed(method: str, path: str) -> bool:
         return method in methods
     if method not in _GET:
         return False
-    return path.startswith(ALLOWED_PREFIXES_WHILE_CLOSED) or bool(_PWA_ICON_RE.match(path))
+    return path.startswith(ALLOWED_PREFIXES_WHILE_CLOSED) or bool(_PWA_ICON_RE.fullmatch(path))
 
 
 def _is_websocket_upgrade(request: web.Request) -> bool:
@@ -309,6 +317,19 @@ def make_lts_gate_middleware(
             and _is_spa_shell_request(request)
         ):
             return await spa_shell_handler(request)
+        if answers_refusals_in_contract_shape(path):
+            # The same refusal, raised as the gate raises it, in the Crew API body.
+            refused = contract_error(
+                403,
+                ERROR_CODE,
+                "Kiro Crew is locked until you sign in to Kiro.",
+                request_id_for(request),
+            )
+            raise web.HTTPForbidden(
+                body=refused.body,
+                headers={k: refused.headers[k] for k in (REQUEST_ID_HEADER, VERSION_HEADER)},
+                content_type="application/json",
+            )
         raise _closed_error(status)
 
     return lts_gate_middleware

@@ -23,6 +23,15 @@ return zero hits under `src/` (grep for callers, not just definitions).
 compose the central document over the subordinate tier. This RFC names it only as
 the function the withdrawn `break_glass` replace branch modified.
 
+Decided since: a maintainer ruled on Open question 1 on 2026-11-30
+([#9106 comment](https://github.com/kirodotdev/KiroCrew/issues/9106#issuecomment-7268542174)).
+Recovery from a bad central push is server-side only and there is no local
+override (`break_glass`). That answer closes Open questions 2–4 and retires
+Phase G1. The ruling covers those four questions and that phase only: it is not
+an acceptance of this RFC, so the status stays `draft`, and it says nothing about
+the platform managed tier (Phases M1 and M2). The ruling is quoted under
+[Open questions](#open-questions).
+
 This document exists because [PR #7362](https://github.com/kirodotdev/KiroCrew/pull/7362)
 landed the central governance ceiling — the fleet's security document binding
 above local configuration — but **withdrew** two things before merge: a
@@ -59,8 +68,10 @@ This RFC records two follow-ups that were designed but not shipped:
    carries a dated grant naming a lower tier, and that tier *replaces* the
    authority until the grant expires. It was implemented in #7362 and withdrawn
    before merge. This RFC preserves the design and the four security-class defect
-   classes that drove the withdrawal, and defers any re-attempt to its own
-   reviewed change.
+   classes that drove the withdrawal. A maintainer has since ruled that there is
+   no local override and that recovery is server-side only (see
+   [Open questions](#open-questions)); a local override would need a new design
+   and a maintainer's design sign-off before any code.
 
 2. **A platform managed tier** — a machine-owned rung above the central document
    on macOS (managed-preferences profile) and Windows. On main there is no
@@ -277,15 +288,19 @@ lower rung) per the Open question. Add a `fmt=plistlib.FMT_BINARY` test case.
 per the resolved decision and is not silently treated as `managed<-absent` without
 a documented reason; a binary-plist fixture parses in the test suite.
 
-**Phase G1 (blocked on Open questions) — local override, if any.** Only if the
-Open questions resolve in favour of a *local* override rather than server-side
+**Phase G1 (retired) — local override, if any.** **Retired** by the maintainer
+ruling of 2026-11-30 on Open question 1
+([#9106 comment](https://github.com/kirodotdev/KiroCrew/issues/9106#issuecomment-7268542174)):
+recovery is server-side only, so this phase has no entry condition left. The
+text below is kept as the record of what the phase required, and as the bar a
+new local-override design would have to clear. The phase applied only if the
+Open questions resolved in favour of a *local* override rather than server-side
 recovery: design the grant lifecycle so every one of the four withdrawn defect
 classes is a passing acceptance test (source-less expiry retires; a malformed
 cache cannot hold a grant open; the repair honours `max_cache_age_secs`; the
 stand-down predicate is proven over all tier × shape × existence combinations).
 *Exit criteria:* the four defect classes have named regression tests, and the
-expiry timer is proven to fire on a host with no refresh channel. **Blocked** on
-the four Open questions below.
+expiry timer is proven to fire on a host with no refresh channel.
 
 ## Backward compatibility
 
@@ -308,7 +323,8 @@ the four Open questions below.
   invariant. It hands a time-boxed key to whoever can place a document at the
   granted tier. Its audit was designed as a fail-closed *precondition*
   (`_audit_policy_tier(..., critical=True)`); even so, the review history shows
-  the window could outlive its date. This is the reason it is deferred.
+  the window could outlive its date. This is the reason it was withdrawn; the
+  ruling recorded under [Open questions](#open-questions) keeps it out.
 - The macOS scope gap is itself a security consideration: a user-level profile
   silently reporting `managed<-absent` means a host can be *believed* governed
   while it is not. The design must make that state either impossible or loud.
@@ -319,7 +335,8 @@ the four Open questions below.
   push by re-publishing a good document; the refresher picks it up. This is what
   #7362 ships and it needs no new mechanism, no repair path, no stand-down
   predicate, and no host-local expiry timer. It is the baseline every local
-  override must beat.
+  override must beat, and the maintainer ruling of 2026-11-30 on Open question 1
+  makes it the only recovery path.
 - **Ship `break_glass` with the invariant (rejected).** This is exactly what was
   withdrawn: bundling the rule and its exception made the exception the review
   target and the defect surface. Rejected in favour of landing the invariant
@@ -331,22 +348,46 @@ the four Open questions below.
 
 ## Open questions
 
-The four questions from #9106 that must be settled before any re-attempt of a
-local override:
+The four `break_glass` questions from #9106. A maintainer ruled on Question 1 on
+2026-11-30, and that answer closes Questions 2–4 and retires Phase G1. The
+questions are kept as the record, and as what a new local-override design would
+have to answer.
 
 1. Is a **local** override the right shape at all, or should recovery from a bad
    central push be purely **server-side** (re-publish a good document; the
    refresher picks it up)? The PR ships the latter and it needs no new mechanism.
+   **Decided (maintainer, 2026-11-30): server-side only.** There is no local
+   override.
 2. If a local override is wanted: who is the **issuer**, and does the fleet get a
    **signal** that it is in use? (The PR's absence audit establishes the pattern —
-   report, let the fleet compare.)
+   report, let the fleet compare.) **Closed by the answer to Question 1.**
 3. How does the override **expire on a host with no refresh channel**? This is the
    unfixed Opus finding. Any answer needs a timer that lives *outside*
-   `start_refresher`.
+   `start_refresher`. **Closed by the answer to Question 1.**
 4. What is the **cache-trust rule** for the repair path? The PR's final answer was
    "exactly what boot applies" (`_from_cache_on_outage`), which is the right
    instinct — but it means the repair cannot be reasoned about separately from
-   boot.
+   boot. **Closed by the answer to Question 1.**
 
-A resolved answer to Question 1 in favour of server-side recovery closes
-Questions 2–4 and retires Phase G1.
+### Maintainer decision on Question 1 (2026-11-30)
+
+Maintainer [@bolichen97](https://github.com/bolichen97) ruled in
+[this comment on #9106](https://github.com/kirodotdev/KiroCrew/issues/9106#issuecomment-7268542174):
+
+> Maintainer decision on open question 1 of the central governance ceiling RFC:
+> recovery from a bad central push is server-side only. The fix is a corrected
+> policy published centrally, which hosts pick up through the normal refresh.
+> There is no local override (`break_glass`), and the ladder stays tighten-only,
+> as it has been on main since #7362.
+>
+> This answer also closes questions 2 to 4 (who issues an override, how its use
+> is signalled, offline expiry, cache trust), and Phase G1 is retired.
+>
+> This issue stays open until the request is formally turned down; it then closes
+> as not planned, and a docs-only change records the answer in the RFC. A local
+> override would need a new design that answers questions 2 to 4, and a design
+> sign-off from a maintainer, before any code.
+
+#9106 closed as not planned on 2026-12-07. The ruling decides the four questions
+above and retires Phase G1. It is not an acceptance of the rest of this RFC, and
+the platform managed tier (Phases M1 and M2) is outside it.

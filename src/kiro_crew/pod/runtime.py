@@ -31,7 +31,9 @@ module holds its own binding of it. See the facade at the end of this module.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
+import errno
 import importlib
 import json
 import os
@@ -49,11 +51,11 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.platform_compat import IS_LINUX, IS_MACOS, IS_WINDOWS, file_lock, open_lock_file
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import PodConfig
@@ -105,12 +107,11 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_home import (  # noqa: F401
         SeedError,
-        StoreMapping,
         atomic_write_at,
         cleanup_home,
         is_link_or_junction,
         is_scenario_ref,
-        open_file_no_reparse,
+        left_behind_homes,
         orphan_homes,
         pin_directory,
         resolve_seed_scenario,
@@ -123,6 +124,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_lifecycle import (  # noqa: F401
         DRAIN_TIMEOUT_SECS,
+        HOME_IN_USE_MARKER,
         RECLAIMED_MARKER,
         cgroup_procs_file,
         drain_cgroup,
@@ -287,7 +289,7 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     unreadable pods dir and a comments-only file all yield the same empty
     mapping, so a caller that must tell "absent" from "exists but cannot be
     positively read" MUST NOT read the pin through here -- see
-    ``dev_fleet._read_pin_strict``, which propagates the failure instead.
+    Dev Fleet's ``_read_pin_strict``, which propagates the failure instead.
 
     Takes the pod NAME, so the path read is one an operator named. A caller that
     instead reads whatever files happen to be in the pods directory is choosing its
@@ -311,6 +313,15 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     return _decode_env_file(path, raw)
 
 
+def _read_env_file_no_follow(path: Path) -> bytes:
+    """The env file's bytes, opened with the link at its name refused (``OSError``)."""
+    # links_only: a Windows reparse tag that holds the file's own data (a cloud-files
+    # placeholder) still opens, as in runtime_ports._read_peer_env.
+    fd = platform_compat.open_file_no_reparse(path, links_only=True)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
 def _read_env_bytes_for_write(path: Path) -> bytes | None:
     """The env file's bytes, ``None`` when it does not exist, else :class:`PodError`.
 
@@ -318,18 +329,38 @@ def _read_env_bytes_for_write(path: Path) -> bytes | None:
     ``{}`` that :func:`read_env_file` answers for an unreadable file would publish
     only the update and drop ``CHECKOUT``, ``PORT``, ``SEED`` and ``APPROVAL``,
     and a dropped ``APPROVAL`` lands the next boot on auto-approve. So the read
-    rides out a Windows sharing hold (:func:`read_bytes_with_retry`), and any
+    rides out a Windows sharing hold (:func:`retry_read_sharing_window`), and any
     other failure than a missing file is refused before anything is written.
+
+    The pods directory is agent-writable and this runs outside the sandbox, so a
+    ``<name>.env`` swapped for a link to a credential file would be parsed here and
+    published by :func:`write_env_file` as a regular file there. The open refuses
+    the link in the same call; the settled name then gets the seed reader's gate
+    (:func:`sanitized_seed_config`), so one resolving into a protected place is refused.
     """
     try:
-        return read_bytes_with_retry(path)
+        raw: bytes | None = retry_read_sharing_window(lambda: _read_env_file_no_follow(path), path)
     except FileNotFoundError:
-        return None
+        raw = None
     except OSError as exc:
+        # ELOOP is the no-follow refusal on Linux, macOS and Windows; EMLINK on FreeBSD.
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+            raise PodError(
+                f"pod env file {path} is a link, which is never followed; it was left "
+                "unchanged. Replace it with a regular file and run the command again"
+            ) from exc
         raise PodError(
             f"pod env file {path} cannot be read ({exc.strerror or exc}); "
             "it was left unchanged, run the command again"
         ) from exc
+    from kiro_crew.security import is_sensitive_path
+
+    if is_sensitive_path(os.path.realpath(path)):
+        raise PodError(
+            f"pod env file {path} resolves into a protected location, or its location "
+            "could not be checked; it was left unchanged"
+        )
+    return raw
 
 
 def _decode_env_file(path: Path, raw: bytes) -> dict[str, str]:
@@ -391,7 +422,9 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
     mutating pod path already holds at its call site. That is defense in depth
     for direct callers rather than a fix for a live race, and it mirrors what
     ``start_pod`` / ``stop_pod`` already do; reentrancy is what makes
-    re-acquiring it inside an outer transaction safe.
+    re-acquiring it inside an outer transaction safe. The file is read once, never
+    through a link (:func:`_read_env_bytes_for_write`), and the byte-order mark kept
+    comes from those bytes.
     """
     for key, val in updates.items():
         if not env_overrides.is_single_line_env_value(val):
@@ -404,14 +437,14 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
         for key, val in data.items():
             if not env_overrides.is_single_line_env_value(val):
                 raise PodError(f"pod env value for {key!r} must be single-line")
-        cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+        cfg.make_owner_only_pods_dir()
         # Keep a UTF-8 byte-order mark the file was saved with: it is what makes
         # read_env_file decode the file as UTF-8, and dropping it would leave a
-        # non-ASCII value to the locale decode on the next read.
-        from kiro_crew.config.loader import env_bom_prefix
-
-        body = env_bom_prefix(cfg.env_file(name)) + "".join(f"{k}='{v}'\n" for k, v in data.items())
-        atomic_write(cfg.env_file(name), body, newline="")
+        # non-ASCII value to the locale decode on the next read. Read off the base's
+        # bytes: reopening the name could reach a file that read never saw.
+        bom = "\ufeff" if raw is not None and raw.startswith(codecs.BOM_UTF8) else ""
+        body = bom + "".join(f"{k}='{v}'\n" for k, v in data.items())
+        atomic_write(path, body, newline="")
 
 
 def pin_checkout(cfg: PodConfig, name: str, checkout: Path) -> None:
@@ -474,7 +507,14 @@ def resolve_checkout(
     # 2. Ask git. `ref` is the repo hint or the invoking working directory.
     ref = cfg.repo_hint or (cwd or Path.cwd())
     wts = _git_worktrees(ref)
-    hit = wts.get(name) or wts.get(f"feat/{name}")
+    # Basename first, as documented: the map shares one key space between
+    # basenames and branches in listing order, so an earlier worktree whose
+    # BRANCH is *name* would otherwise beat the worktree folder named *name*.
+    # A registration whose folder is gone (deleted, not yet pruned) or cannot be
+    # read is no basename match (os.path.isdir answers False, never raises); the
+    # branch lookups below still see the map as main built it.
+    hit = next((p for p in wts.values() if p.name == name and os.path.isdir(p)), None)
+    hit = hit or wts.get(name) or wts.get(f"feat/{name}")
     if hit is not None:
         return hit
 
@@ -818,6 +858,19 @@ def probe_user_bus() -> UserBusProbe:
     return UserBusProbe(USER_BUS_ERROR, sock, detail)
 
 
+#: The next step for an agent session, whose sandboxed shell is the usual caller
+#: that a pod command refuses. The Dev Fleet pod tools run in the gateway, which
+#: holds the host bus and mints the pod token itself. A session lists its tools
+#: when it starts, so one already open when the app is enabled does not get them.
+#: shortcut: names only the tools the adoption-pinned Dev Fleet release declares,
+#: name the newer pod tools here once the app repo ships them and the pin is bumped.
+AGENT_POD_TOOLS_HINT = (
+    "From an agent session, use the pod_up tool instead (pod_status, pod_restart "
+    "and pod_down too). They need the Dev Fleet app turned on in Apps, and they "
+    "appear only in a chat started after it is turned on."
+)
+
+
 def _no_user_manager_remedy() -> str:
     """The remedy for a host with no per-user systemd instance running.
 
@@ -840,15 +893,47 @@ def _no_user_manager_remedy() -> str:
     )
 
 
+#: The first Dev Fleet release whose pod tools ask to keep the user service manager.
+#: An installed copy older than this runs every pod command under the bus mask.
+DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE = "1.1.0"
+
+
+def _in_crew_bus_mask() -> bool:
+    """Whether Kiro Crew's own sandbox launcher hid the session services from this process.
+
+    The launcher sets this address (``sandbox_launcher_parts.exec_lockdown``) on every
+    spawn not planned with the session services kept, so a pod command that sees it
+    was started by a caller that did not ask to keep the user service manager. The
+    launcher's ``KIROCREW_SANDBOX_ACTIVE`` marker cannot tell instead: this CLI's entry
+    point drops it before a verb runs (``cli.main``).
+    """
+    return os.environ.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:"
+
+
 def user_bus_failure_message(result: UserBusProbe) -> str:
     """Render one actionable pod error and retain any systemctl diagnostic."""
     raw = result.detail.strip()
     reason = raw.rsplit(":", 1)[-1].strip() if raw else "probe failed without a diagnostic"
-    if result.status == USER_BUS_SANDBOXED_AWAY:
+    if _in_crew_bus_mask():
+        # The host is fine; the mask is ours. Telling the reader to fix the host sends
+        # them after the wrong thing. A Dev Fleet installed before it learned to ask
+        # (``keep_session_services``, App Kit level 93) lands here from its pod tools.
+        message = (
+            f"Cannot reach the systemd user bus at {result.socket} ({reason}). "
+            "This command's bus address is `disabled:`: Kiro Crew's sandbox hides the "
+            "user service manager from it, because the program that started it did "
+            "not ask to keep it.\n"
+            + AGENT_POD_TOOLS_HINT
+            + "\nIf a pod tool itself gave this answer, the installed Dev Fleet app "
+            f"is older than {DEV_FLEET_KEEPS_SESSION_SERVICES_SINCE} and does not ask: "
+            "update Dev Fleet in Apps."
+        )
+    elif result.status == USER_BUS_SANDBOXED_AWAY:
         message = (
             f"Cannot reach the systemd user bus at {result.socket} ({reason}). "
             "An outer layer, such as a container or launcher shim, blocks this "
-            "process from reaching the user bus. Run pod commands from a host shell."
+            "process from reaching the user bus. Run pod commands from a host shell.\n"
+            + AGENT_POD_TOOLS_HINT
         )
     elif result.status == USER_BUS_NO_SESSION:
         message = (
@@ -920,6 +1005,16 @@ def require_systemd() -> None:
         )
 
 
+def uses_systemd() -> bool:
+    """Whether pods here are ``systemd --user`` units: not launchd, Windows or detached."""
+    return not (IS_MACOS or IS_WINDOWS or detached.selected())
+
+
+def _record_backend() -> ModuleType:
+    """The backend that keeps its own process record: Task Scheduler, or detached."""
+    return win_backend if IS_WINDOWS else detached
+
+
 def require_backend() -> None:
     """Gate on whatever service manager THIS host uses for pods.
 
@@ -942,6 +1037,15 @@ def require_backend() -> None:
             raise PodBackendAbsent(str(exc)) from exc
         except win_backend.WindowsTaskError as exc:  # translate to the pod error type
             raise PodError(str(exc)) from exc
+        except subprocess.TimeoutExpired as exc:
+            # Not PodBackendAbsent: a scheduler that did not answer is no proof of none.
+            raise PodError(
+                f"Task Scheduler did not answer within {exc.timeout}s; run "
+                "`sc.exe query Schedule` to check the Task Scheduler service"
+            ) from exc
+        return
+    if detached.selected():
+        detached.require_backend()
         return
 
     require_systemd()
@@ -978,8 +1082,8 @@ def is_active(cfg: PodConfig, name: str) -> bool:
             # Fail closed as the documented pod error, not a traceback: the
             # probe REFUSES to call a pod absent when launchctl cannot answer.
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.is_active(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().is_active(cfg, name)
     cp = systemctl("is-active", "--quiet", pod_unit(cfg, name))
     return cp.returncode == 0
 
@@ -1010,8 +1114,8 @@ def main_pid(cfg: PodConfig, name: str) -> int | None:
     """
     if IS_MACOS:
         return launchd.main_pid(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.main_pid(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().main_pid(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "MainPID")
     for ln in cp.stdout.splitlines():
         if ln.startswith("MainPID="):
@@ -1041,8 +1145,8 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """
     if IS_MACOS:
         return launchd.unit_state(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.unit_state(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().unit_state(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "ActiveState", "-p", "NRestarts")
     state, restarts = "unknown", 0
     for ln in cp.stdout.splitlines():
@@ -1072,8 +1176,8 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
     """
     if IS_MACOS:
         return launchd.journal_mark(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.journal_mark(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().journal_mark(cfg, name)
     return {JOURNAL_SINCE_USEC: time_ns() // 1000}
 
 
@@ -1090,8 +1194,8 @@ def recent_journal(
     """
     if IS_MACOS:
         return launchd.recent_journal(cfg, name, lines=lines, since=since)
-    if IS_WINDOWS:
-        return win_backend.recent_journal(cfg, name, lines=lines, since=since)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().recent_journal(cfg, name, lines=lines, since=since)
     # journalctl is a sibling of systemctl, not routed through it — gate it too,
     # or this one call still raises a bare FileNotFoundError off-Linux.
     require_systemd()
@@ -1100,16 +1204,15 @@ def recent_journal(
         secs, usecs = divmod(since[JOURNAL_SINCE_USEC], 1_000_000)
         bound.append(f"--since=@{secs}.{usecs:06d}")
     unit = pod_unit(cfg, name)
+    journalctl_bin = platform_compat.trusted_system_bin("journalctl")
+    if journalctl_bin is None:
+        return "(could not read the pod journal: no journalctl in the trusted system directories)"
     try:
-        cp = subprocess.run(
-            ["journalctl", "--user", "-u", unit, "-n", str(lines), "--no-pager", *bound],
-            capture_output=True,
+        # _run decodes as UTF-8: journalctl prints the journal's UTF-8 raw even
+        # under the LC_ALL=C it pins, and a boot failure may name a non-ASCII path.
+        cp = _run(
+            [journalctl_bin, "--user", "-u", unit, "-n", str(lines), "--no-pager", *bound],
             timeout=10,
-            env=_systemctl_env(),
-            # The journal stores UTF-8 and journalctl prints it raw, even under the
-            # LC_ALL=C that _systemctl_env pins, so a locale decode can garble or
-            # raise on a non-ASCII path in the very boot failure this surfaces.
-            **UTF8_TEXT,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         # Said, not raised: `pod up` prints this tail and must still stop the unit.
@@ -1124,10 +1227,18 @@ def active_names(cfg: PodConfig) -> set[str]:
             return launchd.active_names(cfg)
         except launchd.LaunchdError as exc:
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.active_names(cfg)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().active_names(cfg)
     pat = f"{cfg.unit_prefix}@*.service"
     cp = systemctl("list-units", pat, "--state=active", "--no-legend", "--plain", "--no-pager")
+    if cp.returncode != 0:
+        # A query that failed printed nothing, and nothing is not "no pods": `pod ls`
+        # would answer an empty list, and an orphan sweep would judge every live
+        # pod's HOME an orphan. An unreachable manager is named the way a verb entry
+        # names it; one that answered and still failed gets its own diagnostic.
+        require_backend()
+        detail = (cp.stderr or cp.stdout or "").strip() or f"exit {cp.returncode}"
+        raise PodError(f"`systemctl --user list-units` failed: {detail}")
     rx = re.compile(rf"{re.escape(cfg.unit_prefix)}@(.+)\.service")
     names: set[str] = set()
     for ln in cp.stdout.splitlines():
@@ -1347,6 +1458,7 @@ def build_pod_env(
     checkout: Path,
     *,
     skip_model_download: bool = False,
+    host_home: str = "",
 ) -> dict[str, str]:
     """Construct the isolated gateway environment for a pod.
 
@@ -1378,11 +1490,9 @@ def build_pod_env(
     "Connected" from a grant the operator minted on the real machine, and a
     grant minted inside the pod is a real, durable machine-level credential
     that OUTLIVES ``pod down``. This directory is nested INSIDE ``home_dir`` so
-    ``cleanup_home``'s teardown reclaims it with everything else. It holds no
-    secret by itself -- see ``_seed_pod_os_home`` for what is staged into it,
-    and ``acp/client.py`` / ``acp/runtime.py`` for the matching ``HOME`` remap
-    on the pod's OWN kiro-cli children, which is what makes kiro-cli's writes
-    land in this same tree.
+    ``cleanup_home``'s teardown reclaims it with everything else. Nothing from
+    the host is copied into it (see ``_seed_pod_os_home``), so it holds only the
+    grants the pod itself makes.
 
     ``skip_model_download`` boots the pod in the documented no-embedding-model
     mode by exporting ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` into THIS env only. It is
@@ -1491,6 +1601,20 @@ def build_pod_env(
     # Same cross-plane guard for the companion host evidence (exported only
     # for specific-interface binds — see dashboard.server).
     env.pop("KIROCREW_BOUND_HOST", None)
+    # An agent session's temp dir is its scratch under the caller's data home,
+    # which every sandbox masks; a `pod exec` child that works there (`eval`
+    # builds its workspace under TMPDIR) would hand its agent a missing cwd.
+    # Only values under that scratch root go; the user's own temp dir stays.
+    from kiro_crew.agent_scratch import drop_inherited_scratch_env
+
+    drop_inherited_scratch_env(env)
+    env_overrides.share_host_kas_engines(env)
+    # The host's dashboard socket, only while the pod_host_sign_in preview is on
+    # in *host_home* (the data home of the host that ran `pod up`): the pod's
+    # bundled KAS engine borrows the host's Crew sign-in through it.
+    from kiro_crew import pod_host_sign_in
+
+    pod_host_sign_in.apply_to_pod_env(env, cfg.live_port, host_home)
     if skip_model_download:
         # Set AFTER the scrub loop so no present-or-future scrub pattern can strip
         # the guarantee back out.
@@ -1637,37 +1761,30 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_home": (
         "SeedError",
-        "StoreMapping",
         "_CREATE_ATTEMPTS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
-        "_RUNTIME_AUTH_STORE_FILE_CAP",
-        "_SQLITE_SIDECAR_SUFFIXES",
-        "_SQLITE_SUFFIXES",
         "_fixture_name_from_manifest_text",
-        "_is_sqlite_sidecar",
         "_open_seed_regular_file",
         "_pin_created_dir_windows",
         "_pin_outermost_existing_windows",
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_refuse_reparse_chain",
+        "_remove_staged_sign_in_copies",
         "_rmtree_bounded",
-        "_runtime_auth_store_mappings",
         "_seed_home_windows",
         "_seed_pod_os_home",
         "_seed_pod_os_home_windows",
         "_seeded_scenario_from_fd",
         "_seeded_scenario_in_dir",
-        "_snapshot_sqlite_pinned",
-        "_stage_runtime_auth_store",
-        "_stage_runtime_auth_store_windows",
+        "_staged_sign_in_dirs",
         "_surviving_entries",
         "atomic_write_at",
         "cleanup_home",
         "is_link_or_junction",
         "is_scenario_ref",
-        "open_file_no_reparse",
+        "left_behind_homes",
         "orphan_homes",
         "pin_directory",
         "resolve_seed_scenario",
@@ -1680,6 +1797,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_lifecycle": (
         "DRAIN_TIMEOUT_SECS",
+        "HOME_IN_USE_MARKER",
         "RECLAIMED_MARKER",
         "_CGROUP_ROOT",
         "_install_pod_dropin",
@@ -1702,12 +1820,10 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "TERMINAL_BOOT_EXIT_CODES",
-        "_CHILD_VIABILITY_TIMEOUT_SECS",
         "_POD_EQUIVALENT",
         "_POD_SAFE_VERBS",
         "_boot_unguarded",
         "_clear_refusal",
-        "_probe_pod_child_bootstrap",
         "_record_refusal",
         "_refuse",
         "boot",

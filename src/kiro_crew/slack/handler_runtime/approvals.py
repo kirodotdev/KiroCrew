@@ -50,10 +50,11 @@ class _PendingApproval:
     """A native tool-approval prompt awaiting its click.
 
     ``requester`` is the Slack user whose turn asked; a shared user may answer only
-    a prompt whose requester they are (empty: only the owner may answer it).
+    a prompt whose requester they are, Trust included (empty: only the owner may
+    answer it).
     """
 
-    __slots__ = ("provider", "request_id", "session_key", "future", "requester")
+    __slots__ = ("provider", "request_id", "session_key", "future", "requester", "one_time")
 
     def __init__(
         self,
@@ -61,11 +62,15 @@ class _PendingApproval:
         request_id: str | int,
         session_key: str = "",
         requester: str = "",
+        one_time: bool = False,
     ) -> None:
         self.provider = provider
         self.request_id = request_id
         self.session_key = session_key
         self.requester = requester
+        #: A start held for a backend guard (``subagent_backend_guards``): a Trust
+        #: press on it approves this call only and grants nothing.
+        self.one_time = one_time
         self.future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 
@@ -92,9 +97,14 @@ class _LinkedApproval:
     :func:`_linked_trust_grantable`). It defaults to False so an entry built
     without it -- and therefore every path that never established the proof --
     cannot grant Trust.
+
+    ``requester`` is the shared user whose Slack message opened the turn that asked
+    (:mod:`kiro_crew.slack.turn_requester`); they may answer this prompt too, Trust
+    included (still only where ``trust_grantable`` holds). Empty: only the owner may
+    answer it.
     """
 
-    __slots__ = ("request_id", "session_key", "trust_grantable", "slot_key", "future")
+    __slots__ = ("request_id", "session_key", "trust_grantable", "slot_key", "future", "requester")
 
     def __init__(
         self,
@@ -103,12 +113,14 @@ class _LinkedApproval:
         trust_grantable: bool = False,
         slot_key: str = "",
         future: asyncio.Future[str] | None = None,
+        requester: str = "",
     ) -> None:
         self.request_id = request_id
         self.session_key = session_key
         self.trust_grantable = trust_grantable
         self.slot_key = slot_key
         self.future = future
+        self.requester = requester
 
 
 class _LinkedApprovalEvent:
@@ -247,6 +259,7 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         add_trusted_session(linked_entry.session_key, sessions, strict=True)
         for slot in slots:
             slot._trust = True
+            slot._trust_owner_set = False
             # A person chose this slot's mode: its creator's changes stop reaching it.
             slot._posture_inherited = False
     except Exception:
@@ -257,6 +270,42 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         )
         return False
     return True
+
+
+def grant_own_trust(
+    sessions: SessionManager | None,
+    session_key: str,
+    user_id: str,
+    channel: str,
+    thread_ts: str,
+    pressed_on: Any = None,
+) -> bool:
+    """Grant a shared user's Trust press: their own turns on *session_key*, nothing else.
+
+    The grant that person's ``!trust`` makes, through the same code
+    (``thread_trust.grant_from_card``): it covers no other sender's turn and writes
+    no approval policy, so the owner's turns, another shared user's and a spawned
+    subagent still ask. ``!trust status`` shows it, ``!trust off`` removes it, and it
+    ends when ``!trust``'s does. It is made only where ``!trust`` grants a shared
+    user one.
+
+    False, with nothing granted, everywhere else and on any raise; the caller then
+    approves the one tool. Never awaits, so a caller that found its prompt live
+    grants before anything else can answer it. A caller that awaits between the
+    press and the grant passes *pressed_on*, the ``thread_trust.session_binding`` it
+    read at the press: a session replaced since then gets no grant.
+    """
+    from kiro_crew.slack import thread_trust
+
+    if not session_key:
+        return False
+    try:
+        return thread_trust.grant_from_card(
+            _dashboard_state, sessions, session_key, channel, thread_ts, user_id, pressed_on
+        )
+    except Exception:
+        logger.warning("Failed to grant a shared user's own Trust", exc_info=True)
+        return False
 
 
 async def post_linked_approval(
@@ -274,6 +323,9 @@ async def post_linked_approval(
     slot_key: str = "",
     future: asyncio.Future[str] | None = None,
     channel_trust: bool = False,
+    thread_trust: bool = False,
+    offer_trust: bool = True,
+    requester: str = "",
 ) -> str | None:
     """Mirror a dashboard tool-approval prompt into a linked Slack thread.
 
@@ -281,14 +333,17 @@ async def post_linked_approval(
     :class:`_LinkedApproval` keyed by ``channel:ts`` so a button click resolves
     the dashboard slot's approval future (see :func:`handle_interaction`).
     *slot_key* and *future* are the slot that asked and the future it parked on:
-    the click settles that future and no other.
+    the click settles that future and no other. *requester* is the shared user who
+    may answer it besides the owner (``""``: the owner alone).
     ``thread_ts=None`` posts top-level: a Slack Code channel's own session
     replies in the channel itself, so its prompts go there too.
 
     ``channel_trust`` (a Slack Code channel's own session) adds a secondary
     "Trust this channel" button, answered by
     :mod:`kiro_crew.slack.code_channels.approval_picker` with that module's
-    owner gates; this function grants nothing for it.
+    owner gates; this function grants nothing for it. With ``thread_trust`` too
+    (a Conductor thread's conductor) the button reads "Trust this thread". With
+    ``offer_trust`` False (Approve already covers the session) neither is drawn.
 
     Returns the Slack message ts on success, or ``None`` if the post failed.
     The caller (``_on_permission_prompt`` in chat_turn/permission_prompt.py) treats ``None``
@@ -329,13 +384,21 @@ async def post_linked_approval(
         tool_name=tool_name,
         mcp_identity_trusted=mcp_identity_trusted,
     )
-    trust_grantable = channel.startswith("D") and _linked_trust_grantable(session_key, request_id)
+    # A Conductor thread's card (even in a DM) offers the thread's own Trust, which
+    # reaches its workers, never the per-session one.
+    trust_grantable = (
+        not thread_trust
+        and channel.startswith("D")
+        and _linked_trust_grantable(session_key, request_id)
+    )
     # _build_approval_blocks is typed for AcpEvent but only reads the
     # attributes the shim provides.
     blocks = _build_approval_blocks(
         event,  # type: ignore[arg-type]
         is_dm=trust_grantable,
         channel_trust=channel_trust and not trust_grantable,
+        thread_trust=thread_trust,
+        offer_trust=offer_trust,
     )
     try:
         approval_ts = await slack.post_blocks(
@@ -350,7 +413,7 @@ async def post_linked_approval(
         )
         return None
     _linked_approvals[f"{channel}:{approval_ts}"] = _LinkedApproval(
-        request_id, session_key, trust_grantable, slot_key, future
+        request_id, session_key, trust_grantable, slot_key, future, requester
     )
     return approval_ts
 
@@ -372,7 +435,14 @@ def mcp_identity_text(server: str, tool: str) -> str:
 
 
 def _build_approval_blocks(
-    event: LLMEvent, is_dm: bool = True, source: str = "", *, channel_trust: bool = False
+    event: LLMEvent,
+    is_dm: bool = True,
+    source: str = "",
+    *,
+    channel_trust: bool = False,
+    thread_trust: bool = False,
+    offer_trust: bool = True,
+    notice: str = "",
 ) -> list[dict]:
     """Build Block Kit blocks for tool approval prompt.
 
@@ -385,6 +455,12 @@ def _build_approval_blocks(
         channel_trust: A Slack Code channel's own session: adds a secondary
             "Trust this channel" button between Approve and Reject (Approve
             stays the one primary button).
+        thread_trust: With *channel_trust*, a Conductor thread's conductor: the
+            button reads "Trust this thread" and its dialog names the thread.
+        offer_trust: False for a card whose Approve covers its kind for the session
+            (``dashboard/session_approvals.py``): it has no Trust button.
+        notice: The host's warning line above the buttons (a held irreversible
+            cloud command's high-risk line, ``person_ask.soft_card_line``).
 
     Shows the full command text (from tool_input) in a code block so users
     can see exactly what will run before approving.  Falls back to the
@@ -413,7 +489,7 @@ def _build_approval_blocks(
             "value": req_value,
         },
     ]
-    if is_dm:
+    if is_dm and offer_trust:
         buttons.append(
             {
                 "type": "button",
@@ -422,21 +498,26 @@ def _build_approval_blocks(
                 "value": req_value,
             },
         )
-    elif channel_trust:
+    elif channel_trust and offer_trust:
         from kiro_crew.slack.code_channels.approval_picker import (
             TRUST_CALL_ACTION_ID,
             TRUST_CALL_CONFIRM,
             TRUST_CALL_LABEL,
+            TRUST_THREAD_CONFIRM,
+            TRUST_THREAD_LABEL,
         )
 
         buttons.append(
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": TRUST_CALL_LABEL},
+                "text": {
+                    "type": "plain_text",
+                    "text": TRUST_THREAD_LABEL if thread_trust else TRUST_CALL_LABEL,
+                },
                 "action_id": TRUST_CALL_ACTION_ID,
                 "value": req_value,
-                # It reaches the whole channel and its running workers: ask first.
-                "confirm": TRUST_CALL_CONFIRM,
+                # It reaches the whole room and its running workers: ask first.
+                "confirm": TRUST_THREAD_CONFIRM if thread_trust else TRUST_CALL_CONFIRM,
             },
         )
     buttons.append(
@@ -488,6 +569,8 @@ def _build_approval_blocks(
 
             command, extra = command_and_rest(sanitized)
         parts = [command, extra] if command is not None else [sanitized]
+        from kiro_crew.slack.approval_card import input_hidden_block, input_is_hidden
+
         for part in parts:
             if part is None:
                 continue
@@ -496,6 +579,9 @@ def _build_approval_blocks(
                 # redactors ran on above, so each rebuilt part is redacted again.
                 part, _ = redact_exfiltration_urls(part)
                 part, _ = redact_credentials(part)
+            if input_is_hidden(part):
+                blocks.append(input_hidden_block())
+                continue
             # The input can close the code fence itself, so on a code channel's
             # card its entities are escaped too, not only the footer's.
             part = _esc(part)
@@ -525,6 +611,9 @@ def _build_approval_blocks(
                 # UNVERIFIED warning above all) stays.
                 footer = f":lock: {tag}{_esc(purpose)}" if event.tool_purpose else ""
 
+    from kiro_crew.slack.approval_card import approval_notice_blocks
+
+    blocks.extend(approval_notice_blocks(notice))
     blocks.append({"type": "actions", "elements": buttons})
     # A code channel's card drops an empty lock line; the identity line stays.
     footer_elements = [{"type": "mrkdwn", "text": footer}] if footer else []
@@ -584,6 +673,11 @@ def _resolve_linked_click(
             resources=linked_entry.session_key,
             error="" if trusted else "trust_grant_unavailable",
         )
+    if action_id == _ACTION_APPROVE:
+        # The prompt says what a yes covers for the session; a Trust press is no such yes.
+        from kiro_crew.dashboard.session_approvals import note_session_yes
+
+        note_session_yes(linked_entry.future)
     resolved = False
     slot = (getattr(_dashboard_state, "_slots", None) or {}).get(linked_entry.slot_key)
     if _dashboard_state is not None and slot is not None:
@@ -631,7 +725,8 @@ async def _grant_late_trust(
 
     Replicates handle_message's session-key derivation (the thread, then a linked
     dashboard session's override), and grants only to an allowed user who owns the
-    thread. Returns ``_ACTION_TRUST`` on a grant and ``None`` on every refusal, each
+    thread: a shared user's Trust needs the live prompt their turn posted, so their
+    late click is refused before this. Returns ``_ACTION_TRUST`` on a grant and ``None`` on every refusal, each
     audited.
     """
     if not is_allowed_user(user_id):

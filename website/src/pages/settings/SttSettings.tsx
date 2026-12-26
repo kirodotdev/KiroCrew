@@ -59,6 +59,7 @@ import {
 import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
+import { useAppStore } from '../../store'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 
@@ -228,6 +229,7 @@ interface SttStatus {
 
 const DOWNLOAD_STEP_RUNNING = 'downloading'
 const DOWNLOAD_STEP_FAILED = 'failed'
+const DOWNLOAD_STEP_READY = 'ready'
 
 /**
  * Decoder stages, which are the backend's `stage` values verbatim.
@@ -718,11 +720,10 @@ function PushToTalkConfig() {
 
        The heading's explanation moves inside, where a reader who opened this has
        already said they want it. */
-    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} collapsible>
-      {/* The intro says the key "works out of the box"; that is only true while
-          the key is on, so once the user opts out it is hidden rather than left
-          claiming the key works. The toggle's own hint covers the off state. */}
-      {cfg.enabled && <p className="text-[12px] text-muted mb-1">{i18nT(headingDescKey)}</p>}
+    /* The intro says the key "works out of the box"; that is only true while
+       the key is on, so once the user opts out the heading's tip drops it rather
+       than claiming the key works. The toggle's own hint covers the off state. */
+    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} hint={cfg.enabled ? i18nT(headingDescKey) : undefined} collapsible>
 
       {/* The off switch. Default ON — the key trigger has always been on, and a
           T2 fix leaves that default alone — so this is purely an opt-out for the
@@ -742,7 +743,7 @@ function PushToTalkConfig() {
 
       <SettingsSelect
         label={i18nT('pages.settings.sttSettings.ptt_key')}
-        description={i18nT(keyDescKey)}
+        hint={i18nT(keyDescKey)}
         value={bare ? cfg.binding.code : '__chord__'}
         options={options}
         optionLabels={optionLabels}
@@ -750,21 +751,12 @@ function PushToTalkConfig() {
         disabled={!cfg.enabled}
       />
 
-      {/* Right Alt is AltGr on most non-mac layouts (reports ctrl+alt and
-          composes characters) and a lone left Alt reveals the window menu, so
-          those platforms cannot default to a bare Option. */}
-      {!IS_MAC && (
-        <p className="text-[12px] text-muted my-0.5">
-          {i18nT('pages.settings.sttSettings.ptt_altgr_note')}
-        </p>
-      )}
-
       {/* The description below the picker changes with the selection, because
           the option NAMES cannot carry the semantics on their own — a reviewer
           reading "Both" cold had no way to learn what it combined. */}
       <SettingsButtonGroup
         label={i18nT('pages.settings.sttSettings.ptt_mode')}
-        description={i18nT(PTT_MODE_DESC_KEY[cfg.mode])}
+        hint={i18nT(PTT_MODE_DESC_KEY[cfg.mode])}
         value={cfg.mode}
         options={PTT_MODES.map(m => ({ value: m, label: i18nT(PTT_MODE_LABEL_KEY[m]) }))}
         onChange={v => patch({ mode: v as PttMode })}
@@ -789,8 +781,10 @@ function PushToTalkConfig() {
           once the trigger is off — hidden rather than dimmed. */}
       {cfg.enabled && (
         <div className="flex flex-col gap-1.5 py-1.5">
-          <span className="text-[13px] font-semibold text-text">{i18nT('components.pttTestStrip.title')}</span>
-          <span className="text-[12px] text-muted">{i18nT('pages.settings.sttSettings.ptt_try_desc')}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-[13px] font-semibold text-text">{i18nT('components.pttTestStrip.title')}</span>
+            <InfoTip text={i18nT('pages.settings.sttSettings.ptt_try_desc')} placement="top" />
+          </span>
           <PttTestStrip
             binding={cfg.binding}
             mode={cfg.mode}
@@ -896,8 +890,13 @@ export default function SttSettings({ cardIndex }: {
     refetchInterval: q =>
       q.state.data?.download?.step === DOWNLOAD_STEP_RUNNING
       || q.state.data?.ffmpeg?.download?.stage === FFMPEG_STAGE_RUNNING
+      // The file landed while this answer was made, after its look at the disk: ask once more.
+      || (q.state.data?.download?.step === DOWNLOAD_STEP_READY
+        && q.state.data.models?.some(m => m.name === q.state.data?.download.model && !m.present))
         ? DOWNLOAD_POLL_MS
         : false,
+    // The chat's mic can fetch the model while this panel is closed, and no push says so.
+    refetchOnMount: 'always',
   })
 
   // The served config seeds the editable rows ONCE, in the render that first has
@@ -970,6 +969,8 @@ export default function SttSettings({ cardIndex }: {
         // The vocabularies on offer belong to the old account or region too.
         qc.invalidateQueries({ queryKey: ['sttVocabularies'] })
       }
+      // Turning voice on is the "Download now" click too, for the model whose size this page shows.
+      if (patch.enabled && data.available && modelMissing && data.model === stt?.model) prepareMut.mutate(data.model)
     },
     onError: (e: Error, patch) => {
       const message = e.message || i18nT('pages.settings.sttSettings.failed_to_save_stt_config')
@@ -1009,6 +1010,8 @@ export default function SttSettings({ cardIndex }: {
     onSettled: () => qc.invalidateQueries({ queryKey: ['sttStatus'] }),
     onError: (e: Error) => setErr(e.message || i18nT('pages.settings.sttSettings.download_failed')),
   })
+  // Read at failure time, not from this render's closure.
+  const appStore = useAppStore()
   const restartRefusal = useRestartRefusal(detail => {
     setRestarting(false)
     setErr(detail || i18nT('pages.settings.aboutPanel.restart_failed'))
@@ -1018,13 +1021,14 @@ export default function SttSettings({ cardIndex }: {
     onMutate: () => restartRefusal.begin(),
     onSuccess: () => setRestarting(true),
     onError: (e: unknown) => {
-      // Restarting normally resets the connection before a response arrives.
-      // Only a structured server rejection is a real failure. A declined
-      // "work is running" confirmation is a quiet cancel, not one.
+      // The gateway answers the restart before it restarts, so a request that
+      // fails while this tab's socket is still connected means no restart is
+      // coming. Only a failure after the socket dropped is the restart itself.
+      // A declined "work is running" confirmation is a quiet cancel.
       if (e instanceof WorkConfirmDeclined) return restartRefusal.end()
-      if (e instanceof ApiError) {
+      if (e instanceof ApiError || appStore.getState().dashboard.connected) {
         restartRefusal.end()
-        setErr(e.message || i18nT('pages.settings.aboutPanel.restart_failed'))
+        setErr((e instanceof ApiError && e.message) || i18nT('pages.settings.aboutPanel.restart_failed'))
       } else setRestarting(true)
     },
   })
@@ -1110,8 +1114,14 @@ export default function SttSettings({ cardIndex }: {
   // carries the machine-readable reason. The config's plain boolean is the
   // fallback for the window before the first status response lands.
   const available = status ? status.available : stt.available
-  const unavailableText = status ? unavailableMessage(status.code, status.detail) : ''
   const usesCatalogModel = CATALOG_MODEL_PROVIDERS.includes(provider)
+  // `available` says that the recogniser is installed. A catalog model is a download of its
+  // own, so "ready" waits for its file too, and nothing is claimed before the status answers.
+  const catalogModel = usesCatalogModel && stt.model !== CUSTOM_MODEL
+  const modelMissing = catalogModel && !!status && !selectedModel?.present
+  const ready = available && !modelMissing
+  const unavailableText = !status || (available && (ready || downloading)) ? ''
+    : unavailableMessage(available ? 'stt_model_missing' : status.code, status.detail)
 
   // What the native build actually links, and whether the configured request for it
   // took effect. Read from the status endpoint rather than inferred from the config:
@@ -1242,9 +1252,11 @@ export default function SttSettings({ cardIndex }: {
             {/* A configured custom file the gateway cannot use is not "ready",
                 even though the recogniser itself is: the notice under the model
                 rows says why, and a green badge beside it would contradict it. */}
-            {customUnusable
+            {catalogModel && !status
+              ? null
+              : customUnusable
               ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_custom_model_unusable')}</Badge>
-              : available
+              : ready
               ? <Badge variant="ok">{i18nT('pages.settings.sttSettings.ready')}</Badge>
               : status?.code === 'stt_provider_off'
                 // Nothing is missing when the provider is Off: "not installed" would
@@ -1284,14 +1296,14 @@ export default function SttSettings({ cardIndex }: {
             goes through ErrorNotice with the hand-off (off while an AWS draft is
             unsaved, as for the other notices here). A missing prerequisite or a
             disabled state is status text. */}
-        {!available && unavailableText && !providerNotice && (
+        {unavailableText && !providerNotice && (
           INSTALLED_BUT_REFUSED_CODES.has(status?.code ?? '')
             ? <ErrorNotice variant="inline" className="-mt-1 mb-1" actionPlacement="below-on-phone" message={unavailableText} askAgent={awsDraftsSaved} testId="stt-unavailable-error" />
             : <p className="text-[12px] text-muted -mt-1 mb-1">{unavailableText}</p>
         )}
         {/* The probe itself failed: the badge above is then showing the config's
-            plain boolean, not a verdict, and the model catalog is absent. Status
-            row, nothing editable → hand-off on. */}
+            plain boolean, not a verdict (nothing for a catalog model), and the
+            model catalog is absent. Status row, nothing editable → hand-off on. */}
         {statusQ.isError && (
           <ErrorNotice
             variant="inline"
@@ -1322,7 +1334,7 @@ export default function SttSettings({ cardIndex }: {
           <button
             type="button"
             onClick={grantMicAccess}
-            className="-mt-1 mb-1 text-[12px] text-accent hover:underline cursor-pointer bg-transparent border-none p-0 self-start"
+            className="-mt-1 mb-1 text-[12px] text-accent hover:underline cursor-pointer bg-transparent border-none p-0 self-start focus-visible:rounded-md"
           >
             {i18nT('pages.settings.sttSettings.allow_microphone_access_to_show_device_names')}
           </button>
@@ -1401,7 +1413,7 @@ export default function SttSettings({ cardIndex }: {
                 <SettingsInput
                   label={i18nT('pages.settings.sttSettings.custom_model_path')}
                   description={stt.custom_model_dir
-                    ? i18nT('pages.settings.sttSettings.custom_model_path_desc')
+                    ? undefined
                     : i18nT('pages.settings.sttSettings.custom_model_path_desc_no_dir')}
                   after={<>
                     {stt.custom_model_dir ? (
@@ -1450,7 +1462,6 @@ export default function SttSettings({ cardIndex }: {
                     syntax in it is copied as a literal argument and never runs. */}
                 <SettingsInput
                   label={i18nT('pages.settings.sttSettings.custom_model_sha256')}
-                  description={i18nT('pages.settings.sttSettings.custom_model_sha256_desc')}
                   hint={i18nT('pages.settings.sttSettings.custom_model_sha256_hint')}
                   after={
                     <div className="mt-1 text-[12px] text-muted">
@@ -1520,13 +1531,11 @@ export default function SttSettings({ cardIndex }: {
               // Offered BEFORE the first dictation on purpose. The alternative is
               // that the download starts when the user is already talking, where a
               // multi-hundred-megabyte transfer is indistinguishable from a hang.
-              <div className="-mt-1 mb-1 flex flex-col gap-1.5 items-start">
-                <p className="text-[12px] text-muted">
-                  {i18nT('pages.settings.sttSettings.model_download_prompt', { size: fmtBytes(selectedModel.size_bytes) })}
-                </p>
-                <Btn onClick={() => prepareMut.mutate(selectedModel.name)} disabled={prepareMut.isPending}>
+              <div className="-mt-1 mb-1 flex items-center gap-1.5">
+                <Btn className="whitespace-nowrap" onClick={() => prepareMut.mutate(selectedModel.name)} disabled={prepareMut.isPending}>
                   <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_model')}
                 </Btn>
+                <InfoTip text={i18nT('pages.settings.sttSettings.model_download_prompt', { size: fmtBytes(selectedModel.size_bytes) })} placement="top" />
               </div>
             ) : null}
             {/* A finished-and-failed transfer (the job's own `error`). Status
@@ -1546,7 +1555,7 @@ export default function SttSettings({ cardIndex }: {
           </>
         )}
 
-        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} hint={i18nT('pages.settings.sttSettings.bcp_47_language_code_for_speech_recognition')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT('pages.settings.sttSettings.language_auto') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
+        {provider !== PROVIDER_CODEX && <SettingsSelect configKey="stt.language_code" label={i18nT('pages.settings.sttSettings.language')} hint={i18nT('pages.settings.sttSettings.bcp_47_language_code_for_speech_recognition')} value={stt.language_code || defaultLanguage} options={languageOptions} optionLabels={languageOptions.map(code => code === 'auto' ? i18nT(provider === PROVIDER_LOCAL ? 'pages.settings.sttSettings.language_auto' : 'pages.settings.sttSettings.language_auto_provider') : languageOptionLabel(code))} onChange={v => set({ language_code: v })} disabled={saving} />}
         {/* Still editable: voice messages and dictation with streaming off keep
             using it, so the line says where it applies rather than greying it out. */}
         {mixedLanguagesOn && (
@@ -1685,7 +1694,7 @@ export default function SttSettings({ cardIndex }: {
               // vocabulary list read under the previous answer is stale.
               onConsentChange={() => qc.invalidateQueries({ queryKey: ['sttVocabularies'] })}
             />
-            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} description={i18nT('pages.settings.sttSettings.aws_credentials_profile_for_transcribe_blank_def')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
+            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} hint={i18nT('pages.settings.sttSettings.aws_credentials_profile_for_transcribe_blank_def')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
             <SettingsInput label={i18nT('pages.settings.sttSettings.aws_region_transcribe')} value={localRegion} onChange={setLocalRegion} onBlur={() => set({ transcribe_region: localRegion.trim() })} placeholder={i18nT('pages.settings.sttSettings.us_east_1')} disabled={saving} />
             {/* Below the profile and region because it is read FROM them. Shown once
                 AWS may be asked for the list, or while a vocabulary is stored, so a
@@ -1745,14 +1754,16 @@ export default function SttSettings({ cardIndex }: {
                     used to sit beside is gone; whichever provider asked for the
                     extra, restarting is what makes it importable. */}
                 {stt.prereqs.some(c => c.includes('-m pip install')) && (
-                  <div className="flex flex-wrap items-center gap-2 mt-2">
-                    <p className="text-muted text-[13px]">{i18nT('pages.settings.sttSettings.then_restart_the_gateway_so_it_can_import_the_ne')}</p>
+                  <div className="flex items-center gap-1.5 mt-2">
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <RestartGatewayButton
+                      className="whitespace-nowrap border-border-strong bg-bg-elevated"
                       pending={restartMut.isPending}
                       restarting={restarting}
                       onConfirm={() => restartMut.mutate()}
                       testId="stt-restart-gateway"
                     />
+                    <InfoTip text={i18nT('pages.settings.sttSettings.then_restart_the_gateway_so_it_can_import_the_ne')} placement="top" />
                   </div>
                 )}
               </div>
@@ -1795,13 +1806,12 @@ export default function SttSettings({ cardIndex }: {
             ) : (
               <>
                 {ffmpeg.auto_fetch === FFMPEG_AUTO_FETCH_AVAILABLE && (
-                  <div className="flex flex-col gap-1.5 items-start">
-                    <p className="text-[12px] text-muted">
-                      {i18nT('pages.settings.sttSettings.decoder_fetch_prompt')}
-                    </p>
-                    <Btn onClick={() => decoderMut.mutate()} disabled={decoderMut.isPending}>
+                  <div className="flex items-center gap-1.5">
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+                    <Btn className="whitespace-nowrap border-border-strong bg-bg-elevated" onClick={() => decoderMut.mutate()} disabled={decoderMut.isPending}>
                       <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_decoder')}
                     </Btn>
+                    <InfoTip text={i18nT('pages.settings.sttSettings.decoder_fetch_prompt')} placement="top" />
                   </div>
                 )}
                 {/* The manual route, for a platform with no pinned executable
@@ -1866,7 +1876,7 @@ export default function SttSettings({ cardIndex }: {
                       variant="inline"
                       askAgent={false}
                     />
-                    <Btn onClick={askAgentToFixDecoder}>
+                    <Btn className="border-border-strong bg-bg-elevated" onClick={askAgentToFixDecoder}>
                       <Sparkles className="lucide-inline" /> {i18nT('pages.settings.sttSettings.let_the_agent_fix_it')}
                     </Btn>
                   </div>

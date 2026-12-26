@@ -25,9 +25,12 @@ import logging
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_SETTINGS_UNGOVERNED
 from kiro_crew.acp.session_mcp import session_mcp_projection
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+    ACP_BACKENDS_MATE_WORKER_KIT,
     ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
     ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
 )
@@ -90,7 +93,11 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "`mcpServers.<name>.disabledTools` becomes permissions.deny rules "
                 "(`mcp__<server>__<tool>`) in settings.local.json. It cannot ride "
                 "along in the mcpServers array, and dropping a restriction while "
-                "still forwarding the server it narrows would widen the surface",
+                "still forwarding the server it narrows would widen the surface. "
+                "An `excludedTools` entry `@builtin/<Name>` naming a Claude Code "
+                "built-in as Claude Code spells it (a plain name starting with a "
+                "capital letter) becomes a bare "
+                "`<Name>` rule there",
             ),
             Concern.AUTO_APPROVE: Ruling(
                 _D.WITHHELD,
@@ -122,7 +129,9 @@ class ClaudeCodeMirror(AgentConfigMirror):
             Concern.PERMISSION_MODE: Ruling(
                 _D.DELIVERED,
                 "settings.local.json permissions.defaultMode when the session asked "
-                "for one; omitted otherwise, and with KIROCREW_CC_PIN_INHERITED_MODE "
+                "for one; otherwise default, unless another settings file picks the "
+                "mode (then omitted and the session starts in that file's mode), "
+                "and with KIROCREW_CC_PIN_INHERITED_MODE "
                 "on, a session carrying Crew's tools then has its starting mode read "
                 "back and pinned off auto or bypassPermissions "
                 "(_pin_claude_starting_mode)",
@@ -131,7 +140,10 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 _D.WITHHELD,
                 "not a mirror concern on any backend: the prompt reaches every "
                 "harness as ordinary prompt text in the [AGENT SYSTEM PROMPT] "
-                "context block, which is backend-agnostic and already works",
+                "context block, which is backend-agnostic and already works. A "
+                "named agent outside a Bot's session gets its own prompt as the "
+                "envelope's _meta.systemPrompt (acp/claude_spec_prompt.py), and a "
+                "new conversation leaves that text out of the block",
             ),
             Concern.RESOURCES: Ruling(
                 _D.WITHHELD,
@@ -268,11 +280,13 @@ class ClaudeCodeMirror(AgentConfigMirror):
         a client-side refusal. ``kwargs`` may carry ``session_key`` /
         ``channel_id``; only the key is read, and only to find a crewmate's worker
         spec -- a claude MCP child inherits the adapter's process env, so identity
-        needs no element-level carry.
+        needs no element-level carry. ``session_control_mounted``, when the client
+        hands it, is what this start mounts, which a worker's conducting kit follows.
 
         Same blocking allowance and the same wiring obligation as
         :meth:`session_params` (H13).
         """
+        mounted = kwargs.get("session_control_mounted")
         projection = session_mcp_projection(
             agent,
             stub_server_names=stub_server_names,
@@ -285,24 +299,13 @@ class ClaudeCodeMirror(AgentConfigMirror):
             in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
             worker_native_tool_limits_honoured=self.backend
             in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
+            default_crew_servers=self.backend in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+            session_control_mounted=mounted if isinstance(mounted, bool) else None,
+            bot_app_tools_carried=self.backend in ACP_BACKENDS_MATE_WORKER_KIT,
         )
         builtin_tools = _session_builtin_tools(
             agent, projection.agent_spec, str(kwargs.get("session_key") or "")
         )
-        if not permission_surface_owned:
-            logger.warning(
-                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
-                "included -- Crew does not govern this session's .claude/settings.local.json, "
-                "and a tool approved in a file Crew does not govern would never reach Crew's "
-                "permission check. This session runs without Crew's MCP tools. The ACP "
-                "client's log lines for that file name the cause and its fix; removing the "
-                "file does not help while another Crew session holds it.",
-            )
-            return SessionProjection(
-                params={"mcpServers": []},
-                zero_tools=projection.zero_tools,
-                builtin_tools=builtin_tools,
-            )
         out: list[dict[str, Any]] = list(projection.servers)
         for stub in stub_elements:
             if not isinstance(stub, Mapping):
@@ -320,6 +323,27 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 )
                 continue
             out.append(dict(stub))
+        if not permission_surface_owned:
+            logger.warning(
+                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
+                "included -- Crew does not govern this session's .claude/settings.local.json, "
+                "and a tool approved in a file Crew does not govern would never reach Crew's "
+                "permission check. This session runs without Crew's MCP tools. The ACP "
+                "client's log lines for that file name the cause and its fix; removing the "
+                "file does not help while another Crew session holds it.",
+            )
+            # Each server the array would have carried is named for the session's
+            # report; one the build already left out keeps its own reason.
+            held = dict(projection.withheld)
+            for element in out:
+                if isinstance(element.get("name"), str):
+                    held.setdefault(element["name"], WITHHELD_SETTINGS_UNGOVERNED)
+            return SessionProjection(
+                params={"mcpServers": []},
+                zero_tools=projection.zero_tools,
+                builtin_tools=builtin_tools,
+                withheld_servers=tuple(held.items()),
+            )
         return SessionProjection(
             params={"mcpServers": out},
             # Nothing is withheld here for a per-tool narrowing -- this backend
@@ -331,6 +355,7 @@ class ClaudeCodeMirror(AgentConfigMirror):
             zero_tools=projection.zero_tools,
             agent_spec=projection.agent_spec,
             builtin_tools=builtin_tools,
+            withheld_servers=projection.withheld,
         )
 
 

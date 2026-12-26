@@ -18,6 +18,10 @@ from kiro_crew.dashboard.handlers.acp_backend_status import (
 )
 from kiro_crew.dashboard.handlers.agent_spec_pins import api_agent_spec_pin_write
 from kiro_crew.dashboard.handlers.gateway_footprint import api_mcp_gateway_footprint
+from kiro_crew.dashboard.handlers.mcp_client_secret import (
+    api_mcp_client_secret_clear,
+    api_mcp_client_secret_set,
+)
 from kiro_crew.dashboard.handlers.mcp_custom import (
     api_mcp_custom_add,
     api_mcp_custom_get,
@@ -27,6 +31,16 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
     api_mcp_discover,
     api_mcp_discover_detail,
     api_mcp_discover_install,
+)
+from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
+from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
+from kiro_crew.dashboard.handlers.strands_provider_check import (
+    api_strands_provider_models,
+    api_strands_provider_test,
+)
+from kiro_crew.dashboard.handlers.strands_python_env import (
+    api_strands_python_env_install,
+    api_strands_python_env_status,
 )
 
 
@@ -49,6 +63,12 @@ def register(app: web.Application) -> None:
     # dropped first. A POST because it mutates spawn-path state: the GET above may
     # only report the divergence, which is what ``restart_required`` is for.
     app.router.add_post("/api/acp-backends/recheck", api_acp_backend_recheck)
+    # Test connection for one saved agent.strands_providers entry; owner-only.
+    app.router.add_post("/api/strands-providers/test", api_strands_provider_test)
+    # Fetch models for the same entry, under the same rules; owner-only.
+    app.router.add_post("/api/strands-providers/models", api_strands_provider_models)
+    app.router.add_get("/api/strands-python-env", api_strands_python_env_status)
+    app.router.add_post("/api/strands-python-env/install", api_strands_python_env_install)
     app.router.add_get("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_put("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_patch("/api/config/kirocrew", handlers.api_kirocrew_config_patch)
@@ -88,6 +108,13 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/mcp/custom", api_mcp_custom_add)
     app.router.add_get("/api/mcp/custom/{name}", api_mcp_custom_get)
     app.router.add_put("/api/mcp/custom/{name}", api_mcp_custom_update)
+    # A chat folder's own MCP file: the Apply of an ``mcp.server`` card with target
+    # ``project``; the agent's file-edit tool is refused on that file.
+    app.router.add_post("/api/mcp/project-file", api_mcp_project_file)
+    # The mcp.project_server card's Apply: approve one server of a folder's MCP file.
+    app.router.add_post("/api/mcp/project-servers/approve", api_mcp_project_server_approve)
+    app.router.add_post("/api/mcp/client-secret", api_mcp_client_secret_set)
+    app.router.add_post("/api/mcp/client-secret/clear", api_mcp_client_secret_clear)
     app.router.add_post("/api/mcp/probe", handlers.api_mcp_probe)
     app.router.add_get("/api/mcp/probe", handlers.api_mcp_probe_cached)
     app.router.add_post("/api/mcp/probe/{name}", handlers.api_mcp_probe_one)
@@ -115,6 +142,7 @@ def register(app: web.Application) -> None:
         allow_head=False,
     )
     app.router.add_get("/api/connections/oauth-clients", handlers.api_connections_oauth_clients)
+    app.router.add_get("/api/connections/app-manifests", handlers.api_connections_app_manifests)
     app.router.add_put(
         "/api/connections/oauth-clients/{slug}", handlers.api_connections_oauth_client_put
     )

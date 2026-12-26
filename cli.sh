@@ -36,8 +36,7 @@
 #                                        of the managed default (sticky: later
 #                                        runs and updates keep the choice)
 #                                        (env KIROCREW_MANAGED_PYTHON=0)
-#   --no-kas                             use Kiro CLI only: saves agent.kas_bundle
-#                                        off and skips downloading the KAS engine
+#   --no-kas                             skip downloading the KAS engine
 #                                        this release pins now; the gateway installs
 #                                        it when it starts
 #                                        (env KIROCREW_INSTALL_KAS=0)
@@ -47,8 +46,7 @@
 # data home (`engines/kas/`) and verifies it against the pin. A failed download
 # only warns and prints the command to retry; the install still succeeds. A
 # first install on a host that cannot run the engine at all keeps the install
-# and exits 3. The switch (agent.kas_bundle) is never turned on here; --no-kas
-# saves it off.
+# and exits 3. Nothing is saved: --no-kas only skips the download.
 # ──────────────────────────────────────────────────────────────────────
 set -eu
 
@@ -145,8 +143,7 @@ Options / env:
                                        instead of the managed default (sticky:
                                        later runs and updates keep the choice)
                                        (env KIROCREW_MANAGED_PYTHON=0)
-  --no-kas                             use Kiro CLI only: saves agent.kas_bundle
-                                       off and skips downloading the KAS engine
+  --no-kas                             skip downloading the KAS engine
                                        this release pins now; by default the
                                        installer runs `kirocrew kas install`
                                        once the wheel is in, and with this flag
@@ -727,8 +724,11 @@ _resolve_python() {
 # `uv` on PATH is never consulted (see the note inside).
 # Sets PY on success. Network/platform failures return 1 so the caller can
 # print guidance; a digest mismatch is a security stop and errs immediately.
+# When a download failed, _uv_why says which one and what to do about it, for
+# the caller's last line; it is empty for every other failure.
 _provision_python_via_uv() {
   _uv_bin=""
+  _uv_why=""
   # An installed `uv` on PATH is deliberately NOT consulted. With managed as
   # the default, every install and update run reaches this function, and PATH
   # commonly leads with user-writable directories (~/.local/bin) that an agent
@@ -762,9 +762,15 @@ _provision_python_via_uv() {
   # download honors UV_PYTHON_INSTALL_MIRROR, which inherits through env.)
   _uv_base="${KIROCREW_UV_URL:-https://github.com/astral-sh/uv/releases/download}"
   # shellcheck disable=SC2086
-  curl -f $CURL_PROGRESS -S -L --proto '=https' --proto-redir '=https' \
+  if ! curl -f $CURL_PROGRESS -S -L --proto '=https' --proto-redir '=https' \
     "${_uv_base%/}/$UV_VERSION/uv-$_uv_target.tar.gz" \
-    -o "$TMP/uv.tar.gz" || return 1
+    -o "$TMP/uv.tar.gz"; then
+    # A mirror is named by its variable: its URL can carry a password.
+    _uv_from="github.com"
+    [ -z "${KIROCREW_UV_URL:-}" ] || _uv_from="the KIROCREW_UV_URL mirror"
+    _uv_why="the download of uv, the tool that installs Python, from $_uv_from failed. Check the network or proxy, or set KIROCREW_UV_URL (for uv) and UV_PYTHON_INSTALL_MIRROR (for Python) to mirrors this computer can reach."
+    return 1
+  fi
   _uv_got="$($SHA_CMD "$TMP/uv.tar.gz" | awk '{print $1}')"
   [ "$_uv_got" = "$_uv_sha" ] \
     || err "uv download SHA-256 mismatch (expected $_uv_sha, got $_uv_got) — refusing to continue"
@@ -781,6 +787,7 @@ _provision_python_via_uv() {
   # --no-bin: the interpreter is found below with `python find`, so uv must not
   # also link a python3.12 into ~/.local/bin and warn that it is off PATH.
   echo "Installing Python ($UV_PYTHON_SERIES) into $_uv_py_dir via uv ..."
+  _uv_why="uv could not download and install Python (its error is above). Check the network or proxy, or set UV_PYTHON_INSTALL_MIRROR to a mirror this computer can reach."
   if ! UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES"; then
     # uv trusts its own bundled CA roots, not the system store curl uses, so
     # behind a TLS-intercepting proxy it fails (UnknownIssuer) where curl got
@@ -791,6 +798,7 @@ _provision_python_via_uv() {
     UV_NATIVE_TLS=1 UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES" \
       || return 1
   fi
+  _uv_why=""
   # only-managed: resolve the interpreter just installed, never a system one
   # that happens to satisfy the series (matters under --managed-python, where
   # a usable system 3.12 may exist but was explicitly opted out of).
@@ -894,6 +902,8 @@ if [ "$MANAGED_PYTHON" = "1" ]; then
   # unattended update.
   if ! _provision_python_via_uv; then
     if [ "$PY_MODE_EXPLICIT" = "1" ]; then
+      [ -z "$_uv_why" ] \
+        || err "could not provision a managed Python via uv: $_uv_why Or re-run with --system-python to use a system interpreter instead."
       err "could not provision a managed Python via uv. Check the network connection, or re-run with --system-python to use a system interpreter instead."
     fi
     _resolve_python || true
@@ -910,6 +920,8 @@ else
     _provision_python_via_uv || true
   fi
 fi
+[ -n "$PY" ] || [ -z "$_uv_why" ] \
+  || err "Python >=3.12 is required, none was found, and $_uv_why Or install Python 3.12+ yourself (your distro's packages, or https://www.python.org/downloads/), then re-run."
 [ -n "$PY" ] || err "Python >=3.12 is required and could not be found or provisioned. Install Python 3.12+ yourself (your distro's packages, or https://www.python.org/downloads/), then re-run."
 
 # The trust root was materialized and self-checked BEFORE the interpreter
@@ -1151,7 +1163,23 @@ echo "Verified SHA-256."
 # (both branches install into the same tree a running gateway was loaded
 # from); the closing restart hint is printed only then, and only a run without
 # it ends with exit 3 on a host that cannot run the KAS engine.
+# _KC_VENV_PER_HOME turns 1 when that tree is the data home's own managed venv,
+# so the hint asks which home a running unit serves (see _rg_unit_up).
 _KC_REPLACED_INSTALL=0
+_KC_VENV_PER_HOME=0
+# The memory index (memory.index.mode) needs the memory-index extra, whose
+# usearch wheels need glibc 2.28+ on Linux, so it is never a core dependency.
+# Each branch calls this once its install is committed, with the pip command
+# that reaches the new tree: it adds the extra from wheels only, and with none
+# for this host the install goes on and recall keeps reading every memory.
+_add_memory_index_extra() {
+  # shellcheck disable=SC2086
+  if "$@" install --quiet --progress-bar off $PIP_BINARY_ONLY "$WHL[memory-index]" >/dev/null 2>&1; then
+    echo "Installed the memory index (memory-index extra)."
+  else
+    echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
+  fi
+}
 if command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
   # `pipx install --force` over an EXISTING kirocrew venv is not transactional
@@ -1238,6 +1266,8 @@ if command -v pipx >/dev/null 2>&1; then
   if [ -n "$_PIPX_VENV_BACKUP" ] && [ -d "$_PIPX_VENV_BACKUP" ]; then
     rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true
   fi
+  # `pipx install --force` rebuilt the venv, so the extra is added every run.
+  _add_memory_index_extra pipx runpip "$_PIPX_PKG"
   # The transaction is complete; let a waiting installer run proceed. (On
   # every failure path above, `err` exits and the kernel drops the lock.)
   if [ -n "$_PIPX_VENV" ]; then exec 9>&-; fi
@@ -1253,6 +1283,7 @@ else
   # ever reach the interpreter.
   _DATA_HOME_FOR_VENV="${KIROCREW_HOME:-$HOME/.kiro/crew}"
   VENV="${KIROCREW_VENV:-${_DATA_HOME_FOR_VENV%/}-venv}"
+  if [ -z "${KIROCREW_VENV:-}" ]; then _KC_VENV_PER_HOME=1; fi
   _OLD_VENV="${_DATA_HOME_FOR_VENV%/}/venv"
   echo "Installing into managed venv at $VENV ..."
   # One update lease for this layout. The shadow-venv update engine
@@ -1273,6 +1304,70 @@ else
       && err "another kirocrew update has been working on $VENV for 15 minutes (lock $_VENV_LOCK). Nothing was changed. Wait for it to finish, or stop it, then re-run this installer." \
       || err "could not take the update lock $_VENV_LOCK. Nothing was changed."
   fi
+  # The rebuild below installs the wheel into a FRESH venv, so it carries the
+  # declared optional extras the install being replaced has (every extra of
+  # that install's kiro_crew.extras.REQUIREMENTS whose distributions are all
+  # installed there, the rule the in-app update uses). Read with that tree's
+  # OWN interpreter, before the move-aside: after an in-app update the live
+  # tree is the versioned sibling ${VENV}-current names, not $VENV. The second
+  # line drops an extra whose packages are all base requirements of this
+  # wheel, which no uninstall stops carrying. Any failure of the read (no
+  # interpreter, a release without kiro_crew.extras) carries nothing.
+  _LIVE_TREE=""
+  _LIVE_IS_VENV=0
+  _CARRIED_EXTRAS=""
+  _CARRIED_NAMED=""
+  if [ -L "${VENV%/}-current" ] && [ -f "${VENV%/}-current/pyvenv.cfg" ] \
+     && [ -x "${VENV%/}-current/bin/python" ]; then
+    _LIVE_TREE="$(_canon_dir "${VENV%/}-current")"
+  elif [ -f "$VENV/pyvenv.cfg" ]; then
+    _LIVE_TREE="$(_canon_dir "$VENV")"
+  fi
+  if [ -n "$_LIVE_TREE" ]; then
+    [ "$_LIVE_TREE" = "$(_canon_dir "$VENV")" ] && _LIVE_IS_VENV=1
+    _carried_read="$("$_LIVE_TREE/bin/python" -I -c '
+import importlib.metadata as metadata
+import sys
+import zipfile
+from kiro_crew import extras
+def name(requirement):
+    out = ""
+    for c in requirement:
+        if not (c.isalnum() or c in "-_."):
+            break
+        out += c
+    return out.lower().replace("_", "-").replace(".", "-")
+base = set()
+try:
+    with zipfile.ZipFile(sys.argv[1]) as wheel:
+        for entry in wheel.namelist():
+            if entry.count("/") == 1 and entry.endswith(".dist-info/METADATA"):
+                for line in wheel.read(entry).decode("utf-8", "replace").splitlines():
+                    if line.startswith("Requires-Dist:"):
+                        requirement = line.split(":", 1)[1].strip()
+                        if "extra" not in requirement.partition(";")[2]:
+                            base.add(name(requirement))
+except (OSError, zipfile.BadZipFile):
+    pass
+carried, named = [], []
+for extra, requirements in sorted(extras.REQUIREMENTS.items()):
+    try:
+        for requirement in requirements:
+            metadata.distribution(name(requirement))
+    except metadata.PackageNotFoundError:
+        continue
+    carried.append(extra)
+    if not {name(r) for r in requirements} <= base:
+        named.append(extra)
+print(",".join(carried))
+print(",".join(named))
+' "$WHL" 2>/dev/null)" || _carried_read=""
+    _CARRIED_EXTRAS="$(printf '%s\n' "$_carried_read" | sed -n 1p)"
+    _CARRIED_NAMED="$(printf '%s\n' "$_carried_read" | sed -n 2p)"
+    case "$_CARRIED_EXTRAS$_CARRIED_NAMED" in
+      *[!a-z0-9,-]*) _CARRIED_EXTRAS=""; _CARRIED_NAMED="" ;;
+    esac
+  fi
   # Debian/Ubuntu ship the base `python3` WITHOUT the venv/ensurepip module (it
   # lives in the separate `python3-venv` / `python3.X-venv` package), so
   # `python3 -m venv` there dies with "ensurepip is not available" and, under
@@ -1283,7 +1378,7 @@ else
   if ! "$PY" -c 'import ensurepip, venv' >/dev/null 2>&1; then
     echo "$PY cannot create a virtual environment (venv/ensurepip missing); provisioning a managed Python via uv instead ..."
     _provision_python_via_uv \
-      || err "$PY cannot create a virtual environment (the venv/ensurepip module is missing) and a managed Python could not be provisioned. On Debian/Ubuntu install the module with 'sudo apt-get install python3-venv', then re-run."
+      || err "$PY cannot create a virtual environment (the venv/ensurepip module is missing) and a managed Python could not be provisioned${_uv_why:+: ${_uv_why%.}}. On Debian/Ubuntu install the module with 'sudo apt-get install python3-venv', then re-run."
   fi
   # Rebuilding over an EXISTING venv must not keep the old interpreter: the
   # venv module rewrites pyvenv.cfg but leaves an existing bin/python* symlink
@@ -1361,10 +1456,16 @@ else
   # binary-only flag is unquoted on purpose: it is one word or nothing. Not
   # --quiet: pip's "Collecting"/"Downloading" lines are what _run_step shows
   # on the progress line, and they are the context _report_pip_failure needs.
+  # The carried extras ride on the wheel argument (`<wheel>[e1,e2]`), so they
+  # resolve in the same step and a carried extra that cannot be installed
+  # fails it like any other dependency.
   # shellcheck disable=SC2086
   if ! _run_step "$TMP/pip-install.log" "Installing kirocrew $VER and its dependencies" \
-      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL"; then
+      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL${_CARRIED_EXTRAS:+[$_CARRIED_EXTRAS]}"; then
     _report_pip_failure "$TMP/pip-install.log"
+    if [ -n "${_CARRIED_NAMED:-}" ]; then
+      echo "kirocrew-install: this install carries the optional extras $_CARRIED_NAMED because the existing install has them; uninstalling an extra's packages from the existing install (${_LIVE_TREE:-$VENV}) stops the installer carrying it." >&2
+    fi
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
       _venv_restore_after_failure \
         "installing the wheel into $VENV failed (see the pip output above). The previous install was restored and keeps working; re-run this installer to retry." \
@@ -1396,6 +1497,20 @@ else
   _VENV_MOVED=0
   trap 'rm -rf "$TMP"' EXIT INT TERM
   trap - HUP
+  # A carried memory-index extra already rode on the wheel argument above.
+  case ",$_CARRIED_EXTRAS," in
+    *,memory-index,*) ;;
+    *) _add_memory_index_extra "$VENV/bin/pip" ;;
+  esac
+  # Name, once, what the previous tree had that the rebuild did not carry (a
+  # package that is not a declared extra), with the command that adds it
+  # back. A note only: it installs nothing and never fails the install.
+  _PREV_TREE="$_LIVE_TREE"
+  [ "$_LIVE_IS_VENV" = 1 ] && _PREV_TREE="$_VENV_BACKUP"
+  if [ -n "$_PREV_TREE" ] && [ -d "$_PREV_TREE" ]; then
+    "$VENV/bin/python" -I -m kiro_crew.extras --python "$VENV/bin/python" \
+      "$_PREV_TREE" "$VENV" 2>/dev/null || true
+  fi
   if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
     rm -rf "$_VENV_BACKUP" 2>/dev/null || true
   fi
@@ -1437,6 +1552,8 @@ except OSError:
         pass
 ' "$VENV" "$_VENV_CURRENT" || echo "WARNING: could not update $_VENV_CURRENT; continuing." >&2
   fi
+  # The tree the shared launcher names before this run re-points it (see _rg_unit_up).
+  _KC_PREV_LAUNCHER="$(readlink "$HOME/.local/bin/kirocrew" 2>/dev/null || true)"
   mkdir -p "$HOME/.local/bin"
   ln -sf "$VENV/bin/kirocrew" "$HOME/.local/bin/kirocrew"
   BIN="$HOME/.local/bin"
@@ -1580,8 +1697,8 @@ _path_hint
 # install then ends with the same 3, so a provisioning script sees it. A re-run
 # over an existing install keeps 0: every released `kirocrew update` re-runs
 # this live script on a pipx install and reads any non-zero as a failed update.
-# --no-kas skips this download and saves the Kiro CLI choice (below); the
-# gateway then installs the engine when it starts.
+# --no-kas skips this download; the gateway then installs the engine when it
+# starts.
 _KAS_RETRY="$BIN/kirocrew kas install"
 _KC_EXIT=0
 _kas_rc=0
@@ -1619,17 +1736,6 @@ elif [ "$INSTALL_KAS" = "1" ]; then
     [ "$_KC_REPLACED_INSTALL" = 1 ] || [ "$CHANNEL" = lts ] || _KC_EXIT=1
   fi
 fi
-# --no-kas means "Kiro CLI only", never "on with no engine": the choice is saved
-# off (agent.kas_bundle false), so a packaged build's preference for the built-in
-# engine does not apply. A saved value is the user's own, so a re-run without the
-# flag leaves it; Settings > Agent Harness changes it.
-if [ "$INSTALL_KAS" = "0" ] && [ -x "$BIN/kirocrew" ]; then
-  if "$BIN/kirocrew" config set agent.kas_bundle false >/dev/null 2>&1; then
-    echo "KAS will use Kiro CLI (--no-kas). Change it in Settings > Agent Harness."
-  else
-    echo "WARNING: could not save the Kiro CLI choice. Run: $BIN/kirocrew config set agent.kas_bundle false" >&2
-  fi
-fi
 # Ubuntu 23.10+ ships kernel.apparmor_restrict_unprivileged_userns=1, and there
 # the agent sandbox cannot start, so every agent is refused (fail closed), until
 # the kirocrew-userns AppArmor profile is installed. Writing it needs root, which
@@ -1646,21 +1752,9 @@ _userns_profile_notice() {
   echo "" >&2
   echo "NOTE: this host restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1)," >&2
   echo "so agents cannot run until Kiro Crew's AppArmor profile is installed. Install it with:" >&2
-  echo "  kirocrew service install    # needs sudo; it also runs Kiro Crew as a service" >&2
+  echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
-# The Linux Kiro CLI installer refuses a host without unzip. Kiro Crew does not
-# need it, so this only warns, and only where kiro-cli is not installed yet. The
-# OS name is an argument so a test can pass its own.
-_unzip_notice() {
-  [ "$1" = Linux ] || return 0
-  command -v kiro-cli >/dev/null 2>&1 && return 0
-  command -v unzip >/dev/null 2>&1 && return 0
-  echo "" >&2
-  echo "NOTE: unzip is not installed, and the Kiro CLI installer (https://kiro.dev/cli/) needs it." >&2
-  echo "To use Kiro CLI, install the unzip package first (Debian/Ubuntu: 'sudo apt-get install -y unzip'; Fedora/RHEL/Amazon Linux: 'sudo dnf install -y unzip')." >&2
-}
-_unzip_notice "$(uname -s 2>/dev/null || true)"
 # KIROCREW_HOME may be set for this command only, and a shell without it uses
 # ~/.kiro/crew, so both endings name the data home (as an absolute path: a
 # relative one would depend on the directory a later command runs from) and
@@ -1675,8 +1769,8 @@ _data_home_note() {
 if [ "$_kas_rc" -eq 3 ]; then
   echo "" >&2
   echo "Kiro Crew is installed, but this host cannot run the built-in KAS engine (the reason is above)." >&2
-  echo "Without a signed-in kiro-cli, the default agent runs on that engine, so a chat cannot start here." >&2
-  echo "An agent that does not use the engine is not affected; pass --no-kas to skip this step next time." >&2
+  echo "The Kiro agent runs on that engine, so this host has no Kiro agent." >&2
+  echo "Pick another agent harness in Settings > Agent Harness. Pass --no-kas to skip this step next time." >&2
   _data_home_note >&2
   [ "$_KC_REPLACED_INSTALL" = 1 ] || _KC_EXIT=3
 else
@@ -1690,7 +1784,7 @@ else
   echo "Next steps:"
   _data_home_note
   echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
-  echo "  kirocrew service install    # needs sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
+  echo "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
   echo "  kirocrew stop               # stop it (a service starts again at the next boot or login; kirocrew service uninstall removes it)"
   echo "  kirocrew --help             # everything else"
   echo ""
@@ -1717,8 +1811,26 @@ fi
 # the alias points at, and a command naming kirocrew would restart that unit.
 # Properties are read as Key=value lines, without --value, which systemd 219
 # does not have.
+#
+# The unit must also have loaded the tree this run replaced. A managed venv
+# belongs to one data home (_KC_VENV_PER_HOME=1), so the unit's home must be
+# this run's: the KIROCREW_HOME its Environment= names (a leading ~ read
+# against its HOME=), else the default home under its HOME=; a unit whose
+# ExecStart program is in $VENV/bin (directly, through the ${VENV}-current
+# link this run points there, or through ~/.local/bin/kirocrew as that link
+# pointed before this run re-pointed it) counts whatever
+# home it names. A pipx venv is the account's, and a KIROCREW_VENV the caller
+# chose may serve any home, so there the unit's HOME= must be $HOME. Homes and
+# program directories are compared canonically. A user unit that names no HOME=
+# has this account's; a quoted HOME=, or none on a system unit, is read as
+# another account's. A running unit (any state but inactive or failed) that
+# loaded another tree sets _rg_other: `kirocrew restart` would restart that
+# unit, so the caller then names no command. Only an active or reloading
+# unit gets its scope's command. A home set only in the override file is not
+# in Environment=, so such a unit is read by its HOME= alone.
 _rg_unit_up() {
-  _rg_show="$(systemctl "$@" show -p Id -p ActiveState kirocrew.service 2>/dev/null || true)"
+  _rg_show="$(systemctl "$@" show -p Id -p ActiveState -p Environment -p ExecStart \
+    kirocrew.service 2>/dev/null || true)"
   _rg_show="
 $_rg_show
 "
@@ -1728,18 +1840,89 @@ Id=kirocrew.service
 "*) ;;
     *) return 1 ;;
   esac
+  _rg_state=""
+  _rg_env=""
   case "$_rg_show" in
     *"
-ActiveState=active
-"*|*"
-ActiveState=reloading
-"*) return 0 ;;
+ActiveState="*)
+      _rg_state="${_rg_show#*"
+ActiveState="}"
+      _rg_state="${_rg_state%%"
+"*}"
+      ;;
   esac
+  case "$_rg_state" in
+    ""|inactive|failed) return 1 ;;
+  esac
+  case "$_rg_show" in
+    *"
+Environment="*)
+      _rg_env="${_rg_show#*"
+Environment="}"
+      _rg_env="${_rg_env%%"
+"*}"
+      ;;
+  esac
+  _rg_env=" $_rg_env "
+  case "$_rg_env" in
+    *" HOME="*)
+      _rg_acct="${_rg_env#* HOME=}"
+      _rg_acct="${_rg_acct%% *}"
+      ;;
+    *' "HOME='*) _rg_acct="" ;;
+    *)
+      _rg_acct=""
+      if [ "$*" = --user ]; then _rg_acct="$HOME"; fi
+      ;;
+  esac
+  _rg_home="$_rg_acct"
+  _rg_mine="$HOME"
+  if [ "$_KC_VENV_PER_HOME" = 1 ]; then
+    _rg_mine="$_DATA_HOME"
+    case "$_rg_env" in
+      *" KIROCREW_HOME="*)
+        _rg_home="${_rg_env#* KIROCREW_HOME=}"
+        _rg_home="${_rg_home%% *}"
+        case "$_rg_home" in
+          "~"|"~/"*)
+            if [ -n "$_rg_acct" ]; then _rg_home="$_rg_acct${_rg_home#"~"}"; else _rg_home=""; fi
+            ;;
+        esac
+        ;;
+      *KIROCREW_HOME=*|*" [unprintable] "*) _rg_home="" ;;
+      *) [ -z "$_rg_acct" ] || _rg_home="$_rg_acct/.kiro/crew" ;;
+    esac
+    case "$_rg_show" in
+      *"
+ExecStart={ path="*)
+        _rg_bin="${_rg_show#*"
+ExecStart={ path="}"
+        _rg_bin="${_rg_bin%%" ;"*}"
+        _rg_vbin="$(_canon_dir "$VENV/bin")"
+        _rg_dir="$(_canon_dir "${_rg_bin%/*}")"
+        if [ "${_rg_bin##*/}" = kirocrew ] && [ "$_rg_dir" = "$(_canon_dir "$HOME/.local/bin")" ]; then
+          case "${_KC_PREV_LAUNCHER:-}" in /*) _rg_dir="$(_canon_dir "${_KC_PREV_LAUNCHER%/*}")" ;; *) _rg_dir="" ;; esac
+        fi
+        if [ -n "$_rg_vbin" ] && [ "$_rg_dir" = "$_rg_vbin" ]; then
+          _rg_home="$_DATA_HOME"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$_rg_home" ]; then _rg_home="$(_canon_dir "$_rg_home")"; fi
+  if [ -n "$_rg_home" ] && [ "$_rg_home" = "$(_canon_dir "$_rg_mine")" ]; then
+    case "$_rg_state" in
+      active|reloading) return 0 ;;
+    esac
+    return 1
+  fi
+  _rg_other=1
   return 1
 }
 
 _running_gateway_restart_command() {
   _rg_uid="$(id -u 2>/dev/null || true)"
+  _rg_other=0
   if command -v systemctl >/dev/null 2>&1; then
     _rg_system=0
     _rg_user=0
@@ -1761,6 +1944,9 @@ _running_gateway_restart_command() {
       echo "systemctl --user restart kirocrew"
       return 0
     fi
+  fi
+  if [ "$_rg_other" = 1 ]; then
+    return 1
   fi
   if [ -n "$_rg_uid" ] && command -v launchctl >/dev/null 2>&1 \
      && launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" >/dev/null 2>&1; then

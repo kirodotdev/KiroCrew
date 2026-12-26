@@ -16,6 +16,16 @@ export interface CronJob {
    *  time, so any consumer attributing a job to a crew must read this first. */
   agent_sequence?: string[]
   strict_schedule?: boolean
+  /** Sent only by an edition with a host sign-in: whether a run waits while it has expired. */
+  wait_for_host_sign_in?: boolean
+  /** Sent only by such an edition: the last run was held for the sign-in, so it never reads as failed. */
+  host_sign_in_held?: boolean
+  /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
+  host_sign_in_waiting?: boolean
+  /** The last run met a spent usage limit and held the job for its reset: a wait, not a failure. */
+  usage_limit_held?: boolean
+  /** Epoch seconds of that reset while it is still ahead; null once it has passed. */
+  usage_limit_held_until?: number | null
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -40,6 +50,13 @@ export interface CronJob {
    *  says why the next run moved. Compare against the clock: a past value means
    *  the backoff has elapsed. */
   failure_backoff_until?: number | null
+  /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
+   *  the job never runs. Absent on an older gateway. */
+  never_runs?: boolean
+  /** MCP servers and sign-ins the job needs that its agent lacks. The page
+   *  translates `code`, and shows `reason` (the backend's English line) when
+   *  `code` is absent (an older gateway) or unknown. */
+  mcp_missing?: { server: string; reason: string; code?: 'not_set_up' | 'switched_off' | 'not_signed_in' | 'program_not_found' }[] | null
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */
@@ -55,11 +72,17 @@ export interface CronJob {
   /** Epoch seconds at which `last_result` was produced; absent on an older gateway. */
   last_result_ts?: number | null
   is_running?: boolean; running_since?: number | null
+  /** Epoch seconds at which a claimed run starts executing, while it waits out
+   *  its random start delay; null once it runs. Absent on an older gateway. */
+  waiting_until?: number | null
   /** The installed app that owns this job, or null/absent for a person-owned
    * one. Host-derived from the job's `created_by` stamp, which an app never
    * supplies, so it cannot be used to claim another app's jobs. Absent on an
    * older gateway. */
   app?: string | null
+  /** A Crew API schedule: its run reads none of the chat, model, approval,
+   * minimal-context or channel settings. Absent on an older gateway. */
+  crew_api_schedule?: boolean
   /** True when the USER paused the job, and also on a one-shot its own run
    * parked (the store writes the same flags); `parked_after_run` tells them apart. */
   user_paused?: boolean
@@ -75,10 +98,16 @@ export interface CronJob {
    * command changed after the request refuses with `code_changed`. */
   secret_env_pending?: Record<string, string> | null
   secret_env_pending_ts?: number | null
+  /** Deny rules the owner allowed for this job alone: `rule` is what Remove sends,
+   *  `label` its plain name. Null for anyone but the owner; absent on an older gateway. */
+  deny_rule_allows?: { rule: string; label: string }[] | null
+  /** The version of the job the owner sees; an allow sends it back (owner view only). */
+  deny_rule_work?: string | null
   folder_id?: string
   /** Sidebar chat folder this job's `cron-{id}` tab is filed into, or ""/absent
-   *  for a job that is not filed. Persistent jobs only: a stateless job has no
-   *  job-wide tab, and the backend refuses the pair at save time. A different
+   *  for a job that is not filed. A `new_chat_per_run` job files each run's new
+   *  tab there instead (later runs only); any other stateless job opens no tab,
+   *  and the backend refuses the pair at save time. A different
    *  tree from `folder_id` directly above, which groups this job's ROW on the
    *  Schedule page — the two are never read off each other. */
   chat_folder_id?: string
@@ -89,6 +118,13 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** A reminder: its message is delivered as written, with no agent session.
+   *  Absent on an older gateway. */
+  notify_only?: boolean
+  /** What the job's own tab shows when a run reopens it after the person closed
+   *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
+   *  gateway. */
+  on_tab_close?: 'resume' | 'fresh'
   /** Consecutive failed runs that auto-pause this job (0..10000). 0 never
    *  pauses; a job at 0 or above 5 backs off from its 5th failure instead.
    *  Absent on an older gateway. */

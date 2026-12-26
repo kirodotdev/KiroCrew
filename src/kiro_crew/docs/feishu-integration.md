@@ -13,7 +13,8 @@ hostname, or open port to manage.
 > frame envelope), so it needs `lark-oapi`. It is **not** part of core, so install
 > it directly into the environment that runs the gateway:
 > `pip install "lark-oapi>=1.4,<2"`. Without it the gateway logs a line and skips
-> the channel — nothing else is affected.
+> the channel — nothing else is affected. On a `cli.sh` managed-venv install,
+> an in-app update keeps `lark-oapi`.
 >
 > **Desktop app: one click.** The app does not ship `lark-oapi`. Open
 > **Settings → Messaging Channels → Feishu** and press **Install**: the app
@@ -42,8 +43,9 @@ Lark).
    `im:message.group_at_msg.include_bot:readonly` (receive group messages that
    @-mention the bot). The broader `im:message` grant does not replace the
    explicit p2p event scope in the current Feishu console. To receive the
-   images an answer refers to, also add `im:resource` (or
-   `im:resource:upload`); without it you get the image's path instead.
+   images an answer refers to and the files `file_send` sends, also add
+   `im:resource` (or `im:resource:upload`); without it you get the image's
+   path instead, and `file_send` says the upload was refused.
 4. **Use long connection** — under *Events & Callbacks*, choose
    **Long connection** (not a request URL), then subscribe to
    `im.message.receive_v1`.
@@ -113,7 +115,15 @@ Deny-by-default, in both directions:
   group never resumes their private DM session — their DM history cannot become
   context for a reply the whole room reads. This holds under
   `messaging.dm_scope: unified` too, where a DM key deliberately collapses into
-  a cross-channel bucket and a group key deliberately does not.
+  a cross-channel bucket and a group key deliberately does not. The agent answers
+  a group without your memory, lessons, chat folder, board tags or the output of
+  the hooks on your Hooks page, also when you write in the group's tab on the
+  dashboard. A project you pick for that tab still applies. The output of the
+  agent's own hooks reaches it when someone writes in the group, not when you write
+  in the tab. When a hook refuses a call, the agent is told the reason in the group,
+  and in the tab only that a hook refused it. What the engine loads by itself applies
+  there as in every chat: with Kiro the rules in `~/.kiro/steering`, with Claude Code
+  your `~/.claude/CLAUDE.md` and your Claude Code hooks. Keep nothing private in those.
 - **Only two chat types are served.** A DM (`p2p`) and a group (`group`) are
   named explicitly; a message whose chat type is absent or unrecognised is
   denied rather than assumed to be a DM, so a context whose authorisation was
@@ -232,6 +242,23 @@ only images sends only the images.
   image that fails to upload (for example, the app lacks `im:resource`) is
   named by its path in a follow-up message.
 - If the answer text cannot be sent, no image is sent either.
+
+## Files the agent sends
+
+When the agent sends a file with `file_send` in a conversation linked to a
+direct message, the file arrives in that chat. The file is also in the
+dashboard.
+
+- A PNG, JPEG, GIF, WebP or BMP image up to 10 MB arrives as an image message.
+  Any other file `file_send` accepts (text, PDF, audio or video) arrives as a
+  file message under its own name, up to 30 MB. A larger image is sent as a
+  file.
+- A description you give the file follows it as a text message.
+- Files go to direct messages only, to a person on the allow-list. A group
+  chat gets no file.
+- An incognito or temporary conversation never sends the file to Feishu.
+- When Feishu refuses the upload (for example, the app lacks `im:resource`),
+  the `file_send` result says why, and the file stays in the dashboard.
 
 ## Limits
 

@@ -21,8 +21,9 @@ and otherwise from the page the chat's browser is on, as the gateway's live
 hub last saw it. That page can move between the approval and the op (a
 redirect, a script), so an approval resting on a host grant (the trusted-pattern
 rung's, or the card click that made the grant) is noted here against the call
-it approved (:func:`note_host_approval`). The op route takes the note of every
-call it binds (:func:`take_host_approval`) and checks the tab's real address
+it approved (:func:`note_host_approval`), unless "Trust all tools" or a live
+YOLO covers that call too, and so runs it on any host. The op route takes the
+note of every call it binds (:func:`take_host_approval`) and checks the tab's real address
 before a noted call runs (:func:`recheck`): off that host, the op is refused
 with ``trust_scope_changed`` and the agent's retry meets a card.
 
@@ -34,7 +35,6 @@ not read here.
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import threading
@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 
 from kiro_crew.browser_harness.op_classes import CLASS_ACT, CLASS_READ, host_trust_class
 from kiro_crew.trust_patterns import HOST_TRUST_KEY_PREFIX as KEY_PREFIX
+from kiro_crew.trust_patterns import exact_trust_pattern
 
 #: The longest host a key names: a DNS name's 253 characters (an address literal is shorter).
 _MAX_HOST = 253
@@ -137,6 +138,11 @@ def browser_call(raw_params: object) -> tuple[str, dict[str, Any]] | None:
     return op, args
 
 
+def opens_page(op: str, args: dict[str, Any]) -> bool:
+    """Whether the op opens the page its own ``url`` names, whatever page is shown now."""
+    return op == "navigate" or (op == "tabs" and args.get("action") == "new")
+
+
 def call_scope(raw_params: object, page_url: str) -> tuple[str, str]:
     """``(host, class)`` a host grant for this ``browser`` call names, or ``("", "")``.
 
@@ -149,8 +155,7 @@ def call_scope(raw_params: object, page_url: str) -> tuple[str, str]:
     cls = host_trust_class(op, args)
     if not cls:
         return "", ""
-    opens = op == "navigate" or (op == "tabs" and args.get("action") == "new")
-    host = page_host(args.get("url") if opens else page_url)
+    host = page_host(args.get("url") if opens_page(op, args) else page_url)
     return (host, cls) if host else ("", "")
 
 
@@ -173,8 +178,8 @@ def grant_pattern(key: str) -> str:
     class.
     """
     if is_host_key(key) and key.endswith(f":{CLASS_ACT}"):
-        return glob.escape(key[: -len(CLASS_ACT)]) + "*"
-    return glob.escape(key)
+        return exact_trust_pattern(key[: -len(CLASS_ACT)]) + "*"
+    return exact_trust_pattern(key)
 
 
 def browser_session_key(session_key: str) -> str:
@@ -182,6 +187,13 @@ def browser_session_key(session_key: str) -> str:
     from kiro_crew.dashboard.state import _normalize_slot_key
 
     return _normalize_slot_key(session_key) or session_key
+
+
+def page_mark(session_key: str) -> str:
+    """What names the page the session's own browser shows now (``LiveHub.page_mark``)."""
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+
+    return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
 
 
 def _eligible(event: Any, client: Any, state: Any) -> bool:
@@ -340,7 +352,7 @@ async def recheck(
     """
     if host is None:
         return None
-    if op == "navigate" or (op == "tabs" and args.get("action") == "new"):
+    if opens_page(op, args):
         now = page_host(args.get("url"))
     else:
         try:
@@ -370,6 +382,7 @@ __all__ = [
     "grant_pattern",
     "is_host_key",
     "note_host_approval",
+    "opens_page",
     "page_host",
     "page_url_for",
     "recheck",

@@ -1,0 +1,6 @@
++15
+The instance-metadata check in ``exfil`` reads an IPv6 literal on through a
+dotted IPv4 tail (RFC 4291 mixed notation) before it compares the address, so
+the IPv6 endpoint written that way is refused like its other spellings. Fifteen
+lines are one helper that lists the existing candidates plus that longer
+reading; the shorter candidates are kept, so no existing refusal is lost.

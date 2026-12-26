@@ -11,11 +11,17 @@ An explicit per-task deliver tag always overrides the config default.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from real_dashboard_state import _settle_real_dashboard_states  # noqa: F401
-from real_dashboard_state import notes, real_dashboard_state
+from real_dashboard_state import note_rows, notes, real_dashboard_state
+
+_EN_CATALOG = (
+    Path(__file__).resolve().parents[1] / "website" / "src" / "i18n" / "locales" / "en.manual.json"
+)
 
 
 def _make_orch(default_deliver, monkeypatch, state=None):
@@ -66,7 +72,11 @@ class TestDefaultDeliverConfig:
         ]
         assert slot.title == "task"
         state.notify.assert_called_once_with(
-            "heartbeat", "Heartbeat", "task\n\nbody", meta={"slot": "chat-1"}
+            "heartbeat",
+            "Heartbeat",
+            "task\n\nbody",
+            meta={"slot": "chat-1"},
+            i18n={"id": "heartbeat_result"},
         )
         orch.slack.open_dm.assert_not_called()
         orch.slack.post_message.assert_not_called()
@@ -80,6 +90,21 @@ class TestDefaultDeliverConfig:
         assert orch.slack.post_message.await_args.args[0] == "D123"
         assert notes(state) == [("heartbeat", "Heartbeat", "task\n\nbody")]
         assert list(state._slots) == []
+
+    @pytest.mark.asyncio()
+    async def test_the_bell_note_names_the_heartbeat_copy(self, monkeypatch, tmp_path):
+        """The bell renders the copy's title in the dashboard's language; the OS
+        banners read the stored English, which is the copy's English."""
+        orch, state = _make_orch("slack", monkeypatch, real_dashboard_state(tmp_path))
+        await orch._deliver_result("Heartbeat", "task", "body", "")
+        (note,) = note_rows(state)
+        assert note["i18n"] == {"id": "heartbeat_result"}
+        copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))
+        assert (
+            note["title"]
+            == copy["components"]["notifications"]["systemNote"]["heartbeat_result_title"]
+        )
+        assert note["body"] == "task\n\nbody"
 
     @pytest.mark.asyncio()
     async def test_explicit_slack_tag_overrides_dashboard_default(self, monkeypatch, tmp_path):
@@ -155,5 +180,9 @@ class TestDashboardNewSlotTitle:
         slot.append.assert_called_once_with("assistant", "Heartbeat\n\nbody", "msg msg-a")
         state.push_slots_update.assert_called_once_with()
         state.notify.assert_called_once_with(
-            "heartbeat", "Heartbeat", "task\n\nbody", meta={"slot": "chat-1"}
+            "heartbeat",
+            "Heartbeat",
+            "task\n\nbody",
+            meta={"slot": "chat-1"},
+            i18n={"id": "heartbeat_result"},
         )

@@ -1235,6 +1235,8 @@ class TestScheduledTasks:
             {"type": "interval", "minutes": True},
             {"type": "time_of_day", "time": "25:00", "timezone": "UTC"},
             {"type": "time_of_day", "time": "8am", "timezone": "UTC"},
+            {"type": "time_of_day", "time": "08:30\n", "timezone": "UTC"},
+            {"type": "cron_like", "time": "08:30\n", "days": ["mon"], "timezone": "UTC"},
             {"type": "cron_like", "time": "08:00", "days": [], "timezone": "UTC"},
             {"type": "cron_like", "time": "08:00", "days": ["someday"], "timezone": "UTC"},
             {"type": "run_once", "timezone": "UTC"},

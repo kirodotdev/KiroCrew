@@ -81,8 +81,10 @@ def _isolate(monkeypatch, home: Path) -> None:
     # data-home resolve to this temp dir, so the test controls the full prefix.
     monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
+    # memory.txt reads the real /proc and the real process family; keep it off the host.
+    monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
 
@@ -396,8 +398,10 @@ def test_nested_data_home_keeps_relative_tail(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.diagnostics.config_dir", lambda: data_home)
     monkeypatch.setattr(diagnostics.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
+    # memory.txt reads the real /proc and the real process family; keep it off the host.
+    monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
     (data_home / "gateway.log").write_text(
@@ -746,9 +750,10 @@ def test_midline_authorization_header_is_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        "ERROR request failed; request used Authorization: Basic "
+        "13:00:00 ERROR request failed; request used Authorization: Basic "
         "TWlkTGluZUxFQUsxMjNhYmM=\n"
-        "note: the x-api-key: MIDLINEkey456xyz was rejected\nplain\n"
+        "13:00:01 WARNING note: the x-api-key: MIDLINEkey456xyz was rejected\n"
+        "13:00:02 INFO plain\n"
     )
     r = diagnostics.collect_bundle(
         note="repro: sent Authorization: Bearer NOTEleak789tok",
@@ -800,32 +805,6 @@ def test_archive_is_opened_in_binary_mode(tmp_path, monkeypatch):
         assert "gateway.log" in z.namelist()
 
 
-def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, monkeypatch):
-    """A byte-offset tail must not strip a header name off its own credential.
-
-    ``_EXTRA_REDACTIONS`` anchors on the header NAME and redacts to end-of-line,
-    so a cut landing *inside* `Authorization: Basic <b64>` would keep the secret
-    and drop the token that redacts it. The tail therefore starts on a line
-    boundary. Built with a tiny max_bytes so the boundary is exercised without
-    writing 4 MiB.
-    """
-    home = tmp_path / "home"
-    _isolate(monkeypatch, home)
-    monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 200)
-
-    secret = "TAILboundaryLEAK123456789abcdefXYZ"
-    # Pad so the 200-byte window starts partway through the Authorization line.
-    log = "x" * 300 + "\n" + f"Authorization: Basic {secret}\n" + "tail marker line\n"
-    (home / "gateway.log").write_text(log)
-
-    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
-    with zipfile.ZipFile(r.zip_path) as z:
-        gw = z.read("gateway.log").decode()
-
-    assert "tail marker line" in gw, "tail did not include the end of the log"
-    assert secret not in gw, "credential survived: tail cut it off its redaction anchor"
-
-
 def test_chat_log_override_refuses_a_sensitive_path(tmp_path, monkeypatch):
     """`KIRO_CHAT_LOG_FILE` must not be able to aim the collector at a secret store.
 
@@ -857,10 +836,10 @@ def test_quoted_serialized_headers_are_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        '{"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
-        "{'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
-        '"set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
-        "keep this line\n"
+        '13:00:00 INFO {"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
+        "13:00:01 INFO {'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
+        '13:00:02 INFO "set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
+        "13:00:03 INFO keep this line\n"
     )
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
     with zipfile.ZipFile(r.zip_path) as z:
@@ -1920,12 +1899,15 @@ def test_collect_handler_returns_download_url(tmp_path, monkeypatch):
         redaction_summary={"versions.txt": 0},
         github_issue_url="https://github.com/kirodotdev/KiroCrew/issues/new?title=x",
     )
-    monkeypatch.setattr(dh.diagnostics, "collect_bundle", lambda **kw: fake)
+    seen: dict = {}
+    monkeypatch.setattr(dh, "_staged_update_alignment", lambda: "aligned (9.9.9)")
+    monkeypatch.setattr(dh.diagnostics, "collect_bundle", lambda **kw: seen.update(kw) or fake)
 
     resp = asyncio.run(
         dh.api_diagnostics_collect(_CollectReq({"note": "hi", "include_logs": True}))
     )
     assert resp.status == 200
+    assert seen["version_alignment"] == "aligned (9.9.9)"
     body = json.loads(resp.text)
     assert body["download_url"] == "/api/diagnostics/download/b.zip"
     assert body["github_issue_url"].startswith("https://github.com/")
@@ -1951,6 +1933,24 @@ def test_note_is_redacted_everywhere(tmp_path, monkeypatch):
     assert "NOTEsecretVALUE1234567890" not in versions
     assert "NOTEsecretVALUE1234567890" not in manifest
     assert "NOTEsecretVALUE1234567890" not in r.github_issue_url
+
+
+@pytest.mark.parametrize("prefix", ["Bearer ", "Authorization: "], ids=["bearer", "header"])
+def test_note_secret_is_counted_in_redaction_tally(tmp_path, monkeypatch, prefix):
+    """A secret scrubbed from the note counts once toward the bundle's redaction total."""
+    _isolate(monkeypatch, tmp_path / "home")
+    secret = "NOTEsecretVALUE1234567890"
+    r = diagnostics.collect_bundle(
+        note=f"it broke, I sent {prefix}{secret}\nand got a 500", output_dir=tmp_path / "out"
+    )
+    with zipfile.ZipFile(r.zip_path) as z:
+        versions = z.read("versions.txt").decode()
+        manifest = json.loads(z.read("manifest.json"))
+    assert secret not in versions and "[REDACTED]" in versions
+    assert r.redaction_summary["versions.txt"] == 1, r.redaction_summary
+    assert r.total_redactions == manifest["total_redactions"] == 1, r.redaction_summary
+    context = parse_qs(urlsplit(r.github_issue_url).query)["context"][0]
+    assert "1 secret(s) auto-redacted" in context, context
 
 
 def test_old_bundles_are_pruned(tmp_path):

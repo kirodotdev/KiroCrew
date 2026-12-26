@@ -892,6 +892,8 @@ def _notify_unrecorded(binding: Binding, path: str, *, final: bool = False) -> N
                 "Code channel archived; not recorded",
                 body,
                 meta={"channel_id": binding.channel_id, "session_key": binding.session_key},
+                # Nothing tries again after the last attempt: the worktree is theirs to remove.
+                waits_on_person=final,
             )
         except Exception:
             logger.debug("unrecorded-archive notification failed", exc_info=True)
@@ -1006,8 +1008,10 @@ def _start_recovery(binding: Binding, user: str, now: float, resources: str, pat
 
 async def drain_recoveries() -> None:
     """Wait for background archive recoveries (tests, shutdown)."""
-    while _recoveries:
-        await asyncio.gather(*list(_recoveries.values()), return_exceptions=True)
+    # Only the running recoveries: a finished one leaves the dict on a later loop
+    # pass, and gathering only finished tasks never yields (3.12+), so this would spin.
+    while pending := [task for task in _recoveries.values() if not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _notify_kept(binding: Binding, path: str, reason: str) -> None:

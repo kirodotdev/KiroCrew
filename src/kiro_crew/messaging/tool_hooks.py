@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,
@@ -57,9 +58,6 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, TurnSpecHooks
 
 logger = logging.getLogger(__name__)
-
-#: The longest tool output a PostToolUse hook is handed, as on the dashboard.
-_POST_TOOL_OUTPUT_CHARS = 2000
 
 #: The ``spec_origin`` of a hook from the user's standalone ``~/.kiro/hooks``
 #: files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`).
@@ -95,6 +93,8 @@ class ChannelTurnHooks:
         # tool_call_id -> the harness-written tool name and MCP server, which a
         # Hooks-page matcher meets on every backend.
         self._identity: dict[str, tuple[str, str]] = {}
+        # tool_call_id -> the call's PostToolUse ``tool_input`` (``keep_post_tool_input``).
+        self._inputs: dict[str, dict | None] = {}
 
     @classmethod
     async def prepare(
@@ -117,10 +117,8 @@ class ChannelTurnHooks:
 
         if not admits_tools:
             return cls(provider, turn, spec_hooks.TurnSpecHooks([], None, False, False))
-        # The agent the live session runs, when it records one, wins over the one
-        # the channel resolved for this message: a reused session keeps its agent
-        # after a default-agent switch elsewhere, and its guards are the ones that
-        # apply.
+        # A KAS session's recorded agent (a mode switch moves it) wins over the one
+        # the caller names: its guards are the ones that apply.
         agent = spec_hooks.running_agent(provider, agent)
         return cls(
             provider,
@@ -154,11 +152,13 @@ class ChannelTurnHooks:
         if not call_id:
             return
         tool_name = str(getattr(event, "tool_name", "") or "")
-        if tool_name:
-            self._identity[call_id] = (
-                tool_name,
-                str(getattr(event, "mcp_server_name", "") or ""),
-            )
+        named_by = (tool_name, str(getattr(event, "mcp_server_name", "") or ""))
+        if tool_name and keep:
+            # The first name stands: a later request under the call's id names
+            # what that request asks about (``post_tool_identity``), not the call.
+            self._identity.setdefault(call_id, named_by)
+        elif tool_name:
+            self._identity[call_id] = named_by
         elif not keep:
             self._identity.pop(call_id, None)
         from kiro_crew.agent_sdk.spec_hooks import post_tool_identity  # deferred: see prepare
@@ -184,6 +184,7 @@ class ChannelTurnHooks:
         if call_id:
             self._titles[call_id] = _title(event)
             self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=False)
+            keep_post_tool_input(self._inputs, event)
         if not self.spec.gated and self.turn.store_hooks:
             await fire_tool_hooks(
                 get_global_hook_store(),
@@ -220,15 +221,23 @@ class ChannelTurnHooks:
             )
         return None, None
 
+    def note_permission_request(self, event: Any) -> None:
+        """Record the id *event*'s permission request names the tool by.
+
+        That id is what the call's PostToolUse matches on: KAS states a built-in's
+        id (``fs_write``) only on the permission request, not on the tool-call frame.
+        """
+        self._name(event, is_shell=False, keep=True)
+        keep_post_tool_input(self._inputs, event, permission_request=True)
+
     async def pre_tool_refusal(self, event: Any) -> str | None:
         """Why the PreToolUse hooks refuse *event*'s permission request, or ``None``."""
-        # The id the request names the tool by is what its PostToolUse matches on.
-        self._name(event, is_shell=False, keep=True)
+        self.note_permission_request(event)
         if self.spec.unreadable:
             # deferred: tool_permission imports llm_helpers, which reaches messaging.
             from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-            return SPEC_HOOKS_UNREADABLE
+            return self.spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         sid = self._acp_session_id()
         return await permission_pre_tool_block(
             get_global_hook_store(),
@@ -244,6 +253,23 @@ class ChannelTurnHooks:
             raw_tool_params=getattr(event, "raw_tool_params", None),
         )
 
+    async def on_child_result(self, event: Any) -> None:
+        """Fire ``PostToolUse`` for a native sub-agent's FINISHED call, as for the turn's own.
+
+        Only an activity event the session marked finished
+        (``acp.kas_child_finished``) carries the call's outcome, once per call; it
+        names the call and is then judged by :meth:`on_tool_result`.
+        """
+        # deferred: see prepare
+        from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
+
+        if not is_finished_child_call(event, self._provider):
+            return
+        subject = str(getattr(event, "hook_subject", "") or "")
+        self._titles[str(event.tool_call_id)] = subject.removeprefix("Running: ")
+        self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=True)
+        await self.on_tool_result(event)
+
     async def on_tool_result(self, event: Any) -> None:
         """Fire ``PostToolUse`` once per call, on its terminal result."""
         # deferred: see prepare
@@ -257,22 +283,33 @@ class ChannelTurnHooks:
             return
         title = self._titles.pop(call_id, "")
         match_names, spec_names = self._match_names(call_id, title)
-        self._named.pop(call_id, None)
+        named = self._named.pop(call_id, None)
         self._identity.pop(call_id, None)
+        tool_input = self._inputs.pop(call_id, None)
         store = observer_store(self.turn, self.observed)
         if store is None:
             return
         output, _ = redact_exfiltration_urls(str(getattr(event, "tool_output", "") or ""))
         output, _ = redact_credentials(output)
+        # The spec's hooks get the longer copy of a result the ACP hold cut.
+        spec_output = str(getattr(event, "hook_tool_output", "") or "")
+        if spec_output:
+            spec_output, _ = redact_exfiltration_urls(spec_output)
+            spec_output, _ = redact_credentials(spec_output)
         try:
             await store.fire(
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=title,
-                tool_response={"output": output[:_POST_TOOL_OUTPUT_CHARS]},
+                tool_input=tool_input,
+                tool_response=bounded_hook_output(output),
+                extra_hooks_tool_response=spec_hook_output(
+                    spec_output or output, bool(getattr(event, "hook_tool_output_cut", False))
+                ),
                 session_key=self.turn.session_key,
                 tool_match_names=match_names,
                 extra_hooks_tool_names=spec_names if self.observed.hooks else None,
+                extra_hooks_tool_id=named.tool_id if named is not None else None,
                 **spec_hook_kwargs(self.observed, self._acp_session_id()),
             )
         except Exception:
-            logger.debug("PostToolUse hook error on a channel turn", exc_info=True)
+            logger.warning("PostToolUse hook error on a channel turn", exc_info=True)

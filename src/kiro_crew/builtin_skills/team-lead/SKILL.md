@@ -1,6 +1,6 @@
 ---
 name: team-lead
-description: "Run a goal as a team when you can also do the work yourself: decide what you keep, dispatch the rest, and keep the status board honest. The delta over goal-conductor, which carries the dispatch, patrol and acceptance procedure this one points at. Load it when you are handed a goal, not a task."
+description: "Load it when you are handed a goal, not a task, and can also do the work yourself: run it as a team, decide what you keep, dispatch the rest, keep the status board honest. Procedure: goal-conductor's."
 ---
 
 # Team Lead
@@ -142,7 +142,7 @@ bind. Where a `message` would be refused outright, your prompt says so:
 
 ## 5. Running the team itself
 
-Five calls about the TEAM rather than about an item. Each one is decided by a
+Seven calls about the TEAM rather than about an item. Each one is decided by a
 mechanism that already exists, so none of them is a judgement you make from
 feel. Where a rule above already says WHAT to do, the paragraph here names only
 the mechanism that decides it.

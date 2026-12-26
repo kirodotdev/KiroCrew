@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { api, type RemoteControlState, type SlackConfigData } from '../../api/client'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, type ComputerUseConfigData, type RemoteControlState, type SlackConfigData } from '../../api/client'
 import { REMOTE_CONTROL_QUERY_KEY } from '../../api/client/remoteAccess'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { useUpdateSwitchesShown } from '../../utils/updateSwitches'
@@ -8,7 +8,9 @@ import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { ACP_BACKEND_KAS, type AcpBackendConfig } from '../../api/acpBackend'
 import { fetchConfigSchema } from '../settingRef/useConfigSchema'
 import type { SchemaEntry } from '../settingRef/resolveSettingRef'
-import type { SettingsSearchGovernance } from './settingsSearchCore'
+import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
+import { drawnPointSwitches, type SettingsSearchGovernance } from './settingsSearchCore'
+import { useCanSetApprovalModes } from '../approvalModeGate'
 
 /**
  * The governance answers every settings search reads (the command palette,
@@ -70,6 +72,23 @@ export function useSettingsSearchGovernance(
   })
   const channelsOn = cfgQ.isSuccess
     && (cfgQ.data as { dashboard?: { channels_enabled?: unknown } } | undefined)?.dashboard?.channels_enabled === true
+  // The same read says whether Feature Previews draws Kiro Managed Environments.
+  const managedEnvAvailable = (cfgQ.data as { managed_env_available?: unknown } | undefined)?.managed_env_available === true
+  // And whether the Decisions card draws its sub-agent task switch, through the card's
+  // own reader so the two cannot disagree about what counts as on.
+  const modelRouteDeriveOn = cfgQ.isSuccess && readModelRouteDerive(cfgQ.data)
+  // The `['decisionsConsent']` read the card draws its per-point switches by, through the
+  // card's own reader. Each read is audited, so it is made once and kept: the `decisions`
+  // frame, a policy change and a reconnect re-read it.
+  const consentQ = useQuery({
+    queryKey: ['decisionsConsent'],
+    queryFn: () => api.getDecisionsConsent(),
+    retry: false,
+    ...(fetch ? { staleTime: Infinity } : CACHED_ONLY),
+  })
+  const decisionsSwitchesDrawn = useMemo(
+    () => (consentQ.data === undefined ? undefined : drawnPointSwitches(consentQ.data)), [consentQ.data],
+  )
   // The `['slack-config']` read Settings > Slack itself renders from, from cache
   // only: it carries the server's own answer to whether Connections offers the
   // Slack card (`slack_mcp_card`), which with the saved switch is the page's whole
@@ -93,8 +112,20 @@ export function useSettingsSearchGovernance(
     ...(fetch ? FRESH_ENOUGH : CACHED_ONLY),
   })
   const remoteControlShown = remoteControlQ.isSuccess && (remoteControlQ.data.requested || remoteControlQ.data.running)
+  // The `['computer-use-config']` answer ComputerUsePanel draws Show cursor motion by,
+  // read from the cache without an observer: each fetch runs a permission probe on
+  // the gateway, and an observer here would keep the panel's entry alive past its own
+  // cache lifetime while the palette stays mounted. Only its host facts withhold the
+  // entry; `enabled` can change elsewhere while the entry stands. Until the panel has
+  // been opened there is no answer, so the entry stays.
+  const computerUse = useQueryClient().getQueryData<ComputerUseConfigData>(['computer-use-config'])
+  const cursorMotionShown = computerUse
+    ? computerUse.supported && computerUse.cursor_motion_supported
+    : undefined
+  // The gate Default Approval Mode's row is drawn by, from cache only in the Command Bar.
+  const approvalModesShown = useCanSetApprovalModes(false, { fetch })
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, slackToolsShown, remoteControlShown }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, slackToolsShown, remoteControlShown],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn],
   )
 }

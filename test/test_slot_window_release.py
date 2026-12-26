@@ -9,6 +9,7 @@ either kind, and that older pages still read the released rows.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -158,7 +159,7 @@ def test_release_leaves_a_short_window_alone(tmp_path, monkeypatch):
 async def test_older_pages_read_the_released_rows_from_disk(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    state, slot = _slot_with_saved_rows(tmp_path, monkeypatch, 30)
+    state, slot = await asyncio.to_thread(_slot_with_saved_rows, tmp_path, monkeypatch, 30)
     assert slot.release_saved_head(10) == 20
 
     async with TestClient(TestServer(_make_app(state))) as client:

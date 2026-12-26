@@ -13,8 +13,8 @@
  * never enter the page. `useBrowserCoords(slot)` converts to and from the page's
  * frame pixels.
  *
- * Below the picture it lists what the Bot did this turn, from the same `steps` the
- * chat card's step strip reads, so it shows only this slot's own browsing.
+ * Below the picture it lists what the Bot did this turn, from the turn's `steps`
+ * (the side panel's big view lists the same ones), so it shows only this slot's own browsing.
  *
  * Shows a placeholder instead of the page when the `app_browser_sdk` preview is
  * off (`not enabled`) or the slot is not this app's (`denied`); see
@@ -75,7 +75,7 @@ const LIVE = new Set(['live', 'in_control', 'waiting_allow', 'login_needed'])
 const BROWSER_VIEW_ACTIONS_SHOWN = 5
 
 /**
- * What the Bot did on the page this turn: the same step strip the chat card shows
+ * What the Bot did on the page this turn: the turn's steps
  * (`browser_live` `steps`), newest last, the latest few only. Folded or open by the
  * person; the labels are agent text and go through `sanitizeLlmOutput`.
  */
@@ -403,12 +403,7 @@ export default function BrowserView({
       </div>
       {!inControl && turn.steps.length > 0 && <BrowserViewActions steps={turn.steps} />}
       {inControl && interactive && (
-        <BrowserLiveHandbackBar
-          key={turn.turnId}
-          offered={turn.handbackOptions}
-          onHandBack={release}
-          draft={browserLiveStore.handBackDraft(slot, turn.turnId)}
-        />
+        <BrowserLiveHandbackBar key={turn.turnId} sessionKey={slot} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} />
       )}
     </div>
   )

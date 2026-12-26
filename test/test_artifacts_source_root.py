@@ -577,7 +577,11 @@ class TestSourceRootBarrier:
         )
         assert art.source_copy_only is False
 
-        monkeypatch.setattr(type(home_store), "_try_write_source_path", lambda self, *a, **k: False)
+        from kiro_crew import artifacts_source_link
+
+        monkeypatch.setattr(
+            artifacts_source_link, "_source_write_outcome", lambda *a, **k: "refused"
+        )
         home_store.update("linked-demote", content="# my edit")
 
         # The edit survived, and the source was left alone.

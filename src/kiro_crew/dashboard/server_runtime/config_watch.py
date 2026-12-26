@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.server import DashboardState, KiroCrewConfig, logger
+    from kiro_crew.dashboard.server import (
+        DashboardState,
+        KiroCrewConfig,
+        hold_file_to_ring,
+        logger,
+    )
 
 
 def _register_config_watch(
@@ -113,22 +118,45 @@ def _register_config_watch(
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
 
+    # The value each model applier last saw its rebuild refuse, keyed by config path.
+    refused_values: dict[str, object] = {}
+
+    async def _rebuild_specs(key: str, value: object) -> bool:
+        """Rebuild the agent specs for *key* now at *value*; whether the rebuild wrote.
+
+        The shared-home guard writes a denied audit row on every rebuild it refuses,
+        and a refusal can last the whole process (a linked worktree, a data home
+        beside another install's specs), so the watcher's retry would write one per
+        tick. A retry of a refused value therefore asks the guard read-only first and
+        skips the rebuild while it still declines: the saved value's refusal is
+        audited once, and a retry that only re-checks it writes nothing. The retry
+        still runs every tick, so a refusal that clears is applied on the next one.
+        """
+        from kiro_crew.agent import _decline_shared_agent_home, rebuild_agent_config_reporting
+
+        if key in refused_values and refused_values[key] == value:
+            if await asyncio.to_thread(_decline_shared_agent_home, audit=False) is not None:
+                return False
+        refused_values.pop(key, None)
+        _spec_path, wrote = await asyncio.to_thread(rebuild_agent_config_reporting)
+        if not wrote:
+            refused_values[key] = value
+        return wrote
+
     async def _apply_background_model(change: ConfigChange) -> None:
         # The background role model is baked into the lite / heartbeat kiro specs
         # at agent-build time, so a change must rewrite them to take effect. The
         # subagent role is read live at spawn and needs no rebuild.
         if not change.touched("agent.role_models.background"):
             return
-        from kiro_crew.agent import rebuild_agent_config_reporting
-
         # Raised, never swallowed: ConfigWatch retries only an applier that
         # raises, so a failed or unwritten rebuild would otherwise leave the
         # specs on the previous background model until a restart. Same contract
         # as the agent.model applier, a shared-home refusal (wrote=False)
         # included. PlatformCompositionError raises here too; the previous spec
         # stays.
-        _spec_path, wrote = await asyncio.to_thread(rebuild_agent_config_reporting)
-        if not wrote:
+        background = change.new.agent.role_models.get("background")
+        if not await _rebuild_specs("agent.role_models.background", background):
             raise RuntimeError(
                 "background agent spec rebuild did not write (shared agent home "
                 "refused, or the existing spec could not be read)"
@@ -152,8 +180,6 @@ def _register_config_watch(
             return
         nonlocal default_model_failure_notified
         try:
-            from kiro_crew.agent import rebuild_agent_config_reporting
-
             # ``rebuild_agent_config_reporting`` returns ``wrote=False`` — WITHOUT
             # writing — when the shared-home guard refuses to rewrite this
             # instance's spec or the existing spec could not be read. That is a
@@ -163,8 +189,7 @@ def _register_config_watch(
             # "rebuilt" while new sessions still run the previous model. Route a
             # refusal into the failure branch below so it notifies once and defers
             # for the watcher's retry, the same as any other unwritten spec.
-            _spec_path, wrote = await asyncio.to_thread(rebuild_agent_config_reporting)
-            if not wrote:
+            if not await _rebuild_specs("agent.model", change.new.agent.model):
                 raise RuntimeError(
                     "agent spec rebuild did not write (shared agent home refused, "
                     "or the existing spec could not be read); config saved but "
@@ -197,7 +222,9 @@ def _register_config_watch(
             # otherwise an eager refetch can cache the old spec indefinitely.
             recovered = default_model_failure_notified
             default_model_failure_notified = False
-            state.push_refresh("agents")
+            from kiro_crew.dashboard import agent_folders
+
+            await agent_folders.announce_written(state)
             if recovered:
                 try:
                     state.notify(
@@ -243,6 +270,13 @@ def _register_config_watch(
         crew_mode_migration.schedule_on_config_change(state, getattr(change, "new", None))
         state.push_refresh("agents")
 
+    def _recheck_owner_wakes(change: ConfigChange) -> None:
+        # A Bot that was deleted, lost its approval mode or has another chat now ends the
+        # wakes it holds.
+        from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
+
+        recheck(state)
+
     async def _apply_terminal_enabled(change: ConfigChange) -> None:
         # Off the applier, like the provider switch: ending a shell can wait seconds
         # for it to exit, and the watcher cancels an applier after 10 s.
@@ -261,7 +295,8 @@ def _register_config_watch(
         if change.touched("dashboard.feature_previews"):
             state.push_refresh("config")
             # Connected computers has server behavior: switching it off ends its
-            # live sockets (scheduled off this cycle). A no-op while it stays off.
+            # live sockets and local grants (scheduled off this cycle). A no-op
+            # while it stays off.
             from kiro_crew.connected_computers import disable as connected_computers
 
             connected_computers.apply(change)
@@ -274,22 +309,112 @@ def _register_config_watch(
         if change.touched("dashboard.command_bar_enabled"):
             state.push_refresh("config")
 
-    def _push_channels_switch(change: ConfigChange) -> None:
-        # Channels' sidebar row, its Search Everywhere result and its Settings row
-        # read the shared config query, so a switch set from the CLI, $EDITOR or
-        # another dashboard reaches every open one only through a refresh frame.
-        if change.touched("dashboard.channels_enabled"):
+    def _push_sandbox_posture(change: ConfigChange) -> None:
+        # Settings -> Security's Process Sandbox row is the posture answer's `sandbox`
+        # field, which these two keys decide. The row reads it from a query no config
+        # save invalidates, so a change from this dashboard, another one, the CLI or
+        # $EDITOR reaches every open one only through a refresh frame.
+        if change.touched(*sandbox_posture_keys):
             state.push_refresh("config")
 
-    async def _sync_stale_wake(change: ConfigChange) -> None:
-        # The `dashboard_stale_wake` preview's one cron job exists only while the
-        # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
-        if not change.touched("dashboard.feature_previews"):
-            return
-        from kiro_crew.dashboard import stale_wake
+    def _push_sidebar_switches(change: ConfigChange) -> None:
+        # The Channels, Schedule and Bots sidebar rows and search results (and Channels'
+        # Settings row) read the shared config query, so a switch set from the CLI,
+        # $EDITOR or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_switch_keys):
+            state.push_refresh("config")
 
-        # A failure propagates so the watcher retries the apply.
-        await stale_wake.sync_job(getattr(state, "crons", None))
+    def _push_dashboard_language(change: ConfigChange) -> None:
+        # Settings -> Sessions previews the title prompt the gateway words in this
+        # language, from a query that never goes stale on its own, so a language set
+        # from any dashboard, the CLI or $EDITOR reaches every open one only through a
+        # refresh frame, sent once the new value is in force.
+        if change.touched("dashboard.language"):
+            state.push_refresh("config")
+
+    def _push_overnight_update(change: ConfigChange) -> None:
+        # Settings -> About's overnight update switch reads the saved value off the shared
+        # config query, so a switch set from the CLI or $EDITOR reaches every open
+        # dashboard only through a refresh frame (the toggle route pushes its own).
+        if change.touched("overnight_update"):
+            state.push_refresh("config")
+
+    def _push_update_reminders(change: ConfigChange) -> None:
+        # The update popup, the top-bar pill and Settings -> About's switch read the
+        # saved value off the shared config query, so a switch set from the CLI,
+        # $EDITOR, a change card or another dashboard reaches every open one only
+        # through a refresh frame.
+        if change.touched("dashboard.update_reminders"):
+            state.push_refresh("config")
+
+    def _push_decisions(change: ConfigChange) -> None:
+        # The Decisions card says what is sent and who answers from three reads that never
+        # go stale on their own, and the sampled share, the judge and the provider under
+        # ``decisions`` decide them. A change from the CLI, $EDITOR, an agent's shell or
+        # another dashboard reaches every open one only through this frame.
+        if change.touched(
+            *(f"decisions.provider.{key}" for key in ("endpoint", "model", "api_key"))
+        ):
+            # Another address, model or key reference may put a failure right.
+            from kiro_crew.decisions import pause
+
+            pause.clear()
+        if change.touched("decisions"):
+            state.push_refresh("decisions")
+
+    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+
+    def _push_smart_notification(change: ConfigChange) -> None:
+        # The bell, its badge, the banner and the sounds read the saved value off the
+        # shared config query, so a switch set from the CLI, $EDITOR or another
+        # dashboard redraws every open one only through a refresh frame. Delivery
+        # reads it from the live snapshot at each note and needs nothing here. The bell's
+        # briefs carry a chat's summary only while session summaries are on.
+        if change.touched(*smart_notification_keys):
+            state.push_refresh("config")
+        # The file is held to the rule it was written under, so a restart keeps the notes
+        # the running gateway lists.
+        if change.old is not None and change.touched("dashboard.smart_notification"):
+            hold_file_to_ring(on=change.old.dashboard.smart_notification)
+
+    sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+
+    sidebar_switch_keys = (
+        "dashboard.channels_enabled",
+        "dashboard.schedule_enabled",
+        "dashboard.bots_enabled",
+    )
+
+    sidebar_view_keys = (
+        "dashboard.folder_sort",
+        "dashboard.session_sort",
+        "dashboard.show_unread_dot",
+        "dashboard.recent_tint_count",
+        "dashboard.expand_linked_items",
+        "dashboard.unfiled_sessions_above_folders",
+    )
+
+    def _push_sidebar_view(change: ConfigChange) -> None:
+        # The sidebar's folder and session order, unread dot, recency tint, linked-items
+        # strip and unfiled-sessions placement (and the folder pickers) read the saved
+        # values off the shared config query. A value set from the CLI, $EDITOR, a change
+        # card or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_view_keys):
+            state.push_refresh("config")
+
+    async def _stop_ended_installed_turns(change: ConfigChange) -> None:
+        # A preview write can withdraw an installed grant's access mid-turn, and a
+        # deleted Bot ends the background turns a grant runs with it.
+        if not change.touched("dashboard.feature_previews", "agents"):
+            return
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+        # Off the watcher's cycle: turns stop one after another and can outlast the
+        # applier bound, whose cancel would leave the rest marked but never stopped.
+        task = asyncio.create_task(stop_ended_grant_turns(state), name="grant-turns-sweep")
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+        await asyncio.shield(task)
 
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
@@ -303,21 +428,36 @@ def _register_config_watch(
         if chat_runtime_sharing_enabled(change.old) != after:
             record_toggled(after)
 
-    def _stop_put_off_update(change: ConfigChange) -> None:
-        # "Remind me tomorrow" or "Skip this version" answered while an
-        # unattended build of that version runs: stop it now, not at the swap.
-        if change.old is None or not change.touched("dashboard.update_nudge"):
-            return
-        from kiro_crew.platform import wheel_apply
-
-        if wheel_apply.stop_put_off_applies(change.new):
-            logger.info("Stopped an unattended update the user put off")
-
     def _push_app_settings(change: ConfigChange) -> None:
         # The app session mute and the per-app model picker read ``apps`` off the
         # ``kirocrewConfig`` query, which only a refresh frame invalidates.
         if change.touched("apps"):
             state.push_refresh("config")
+
+    def _push_workspaces(change: ConfigChange) -> None:
+        # Every Bot's Workspace list and Settings' Workspaces card read queries that
+        # never go stale on their own, so a workspace made in another dashboard or
+        # window, or by the CLI, is offered there only after a refresh frame.
+        state.push_refresh("config")
+
+    def _push_catalog_config(change: ConfigChange) -> None:
+        # The agent catalog lists the crewmates and reads these keys, and no writer
+        # of them announces itself (the CLI, $EDITOR, a turn's shell, the dashboard's
+        # crewmate routes), so this frame is what makes every open picker re-read it.
+        # ``agent.kas_bundle`` takes a restart, and a dashboard re-reads the catalog
+        # when its socket reconnects.
+        state.push_refresh("agents")
+
+    def _push_bot_session_listing(change: ConfigChange) -> None:
+        # Each Bot thread's row carries whether its sessions are listed
+        # (``crew_mode.stamp_rows``: the global switch, else the Bot's own), so a
+        # flip of either from any writer re-sends the slot list and refreshes the
+        # roster and config, and every dashboard's lists and switches follow it.
+        per_bot = any(p.endswith(".show_sessions_in_list") for p in change.under("agents"))
+        if not per_bot and not change.touched("dashboard.show_bot_sessions_in_list"):
+            return
+        state.push_slots_update()
+        state.push_refresh("agents")
 
     # The workflow-run ceiling and the channel caps are not registered here:
     # WorkflowService and ChannelManager bind their own setters in their
@@ -332,9 +472,62 @@ def _register_config_watch(
         if not change.touched("dashboard.browser_local_origins", "browser"):
             return
         state.push_refresh("config")
+        if change.touched("dashboard.browser_local_origins"):
+            _restart_browser_for_loopback_names(change)
+        if change.touched("browser.choice"):
+            _release_browser_for_new_choice(change)
+
+    def _release_browser_for_new_choice(change: ConfigChange) -> None:
+        # The supervisor reads the choice only when it starts a browser, so a held
+        # one stays in use until it stops; the next op then starts the one picked.
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+        from kiro_crew.config.paths import config_dir
+
+        sup = harness_supervisor.get_supervisor(config_dir())
+        had = None if change.old is None else change.old.browser.choice
+        if sup.holds_browser and had != change.new.browser.choice:
+            logger.info("browser: browser choice changed; stopping the held browser")
+            sup.stop_soon()
+
+    def _restart_browser_for_loopback_names(change: ConfigChange) -> None:
+        # Kiro's Chromium maps the listed hostnames to loopback by launch flag, so a
+        # list with other names takes effect only in a new browser. Until it stops,
+        # the gate admits a mapped name only while it is still listed.
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.config.sections import browser_local_hostnames
+
+        sup = harness_supervisor.get_supervisor(config_dir())
+        wanted = browser_local_hostnames(change.new.dashboard.browser_local_origins)
+        had = (
+            None
+            if change.old is None
+            else browser_local_hostnames(change.old.dashboard.browser_local_origins)
+        )
+        if (sup.runs_kiro_chromium or sup.kiro_chromium_starting) and had != wanted:
+            logger.info("browser: local preview hostnames changed; restarting Kiro's Chromium")
+            sup.stop_soon()
+
+    async def _reconcile_bot_chat_app_tools(change: ConfigChange) -> None:
+        # Switching the preview adds or takes away app servers on every Bot chat
+        # that has them, from whichever writer flipped it.
+        from kiro_crew import bot_chat_app_tools
+
+        await bot_chat_app_tools.on_preview_change(state, change)
+
+    async def _revoke_execution_denied_bot_chats(change: ConfigChange) -> None:
+        # Closing blanket third-party trust or removing a per-app grant removes
+        # execution admission for apps that relied on it.  Bot chats that are
+        # currently running those apps must be stopped immediately -- the same
+        # path individual trust revocation takes via stop_app_bot_chat_servers.
+        from kiro_crew import bot_chat_app_tools
+
+        await bot_chat_app_tools.on_execution_trust_change(state)
 
     async def _alarm_crewmate_harness_fallback(change: ConfigChange) -> None:
-        # A new Settings harness Crew bots cannot run on moves them onto KAS, and so
+        # A new Settings harness Crew bots cannot run on moves them onto KAS (where a
+        # policy denies KAS, onto the harness a Bot pin lands on, or the gate's own
+        # landing when no selectable harness carries a Bot), and so
         # does a cleared pin on a Crew bot whose worker tool limits that harness
         # cannot apply; the bell says so, from whichever writer changed it
         # (dashboard, CLI, $EDITOR).
@@ -342,10 +535,26 @@ def _register_config_watch(
 
         await crewmate_harness_notice.deliver(state, change.new)
 
+    def _apply_bot_chat_follow(change: ConfigChange) -> None:
+        from kiro_crew.dashboard.bot_chat_follow import follow_config_change
+
+        follow_config_change(state, change)
+
     async def _apply_voice_reply(change: ConfigChange) -> None:
         from kiro_crew.slack.handler import apply_voice_reply_change
 
         await apply_voice_reply_change(change)
+        # A tab reads auto-speak, its after-dictation switch and the speech rate
+        # once, when its socket opens; a change from the CLI, a hand edit or
+        # another tab reaches an open one only through this frame. Not sent when
+        # the apply deferred (it raised): nothing is in force yet.
+        state.push_refresh("voice")
+
+    def _install_memory_index(change: ConfigChange) -> None:
+        # Turning the index on, from any writer, installs usearch in the background.
+        from kiro_crew.dashboard import memory_index_install
+
+        memory_index_install.schedule(state, change.new)
 
     subs = [
         live.subscribe(
@@ -355,6 +564,7 @@ def _register_config_watch(
             callback=_alarm_crewmate_harness_fallback,
             name="crewmate.harness_fallback",
         ),
+        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
         live.subscribe(
             "dashboard.browser_local_origins",
             "browser",
@@ -362,6 +572,7 @@ def _register_config_watch(
             name="browser.settings",
         ),
         live.subscribe("agent.provider", callback=_apply_provider, name="agent.provider"),
+        live.subscribe("memory.index", callback=_install_memory_index, name="memory.index.install"),
         live.subscribe(
             "agent.role_models.background",
             callback=_apply_background_model,
@@ -383,8 +594,9 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
-            callback=_sync_stale_wake,
-            name="dashboard.stale_wake",
+            "agents",
+            callback=_stop_ended_installed_turns,
+            name="dashboard.installed_app_crew_api",
         ),
         live.subscribe(
             "dashboard.feature_previews",
@@ -392,20 +604,70 @@ def _register_config_watch(
             name="dashboard.chat_runtime_sharing_toggle",
         ),
         live.subscribe(
-            "dashboard.update_nudge",
-            callback=_stop_put_off_update,
-            name="dashboard.update_nudge",
+            "dashboard.feature_previews",
+            callback=_reconcile_bot_chat_app_tools,
+            name="dashboard.bot_chat_app_tools",
+        ),
+        live.subscribe(
+            "agent.apps_allow_third_party",
+            "agent.apps_trusted",
+            "agent.apps_trusted_repositories",
+            "agent.apps_trusted_local",
+            callback=_revoke_execution_denied_bot_chats,
+            name="agent.bot_chat_execution_trust",
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
+        live.subscribe(
+            "workspaces", "default_workspace", callback=_push_workspaces, name="workspaces"
+        ),
+        live.subscribe(
+            "agents",
+            "agent.acp_backend",
+            "agent.member_acp_backend",
+            "agent.default_agent",
+            callback=_push_catalog_config,
+            name="agent_catalog.config",
+        ),
+        live.subscribe(
+            "dashboard.show_bot_sessions_in_list",
+            callback=_push_bot_session_listing,
+            name="dashboard.show_bot_sessions_in_list",
+        ),
+        live.subscribe(
+            "agents", callback=_push_bot_session_listing, name="agents.show_sessions_in_list"
+        ),
         live.subscribe(
             "dashboard.command_bar_enabled",
             callback=_push_command_bar,
             name="dashboard.command_bar_enabled",
         ),
         live.subscribe(
-            "dashboard.channels_enabled",
-            callback=_push_channels_switch,
-            name="dashboard.channels_enabled",
+            *sidebar_switch_keys,
+            callback=_push_sidebar_switches,
+            name="dashboard.sidebar_switches",
+        ),
+        live.subscribe(
+            "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
+        ),
+        live.subscribe(
+            "overnight_update", callback=_push_overnight_update, name="overnight_update"
+        ),
+        live.subscribe(
+            "dashboard.update_reminders",
+            callback=_push_update_reminders,
+            name="dashboard.update_reminders",
+        ),
+        live.subscribe("decisions", callback=_push_decisions, name="decisions.card"),
+        live.subscribe(
+            *smart_notification_keys,
+            callback=_push_smart_notification,
+            name="dashboard.smart_notification",
+        ),
+        live.subscribe(
+            *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
+        ),
+        live.subscribe(
+            *sidebar_view_keys, callback=_push_sidebar_view, name="dashboard.sidebar_view"
         ),
         # Slack's live voice state follows the file, so a CLI or hand edit of
         # voice_reply (enabled above all) reaches a running gateway.
@@ -414,6 +676,14 @@ def _register_config_watch(
             "dashboard.terminal.enabled",
             callback=_apply_terminal_enabled,
             name="dashboard.terminal.enabled",
+        ),
+        # A Bot's model or effort changed by the CLI or a hand edit clears the Bot's
+        # chat's own pick, as an editor save does. After the session manager's
+        # applier, whose subscription predates this one, has rebuilt the factory.
+        live.subscribe(
+            "agents",
+            callback=_apply_bot_chat_follow,
+            name="bot_chat.follow",
         ),
     ]
     # Closures are held strongly by the registry; keep the handles on the app so
@@ -433,8 +703,9 @@ def _register_config_watch(
             await live.watch().stop()
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.warning("Config watcher stop failed during shutdown", exc_info=True)
-        # Connected computers: close remote connector sockets; records are kept.
-        # Nothing to close (a no-op) unless the preview was on.
+        # Connected computers: stop local connectors (and their process trees)
+        # and close remote connector sockets. Grants and records are kept.
+        # Nothing to stop (a no-op) unless the preview was on.
         from kiro_crew.connected_computers.disable import shutdown as connected_shutdown
 
         try:
@@ -449,6 +720,14 @@ def _register_config_watch(
                 await lifecycle.shutdown()
             except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
                 logger.warning("Dynamic cards shutdown failed", exc_info=True)
+        # Cancel back-off retry timers for unconfirmed KAS close handles so they
+        # do not fire after the event loop is closed.
+        try:
+            from kiro_crew.bot_chat_app_tools import cancel_pending_close_timers
+
+            cancel_pending_close_timers()
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Bot-chat pending-close timer cancel failed", exc_info=True)
 
     app.on_cleanup.append(_config_watch_shutdown)
 
@@ -479,16 +758,41 @@ def _kick_config_watch(app: web.Application, state: DashboardState) -> None:
         watcher.prime(initial)
 
     async def _start() -> None:
+        # The setting is known now: the notification boot load, which kept what either
+        # ring rule keeps, is held to the one rule (the in-memory trim each delivery
+        # runs, ``inbox.kept_in_ring``). Here rather than on the boot path.
+        try:
+            coordinator = getattr(state, "_notification_coordinator", None)
+            if coordinator is not None and live.snapshot() is not None:
+                coordinator._trim_held_notes(state)
+        except Exception:  # noqa: BLE001 — the next delivery trims again
+            logger.warning("Notification ring trim failed to run", exc_info=True)
+        current = initial
         try:
             current = live.snapshot() or initial
             if current is not None:
                 state.set_dynamic_cards_enabled(current.dashboard.dynamic_dashboard_cards)
         except Exception:  # noqa: BLE001 — optional cards must not disable live configuration
             logger.warning("Automatic dashboard cards failed to start", exc_info=True)
+        if current is not None:
+            # An index that was already on gets its dependency now; a switch-on
+            # later comes through the `memory.index` applier.
+            from kiro_crew.dashboard import memory_index_install
+
+            memory_index_install.schedule(state, current)
         try:
             await live.watch().start(initial=initial)
         except Exception:  # noqa: BLE001 — a dead watcher must not take the gateway down
             logger.warning("Live config watcher failed to start", exc_info=True)
+        # Post-bind, in this background task: the local controller of connected
+        # computers, only when this machine opted in. Off starts and reads nothing.
+        from kiro_crew.connected_computers.disable import start_if_enabled
+
+        start_if_enabled()
+        # The owner's event watches: a deferred task that ends when there are none.
+        from kiro_crew.event_watch.service import start_if_needed
+
+        start_if_needed(state)
 
     task = asyncio.create_task(_start())
     state._background_tasks.add(task)

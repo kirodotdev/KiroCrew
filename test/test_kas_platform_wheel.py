@@ -5,7 +5,9 @@ the data home only for the pinned version; ``install_pinned`` downloads nothing 
 the package has it; the builder writes a platform wheel whose RECORD, tag and exec
 bits pip accepts and the gate refuses a wheel without the engine; the gateway start
 installs a missing engine and never raises; and the platform tag lists in the
-builder, the update, ``cli.sh`` and the two workflows stay one list.
+builder, the update, ``cli.sh`` and the two workflows stay one list. The Rust Slack
+channel server ships in the wheel only with its crate notices, and a crate with no
+license file fails the notices build.
 """
 
 from __future__ import annotations
@@ -19,9 +21,11 @@ import re
 import stat
 import sys
 import zipfile
+from email.parser import Parser
 from pathlib import Path
 
 import pytest
+import yaml
 
 from kiro_crew.acp import kas_bundle, kas_engine_install, kas_engine_startup
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
@@ -159,6 +163,35 @@ class TestStartupInstall:
             kas_engine_startup.ensure_engine_at_startup()
         assert "started without its KAS engine: offline" in caplog.text
 
+    def test_a_build_that_skipped_the_engine_gets_it_at_start_or_a_loud_error(
+        self, monkeypatch, caplog
+    ):
+        """What `kas install --if-in-use` leaves to the gateway inside an agent sandbox.
+
+        The gateway's start installs the engine through the one installer; a failed
+        download is an ERROR line plus the install state's error with the retry
+        command, which the dashboard and the next KAS chat show. No quiet
+        "engine not installed".
+        """
+        from kiro_crew import sandbox_launch_mark
+
+        monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
+        monkeypatch.delenv(kas_engine_startup.SKIP_ENGINE_INSTALL_ENV, raising=False)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_k: None)
+        asked: list[str] = []
+
+        def offline(base_url, *, on_progress=None):
+            asked.append(base_url)
+            raise kas_bundle.KasBundleError("connection refused")
+
+        monkeypatch.setattr(kas_bundle, "install_pinned", offline)
+        with caplog.at_level("ERROR", logger=kas_engine_startup.__name__):
+            kas_engine_startup.ensure_engine_at_startup()
+        assert len(asked) == 1
+        assert "started without its KAS engine" in caplog.text
+        error = kas_engine_install.install_snapshot()["error"]
+        assert "connection refused" in error and "kirocrew kas install" in error
+
     def test_the_skip_knob_makes_the_startup_install_a_no_op(self, monkeypatch):
         monkeypatch.setenv(kas_engine_startup.SKIP_ENGINE_INSTALL_ENV, "1")
         monkeypatch.setattr(
@@ -175,16 +208,26 @@ class TestStartupInstall:
         kas_engine_startup.ensure_engine_at_startup()
 
 
+#: The pure wheel's WHEEL as setuptools writes it: the headers, then a blank line.
+_SETUPTOOLS_WHEEL = (
+    "Wheel-Version: 1.0\nGenerator: setuptools (84.2.1)\nRoot-Is-Purelib: true\n"
+    "Tag: py3-none-any\n\n"
+)
+
+
 def _pure_wheel(tmp_path: Path, version: str = "9.9.9") -> Path:
     wheel = tmp_path / f"kirocrew-{version}-py3-none-any.whl"
     dist = f"kirocrew-{version}.dist-info"
     with zipfile.ZipFile(wheel, "w") as zf:
         zf.writestr("kiro_crew/__init__.py", "")
-        zf.writestr(
-            f"{dist}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-        )
+        zf.writestr(f"{dist}/WHEEL", _SETUPTOOLS_WHEEL)
         zf.writestr(f"{dist}/RECORD", "")
     return wheel
+
+
+def _pip_tags(wheel_meta: str) -> list[str]:
+    """The tags `pip check` reads: a blank line ends the header block."""
+    return Parser().parsestr(wheel_meta).get_all("Tag", [])
 
 
 class TestBuilder:
@@ -209,8 +252,11 @@ class TestBuilder:
         assert out.name == "kirocrew-9.9.9-py3-none-manylinux_2_28_x86_64.whl"
         with zipfile.ZipFile(out) as zf:
             wheel_meta = zf.read("kirocrew-9.9.9.dist-info/WHEEL").decode()
-            assert "Tag: py3-none-manylinux_2_28_x86_64" in wheel_meta.splitlines()
-            assert "Tag: py3-none-any" not in wheel_meta
+            assert _pip_tags(wheel_meta) == ["py3-none-manylinux_2_28_x86_64"]
+            assert wheel_meta == (
+                "Wheel-Version: 1.0\nGenerator: setuptools (84.2.1)\nRoot-Is-Purelib: true\n"
+                "Tag: py3-none-manylinux_2_28_x86_64\n"
+            )
             record = zf.read("kirocrew-9.9.9.dist-info/RECORD").decode().splitlines()
             for line in record:
                 name, digest, size = line.rsplit(",", 2)
@@ -240,6 +286,25 @@ class TestBuilder:
         with pytest.raises(builder.GateError, match="differs from the pure wheel"):
             builder.verify_wheel(out, "https://k", pure=other)
 
+    def test_the_gate_refuses_a_tag_pip_does_not_read(self, builder, tmp_path):
+        """A Tag after the blank line is body text: pip reads no tag and calls the
+        wheel unsupported, so the gate must refuse it too."""
+        out = builder.build(_pure_wheel(tmp_path), "manylinux_2_28_x86_64", tmp_path, "https://k")
+        broken = tmp_path / "broken" / out.name
+        broken.parent.mkdir()
+        wheel_name = "kirocrew-9.9.9.dist-info/WHEEL"
+        with zipfile.ZipFile(out) as src, zipfile.ZipFile(broken, "w") as dst:
+            for info in src.infolist():
+                data = src.read(info)
+                if info.filename == wheel_name:
+                    data = (
+                        b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\n\n"
+                        b"Tag: py3-none-manylinux_2_28_x86_64\n"
+                    )
+                dst.writestr(info, data)
+        with pytest.raises(builder.GateError, match="WHEEL metadata tags are"):
+            builder.verify_wheel(broken, "https://k")
+
     def test_the_gate_refuses_a_wheel_without_the_engine(self, builder, tmp_path):
         bare = tmp_path / "kirocrew-9.9.9-py3-none-manylinux_2_28_x86_64.whl"
         _pure_wheel(tmp_path).rename(bare)
@@ -253,6 +318,38 @@ class TestBuilder:
         )
         with pytest.raises(builder.GateError, match="Node is"):
             builder.verify_wheel(out, "https://k")
+
+    def test_the_slack_server_binary_ships_with_its_notices(self, builder, tmp_path):
+        binary = tmp_path / "kirocrew-channel-slack"
+        binary.write_bytes(b"\x7fELF binary")
+        notices = tmp_path / "THIRD-PARTY-NOTICES.txt"
+        notices.write_text("crate notices\n", encoding="utf-8")
+        pure = _pure_wheel(tmp_path)
+        (tmp_path / "out").mkdir()
+        (tmp_path / "plain").mkdir()
+        out = builder.build(
+            pure, "manylinux_2_28_x86_64", tmp_path / "out", "https://k", binary, notices
+        )
+        with zipfile.ZipFile(out) as zf:
+            info = zf.getinfo(builder.CHANNEL_SLACK_BIN)
+            assert zf.read(info) == b"\x7fELF binary"
+            assert (info.external_attr >> 16) & stat.S_IXUSR
+            assert zf.read(builder.CHANNEL_SLACK_NOTICES) == b"crate notices\n"
+            record = zf.read("kirocrew-9.9.9.dist-info/RECORD").decode()
+            assert builder.CHANNEL_SLACK_BIN in record and builder.CHANNEL_SLACK_NOTICES in record
+        # The pure-wheel comparison skips the two added files; the gate needs both.
+        assert "KAS" in builder.verify_wheel(out, "https://k", pure=pure, channel_slack_bin=True)
+        plain = builder.build(pure, "manylinux_2_28_x86_64", tmp_path / "plain", "https://k")
+        with pytest.raises(builder.GateError, match="carries no kirocrew_channel_slack/bin"):
+            builder.verify_wheel(plain, "https://k", channel_slack_bin=True)
+
+    def test_the_slack_server_binary_needs_its_notices(self, builder, tmp_path):
+        binary = tmp_path / "kirocrew-channel-slack"
+        binary.write_bytes(b"x")
+        with pytest.raises(builder.GateError, match="go together"):
+            builder.build(
+                _pure_wheel(tmp_path), "manylinux_2_28_x86_64", tmp_path, "https://k", binary
+            )
 
     def test_a_link_out_of_the_engine_tree_is_refused(self, builder, tmp_path):
         tree = tmp_path / "tree"
@@ -298,6 +395,27 @@ def test_every_list_of_platform_tags_is_the_same_list():
     cli_sh = (_REPO / "cli.sh").read_text(encoding="utf-8")
     assert set(re.findall(r'"((?:manylinux|macosx)_[a-z0-9_]+)"', cli_sh)) == builder
     assert set(_load_signer().PLATFORM_WHEEL_TAGS) == builder
+
+
+def test_every_platform_wheel_leg_runs_the_pip_check_the_update_runs():
+    """The update refuses a venv `pip check` rejects, and pip install alone cannot
+    see a misplaced WHEEL Tag, so each leg runs the same check on its installed
+    wheel, in the venv it installed into, and a failure stops the leg."""
+    build_yml = _REPO / ".github/workflows/build-platform-wheels.yml"
+    steps = yaml.safe_load(build_yml.read_text(encoding="utf-8"))["jobs"]["build-platform-wheels"][
+        "steps"
+    ]
+    runs = [step.get("run", "") for step in steps]
+    install = next(
+        i for i, run in enumerate(runs) if "--force-reinstall platform-dist/*.whl" in run
+    )
+    check = next(i for i, run in enumerate(runs) if "-m pip check" in run)
+    assert check > install
+    assert '"$RUNNER_TEMP/kc/bin/python" -I -m pip check' in runs[check]
+    assert "set -euo pipefail" in runs[check]
+    assert "if" not in steps[check] and "continue-on-error" not in steps[check]
+    updater = (_REPO / "src/kiro_crew/platform/wheel_engine.py").read_text(encoding="utf-8")
+    assert '"-I", "-m", "pip", "check"' in updater
 
 
 def test_the_boot_path_calls_the_facade_the_test_floor_stubs():
@@ -349,3 +467,62 @@ def test_the_signer_accepts_exactly_the_published_wheel_names(name, ok):
     else:
         with pytest.raises(signer.ManifestError):
             signer._validate_signed_payload(payload)
+
+
+def _load_slack_notices():
+    spec = importlib.util.spec_from_file_location(
+        "slack_rs_notices", _REPO / "packaging" / "slack_rs_notices.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _crate(tmp_path: Path, name: str, files: dict[str, str]) -> dict:
+    root = tmp_path / f"{name}-1.0.0"
+    root.mkdir()
+    (root / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+    for file_name, text in files.items():
+        (root / file_name).write_text(text, encoding="utf-8")
+    return {
+        "id": name,
+        "name": name,
+        "version": "1.0.0",
+        "license": "MIT",
+        "manifest_path": str(root / "Cargo.toml"),
+    }
+
+
+def _metadata(*crates: dict) -> dict:
+    root = {"id": "self", "name": "self", "version": "0.1.0", "manifest_path": "/x/Cargo.toml"}
+    return {
+        "packages": [root, *crates],
+        "resolve": {"root": "self", "nodes": [{"id": c["id"]} for c in (root, *crates)]},
+    }
+
+
+class TestSlackServerNotices:
+    def test_each_crate_is_listed_and_a_shared_text_is_written_once(self, tmp_path):
+        notices = _load_slack_notices()
+        mit = "MIT License\n\nPermission is hereby granted..."
+        text = notices.render(
+            _metadata(
+                _crate(tmp_path, "alpha", {"LICENSE-MIT": mit, "NOTICE": "alpha notice"}),
+                _crate(tmp_path, "beta", {"LICENSE": mit}),
+            )
+        )
+        assert "- alpha 1.0.0 -- MIT" in text and "- beta 1.0.0 -- MIT" in text
+        assert "self 0.1.0" not in text, "the server's own crate is not a third party"
+        assert text.count("Permission is hereby granted") == 1
+        assert "alpha 1.0.0 (LICENSE-MIT); beta 1.0.0 (LICENSE)" in text
+        assert "alpha notice" in text
+
+    def test_a_crate_with_no_license_file_fails_the_build(self, tmp_path):
+        notices = _load_slack_notices()
+        meta = _metadata(
+            _crate(tmp_path, "alpha", {"LICENSE": "MIT"}),
+            _crate(tmp_path, "gamma", {"NOTICE": "a notice is not a license"}),
+        )
+        with pytest.raises(SystemExit, match="crates with no license file: gamma 1.0.0"):
+            notices.render(meta)

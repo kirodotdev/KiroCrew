@@ -1,0 +1,2 @@
++29
+`deny_gate._emit_deny_event` takes keyword-only `rule` and `component` and writes both into the event metadata when both are given, and the six structural call sites (self-protection, rm floor, argv rules, git-publish x3) pass the pair they already give `_reason`. Audit metadata only: no rule, pattern or threshold moves and nothing is refused or allowed differently. The lines are the widened signature, its docstring paragraph, the two metadata lines and the keyword arguments at each call site.

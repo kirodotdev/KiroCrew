@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew import validation
 from kiro_crew import work_ledger as wl
@@ -268,6 +269,19 @@ async def test_a_brief_shows_one_item_and_never_a_sibling_or_the_goal():
     assert "goal" not in brief
     assert "items" not in brief
     assert ids["item_b"] not in json.dumps(brief)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_names_the_workers_own_session_key_and_no_other():
+    """A worker reads its own key on its first call, never a sibling's."""
+    await two_by_two()
+    await _dispatch(CONDUCTOR_A, "chat-a-sibling", "item A2", {"kind": "human_approval"})
+    status, body = await _brief(WORKER_A)
+    assert status == 200
+    brief = body["brief"]
+    assert brief["session_key"] == WORKER_A
+    assert "worker_session_key" not in brief
+    assert "chat-a-sibling" not in json.dumps(brief)
 
 
 # ── the dispatch table, cell by cell ──────────────────────────────────────
@@ -1055,7 +1069,8 @@ def test_the_schema_caps_restate_the_stores_own():
 def test_the_worker_schema_has_no_conductor_field():
     """The absence IS the guarantee — stronger than an allowlist kept correct by hand."""
     names = {f.name for f in validation.WORK_REPORT_SCHEMA.fields}
-    assert names == {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
+    worker = {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
+    assert names == worker | {"deliverables"}
     for forbidden in (
         "item_id",
         "session",
@@ -1881,19 +1896,19 @@ async def test_a_brief_that_gets_through_clears_a_failed_brief():
 
 @pytest.mark.asyncio
 async def test_read_of_an_item_nested_too_deep_for_the_parser_answers(monkeypatch):
-    """A 20 KB item file of ten thousand nested arrays is under the reader's ceiling
+    """A small item file of nested arrays is under the reader's size ceiling
     and raises ``RecursionError`` from inside ``json.loads`` — before any fit. The
     store reads it as content it cannot trust, the same as a torn file, so the read
     answers 200 with the rest of the board; an event line nested as deep, or holding
     an integer past the interpreter's digit limit (a bare ``ValueError``), is skipped
     like a torn line and costs none of its neighbours."""
     ids = await _three_dated_items(monkeypatch)
-    wl.item_path(CONDUCTOR_A, ids[0]).write_text("[" * 10_000 + "]" * 10_000, encoding="utf-8")
+    deep = too_deep_to_decode()
+    assert len(deep) < wl.MAX_RECORD_BYTES, "the size ceiling would refuse it first"
+    wl.item_path(CONDUCTOR_A, ids[0]).write_text(deep, encoding="utf-8")
     events_path = wl.item_events_path(CONDUCTOR_A, ids[1])
     kept = events_path.read_text(encoding="utf-8")
-    events_path.write_text(
-        "[" * 10_000 + "]" * 10_000 + "\n" + "1" * 5_000 + "\n" + kept, encoding="utf-8"
-    )
+    events_path.write_text(deep + "\n" + "1" * 5_000 + "\n" + kept, encoding="utf-8")
     resp = await routes.api_work_ledger_get(_req("GET", "/api/work-ledger", sk=CONDUCTOR_A))
     assert resp.status == 200
     body = json.loads(resp.text)

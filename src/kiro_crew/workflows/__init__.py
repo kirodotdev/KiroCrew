@@ -62,7 +62,7 @@ class WorkflowStepInterrupted(Exception):
 
 @runtime_checkable
 class Budget(Protocol):
-    """Token budget for a run. ``total`` is a HARD ceiling, not advisory."""
+    """Token budget for a run. Nothing charges it, so ``total`` above 0 only warns."""
 
     total: Optional[int]  # None => no ceiling (remaining() is math.inf)
 
@@ -151,10 +151,13 @@ class WorkflowContext(Protocol):
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        memory: bool = False,
     ) -> AgentResult:
         """Run one agent. Subagent by default; ``session=`` for in-session.
 
         ``backend=`` names the harness the step runs on (default: the gateway's).
+        ``memory=True`` always gives the step the user's memory (preferences,
+        facts, history); without it ``agent.subagent_memory`` decides.
         With ``schema`` returns a validated dict (else free text). Returns
         ``None`` if skipped or the agent died; raises only ``BudgetExceeded``.
         """

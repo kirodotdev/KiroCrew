@@ -140,9 +140,8 @@ async def settled_item(board: str, item_id: str) -> work_ledger.WorkItem | None:
 def conductor_trusts(state: "DashboardState", board: str) -> bool:
     """Whether *board*'s conductor slot is in Trust or YOLO right now.
 
-    The rule a local child follows: a Trust a person set on the slot carries
-    (``trust_carries``; a Crew Mode card trust does not), and a YOLO grant that
-    reaches the slot does. A scoped grant the slot holds is never passed on.
+    The rule a local child follows: a Trust on the slot carries (``trust_carries``, a
+    Crew Mode card trust included), and a YOLO grant that reaches the slot does. A scoped grant the slot holds is never passed on.
     """
     from kiro_crew.dashboard.approval_posture import trust_carries
 
@@ -279,10 +278,10 @@ async def create_bound(
 ) -> tuple[str, Any, work_ledger.WorkItem]:
     """Create a peer slot born bound to *board*'s item. ``(slot, payload, item)`` or raise.
 
-    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``,
-    ``model``); this adds ``work_item``. The bind is recorded on this hub only after
-    the peer echoed the item, and a bind that does not record closes the peer slot,
-    so neither side keeps a worker the other does not know.
+    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``, ``model``,
+    ``title``, else the item's title rides it); this adds ``work_item``. The bind is
+    recorded on this hub only after the peer echoed the item, and a bind that does not
+    record closes the peer slot, so neither side keeps a worker the other does not know.
     """
     routes = _routes()
     err = routes.CrewCallError
@@ -293,13 +292,19 @@ async def create_bound(
         code = _response_code(refusal) if refusal is not None else ""
         raise err(409, code or "crew_log_off", "this conductor has no crew log unit to record into")
     item = await open_unbound_item(board, item_id)
-    body = dict(create)
+    # A new binding starts from a fresh record, as after a retire (whose record stays):
+    # with none, its first pull is floored on a released local worker's last report.
+    async with _board_lock(board):
+        if await asyncio.to_thread(work_ledger.read_remote_state, board, item.item_id) is None:
+            await asyncio.to_thread(_store, board, item.item_id, _fresh_record())
+    title = routes._outbound(item.title)
+    body = {"title": title.strip()[:200], **create} if title.strip() else dict(create)
     body["work_item"] = {
         "conductor_key": board,
         "item_id": item.item_id,
         # Prose leaves this machine scrubbed, as a crew create's title does. The
         # acceptance is the bar the worker is judged by and goes as stored.
-        "title": routes._outbound(item.title),
+        "title": title,
         "acceptance": item.acceptance,
         "decision": routes._outbound(item.decision),
     }
@@ -331,7 +336,9 @@ async def create_bound(
 
         raise DuplicateItemError()
     if not 200 <= status < 300:
-        raise routes._peer_error(status, payload, "could not create the crew session")
+        raise routes._peer_error(
+            status, payload, "could not create the crew session", crew=instance_id
+        )
     slot = payload.get("key") if isinstance(payload, dict) else None
     if not routes._slot_ok(slot):
         raise err(
@@ -342,10 +349,11 @@ async def create_bound(
         # A peer that ignored ``work_item`` made a plain session: closed at once, so
         # a worker never runs unbound (RFC §5, version skew).
         await _close_peer_slot(mgr, instance_id, slot)
+        skew = routes.incompatible_error(instance_id, "that crew did not bind the work item")
         raise err(
             409,
             CODE_PEER_LACKS_WORK_ITEMS,
-            "that crew created a session without binding the work item; it was closed",
+            f"{skew.message}; the session it created was closed",
         )
     from kiro_crew.dashboard.handlers.work_ledger import _record_conductor_write
 
@@ -792,7 +800,10 @@ async def _apply_pull(
         # known answer, not a fresh one, so the probe's person-wait hold must not
         # rest on it (``remote_pull_fresh``).
         record.roster_read = listed is not None
-        if status == 404:
+        if _routes().skewed_reply(status, payload):
+            # The crew does not serve the report route: another release than ours.
+            record.error = _routes().CREW_PEER_INCOMPATIBLE
+        elif status == 404:
             # No such slot, or no item on it: nothing to ingest. The slot list
             # above answers whether the session is gone.
             record.error = "crew_work_item_not_found"
@@ -1485,6 +1496,8 @@ async def _forward_one(state: "DashboardState", item: work_ledger.WorkItem) -> d
         )
     except routes.CrewCallError as exc:
         return {"ok": False, "code": exc.code}
+    if routes.skewed_reply(status, payload):
+        return {"ok": False, "code": routes.CREW_PEER_INCOMPATIBLE}
     if not 200 <= status < 300:
         code = payload.get("code") if isinstance(payload, dict) else ""
         return {

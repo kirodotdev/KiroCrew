@@ -23,6 +23,8 @@ import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { tabStatus } from './sessionTabs'
 import type { ProfileTab } from '../pages/members/CrewProfilePanel'
 import type { ViewKind } from '../hooks/usePanelTabs'
+import { registerModuleStateReset } from './moduleStateReset'
+import { creatorParent } from './creatorParent'
 
 /** Whether this build offers conductor mode: every build but LTS, the one that
  *  turns every Feature Preview off. Off until the gateway's lock is known (a cached
@@ -57,9 +59,13 @@ export function mateRootOf(row: { mate_root?: string | null } | null | undefined
 /** Navigation state asking the Mates page to open the named member's Profile
  *  card once that member is active: on Sessions (a mate session's breadcrumb)
  *  unless the opener names a `tab` (the sidebar bot row menu's Profile). */
-export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab }
+export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab; setting?: 'acp_backend' }
 export function wantsMateSessions(state: unknown): boolean {
   return !!state && typeof state === 'object' && (state as Partial<OpenMateSessionsState>).openMateSessions === true
+}
+/** The Profile setting an `OpenMateSessionsState` asks to open, when it names the one it may. */
+export function requestedMateSetting(state: unknown): 'acp_backend' | undefined {
+  return wantsMateSessions(state) && (state as Partial<OpenMateSessionsState>).setting === 'acp_backend' ? 'acp_backend' : undefined
 }
 /** The `tab` an `OpenMateSessionsState` names, unchecked: the page validates it against its own tabs. */
 export function requestedMateProfileTab(state: unknown): unknown {
@@ -70,6 +76,15 @@ export function requestedMateProfileTab(state: unknown): unknown {
  *  slot store: the chat page's own lists never hold a mate thread. */
 export function liveMateThreads(rows: readonly { key?: string; mode?: string }[]): ReadonlySet<string> {
   return new Set(rows.filter(r => r.mode === 'member' && r.key).map(r => r.key as string))
+}
+
+/** The live mate threads among `rows` whose sessions leave the person's lists for
+ *  the Bot's Sessions tab: all of them, unless Show Bot sessions in Sessions
+ *  (`dashboard.show_bot_sessions_in_list`) is on, which the server stamps on each
+ *  thread's row (`bot_sessions_listed`). Read over the FULL slot store, like
+ *  `liveMateThreads`. */
+export function mateThreadsHidingSessions(rows: readonly { key?: string; mode?: string; bot_sessions_listed?: boolean }[]): ReadonlySet<string> {
+  return new Set(rows.filter(r => r.mode === 'member' && r.key && r.bot_sessions_listed !== true).map(r => r.key as string))
 }
 
 /** The slot keys that are busy, each slot's own key plus the mate thread it was
@@ -179,6 +194,7 @@ export function resetCrewModeCatalog(): void {
   catalogKnown = false
   catalogDefaultAgent = ''
 }
+registerModuleStateReset(resetCrewModeCatalog)
 
 /** Whether an agent catalog has landed since load (or the last reset). */
 export function crewModeCatalogKnown(): boolean {
@@ -239,6 +255,14 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
   return (memoryMode ?? 'persistent') === 'persistent'
 }
 
+/** Whether a plain New chat can be either type: the gateway runs Crew Mode and
+ *  its default agent is not itself a conductor (then every chat starts on the
+ *  conductor and there is nothing to switch from). The chat-independent half of
+ *  `newChatCrewModeAgent`; the Sessions New menu offers the other type on it. */
+export function newChatCrewModeOffered(): boolean {
+  return gatewayRunsCrewMode() && !runsConductor(catalogDefaultAgent, 'template')
+}
+
 /** The conductor a just-created chat is switched to when the
  *  `dashboard.new_chat_crew_mode` setting is on, or `null` to leave it plain.
  *  Only a chat the composer would offer the conductor mode chip on
@@ -249,8 +273,8 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
 export function newChatCrewModeAgent(slot: {
   agent?: string; agent_kind?: string; mode?: string; memory_mode?: string; instance_id?: string; origin?: string
 }): string | null {
-  if (!gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return null
-  if (!memoryModeAllowsCrewMode(slot.memory_mode) || runsConductor(catalogDefaultAgent, 'template')) return null
+  if (!newChatCrewModeOffered() || slot.mode || slot.instance_id || slot.origin === 'app') return null
+  if (!memoryModeAllowsCrewMode(slot.memory_mode)) return null
   if (slot.agent_kind === 'member' || !isDefaultAgentName(slot.agent ?? '', catalogDefaultAgent)) return null
   return configuredAgent
 }
@@ -267,8 +291,9 @@ function rosterCopyOfTemplate(row: ConductorFilterRow): boolean {
   return row.source !== 'kirocrew' || (row.memory_store ?? 'default') === 'default'
 }
 
-/** The tabs conductor mode puts on a chat's strip: Crew and Dashboard. */
-export const BOARD_VIEWS: readonly ViewKind[] = ['workers', 'command-center']
+/** The tab conductor mode puts on a chat's strip: the Board. A conductor mode chat
+ *  shows no Dashboard tab (`SidePanel` withholds it), so the switch stores none. */
+export const BOARD_VIEWS: readonly ViewKind[] = ['workers']
 
 /** Whether `slot` is a conductor mode root that keeps its agent picker because its
  *  conductor is also the default agent, so every new chat starts on it: the
@@ -278,12 +303,15 @@ export const BOARD_VIEWS: readonly ViewKind[] = ['workers', 'command-center']
  *  Incognito or Temporary chat included, already keeps its picker. */
 export function conductorDefaultPicker(slot: {
   agent?: string; agent_kind?: string; crew_mode_agent?: string; crew_mode_root?: boolean; crew_root?: string | null
-  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: unknown
+  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: { via?: string } | null
 } | undefined, defaultAgent: string): boolean {
   if (!slot || !gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return false
   if (!memoryModeAllowsCrewMode(slot.memory_mode) || !runsConductor(defaultAgent, 'template') || !showsAsCrewMode(slot)) return false
-  // `isRootSession` (command-center/model.ts) imports this module, so not reused here.
-  return !slot.created_by && !slot.parent
+  // A conductor `session_release` let go keeps its `created_by` birth stamp and is
+  // a root by the gateway's own stamp, so the stamp outranks the birth stamp; a
+  // creator `parent` edge still refuses. `isRootSession` (command-center/model.ts)
+  // imports this module, so not reused here.
+  return (crewModeRoot(slot) || !slot.created_by) && !creatorParent(slot.parent)
 }
 
 /** Rows of a normal chat's agent picker: every conductor left out, since the
@@ -327,7 +355,7 @@ export function crewApprovalDecidableHere(
  *  it on. A worker whose root is closed keeps its row: no panel lists it, and its
  *  own approval or question must still reach the person. `rootsOnly` keeps just
  *  the roots, for the session filter's Crew Mode chip. */
-export function crewModeView<T extends { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }>(
+export function crewModeView<T extends { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }>(
   rows: T[], rootsOnly = false, mateThreads?: ReadonlySet<string>, activeKey?: string | null,
 ): T[] {
   // With `slack.show_in_session_list` off, a conversation that started in Slack
@@ -336,9 +364,10 @@ export function crewModeView<T extends { key?: string; mode?: string; crew_root?
   if (rows.some(r => r.slack_list_hidden)) rows = rows.filter(r => !slackRowHidden(r, activeKey))
   if (rootsOnly) return rows.filter(r => crewModeRoot(r))
   // A mate's session leaves the list while its mate thread is live (the mate's
-  // Sessions tab lists it), before the Crew Mode return so that branch is unchanged. `mateThreads` is the
-  // full store's (`liveMateThreads`); without it, those among `rows`.
-  const mates = mateThreads ?? liveMateThreads(rows)
+  // Sessions tab lists it), unless Show Bot sessions in Sessions is on, before the
+  // Crew Mode return so that branch is unchanged. `mateThreads` is the full
+  // store's (`mateThreadsHidingSessions`); without it, those among `rows`.
+  const mates = mateThreads ?? mateThreadsHidingSessions(rows)
   if (mates.size) rows = rows.filter(r => { const mate = mateRootOf(r); return !mate || !mates.has(mate) })
   if (!crewModeEnabled()) return rows
   const listed = new Set<string>()

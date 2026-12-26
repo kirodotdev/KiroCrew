@@ -132,6 +132,9 @@ _TELEMETRY_LOCAL_PREFIXES: tuple[tuple[str, str], ...] = (
     # ``channel:`` is a namespace of its own (reply-token-bound sends), distinct
     # from the per-transport namespaces above.
     ("channel", "channel"),
+    # A Bot's terminal chat runs under its own ``cli_chat:<run>`` key, bound to the
+    # Bot's memory store; the plain run keeps the exact ``cli_chat`` key below.
+    ("cli_chat", "cli"),
 )
 
 #: Exact keys for singleton sessions.
@@ -549,6 +552,15 @@ def split_dm_session_key(key: str) -> tuple[str, int] | None:
     ):
         return ":".join(segments[:2]), int(match.group(1))
     return None
+
+
+def session_key_agent(key: str) -> str:
+    """The agent a channel conversation's *key* was built under, ``""`` when it names none.
+
+    Both shapes :func:`build_dm_session_key` writes hold it as the second segment.
+    """
+    split = split_dm_session_key(key)
+    return split[0].split(":")[1] if split else ""
 
 
 #: ``direct`` (1:1 DM) is the baseline; ``forum`` keys a Telegram supergroup

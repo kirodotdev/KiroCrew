@@ -29,7 +29,10 @@ from kiro_crew.dashboard.chat_folders import (
     chat_folder_subtree_ids,
     live_slot_names_in_folders,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_text,
     _resolve_session_title,
@@ -45,6 +48,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _run_off_loop,
     logger,
 )
+from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.executors import discovery_executor
 
 
@@ -80,8 +84,8 @@ _STRIP_TAGS_RE = re.compile(r"<[^>]+>")
 # and a label stops at the next ``[`` so a run of ``[`` cannot rescan the text.
 _MD_LINK_RE = re.compile(rf"!?\[([^\[\]]*)\]\({md_link_destination('[^()]')}*\)")
 _MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")  # # headings
-_MD_BLOCKQUOTE_RE = re.compile(r"(?m)^\s*>\s?")  # > quotes
-_MD_LIST_RE = re.compile(r"(?m)^\s*(?:[-*+]|\d+\.)\s+")  # -, *, 1. list markers
+_MD_BLOCKQUOTE_RE = re.compile(r"(?m)^[^\S\n]*>\s?")  # > quotes
+_MD_LIST_RE = re.compile(r"(?m)^[^\S\n]*(?:[-*+]|\d+\.)\s+")  # -, *, 1. list markers
 _MD_FENCE_RE = re.compile(r"`{1,3}")  # code ticks/fences
 _MD_EMPHASIS_RE = re.compile(r"[*_~]")  # bold/italic/strike markers
 
@@ -295,7 +299,7 @@ def _scan_artifacts(
 
 
 async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
-    """Slot names of every session filed in chat folder *folder_id* or under it.
+    """Slot names and session keys of every session filed in chat folder *folder_id* or under it.
 
     Empty for no dashboard state, an unknown id, or a folder subtree with no
     sessions. The open slots are read on the loop that owns the slot table;
@@ -315,6 +319,9 @@ async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
 
 
 async def api_artifacts_list(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifacts_list")
+    if denied is not None:
+        return denied
     tag = request.query.get("tag") or None
     kind = request.query.get("kind") or None
     # Bounded: q feeds a substring scan over every artifact's full content —
@@ -371,6 +378,13 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
         touched_by_any = await _chat_folder_session_names(
             request.app.get("state"), request.query.get("chat_folder") or ""
         )
+    elif touched_by and (state := request.app.get("state")) is not None:
+        # A tab whose turns run on a linked session (a scheduled job's
+        # ``cron-<id>`` tab runs on ``cron:<id>``) saves and reads under that
+        # key, so the tab's scope names both.
+        slot = state.get_slot(_normalize_slot_key(touched_by))
+        if linked := getattr(slot, "linked_session_key", ""):
+            touched_by_any, touched_by = {touched_by, linked}, None
     try:
         store = get_default_store()
         # The listing reads one meta.json per artifact through the store's
@@ -419,6 +433,9 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
 
 # ── Item: detail and asset ────────────────────────────────────────────────────
 async def api_artifact_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -489,7 +506,13 @@ async def api_artifact_detail(request: web.Request) -> web.Response:
                     error=str(exc),
                     extra={"slug": slug, "via": "detail_read"},
                 )
-    return _json_response(_serialize(art, include_content=True, state=state))
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
+    # The session title reads dashboard ``state``, so it stays on the loop.
+    if state is not None:
+        title = _resolve_session_title(state, payload.get("session_key") or "")
+        if title:
+            payload["session_title"] = _redact_text(title)
+    return _json_response(payload)
 
 
 async def api_artifact_asset(request: web.Request) -> web.Response:
@@ -506,6 +529,9 @@ async def api_artifact_asset(request: web.Request) -> web.Response:
     (an asset fetch is a sub-resource load of a detail view already counted).
     404 when the slug does not resolve or is not an image artifact.
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_asset")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -532,8 +558,71 @@ async def api_artifact_asset(request: web.Request) -> web.Response:
     )
 
 
+def _docx_error(error: str, code: str, status: int) -> web.Response:
+    return web.json_response({"error": error, "code": code}, status=status)
+
+
+async def api_artifact_docx(request: web.Request) -> web.Response:
+    """``GET /api/artifacts/{slug}/docx[?version=N]``: a markdown or text artifact as a Word file.
+
+    Built from the text the detail route shows (the same redaction), live or the
+    numbered version. The redaction and the build run off the event loop.
+    """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_docx")
+    if denied is not None:
+        return denied
+    slug = request.match_info.get("slug", "")
+    version = None
+    if "version" in request.query:
+        try:
+            version = int(request.query["version"])
+        except ValueError:
+            return _docx_error("version must be a whole number", "bad_version", 400)
+    try:
+        art = await _run_off_loop(lambda: get_default_store().get(slug, version=version))
+    except ArtifactNotFoundError as exc:
+        return _docx_error(str(exc), "not_found", 404)
+    except ArtifactValidationError as exc:
+        return _docx_error(str(exc), "bad_slug", 400)
+    except (ArtifactError, OSError) as exc:
+        logger.warning("artifact docx read failed for %s: %s", slug, exc)
+        return _docx_error("could not read the artifact", "read_failed", 500)
+    if art.kind not in ("markdown", "text"):
+        return _docx_error(
+            "only markdown and text artifacts can be a .docx", "unsupported_kind", 400
+        )
+    from kiro_crew import artifact_docx
+    from kiro_crew.dashboard.handlers.artifact_download import _content_disposition
+
+    # Drop what a Word file cannot carry before redaction, so the drop cannot join a split secret.
+    art.content = await asyncio.to_thread(artifact_docx._xml_safe, art.content or "")
+    shown = await asyncio.to_thread(_serialize, art, include_content=True)
+    try:
+        data = await asyncio.to_thread(
+            artifact_docx.build, shown.get("content") or "", art.kind == "markdown"
+        )
+    except artifact_docx.DocxTooLarge:
+        return _docx_error("the artifact is too large for a .docx", "too_large", 413)
+    # The validated slug, never the name, so no text of the name reaches the header.
+    filename = f"{art.slug}-v{version if version is not None else art.version}.docx"
+    return web.Response(
+        body=data,
+        headers={
+            "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "Content-Disposition": _content_disposition(filename),
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
 # ── Versions ─────────────────────────────────────────────────────────────────
 async def api_artifact_versions(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_versions")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         # Off the loop although it only reads: it takes the store's lock, and a
@@ -547,6 +636,9 @@ async def api_artifact_versions(request: web.Request) -> web.Response:
 
 
 async def api_artifact_version_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_version_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     version_str = request.match_info.get("version", "")
     try:
@@ -565,7 +657,7 @@ async def api_artifact_version_detail(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact version read failed for %s: %s", slug, exc)
         return _err(str(exc), status=500)
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 # ── Lifecycle events ─────────────────────────────────────────────────────────
@@ -579,6 +671,9 @@ async def api_artifact_events(request: web.Request) -> web.Response:
     a real artifact (the fallback synthesizes ``created`` / ``edited`` from
     ``created_at`` / ``updated_at``).
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_events")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         art = await _run_off_loop(lambda: get_default_store().get(slug))

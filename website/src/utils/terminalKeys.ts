@@ -32,6 +32,13 @@ export interface TermKey {
   ctrl?: boolean
 }
 
+/**
+ * The sticky Ctrl, which is not in SOFT_KEYS: a tap sends nothing, it latches
+ * Ctrl for the next key (`latchTerminalCtrl`). While latched the bar shows
+ * ` +` after the label: Ctrl plus whatever key comes next.
+ */
+export const CTRL_KEY = { label: 'ctrl', aria: 'Control' } as const
+
 export const SOFT_KEYS: readonly TermKey[] = [
   { label: 'esc',    aria: 'Escape',      key: 'Escape',     keyCode: 27 },
   { label: 'tab',    aria: 'Tab',         key: 'Tab',        keyCode: 9  },

@@ -433,7 +433,42 @@ class TestMemorySettings:
             "history_idle_hours": 2.5,
             "history_max_days": 14,
             "migrated": True,
+            # Not set on this config: the field default.
+            "pinned_memory": "enforce",
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unread", ["_base_unreadable", "_overlay_unreadable"])
+    async def test_get_reports_off_on_half_read_config(self, unread: str) -> None:
+        # A file that did not parse may hold a stored off, so the runtime reads off
+        # (pinned_memory.configured_mode); Settings must not show the default on.
+        state = _make_state()
+        cfg = _cfg()
+        # Stored on in the file that did parse: it still reads off.
+        cfg.memory.pinned_memory = "enforce"
+        setattr(cfg, unread, True)
+        with patch(f"{_MOD}.KiroCrewConfig.load", return_value=cfg):
+            resp = await mem_mod.api_memory_settings(_make_request(state))
+        assert _body(resp)["pinned_memory"] == "off"
+
+    def test_config_body_reports_off_on_a_half_read_config(self) -> None:
+        # GET /api/config/kirocrew feeds the All Settings row; it reads the mode
+        # the runtime applies, not the stored enforce beside an unparseable overlay.
+        from kiro_crew import pinned_memory
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.dashboard.handlers.core_config_view import _config_body
+
+        home = config_dir()
+        (home / "config.json").write_text(
+            json.dumps({"memory": {"pinned_memory": "enforce"}}), encoding="utf-8"
+        )
+        assert _config_body(KiroCrewConfig.load())["memory"]["pinned_memory"] == "enforce"
+        (home / "config.local.json").write_text("{not json", encoding="utf-8")
+        cfg = KiroCrewConfig.load()
+        assert cfg._overlay_unreadable
+        assert _config_body(cfg)["memory"]["pinned_memory"] == "off"
+        assert pinned_memory.configured_mode() == "off"
 
     @pytest.mark.asyncio
     async def test_put_rejects_invalid_json(self, tmp_path: Path) -> None:
@@ -972,20 +1007,50 @@ class TestSemanticEndpoints:
         store.delete_semantic.assert_called_once_with("k", source="user_explicit")
 
     @pytest.mark.asyncio
-    async def test_events_caps_limit_at_200(self) -> None:
+    async def test_events_caps_limit_at_200(self, monkeypatch) -> None:
+        from kiro_crew import memory_audit
+
         store = _store()
         state = _make_state(vector_store=store)
+        calls = []
+        monkeypatch.setattr(
+            memory_audit,
+            "list_events",
+            lambda tier, raw, *, limit, offset: calls.append((tier, limit, offset))
+            or {"events": [], "total": 0, "has_more": False, "facets": {}},
+        )
         req = _make_request(state, query={"limit": "10000", "offset": "3"})
         assert (await mem_mod.api_memory_events(req)).status == 200
-        store.get_events.assert_called_once_with(limit=200, offset=3)
+        assert calls == [(store, 200, 3)]
 
     @pytest.mark.asyncio
-    async def test_events_rejects_non_integer_paging(self) -> None:
+    async def test_events_rejects_non_integer_paging(self, monkeypatch) -> None:
+        from kiro_crew import memory_audit
+
         store = _store()
         state = _make_state(vector_store=store)
+        calls = []
+        monkeypatch.setattr(memory_audit, "list_events", lambda *a, **k: calls.append(a))
         req = _make_request(state, query={"offset": "x"})
         assert (await mem_mod.api_memory_events(req)).status == 400
-        store.get_events.assert_not_called()
+        assert calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name,value",
+        [("since", "0001-01-01T00:00:00+05:00"), ("until", "9999-12-31T23:59:59-05:00")],
+    )
+    async def test_events_refuses_an_offset_bound_past_the_calendar(self, name, value) -> None:
+        state = _make_state(vector_store=_store())
+        try:
+            resp = await mem_mod.api_memory_events(_make_request(state, query={name: value}))
+        except OverflowError as exc:
+            pytest.fail(f"OverflowError escaped the handler: {exc}")
+        assert resp.status == 400
+        assert _body(resp) == {
+            "error": f"{name} must be an ISO date or time.",
+            "code": "memory_audit_bad_query",
+        }
 
 
 # episodic endpoints
@@ -1010,7 +1075,7 @@ class TestEpisodicEndpoints:
         state = _make_state(vector_store=store)
         req = _make_request(state, query={"q": "hello"})
         assert (await mem_mod.api_memory_episodic_search(req)).status == 200
-        store._try_embed.assert_called_once_with("hello")
+        store._try_embed.assert_called_once_with("hello", query=True)
         assert store.search_episodic.call_args.kwargs["query_embedding"] == [0.1]
 
     @pytest.mark.asyncio

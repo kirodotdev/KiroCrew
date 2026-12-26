@@ -242,7 +242,20 @@ class TestLaunchResume:
         monkeypatch.setattr(login, "remote_identity_state", lambda *a, **k: "absent")
         rc = wizard.launch(profile="dev", region="us-west-2", assume_yes=True, login_target=target)
         assert rc == 0
-        assert "is live on AWS" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "is live on AWS" not in out
+        summary = out.split("Open the dashboard")[1]
+        assert "but Kiro is not signed in" in summary
+        assert "Next: sign in with kirocrew cloud login" in summary
+        assert "Dashboard: http://localhost:5599/?token=tok" in summary
+
+        # Not signed in AND no tunnel: both next steps are named, and it exits 1.
+        monkeypatch.setattr(connect_mod, "connect", lambda *a, **k: None)
+        rc = wizard.launch(profile="dev", region="us-west-2", assume_yes=True, login_target=target)
+        summary = capsys.readouterr().out.split("Open the dashboard")[1]
+        assert rc == 1
+        assert "but Kiro is not signed in" in summary and "kirocrew cloud connect" in summary
+        assert "Next: sign in with kirocrew cloud login" in summary
 
     def test_mismatch_verified_by_the_signin_attempt_is_sticky_too(self, monkeypatch, capsys):
         """Both identity probes are transiently unknown, so the sign-in step
@@ -436,7 +449,9 @@ class TestLaunchResume:
             "start_device_login",
             lambda *a, **k: login.LoginPrompt(url="https://device.example/x", code="ABCD-EFGH"),
         )
-        monkeypatch.setattr(login, "wait_until_logged_in", lambda *a, **k: False)
+        monkeypatch.setattr(
+            login, "wait_until_logged_in", lambda *a, on_wait, **k: on_wait(60.0) or False
+        )
         spinners: list[str] = []
         real_spinner = wizard.ui.Spinner
 
@@ -455,12 +470,54 @@ class TestLaunchResume:
             " --license pro --idp-region us-east-1"
         )
         assert rc == 0
-        assert "Waiting for sign-in approval (up to about 2.5 min plus check time)…" in spinners
-        assert "Sign-in not approved within about 2.5 min plus check time." in out
+        assert "Waiting for sign-in approval (up to about 2.5 min)…" in spinners
+        assert "Sign-in not approved within about 2.5 min." in out
         assert "cloud connect" not in out.split("Open the dashboard")[0]
         recovery = [ln for ln in out.splitlines() if "kirocrew cloud login" in ln]
-        assert len(recovery) == 2
+        assert len(recovery) == 3  # the wait, the warning, and the closing summary
         assert all(login_cmd in ln for ln in recovery)
+
+    def test_an_unapproved_sign_in_under_yes_starts_no_second_code(self, monkeypatch, capsys):
+        """With ``-y``, once the first code goes unapproved the launch points
+        at ``cloud login`` and does not start a second code on its own."""
+        cfg = LaunchState(profile="dev", region="us-west-2", last_tag="kc-old")
+        _patch_post_launch(monkeypatch, logged_in=False)
+        monkeypatch.setattr(wizard.LaunchState, "load", classmethod(lambda cls, *a: cfg))
+        monkeypatch.setattr(wizard.LaunchState, "record", classmethod(lambda cls, **k: None))
+        monkeypatch.setattr(
+            ec2,
+            "describe",
+            lambda tag, *_a, **_k: {
+                "tag": tag,
+                "exists": True,
+                "stack_name": "kirocrew-kc-old",
+                "stack_status": "CREATE_COMPLETE",
+                "instance_id": "i-old",
+                "public_dns": "",
+                "region": "us-west-2",
+                "instance_state": "running",
+            },
+        )
+        monkeypatch.setattr(login, "remote_identity_state", lambda *a, **k: "absent")
+        started: list[str] = []
+
+        def start(*a, **k):
+            started.append("code")
+            return login.LoginPrompt(url="https://device.example/x", code="ABCD-EFGH")
+
+        monkeypatch.setattr(login, "start_device_login", start)
+        monkeypatch.setattr(login, "wait_until_logged_in", lambda *a, **k: False)
+
+        rc = wizard.launch(profile="dev", region="us-west-2", assume_yes=True)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert started == ["code"]
+        assert "and approve the code." not in out
+        assert out.count("Sign-in not approved within") == 1
+        recovery = [ln for ln in out.splitlines() if "kirocrew cloud login" in ln]
+        assert len(recovery) == 3
+        assert "is live on AWS" not in out
+        assert recovery[-1].strip() == "Next: sign in with kirocrew cloud login"
 
     def test_stale_saved_tag_failed_stack_is_not_resumed(self, monkeypatch):
         # A new launch saves last_tag before provisioning, so the saved tag may
@@ -1173,6 +1230,21 @@ class TestDeployProgressNetworkNote:
         )
         assert out == "result"
         assert "No default VPC in us-east-2, so ..." in capsys.readouterr().out
+
+    def test_a_crew_that_installs_main_is_a_warning_line(self, monkeypatch, capsys):
+        def fake_deploy(*, on_main_fallback=None, **kw):
+            assert on_main_fallback is not None
+            on_main_fallback("No release tag ... installs the development build from main")
+            return "result"
+
+        monkeypatch.setattr(wizard.ec2, "deploy", fake_deploy)
+        monkeypatch.setattr(wizard, "_stream_progress", lambda worker, *a: worker.join())
+        wizard._deploy_with_progress(
+            tag="kc-1", tier=wizard.sizes.default_tier(), profile="dev", region="us-east-2"
+        )
+        assert "Warning: No release tag ... installs the development build from main" in (
+            capsys.readouterr().out
+        )
 
 
 class TestDeployProgressInterrupt:

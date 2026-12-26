@@ -19,7 +19,7 @@ vi.mock('../hooks/useBranding', () => ({
 
 // The row's star reads the gateway connection; these cases are about the path,
 // so they run connected (LibraryTable.folderMenuOffline covers the offline star).
-vi.mock('../hooks/useConnected', () => ({ useConnected: () => true }))
+vi.mock('../hooks/useConnected', () => ({ useConnected: () => true, useGatewayConnecting: () => false }))
 
 const PATH = '/ws/research/FINDINGS.md'
 const realFetch = globalThis.fetch

@@ -41,32 +41,35 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "memory_recall",
             "description": (
-                "Retrieve relevant facts, experiences and corrections from the memory "
-                "bound to this session: Global V1 for an unowned session, or this Crew "
-                "Member's private V2. Search is on demand, not run automatically for "
-                "every message. Ask a specific question when earlier decisions or "
-                "events are needed; skip it if the current conversation suffices. "
-                "Returns bounded context and sources. The caller cannot choose another "
-                "store; private members cannot access Global V1 or sibling memories. "
-                "It returns distilled facts, not transcript text: for a past "
-                "conversation's exact words, follow up with search_chat_history. "
-                "Optional filters narrow the answer: kind (fact, episode or lesson); "
-                "since and until (ISO date or time; keeps what was written in that "
-                "half-open range, a fact by when its current value was set, so October "
-                "is since 2026-10-01, until 2026-11-01); as_of (keeps what was valid at "
-                "that moment, including facts whose validity window has since closed). "
-                "Time filters apply to facts and episodes, not lessons."
+                "Search the memory store this session is bound to for relevant facts, "
+                "experiences and corrections: Global memory, or its bot's own store when "
+                "the bot has one; never both, and you cannot pick another. Runs only when "
+                "called: ask a specific question when earlier decisions or events are "
+                "needed; skip it when the conversation suffices. Returns bounded, "
+                "distilled facts with sources, not transcript text; for exact words use "
+                "search_chat_history. Filters: kind (fact, episode, lesson); since/until "
+                "(ISO date or time: what was written in that half-open range, a fact by "
+                "when its current value was set, so October is since 2026-10-01, until "
+                "2026-11-01); as_of (what was valid then, including facts whose validity "
+                "has since closed). Time filters skip lessons. "
+                "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns. "
+                "To send memory to another bot: propose_change kind memory.send."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse", "open"],
+                    },
+                    "id": {"type": "string", "minLength": 1, "maxLength": 512},
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},
                     "as_of": {"type": "string", "maxLength": 64},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
         },
@@ -131,19 +134,34 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": _scope_max,
                         "description": (
                             "Optional. Restrict this correction to ONE repository, "
-                            "given as a path fragment that repository contains "
-                            "(e.g. 'src/kiro_crew'). The correction then applies "
-                            "only in sessions whose project is inside that tree, "
-                            "and is withheld everywhere else. Use it for a rule "
-                            "that is only true of one codebase; omit it for a "
-                            "durable preference that should always apply. Omitted "
-                            "means it applies everywhere."
+                            "given as a path inside it (e.g. 'src/kiro_crew'), not "
+                            "the repository's own folder name. It applies only in "
+                            "sessions whose project folder, or a folder above it up "
+                            "to the repository root, holds that path, and is "
+                            "withheld everywhere else. Use it for a rule that is "
+                            "only true of one codebase; omit it for a durable "
+                            "preference that should always apply."
                         ),
                     },
                     "applies": {
                         "type": "string",
                         "enum": ["always", "on_topic"],
                         "description": LESSON_APPLIES_INSTRUCTION,
+                    },
+                    "trigger": {
+                        "type": "object",
+                        "description": (
+                            "Optional: show this lesson again at the tool call it is "
+                            "about: {tool: 'shell', command} or {tool, arg, value}."
+                        ),
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "command": {"type": "string"},
+                            "arg": {"type": "string"},
+                            "value": {"type": "string"},
+                            "match": {"type": "string", "enum": ["contains", "prefix"]},
+                        },
+                        "required": ["tool"],
                     },
                 },
                 "required": ["rule", "category"],
@@ -268,6 +286,103 @@ def schemas() -> list[dict[str, Any]]:
                     "applies": {"type": "string", "enum": ["always", "on_topic"]},
                 },
                 "required": ["rule", "current", "applies"],
+            },
+        },
+        {
+            "name": "memory_rate",
+            "description": (
+                "After you used a memory, say whether it helped: verdict helped "
+                "(it was right and useful) or wrong (it was false or out of date; "
+                "replaced_by names the memory that holds the current value). Rate only "
+                "the rows you used, after the work that used them, never at recall. "
+                "One memory per call; send it beside your next call. id is the memory "
+                "as recall or pinned memory shows it, with recall's @version kept: an "
+                "edited memory answers 'changed since you read it'. One verdict per memory per day; "
+                "a wrong after the same day's helped replaces it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "The memory you used: [memory:<id>@<version>], <id>, key:<key>, "
+                            "or a pinned '<kind> <id>'."
+                        ),
+                    },
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["helped", "wrong"],
+                        "description": "helped: right and useful. wrong: false or out of date.",
+                    },
+                    "replaced_by": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "Only with wrong: the memory in the same store that holds the "
+                            "current value."
+                        ),
+                    },
+                },
+                "required": ["id", "verdict"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pinned_memory",
+            "description": (
+                "Pinned memory: memories this chat must not lose. Each pinned memory "
+                "is sent to you again, as it reads now, after each compaction. Pin an "
+                "existing memory of this chat's own memory by kind and id (the id the "
+                "Memory page or memory_recall shows); remember_and_pin saves new "
+                "content as a memory first and pins it. A bot's chat pins only that "
+                "bot's own memories. Pins are sent whole after every compaction, so a "
+                "fuller set is fine; unpin a memory once it no longer applies, and "
+                "tidy the pins when asked. list shows the pins and how much of the "
+                "block they fill."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["list", "pin", "unpin", "remember_and_pin"],
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["fact", "directive", "episode"],
+                        "description": (
+                            "For pin, unpin and remember_and_pin: the kind of memory "
+                            "(directive is a lesson)."
+                        ),
+                    },
+                    "id": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For pin and unpin: the memory's id.",
+                    },
+                    "chat": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": (
+                            "For list, pin and unpin: act on a chat you started "
+                            "(the key session_create returned); its worker cannot "
+                            "unpin what you pin."
+                        ),
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": (
+                            "For remember_and_pin: the memory to save, one "
+                            "self-contained statement."
+                        ),
+                    },
+                },
+                "required": ["op"],
             },
         },
     ]

@@ -410,7 +410,9 @@ def _fresh_hub(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _op_request(body: dict[str, Any], slot_app: str) -> Any:
     app = web.Application()
-    app["state"] = SimpleNamespace(_slots={"app-tunes-1": SimpleNamespace(_app=slot_app)})
+    app["state"] = SimpleNamespace(
+        _slots={"app-tunes-1": SimpleNamespace(_app=slot_app)}, get_slot=lambda _name: None
+    )
     req = make_mocked_request("POST", "/api/browser/op", app=app)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()
@@ -511,6 +513,7 @@ def _media_app(identity: str, slot_app: str = "tunes") -> web.Application:
     app["state"] = SimpleNamespace(
         owner_id="",
         _slots={"app-tunes-1": SimpleNamespace(_app=slot_app)},
+        get_slot=lambda _name: None,
         deliver_ws_owners=lambda *_a, **_k: None,
         deliver_ws_owners_bytes=lambda *_a, **_k: None,
     )
@@ -590,6 +593,8 @@ class _MediaTab:
         self.helpers.append(name)
         if name == "current_tab":
             return {"targetId": "T1", "url": self.url}
+        if name == "landing_url":
+            return [self.url]
         if name == "click":
             self.clicked += 1
             return {}

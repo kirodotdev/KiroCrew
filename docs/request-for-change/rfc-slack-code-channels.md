@@ -4,7 +4,7 @@ status: partial
 author: kseam
 created: 2026-10-16
 last-audited: 2026-11-20
-audited-at: 0c5d8bd5f3
+audited-at: 4158830b79
 doc-pr:
 implementation-prs: [21425, 21410, 22001, 21993, 22370, 38112, 38181, 38240, 38243, 38998]
 tracking-issues: [15175]
@@ -85,13 +85,31 @@ superseded-by: []
     On main a row shows no PR or CI, the Code tab shows only the channel's own
     diff, the wrap-up lists only the channel's own PR, and an idle `!stop` gives a
     count of running helper agents and points at the board.
+- Amended 2026-11-20: a shared user may open and drive a code channel of their
+  own (Non-goals; §3, "Authorization" and "Stop"; §4). The owner decided it, and it takes
+  effect when the owner merges this amendment. The decision, the rules and the
+  security trade-off are recorded in
+  [rfc-slack-shared-access](rfc-slack-shared-access.md), "A shared user's own code
+  channel". Built in [#40181](https://github.com/kirodotdev/KiroCrew/pull/40181)
+  (merged 2026-11-23): `_route_message` in `slack/events.py` admits a shared user
+  in a code channel they opened and refuses them in any other
+  (`slack/code_channels/shared_refusal.py`).
+- Amended 2026-12-02 (issue [#46325](https://github.com/kirodotdev/KiroCrew/issues/46325)):
+  pull-request tabs and the channel's pull request status follow Slack's guide,
+  [Using PR tabs in code channels](https://docs.slack.dev/ai/slack-code/pr-tabs/)
+  (§3, "Tabs"). Slack now counts pull request views apart from the other views, up
+  to 10 of them, and defines `pr_status` as a rollup of all the channel's pull
+  requests. It takes effect when this amendment merges. Checked at `5a3f322ca6`,
+  where a channel keeps two pull-request tabs inside one five-view budget and its
+  status follows its own pull request alone.
 - Author: kseam
 - Created: 2026-10-16
 - Prior art: issue [#15175](https://github.com/kirodotdev/KiroCrew/issues/15175)
   and pganapathy80's `slack-code-channels-preview` branch
   (`7888cb2ec3` agent sessions, `ae2545752c` opt-in code channels,
   `8b243f0b1d` `create_code_channel`, `21fc677d5d` views and the plan canvas),
-  also open as [#15259](https://github.com/kirodotdev/KiroCrew/pull/15259).
+  also opened as [#15259](https://github.com/kirodotdev/KiroCrew/pull/15259)
+  (closed unmerged 2026-10-17).
   The Rust reference implementation is `crates/kiro-bot` on kiro-cli's
   `codex/kiro-bot-development` branch.
 - Slack documentation: [Slack Code](https://docs.slack.dev/ai/slack-code/),
@@ -106,8 +124,8 @@ Slack Code is Slack's surface for coding agents. It has two parts:
   each thread as a session with a status (`processing`, `active`, `suspended`,
   `closed`), a title and a native Stop button.
 * **Code channels**: the agent opens a channel per coding task. The whole channel
-  is one session, with a context bar (repo, branch, PR), up to five views (a diff,
-  HTML, Block Kit, a canvas, a PR), channel commands and an archive step that
+  is one session, with a context bar (repo, branch, PR), views (a diff, HTML,
+  Block Kit, a canvas, pull requests), channel commands and an archive step that
   posts a summary back to the message the work started from.
 
 This RFC brings both to Kiro Crew behind two switches and one block of defaults
@@ -161,8 +179,14 @@ before the switch silently lacks `code_channels:manage` and every call fails.
 * HTTP (Events API over a public URL) transport. Kiro Crew is Socket Mode only,
   and the reference implementation refuses code channels over HTTP for the same
   reasons: cross-worker Stop and slash routing.
-* Multi-user Slack. Slack stays owner-only; a code channel inherits the
-  authorization of the conversation it was opened from.
+* Multi-user code channels. A code channel inherits the authorization of the
+  conversation it was opened from, and membership of the channel admits nobody.
+  Amended 2026-11-20: with `slack.shared_access` on, a confirmed shared user may
+  open a code channel of their own, which admits the owner and that opener only;
+  its settings, Trust this channel, the helper-agent Turn-on, its slash commands
+  and Archive stay the owner's, and the owner's own code channels stay the
+  owner's alone ([rfc-slack-shared-access](rfc-slack-shared-access.md), "A shared
+  user's own code channel").
 
 ## Design
 
@@ -350,6 +374,21 @@ applies within the existing conductor mode lock. The `PUT` accepts only a boolea
 or null; when `config.local.json` sets the key or cannot be read, the switch is
 disabled and a `PUT` that names it is refused (409).
 
+Amended 2026-11-29 (issue 44327): the switch is a basic Slack setting. It is
+stored as `slack.conductor_mode` and drawn under **Behavior** on the Slack
+settings page, with Code channels on or off. It still decides a new code
+channel's agent as above, and with it on the first message of a new Slack thread
+starts a Conductor thread where `!conductor` works for its sender
+([Slack thread conductor](rfc-slack-thread-conductor.md), section 1). The earlier
+`slack.code_channel_defaults.conductor_mode` is read only while the new key is
+unset, and only for new code channels, so an install that turned it on keeps its
+code-channel choice and opens no Conductor thread it did not choose. On such an
+install the page draws the switch on, says only new code channels follow it so
+far, and offers one action that covers new threads too; turning the switch off
+stores `false`. The `PUT`
+takes `conductor_mode` at the top level as a boolean and stores an off as
+`false`; `code_channel_defaults.conductor_mode` in a `PUT` is refused as unknown.
+
 **Resolution order** for a new code-channel session, implemented once in that
 resolver:
 
@@ -444,7 +483,10 @@ crewmates' private copies.
   restored from the durable origin binding even with a cold cache; a channel
   Kiro Crew did not create is recognised through `conversations.info`
   (`record_type == "agent_channel"` and this bot among its agents), re-checked on
-  every message.
+  every message. Amended 2026-11-20: a channel opened from a confirmed shared
+  user's request records them as its opener (`opener` on the route and binding)
+  and admits the owner and that opener; a channel with no opener, including one
+  Slack's own UI opened and one bound before the field existed, is the owner's.
 * **Worktree, diff and context bar.** When the project is a git repository the
   session works in its own worktree off the project's default branch. After each
   turn the gateway publishes the unified diff against the base as the channel's
@@ -553,13 +595,50 @@ crewmates' private copies.
     while the channel's session is idle but helper agents run says so and names
     up to five of them by their board title, each linked to its chat (no sign-in
     token); the rest fold into "and N more", pointed at the lead session.
-* **Tabs** (amended 2026-11-16). Slack holds at most five views per code channel.
+* **Tabs** (amended 2026-11-16; the limits amended 2026-12-02). Slack holds up
+  to 10 pull request views per code channel, and up to 10 views of every other
+  type, counted apart (it was five views in all when this section was written).
   Besides the Plan canvas, the Code tab and the agent's own views:
-  * **Pull-request tabs.** A native `pull_request` tab (`pr-<n>`, "PR #<n>") for
-    each of the channel's two newest open PRs: its own, and its helper agents'
-    once the board carries each row's PR. A PR tab is removed, by the view id
-    recorded when it opened, only on evidence: its PR seen merged or closed, or
-    two newer open PRs seen. A failed read removes nothing.
+  * **Pull-request tabs** (amended 2026-12-02). A native `pull_request` tab
+    (`pr-<n>`, "PR #<n>") for each of the channel's newest open PRs, up to
+    Slack's 10: its own, and its helper agents' once the board carries each
+    row's PR. A PR tab is removed, by the view id recorded when it opened, only
+    on evidence: its PR seen merged or closed, or 10 newer open PRs seen. A
+    failed read removes nothing. The channel's tabs are read from `listViews`'
+    `session_views`. Slack's own answers are followed as its guide says: a PR
+    that is not on github.com (`unsupported_pr_host`) is not sent again; a
+    saved view whose link Slack could not update (`pr_link_failed`) is sent
+    again a bounded number of times; a tab whose key another view type shares
+    (`ambiguous_view_key`) is removed by its view id; a tab another agent bot
+    owns (`not_view_owner`) is left to it. A tab Slack saved but cannot load
+    yet (the `github_not_connected` warning) stays, with the Code tab's diff
+    beside it.
+  * **Pull request status** (amended 2026-11-23; the rollup amended
+    2026-12-02). The channel-wide `code_channel.pr_status` property is Slack's
+    rollup of all the channel's PRs: its own, the one its `agent_resource`
+    names, and its helper agents' on the work board, while the board may be
+    shown in the channel (a shared channel, or one with helper agents off,
+    follows its own PR alone). First match: `blocked` when an open PR needs the
+    user, `open` when one is ready for review, `draft` when every open PR is a
+    draft, `merged` when none is open and one merged, `closed` when all were
+    closed. Each PR counts by its real state as `gh` reads it: a draft, merged
+    or closed PR as such; an open one as `blocked` while its checks fail (and,
+    for the channel's own PR, while a review asks for changes or it conflicts
+    with its base), else `open`. A read that could not settle the own PR's
+    checks leaves the last-read result in place, and an open own PR whose
+    checks no read has settled sends nothing that pass; an open helper agent's
+    PR whose checks no read has settled sends nothing that pass either; and a
+    pass that could not read the board (its scope refused it for a moment, or
+    the ledger could not be read) leaves a status a helper agent's PR was part
+    of as it is. Once the channel has no PR any
+    more an empty value clears the status, once. The value never comes from an
+    agent tool or a person's text. It goes in a `setProperties` call of its own
+    after a turn, only when it or its PR changed, through the workspace's write
+    gate and the channel's activation (and the board's own scope check when a
+    helper agent's PR is part of the value). A rate limit, an outage or
+    `pr_link_failed` is retried on the next pass; a refusal of the value itself
+    holds it for that channel until the gateway restarts and never turns the
+    channel's publishing off. No setting.
   * **Workers tab.** A `workers` block_kit tab drawn from the work board's own
     snapshot and redaction: for each open helper agent (up to 14, then `+N
     more`) its title, status, PR and CI, **Open in dashboard** and, while it
@@ -576,16 +655,20 @@ crewmates' private copies.
     board task's PR links its PR tab, and the wrap-up links the Plan tab, the Code
     tab and the open PR tabs (the Plan link amended 2026-11-18). Context-bar items take only a URL, so the bar keeps GitHub
     links.
-  * **The limit.** Three tiers: (1) the Plan canvas, the Code tab and the Workers
-    tab, never removed to make room; (2) the PR tabs, at most two; (3) the
+  * **The limit** (amended 2026-12-02). Slack's two groups, each on its own.
+    The PR tabs, at most 10: one is never removed to fit another kind of tab,
+    and no other tab is removed to fit one. The other views: the Plan canvas,
+    the Code tab and the Workers tab, never removed to make room, and the
     agent's own html and block_kit tabs. When Slack refuses a new tab with
-    `too_many_views`, the gateway removes ONE view of its own and retries the
-    write once: the least recently written tier-3 view first, for any write; a PR
-    tab (the oldest PR first) only to fit a tier-1 tab. Only a view the gateway
+    `too_many_views`, the gateway removes ONE agent view of its own, the least
+    recently written, and retries the write once. When Slack refuses a new PR
+    tab with `too_many_pull_request_views` (another app's PR tabs count too),
+    the gateway removes ONE PR tab of its own whose PR it no longer sees open,
+    for an older PR, and retries the write once. Only a view the gateway
     recorded opening is ever removed, never another agent's. With nothing of its
-    own to remove, the write fails with `too_many_views` and the caller says so.
-    So with the Plan canvas, the Code tab, the Workers tab and two PR tabs open,
-    a new agent view is refused.
+    own to remove, the write fails with Slack's answer and the caller says so.
+    (Before 2026-12-02 the PR tabs were a tier inside one five-view budget, at
+    most two, and gave way to the Plan, Code and Workers tabs.)
   * **Reserved keys.** `code_channel_set_view` refuses the keys `workers`,
     `diff` and `pr-<n>`, as it already refuses `plan`.
 * **Restart resume.** A code channel's binding survives a gateway restart, so its
@@ -646,7 +729,11 @@ crewmates' private copies.
     they are.
   * **Who may press it.** Unchanged: only Kiro Crew's owner, in a channel whose
     origin conversation still admits the bot, from an admitted workspace. Anyone
-    else is refused and audited, and nothing is stopped.
+    else is refused and audited, and nothing is stopped. Amended 2026-11-20: in a
+    code channel a shared user opened, its opener may also use Slack's Stop, the
+    context bar's Stop (which runs the same check) and `!stop`, under the same
+    channel and workspace checks. The context bar's Create PR, the Workers tab's
+    per-helper Stop and the restart notice's Stop and Resume stay the owner's.
   * **What the channel says.** How many it stopped (none, when nothing was
     running), and that nothing starts again until someone sends a message here.
   * **What happens next.** Nothing starts again on its own. The channel's session
@@ -671,7 +758,8 @@ chats, skills and the knowledge library) or Trust (every tool runs without askin
 * **Who changes it.** Only Kiro Crew's owner (or a user the owner explicitly
   authorizes) can raise or lower a code channel's mode, checked by the identity of
   the person clicking or sending, never by being in the channel, a wider allow-list
-  (shared users included) or a value carried in the request. That holds on every
+  (shared users included, the opener of a shared user's code channel too) or a
+  value carried in the request. That holds on every
   path: the kickoff's Approval mode select (Reads and Trust ask first, privately),
   its confirmation, `/kirocrew approval normal|reads|trust`, **Trust this channel**
   and the dashboard. Anyone else is refused with a private notice and an audit row;
@@ -683,10 +771,14 @@ chats, skills and the knowledge library) or Trust (every tool runs without askin
   in group channels offer Approve / Reject only, no Trust, to limit blast radius),
   which every other group channel keeps: a code channel is a single task with a
   single owner, not a shared room. The owner's decision is recorded on the PR that
-  adds it (#21991).
+  adds it (#21991). It stays owner-only in a code channel a shared user opened
+  (amended 2026-11-20).
 * **Workers.** Approval prompts of workers the channel's session started are
   relayed into the channel, answered by the same owner-only buttons; a mode change
   reaches them through the creator-mode cascade, and lowering always reaches them.
+  Amended 2026-11-20: in a code channel a shared user opened, its opener may also
+  answer Approve / Reject on these prompts and on the channel session's own, never
+  Trust.
 
 ## Migration plan
 
@@ -716,7 +808,9 @@ but its scope not yet granted, or Slack answering `feature_disabled`, the runtim
 behaves exactly as with the switch off and the settings page says why (also
 pinned). The
 `_slack_manifest_payload_re` helper returns a tuple of patterns instead of one; it
-is private to the security package.
+is private to the security package. A shared user's own code channel (amended
+2026-11-20) adds no switch: a route or binding stored before its `opener` field
+existed reads as the owner's, so a channel already bound stays the owner's.
 
 ## Security considerations
 
@@ -736,7 +830,11 @@ is private to the security package.
   listed before the user reinstalls. The scope-ratchet test pins the exact set
   per switch.
 * **Phase 2 authorization** is the origin conversation's, never the new channel's
-  membership, and every agent tool is pinned to its own channel.
+  membership, and every agent tool is pinned to its own channel. With shared
+  access on (amended 2026-11-20), a shared user's own code channel admits its
+  opener, re-checked at every act; the trade-off is recorded in
+  [rfc-slack-shared-access](rfc-slack-shared-access.md), "A shared user's own code
+  channel".
 * **The routing classifier holds no capability.** It runs with no tools, MCP
   servers, hooks or resources, so text in the request or its context window can
   at most choose `stay` or `code_channel` and suggest a title. The title is

@@ -32,8 +32,8 @@ export const solidBorder = (width: number, color: string) => `${width}px solid $
 export const STICKER_EDGE = '#FFFFFF'
 export const STICKER_EDGE_W = 5
 /** A sticker's edge of *width* px in *color* (white unless the person picked one), and its lift. */
-export const stickerShadow = (color: string, width: number) =>
-  `0 0 0 ${width}px ${color}, 0 1px 0 ${width}px rgba(31,35,40,.08), 0 7px 16px -2px rgba(31,35,40,.32)`
+export const stickerShadow = (color: string, width: number, lift = true) =>
+  lift ? `0 0 0 ${width}px ${color}, 0 1px 0 ${width}px rgba(31,35,40,.08), 0 7px 16px -2px rgba(31,35,40,.32)` : `0 0 0 ${width}px ${color}`
 export const STICKER_SHADOW = stickerShadow(STICKER_EDGE, STICKER_EDGE_W)
 /** The same edge and lift for an SVG shape (the diamond), which box-shadow cannot follow. */
 export const STICKER_DROP = 'drop-shadow(0 1px 0 rgba(31,35,40,.08)) drop-shadow(0 6px 8px rgba(31,35,40,.28))'

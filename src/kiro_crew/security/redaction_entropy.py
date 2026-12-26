@@ -28,6 +28,8 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Iterator
 
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
+
 from .redaction_patterns import (
     _PREFILTER_MIN_LEN,
     _contains_credential_pattern,
@@ -592,14 +594,126 @@ def _decode_b64_safe(text: str) -> str:
     return ""
 
 
+# One line of a wrapped base64 block: a run of the alphabet with its padding, or the
+# padding alone when the wrap cut in front of it. Same alphabet as `_B64_CHUNK_RE`,
+# no length floor: the last line of a block is short. The padding is spelled `=?=?`,
+# not `={0,2}`: CodeQL reads a counted repeat after `+` as required and reports the
+# pattern as polynomial. Nothing after the run can fail, so the scan is linear.
+_B64_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9+/]+=?=?|==?")
+# The same line in the URL-safe alphabet, for a caller whose decoder reads that one too.
+_B64URL_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9_-]+=?=?|==?")
+
+
+def _wrapped_b64_blocks(
+    text: str, line_re: re.Pattern[str] = _B64_WRAP_LINE_RE
+) -> Iterator[list[str]]:
+    """Yield the lines of each line-wrapped base64 block in *text*.
+
+    A block is what `base64`, `openssl base64`, MIME and PEM write: lines one LF
+    or CRLF apart, all of one width, then at most one shorter last line, which
+    alone may be padded. The first and the last line may be wider: text glued in
+    front of a block or behind it is part of its run. A last line also opens the
+    next block. A short second line can also end a two-line candidate; checking
+    that pair once before extending it keeps the scan linear.
+    """
+    block: list[str] = []
+    end = 0
+    for match in line_re.finditer(text):
+        line = match.group()
+        adjacent = (
+            bool(block)
+            and text[end : match.start()] in ("\n", "\r\n")
+            # Padding ends a block, unless the wrap cut it in two: `...=`, then `=`.
+            and (
+                not block[-1].endswith("=")
+                or (
+                    line == "="
+                    and not block[-1].endswith("==")
+                    and not (block[-1] == "=" and len(block) > 1 and block[-2].endswith("="))
+                )
+            )
+        )
+        end = match.end()
+        fits = adjacent and len(line) <= len(block[-1])
+        if adjacent and (len(block) == 1 or len(block[-1]) == len(block[1])):
+            if len(block) == 2 and len(block[1]) < len(block[0]):
+                yield block.copy()
+            # Every line so far is full width, so the block goes on: a line no wider
+            # joins it, and a wider one ends it as its last line with text behind.
+            if fits:
+                block.append(line)
+                continue
+            yield [*block, line]
+        elif len(block) > 1:
+            yield block
+        block = [block[-1], line] if fits else [line]
+    if len(block) > 1:
+        yield block
+
+
+def _wrapped_b64_runs(text: str, *, urlsafe: bool = False) -> Iterator[str]:
+    """Yield each line-wrapped base64 block of *text* as the run it wraps.
+
+    A run is a block with its line breaks removed, so a caller reads it as it
+    reads a single run and applies its own floor: a run can be shorter than a
+    `_B64_CHUNK_RE` match. A text with no line break holds no block and yields
+    nothing. With *urlsafe* the lines are read in the URL-safe alphabet instead.
+
+    A line next to a block looks like part of it: a wider line above it (or text
+    glued in front of its first line), and under a block that needs no padding a
+    word or an exit status (or text glued behind its last line). So a block whose
+    first line is wider than its width is also yielded without that line, and one
+    whose last line is not full width without that one: at most four runs. Text
+    glued to a block can leave its one-run form undecodable; its other lines are
+    then still a run by themselves.
+    """
+    if "\n" not in text:
+        return
+    line_re = _B64URL_WRAP_LINE_RE if urlsafe else _B64_WRAP_LINE_RE
+    for block in _wrapped_b64_blocks(text, line_re):
+        width = len(block[1]) if len(block) > 2 else 0
+        starts = (0, 1) if width and len(block[0]) > width else (0,)
+        stops = (None, -1) if width and len(block[-1]) != width else (None,)
+        for start in starts:
+            for stop in stops:
+                yield "".join(block[start:stop])
+
+
+def _wrapped_b64_credential(text: str) -> bool:
+    """Whether a line-wrapped base64 block of *text* decodes to a credential.
+
+    `_decode_b64_safe` reads one `_B64_CHUNK_RE` match at a time and a line break
+    ends a match, so a credential that crosses a line break is in no match. This
+    reads each run of :func:`_wrapped_b64_runs` through `_decode_b64_chunk`, so a
+    wrapped block answers as its single run does.
+    """
+    return any(
+        _B64_CHUNK_RE.fullmatch(run) and _decode_b64_chunk(run) for run in _wrapped_b64_runs(text)
+    )
+
+
+def _reads_as_fixed_credential(text: str) -> bool:
+    """The patterns, each base64 run, then each wrapped base64 block."""
+    if _contains_credential_pattern(text) or _decode_b64_safe(text):
+        return True
+    return _wrapped_b64_credential(text)
+
+
 def _contains_fixed_credential(text: str) -> bool:
     """Return True for canonical literal or base64-encoded credentials.
 
     Deliberately excludes the bare 40-character entropy heuristic. OAuth
     front-channel state and PKCE values are high-entropy by design, while the
-    canonical signatures and decoded credentials remain unambiguous.
+    canonical signatures and decoded credentials remain unambiguous. A text
+    holding a default-ignorable character is also read with those removed, as the
+    credential plan reads it: the credential still reads as written without them.
+    A base64 block wrapped over lines is read as the run it wraps.
     """
-    return bool(_contains_credential_pattern(text) or _decode_b64_safe(text))
+    if _reads_as_fixed_credential(text):
+        return True
+    if text.isascii() or not DEFAULT_IGNORABLE_RUN_RE.search(text):
+        return False
+    return _reads_as_fixed_credential(DEFAULT_IGNORABLE_RUN_RE.sub("", text))
 
 
 def _text_contains_bare_secret(text: str) -> bool:

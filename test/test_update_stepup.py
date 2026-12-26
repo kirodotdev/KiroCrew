@@ -1468,7 +1468,9 @@ class TestApproveEndpoint:
             hold.cancel()
             update_stepup.clear_pending()
 
-    @pytest.mark.parametrize("pending_restart", ["commit_hold", "dashboard_restart"])
+    @pytest.mark.parametrize(
+        "pending_restart", ["commit_hold", "dashboard_restart", "admission_closed"]
+    )
     async def test_a_restart_admitted_after_the_launch_refuses_the_install(
         self, monkeypatch: pytest.MonkeyPatch, pending_restart: str
     ) -> None:
@@ -1496,8 +1498,12 @@ class TestApproveEndpoint:
             assert resp.status == 200 and json.loads(resp.body.decode())["status"] == "applying"
             assert len(state._background_tasks) == 1
             # No yield since the launch: the task's first step has not run yet.
-            if pending_restart == "commit_hold":
-                state._restart_commit_hold = hold
+            if pending_restart in ("commit_hold", "admission_closed"):
+                if pending_restart == "commit_hold":
+                    state._restart_commit_hold = hold
+                else:
+                    # The overnight restart's admission, taken for its last count.
+                    state.sessions.admission_closed = True
                 last_step: tuple[str, str] = (
                     "failed",
                     "a restart is pending; arm and approve the update again once it is back",
@@ -1512,7 +1518,7 @@ class TestApproveEndpoint:
             # No failure lands over the restart's own `restarting` step.
             assert state.push_update_progress.call_args.args == last_step
             refreshed = [c.args for c in state.push_refresh.call_args_list]
-            assert (("update_failed",) in refreshed) is (pending_restart == "commit_hold")
+            assert (("update_failed",) in refreshed) is (pending_restart != "dashboard_restart")
             assert state._background_tasks == set()
             _assert_update_lock_free()
         finally:
@@ -1728,6 +1734,8 @@ class TestArmStatusEndpoint:
             resp = await updates.api_update_arm_status(_request())
             body = resp.body.decode()
             assert json.loads(body)["armed"] is True
+            # A panel adopting this arm names what the approval installs.
+            assert json.loads(body)["version_display"] == "9.9.9"
             assert pending.nonce not in body
         finally:
             update_stepup.clear_pending()

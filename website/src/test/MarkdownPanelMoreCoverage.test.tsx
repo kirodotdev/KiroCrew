@@ -34,6 +34,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
+import { pressMouse } from './mousePress'
 
 // ── CSS Custom Highlight API stub (must precede the dynamic import) ──────────
 const highlightRegistry = new Map<string, Range[]>()
@@ -203,7 +204,7 @@ describe('OverflowMenu — keyboard dismissal', () => {
 
   it('closes on an outside mousedown without moving focus', () => {
     openOverflow()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('menu')).toBeNull()
   })
 })
@@ -460,6 +461,19 @@ describe('MarkdownPanel — comment highlight pointer handling', () => {
     )
     expect(await screen.findByText('note on the second file')).toBeInTheDocument()
     expect(screen.queryByText('note on the first file')).toBeNull()
+  })
+
+  it('while the first socket opens, Submit All says what the top bar says and keeps the batch (#53269)', async () => {
+    seedDraft('beta', 'needs a citation')
+    const onSubmitComments = vi.fn()
+    render(<MarkdownPanel embedded {...panelProps({ filePath: FILE, content: BODY, onSubmitComments })} connected={false} connecting />, { wrapper })
+    await screen.findByText('needs a citation')
+    const btn = screen.getByRole('button', { name: 'Submit All' })
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
+    fireEvent.click(btn)
+    expect(onSubmitComments).not.toHaveBeenCalled()
+    expect(screen.getByText('needs a citation')).toBeInTheDocument()
   })
 })
 

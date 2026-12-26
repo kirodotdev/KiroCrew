@@ -24,6 +24,7 @@ from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_utils import run_config_write
 from kiro_crew.dashboard.handlers.memory_graph import _build_memory_graph
 from kiro_crew.dashboard.handlers.memory_services import _get_vector_store_async, _sel
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.memory_request_bounds import (
     bounded_promote_min_count,
     bounded_promote_min_sim,
@@ -45,8 +46,8 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls, red
 from kiro_crew.validation import clamp_query_offset
 from kiro_crew.workflow_memory import WorkflowMemoryError
 
+from ._shared import _get_memory  # noqa: F401  (a name this facade serves)
 from ._shared import (
-    _get_memory,
     _is_restricted_session,
     _read_session_key,
     _redact_memory_field,
@@ -67,6 +68,10 @@ _HISTORY_IDLE_HOURS_MIN = 0.5
 _HISTORY_IDLE_HOURS_MAX = 24.0
 _HISTORY_MAX_DAYS_MIN = 7
 _HISTORY_MAX_DAYS_MAX = 365
+#: How long Test recall's session-start preview may take before it answers 504:
+#: past the embedding model's cold-load wait, so the first preview after an idle
+#: unload still loads the model and answers.
+_SESSION_START_PREVIEW_TIMEOUT_SECS = 60.0
 
 
 def memory_recall_deadline(
@@ -111,6 +116,10 @@ class _MemoryDocumentRedacted(Exception):
     """The current whole-document source contains hidden sensitive content."""
 
 
+class _MemoryDocumentChanged(Exception):
+    """The document does not hold the text the editor started from."""
+
+
 def _memory_document_response(content: str) -> web.Response:
     """Return display-safe document text and whether the response was transformed."""
     safe = _redact_memory_field(content)
@@ -137,10 +146,47 @@ def _memory_document_redacted_response() -> web.Response:
 def _memory_document_changed_response() -> web.Response:
     return web.json_response(
         {
-            "error": "memory changed while this document was being saved",
+            "error": "This document changed after it was opened here, so nothing was saved. Copy any "
+            "text you have not saved on this page, reload the page, then make your change again.",
             "code": "memory_document_changed",
         },
         status=409,
+    )
+
+
+async def _memory_content_not_encodable_response(
+    request: web.Request, operation: str
+) -> web.Response:
+    """The coded 400 for text with no UTF-8 form (a lone surrogate).
+
+    Submits one best-effort audit event for the rejected write first, off the event
+    loop only when it could block (the gate ``decisions._audit`` uses): a failed
+    boot-time warm makes the next ``sel()`` retry the log's initialisation on the
+    caller's thread.
+    """
+    from kiro_crew.sel import sel_is_warm
+
+    caller = _read_session_key(request)
+
+    def _write() -> None:
+        _sel().log_api_access(
+            caller=caller,
+            operation=operation,
+            outcome="rejected",
+            source="dashboard",
+            resources="content_not_encodable",
+        )
+
+    try:
+        if sel_is_warm():
+            _write()
+        else:
+            await asyncio.to_thread(_write)
+    except Exception:
+        logger.warning("SEL logging failed for %s", operation, exc_info=True)
+    return web.json_response(
+        {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+        status=400,
     )
 
 
@@ -192,6 +238,8 @@ async def _memory_write_gate(
         sk,
         operation,
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -292,10 +340,9 @@ def _validate_private_profile_update(
     state: DashboardState, store: str, filename: str, content: str
 ) -> None:
     """Validate the candidate anchors before either profile file is replaced."""
-    from datetime import datetime
-
     from kiro_crew.config.loader import resolve_agent_bindings
     from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_provider.contract import MAX_DOCUMENT_TEXT
 
     # A profile file is also a memory-provider document, so it must fit both
@@ -310,7 +357,7 @@ def _validate_private_profile_update(
     if builder is None:
         raise MemberEssentialContextError("The member context cannot be validated right now")
     if filename == "projects.md":
-        content = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
+        content = normalize_projects_document(content, today=memory_now().strftime("%Y-%m-%d"))
     cfg = KiroCrewConfig.load()
     record = cfg.memory_stores.get(store)
     if record is None:
@@ -333,8 +380,9 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
     # writes. For a store-bearing PUT that puts the parameter's owner gate ahead
     # of the write gate below, which is the precedence it should have: naming
     # another store is the OPERATOR's question, and a caller that may not ask it
-    # should not have its body read either. With no ``?store=`` the resolver cannot
-    # refuse at all, so the write gate is still the first thing such a PUT meets.
+    # should not have its body read either. With no ``?store=`` the resolver refuses
+    # only a dashboard session that is neither the owner nor a teammate, so for
+    # everyone else the write gate is still the first thing such a PUT meets.
     operation = "preferences.write" if request.method == "PUT" else "preferences.read"
     store, denial = await resolve_requested_memory_store(request, state, operation)
     if denial is not None:
@@ -359,6 +407,16 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
+        # ``base`` is the text the editor loaded. With one, the Save is written only
+        # while the document still holds exactly that text; with none the baseline
+        # is the server's own read below, which the document always matches.
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
         # Offloaded to a worker thread: write_preferences does synchronous
         # atomic file I/O plus an FTS index update, and this handler runs on
         # the gateway event loop — inline, a slow filesystem stalls every
@@ -378,6 +436,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     def validate_private_preferences(normalized: str) -> None:
                         current = mem.read_preferences()
                         _require_editable_memory_document(current)
+                        if base is not None and current != base:
+                            raise _MemoryDocumentChanged
                         _validate_private_profile_update(state, store, "preferences.md", normalized)
 
                     await asyncio.to_thread(
@@ -388,6 +448,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     )
                 except _MemoryDocumentRedacted:
                     return _memory_document_redacted_response()
+                except _MemoryDocumentChanged:
+                    return _memory_document_changed_response()
                 except (UnknownMemoryStore, OSError) as exc:
                     return _private_profile_unavailable_response(store, exc)
                 except ValueError as exc:
@@ -404,7 +466,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     def write_preferences() -> bool:
                         current = mem.read_preferences()
                         _require_editable_memory_document(current)
-                        return mem.write_preferences(content, expected_baseline=current)
+                        expected = current if base is None else base
+                        return mem.write_preferences(content, expected_baseline=expected)
 
                     wrote = await asyncio.to_thread(write_preferences)
                     if not wrote:
@@ -454,6 +517,13 @@ async def api_memory_projects(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
         # Offloaded for the same reason as api_memory_preferences above.
         private = getattr(mem, "_memory_version", 1) == 2
         write_lock = _profile_write_lock if private else _projects_write_lock
@@ -464,6 +534,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     def validate_private_projects(normalized: str) -> None:
                         current = mem.read_projects()
                         _require_editable_memory_document(current)
+                        if base is not None and current != base:
+                            raise _MemoryDocumentChanged
                         _validate_private_profile_update(state, store, "projects.md", normalized)
 
                     await asyncio.to_thread(
@@ -474,6 +546,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     )
                 except _MemoryDocumentRedacted:
                     return _memory_document_redacted_response()
+                except _MemoryDocumentChanged:
+                    return _memory_document_changed_response()
                 except (UnknownMemoryStore, OSError) as exc:
                     return _private_profile_unavailable_response(store, exc)
                 except ValueError as exc:
@@ -490,7 +564,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     def write_projects() -> bool:
                         current = mem.read_projects()
                         _require_editable_memory_document(current)
-                        return mem.write_projects(content, expected_baseline=current)
+                        expected = current if base is None else base
+                        return mem.write_projects(content, expected_baseline=expected)
 
                     wrote = await asyncio.to_thread(write_projects)
                     if not wrote:
@@ -501,9 +576,10 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     return _memory_document_undecodable_response("projects.md")
                 except (UnknownMemoryStore, OSError) as exc:
                     return _store_unavailable_response(store, exc)
-                from datetime import datetime
+                from kiro_crew.memory import memory_now
 
-                today = datetime.now().strftime("%Y-%m-%d")
+                # Off the loop: finding the zone can read the host's zone files.
+                today = (await asyncio.to_thread(memory_now)).strftime("%Y-%m-%d")
                 overflow = projects_cap_overflow(normalize_projects_document(content, today=today))
                 if overflow:
                     # Saved whole, but session startup injects only the head: say so.
@@ -555,6 +631,13 @@ async def api_memory_history(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
 
         # Write to today's history file. Offloaded like the two handlers
         # above (synchronous file I/O on the event loop stalls every other
@@ -567,7 +650,7 @@ async def api_memory_history(request: web.Request) -> web.Response:
             _require_editable_memory_document(current)
             return mem.write_today_history(
                 content,
-                expected_baseline=current,
+                expected_baseline=current if base is None else base,
                 validate_current=_require_editable_memory_document,
             )
 
@@ -594,6 +677,8 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
+    from kiro_crew import pinned_memory
+
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         # The body may carry `migrated`, which is the same install-wide flag
@@ -643,6 +728,18 @@ async def api_memory_settings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": "history_max_days must be an integer"}, status=400
                 )
+        if "pinned_memory" in body:
+            from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
+
+            if body["pinned_memory"] not in PINNED_MEMORY_MODES:
+                return web.json_response(
+                    {
+                        "error": "pinned_memory must be 'off' or 'enforce'",
+                        "code": "pinned_memory_invalid",
+                    },
+                    status=400,
+                )
+            updates["pinned_memory"] = body["pinned_memory"]
         if "migrated" in body:
             # A spelled "false"/"0"/"no"/"off" means False; any other value
             # keeps the truthiness it has always been saved with.
@@ -699,6 +796,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 
@@ -778,6 +877,32 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     # there as a 500; it is refused here like a missing one.
     if not isinstance(key, str) or not key or value is None:
         return web.json_response({"error": "key and value required"}, status=400)
+    # A ``lesson.*`` write is a new lesson, so it meets learn_add's field cap. It is
+    # checked here and not in ``validate_semantic``, which the re-tier and edit
+    # paths also run on stored lessons that may be longer.
+    if key.startswith("lesson."):
+        from kiro_crew.lesson_validation import oversized_lesson_value_reason
+
+        # Before any store check; nothing has bounded this body's size yet.
+        too_long = oversized_lesson_value_reason(value)
+        if too_long is not None:
+            from kiro_crew.constants import MAX_SHORT_STRING
+
+            _sel().log_api_access(
+                caller=request.headers.get("X-Session-Key", ""),
+                operation="semantic.write",
+                outcome="rejected",
+                source="dashboard",
+                resources=f"{too_long}:{key}",
+            )
+            field = too_long.removesuffix("_too_long")
+            return web.json_response(
+                {
+                    "error": f"A lesson's {field} is at most {MAX_SHORT_STRING} characters",
+                    "code": too_long,
+                },
+                status=422,
+            )
     # set_semantic may embed via blocking in-process model inference (and a
     # ~1s model load on first call); offload so it can't stall the event loop.
     err = await asyncio.to_thread(store.set_semantic, key, value, confidence, source)
@@ -960,6 +1085,8 @@ async def api_memory_carve(request: web.Request) -> web.Response:
 async def api_memory_events(request: web.Request) -> web.Response:
     """GET /api/memory/events — paginated audit trail for the store named by
     ``?store=``, else the GLOBAL store."""
+    from kiro_crew import memory_audit
+
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "events.read")
     if denial is not None:
@@ -969,9 +1096,29 @@ async def api_memory_events(request: web.Request) -> web.Response:
         offset = clamp_query_offset(int(request.query.get("offset", "0")))
     except (ValueError, TypeError):
         return web.json_response({"error": "limit/offset must be integers"}, status=400)
-    # Offload: serializes on _db_lock — see api_memory_semantic.
-    events = await asyncio.to_thread(store.get_events, limit=limit, offset=offset)
-    return web.json_response({"events": _redact_memory_field(events)})
+    # Repeated parameters are lists (event=create&event=update); the rest are single values.
+    raw: dict = {
+        group: request.query.getall(group)
+        for group in memory_audit.GROUPS
+        if group in request.query
+    }
+    for key in ("q", "since", "until", "order"):
+        if key in request.query:
+            raw[key] = request.query[key]
+    try:
+        # Offload: serializes on _db_lock — see api_memory_semantic.
+        body = await asyncio.to_thread(
+            memory_audit.list_events, store, raw, limit=limit, offset=offset
+        )
+    except memory_audit.AuditError as exc:
+        return web.json_response({"error": str(exc), "code": "memory_audit_bad_query"}, status=400)
+    # A redacted source label would not select its rows, so its bucket goes.
+    body["facets"] = {
+        group: {value: n for value, n in counts.items() if _redact_memory_field(value) == value}
+        for group, counts in body["facets"].items()
+    }
+    body["events"] = _redact_memory_field(body["events"])
+    return web.json_response(body)
 
 
 _migrate_lock = LoopBoundLock()
@@ -1040,7 +1187,11 @@ async def api_memory_episodic_search(request: web.Request) -> web.Response:
     tag_filter = [t.strip() for t in request.query.get("tags", "").split(",") if t.strip()] or None
     # _try_embed runs blocking in-process model inference (and a ~1s model
     # load on first call); offload to keep the dashboard event loop responsive.
-    emb = await asyncio.to_thread(store._try_embed, query) if store.embed_fn and query else None
+    emb = (
+        await asyncio.to_thread(store._try_embed, query, query=True)
+        if store.embed_fn and query
+        else None
+    )
     results = []
     # Offload: search_episodic serializes on _db_lock — see
     # api_memory_semantic.
@@ -1115,10 +1266,11 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     """GET /api/memory/stats — statistics for the store named by ``?store=``, else the
     GLOBAL store.
 
-    Only the counts are per store. The three fields appended below stay
-    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag and the
-    legacy-markdown probe describe one machine's configuration rather than one
-    store's rows, so a ``?store=`` does not change them.
+    Only the counts are per store. The four fields appended below stay
+    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag, the
+    legacy-markdown probe and the global memory folder's files that are not valid
+    UTF-8 describe one machine's configuration rather than one store's rows, so a
+    ``?store=`` does not change them.
     """
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "stats.read")
@@ -1139,6 +1291,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
     stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    # Every markdown reader skips such a file with only a log line; the Memory
+    # page names them from this. Offloaded like the probe above: it reads each file.
+    from kiro_crew.memory_undecodable import undecodable_memory_files
+
+    undecodable = await asyncio.to_thread(undecodable_memory_files)
+    stats["undecodable_files"] = undecodable.names
+    stats["undecodable_files_more"] = undecodable.more
     return web.json_response(stats)
 
 
@@ -1157,8 +1316,8 @@ async def api_memory_migrate(request: web.Request) -> web.Response:
     if store_name:
         return web.json_response(
             {
-                "error": "Legacy Markdown migration is only available for Global Memory V1. "
-                "Use Choose starting knowledge to copy selected records into a member's memory.",
+                "error": "Markdown import is only available for Global memory. "
+                "To give a bot some records, use Copy from another memory on its memory page.",
                 "code": "migration_requires_global_memory",
             },
             status=400,
@@ -1224,14 +1383,50 @@ async def api_memory_import(request: web.Request) -> web.Response:
     return web.json_response(counts)
 
 
+async def _session_start_preview(state: DashboardState, store_name: str, query: str) -> dict:
+    """What a session start on *store_name* admits, with *query* as its first message."""
+    from kiro_crew.context_assembly.store_admission import session_start_store_preview
+
+    record = KiroCrewConfig.load().memory_stores.get(store_name) if store_name else None
+    parts = await run_in_embed_pool(
+        session_start_store_preview,
+        state.context_builder,
+        store_name or None,
+        private=bool(record and record.owner_member),
+        query_text=query,
+    )
+    return _redact_memory_field({"parts": [{"family": f, "text": t} for f, t in parts]})
+
+
 async def api_memory_context_preview(request: web.Request) -> web.Response:
-    """GET /api/memory/context-preview?q=... — preview what gets injected into prompts."""
+    """GET /api/memory/context-preview?q=... — preview what gets injected into prompts.
+
+    ``session_start.parts`` is the text the session-start build admits from this
+    store, with ``q`` as the session's first message (none when absent), as
+    ``{family, text}`` parts in prompt order (family ``memory``, ``lessons`` or
+    ``provider``); Test recall shows it. ``semantic_context`` and ``episodic_context``
+    are the store's own preview, kept for older readers.
+    """
+    state: DashboardState = request.app["state"]
     store, _store_name, refusal = await _vector_tier_for_request(
-        request, request.app["state"], "memory.context-preview"
+        request, state, "memory.context-preview"
     )
     if refusal is not None:
         return refusal
     query = request.query.get("q", "")[:500]
+    # Bounded so a busy embed pool cannot hold the request open. Not a recall
+    # deadline: that one also cuts the cold model load short, and the build a
+    # real session start runs waits for it.
+    try:
+        session_start = await asyncio.wait_for(
+            _session_start_preview(state, _store_name, request.query.get("q", "")),
+            timeout=_SESSION_START_PREVIEW_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {"error": "Memory recall timed out.", "code": "memory_recall_timeout"},
+            status=504,
+        )
     if store.algorithm_version == "v2":
         preview = await run_in_embed_pool(store.get_context_preview, query_text=query)
         return web.json_response(
@@ -1239,6 +1434,7 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
                 {
                     "semantic_context": preview["semantic_context"],
                     "episodic_context": preview["episodic_context"],
+                    "session_start": session_start,
                 }
             )
         )
@@ -1260,6 +1456,7 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
         {
             "semantic_context": semantic_ctx,
             "episodic_context": episodic_ctx,
+            "session_start": session_start,
         }
     )
 
@@ -1329,7 +1526,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         target_store = await asyncio.to_thread(store_of_session, state.conversation_log, key)
     except (ValueError, OSError):
         return web.json_response(
-            {"error": "The member memory binding is unavailable.", "code": "store_unavailable"},
+            {"error": "This conversation's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
     refusal = await require_private_memory_session(
@@ -1441,7 +1638,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         #
         # The extent the cap is scoped to needs the transcript's message total, and
         # reading it is blocking file IO — offload it rather than stalling the loop on
-        # a large transcript.
+        # a large transcript. The retry record's metadata-line read is offloaded too.
         _total = None
         if include_history:
             try:
@@ -1452,7 +1649,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 # No count means the extent test is skipped and the cap stands, which
                 # only ever refuses a turn — never spends one on an unverified premise.
                 logger.warning("Could not read message count for %s", key, exc_info=True)
-        if include_history and not state.consolidator.retry_eligible(key, message_count=_total):
+        if include_history and not await asyncio.to_thread(
+            state.consolidator.retry_eligible, key, message_count=_total
+        ):
             return web.json_response(
                 {
                     "error": "consolidation is in retry backoff for this session",
@@ -1460,6 +1659,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)
@@ -1515,8 +1717,8 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if store.algorithm_version == "v2":
         return web.json_response(
             {
-                "error": "Automatic episode promotion is not available for member memory. "
-                "Review and edit the member's records explicitly.",
+                "error": "Automatic episode promotion is not available for a bot's memory. "
+                "Review and edit the bot's records yourself.",
                 "code": "promotion_unavailable_for_member_memory",
             },
             status=400,
@@ -1544,19 +1746,41 @@ async def api_memory_promote(request: web.Request) -> web.Response:
 
 
 async def api_memory_graph(request: web.Request) -> web.Response:
-    """GET /api/memory/graph — return all memory as nodes + edges for graph visualization."""
+    """GET /api/memory/graph — the store named by ``?store=`` (a bot's memory), else
+    the GLOBAL store, as nodes + edges for graph visualization."""
     state: DashboardState = request.app["state"]
-    mem = _get_memory(state)
+    store, denial = await resolve_requested_memory_store(request, state, "graph.read")
+    if denial is not None:
+        return denial
+    try:
+        mem = await markdown_memory_for_store(state, store)
+    except (UnknownMemoryStore, OSError) as exc:
+        return _store_unavailable_response(store, exc)
+    vector = None
+    if store and mem.vector_store is None:
+        try:
+            vector = await vector_memory_for_store(state, store)
+        except (UnknownMemoryStore, OSError) as exc:
+            return _store_unavailable_response(store, exc)
+        if vector is None:
+            return _store_unavailable_response(store)
 
     try:
         partial: dict[str, bool] = {}
+        # The lessons file is Global memory's; a bot keeps its lessons in its own
+        # vector tier, which the graph reads first.
+        # Both reads stay off the event loop: the lessons file is parsed on a miss.
         nodes, edges = await asyncio.to_thread(
-            lambda: _build_memory_graph(mem, state.lessons.load_all(), partial)
+            lambda: _build_memory_graph(
+                mem, state.lessons.load_all() if not store else [], partial, vector
+            )
         )
 
         for n in nodes:
             n["label"] = _redact_memory_field(n["label"])
             n["title"] = _redact_memory_field(n["title"])
+            if "record" in n:
+                n["record"] = _redact_memory_field(n["record"])
 
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="memory_graph", outcome="success"
@@ -1574,17 +1798,23 @@ async def api_memory_graph(request: web.Request) -> web.Response:
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.memory_embeddings import (  # noqa: F401
         _MODEL_LOAD_TIMEOUT_SECS,
+        _PIP_OWN_LINE_STARTS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
+        _STORE_OPEN_TIMEOUT_SECS,
         _apply_embedding_model,
         _embedding_repair_status,
         _embedding_setup_status,
         _ensure_pip_available,
         _faiss_install_lock,
         _ollama_provider_refusal,
+        _open_unopened_stores,
+        _pip_reason_line,
+        _pip_verdict,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,
+        _unopened_store_rebuilt,
         _write_embed_model_config,
         api_memory_disable_embeddings,
         api_memory_embedding_model,
@@ -1652,6 +1882,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.memory_history_stamps import (  # noqa: F401
         is_history_day_header,
         is_history_stamp,
+    )
+    from kiro_crew.memory_record_facets import (  # noqa: F401
+        record_ref,
     )
     from kiro_crew.platform_compat import (  # noqa: F401
         isolated_python_argv,

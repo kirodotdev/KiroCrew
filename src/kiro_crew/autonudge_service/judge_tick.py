@@ -64,7 +64,8 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
 
     ``None`` means no judge applies, so the caller falls through to the typed probe
     path: ungated loops, opted-out ones, machines without the evidence scope, and a
-    loop under the default brief whose message names no target it can read.
+    loop under the default brief whose message names no target it can read, or only
+    sessions that are closed or deleted.
     Once the scope is granted, a GATED loop with no brief runs under
     :func:`~kiro_crew.autonudge_judge.default_spec`.
 
@@ -152,9 +153,26 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             return None
         logger.debug("AutoNudge: loop %s has a judge spec naming no usable target", loop.id)
         return False
+    gone_unread = 0
+    if brief_kind == judge.BRIEF_DEFAULT:
+        # The default brief reads around a session that is closed or deleted. Counted
+        # as unread on every tick, a gone session would fire until the loop ends,
+        # because it never comes back on its own. It counts once, on the tick that
+        # finds it gone while it still holds a read cursor, since nothing it wrote
+        # after that read can be read once it is gone. One only unreadable for now
+        # still fires.
+        gone = [t for t in targets_wanted if judge.is_session_target(t) and self._worker_closed(t)]
+        targets_wanted = [target for target in targets_wanted if target not in gone]
+        if not targets_wanted:
+            # Every session it would read is gone, so it has nothing to read, as above.
+            logger.debug("AutoNudge: loop %s names only sessions that are gone", loop.id)
+            return None
+        # The collector hands back no cursor for a target it was not given, so the
+        # verdict that commits this count also drops the gone session's cursor.
+        gone_unread = sum(1 for target in gone if target in loop.judge_cursors)
     verdict_trace: dict[str, Any] = {}
     try:
-        evidence, dropped, staged_cursors = await self._collect_judge_evidence(loop)
+        evidence, dropped, staged_cursors = await self._collect_judge_evidence(loop, targets_wanted)
     except Exception:
         logger.debug(
             "AutoNudge: judge evidence collection failed for loop %s -- firing as usual",
@@ -162,6 +180,7 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             exc_info=True,
         )
         return False
+    dropped += gone_unread
     # Minted before the call so the decision row and the label row that judges it
     # later carry the same key. Random, because the tick and the turn-complete hook
     # do not lock against each other and a restart between them must not reissue a
@@ -265,6 +284,7 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             # evidence it was given, and a loop whose duty is to act while its
             # subjects are quiet is invisible to it. Reset before the persist so
             # a restart cannot re-read a streak that was already spent.
+            streak = loop.judge_quiet_streak
             loop.judge_quiet_streak = 0
             # Owed exactly as a wake is owed. This branch FIRES, and the reset it
             # just persisted is what makes the loss silent: a refused delivery or a
@@ -287,7 +307,13 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             logger.info(
                 "AutoNudge: loop %s hit the judge quiet-streak floor after %d quiet verdicts",
                 loop.id,
-                floor,
+                streak,
+            )
+            # The notice is the one line that tells a reader why a turn did or did not
+            # go out, and this tick says quiet AND delivers: name the reason.
+            notice_text = (
+                f"{notice_text} \u00b7 delivering anyway: {streak} quiet verdicts in a row "
+                "reached the quiet-streak floor"
             )
         else:
             self._record_judge_verdict(
@@ -305,6 +331,10 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
                 # that spent its turn. Withdrawing the claim returns the row to the
                 # undecided state, where the fire path's own stamp confirms it.
                 self._withdraw_judge_suppression(loop)
+                notice_text = (
+                    f"{notice_text} \u00b7 delivering anyway: this quiet verdict could not "
+                    "be saved"
+                )
             else:
                 logger.debug("AutoNudge: loop %s judge quiet (%s)", loop.id, verdict.body)
                 answer = True

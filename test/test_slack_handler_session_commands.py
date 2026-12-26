@@ -375,7 +375,9 @@ class TestAutoTitleSlack:
             )
 
         assert not [
-            r for r in caplog.records if r.levelno >= logging.WARNING
+            r
+            for r in caplog.records
+            if r.name == auto_title.logger.name and r.levelno >= logging.WARNING
         ], "timeout must not warn"
         assert [
             r
@@ -399,8 +401,8 @@ class TestAutoTitleSlack:
             "C1",
             "sk2",
             None,
-            "hi",
-            "hello",
+            "review the deploy plan",
+            "on it",
             pin=_PRESENT_PIN,
         )
         title_actions = [a for a in slack.actions if a[0] == "set_thread_title"]

@@ -55,7 +55,7 @@ Non-goals:
 | `max_runtime_secs` | 86400 |
 | message | fixed gateway text: read the ledger compactly, verify `done` with `accept_eval.py`, answer `question` and `blocked` |
 
-The bounds pass `patrol_budget.py check`. The arm is create-only. A stopped row is left alone, with one exception: the gateway's own default patrol that the system stopped (its budget or cap ran out, the same `_stopped_row_is_replaceable` allowlist a directive re-arm uses) is replaced by a fresh default, because a new bind means new work. A person's stop of the default stays evidence. A refusal is logged at WARNING, and the bind still succeeds. The bind reply carries `patrol: armed | existing | refused | unsupported`, plus a `patrol_note` whenever no `work-ledger` watch is active after the bind, telling the conductor to arm its own `monitor_start` in the same turn. Section 9 widens the stopped-row exception and adds the create route.
+The bounds pass `patrol_budget.py check`. The arm is create-only. A stopped row is left alone, with one exception: the gateway's own default patrol that the system stopped (its budget or cap ran out, the same `_stopped_row_is_replaceable` allowlist a directive re-arm uses) is replaced by a fresh default, because a new bind means new work. A person's stop of the default stays evidence. A refusal is logged at WARNING, and the bind still succeeds. The bind reply carries `patrol: armed | existing | refused | unsupported`, plus a `patrol_note` whenever no `work-ledger` watch is active after the bind, telling the conductor to arm its own `monitor_start` in the same turn (after a kept stop, to arm none: section 9.3). Section 9 widens the stopped-row exception and adds the create route.
 
 **The agent's arm wins.** The default loop is stored with `default_patrol: true`. That tag is the one exception to create-only. ANY create-only arm of a loop that is not itself a default patrol displaces an ACTIVE default patrol instead of answering 409, even while its wake is in flight. That covers the conductor's own `monitor_start`, and equally a person's dashboard create or a channel arm on that slot: each is an explicit choice, and the default is only a fallback. The conductor's own `monitor_start` therefore replaces the default with its own message, exit condition and bounds, and starts its own cycle count. A stopped default patrol keeps the ordinary retained-row rules, so a person's stop of it stays evidence. One default never displaces another.
 
@@ -152,7 +152,7 @@ flowchart TD
 | `unsupported` | `no-ledger` | create from a ledger-less caller |
 | `unsupported` | `autonudge-disabled`, `session-cannot-host-loop` | no loop service, or no slot |
 
-Both routes return `patrol`, `patrol_reason` and, when the caller is not patrolled afterwards, `patrol_note`. With a ledger, patrolled means an active `work-ledger` watch. Without one, any active loop counts. Both MCP replies end with one line, `patrol=<outcome> (<reason>)`, then the note if any. A reply that lacks `patrol` reads `patrol=unknown` with the arm-yourself note, so a dispatch never looks patrolled when nothing says it is.
+Both routes return `patrol`, `patrol_reason` and, when the caller is not patrolled afterwards, `patrol_note`. With a ledger, patrolled means an active `work-ledger` watch. Without one, any active loop counts. Both MCP replies end with one line, `patrol=<outcome> (<reason>)`, then the note if any. A reply that lacks `patrol` reads `patrol=unknown` with the arm-yourself note, so a dispatch never looks patrolled when nothing says it is. After `refused (user-stopped)` the note says the loop was stopped and is kept, so the caller arms none and asks the user to resume or clear it in the goal popover: a re-arm over a kept stop is always refused.
 
 The goal-conductor skill's Patrol section gains one short paragraph, "dispatch means monitor". The member operating-mode block gains one clause: the gateway cannot arm a loop on this thread, so arm your own.
 
@@ -166,7 +166,7 @@ The goal-conductor skill's Patrol section gains one short paragraph, "dispatch m
 
 ### 9.5 How to undo it
 
-- **One loop, now.** `autonudge_stop` or the dashboard stop button on the session. That stop is a person's stop, so later dispatches leave it stopped and answer `refused (user-stopped)`.
+- **One loop, now.** Pause it from the session's goal popover. That pause is kept, so later dispatches leave it stopped, answer `refused (user-stopped)` and tell the conductor to arm none. The agent's own `autonudge_stop` removes the default patrol instead, so the next dispatch arms a fresh one.
 - **Use your own loop instead.** Call `monitor_start`. It replaces an active default patrol (section 3).
 - **The whole phase.** Revert the phase 2 implementation PR. Bind falls back to phase 1, and `session_create` arms and adds nothing. No stored data needs a migration: the arm writes ordinary loop rows, tagged `default_patrol`, that phase 1 already reads. This document then returns to `status: implemented` with this section marked withdrawn.
 

@@ -35,7 +35,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self.active_turn
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 
@@ -268,7 +268,7 @@ class FakeConvLog:
         self.titles: dict[str, str] = {}
         self.metadata: dict[str, dict] = {}
 
-    def append(self, key, role, text, agent=None, mid=None) -> None:
+    def append(self, key, role, text, agent=None, mid=None, ingested_images=()) -> None:
         self.appended.append((key, role, text))
 
     def set_title(self, key, title) -> None:

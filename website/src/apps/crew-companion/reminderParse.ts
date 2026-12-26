@@ -266,6 +266,8 @@ function findClock(lower: string): ClockHit | null {
     let hour = parseInt(m[2], 10)
     const minute = m[3] ? parseInt(m[3], 10) : 0
     if (hour > 23 || minute > 59) continue
+    // A 12-hour reading runs 1-12: "13pm" and "0am" are not times.
+    if (meridiem && (hour < 1 || hour > 12)) continue
 
     if (meridiem === 'pm' && hour < 12) hour += 12
     if (meridiem === 'am' && hour === 12) hour = 0
@@ -276,6 +278,15 @@ function findClock(lower: string): ClockHit | null {
     }
   }
   return null
+}
+
+/** "13pm" or "0am": a time was typed but it is not one, so it must not pass as no time. */
+function hasOutOfRangeMeridiem(lower: string): boolean {
+  for (const m of lower.matchAll(/\b(\d{1,2})(?::\d{2})?\s*(?:am|pm)\b/g)) {
+    const hour = parseInt(m[1], 10)
+    if (hour < 1 || hour > 12) return true
+  }
+  return false
 }
 
 function findTomorrow(lower: string): Span | null {
@@ -378,6 +389,13 @@ export function parseReminder(input: string, now: Date, fallbackText = 'Reminder
   if (tomorrowSpan) spans.push(tomorrowSpan)
 
   const text = cleanText(original, spans) || fallbackText
+
+  // A typed time that is not one ("13pm") must be corrected, whatever else the
+  // text schedules; no default, interval or delay may stand in for it. A valid
+  // clock in the same text wins ("at 9am ... iPhone 13 PM").
+  if (!findClock(masked.join('')) && hasOutOfRangeMeridiem(masked.join(''))) {
+    return { text, fireAt: null, recurrence: null, needsSchedule: true }
+  }
 
   // "buy milk tomorrow" names a day but no time — a bare `tomorrow` is a one-time
   // reminder at a conventional morning hour rather than an unschedulable input.

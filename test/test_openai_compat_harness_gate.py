@@ -15,7 +15,12 @@ import pytest
 from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
 from chat_test_helpers import pin_harness_choice
 
-from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.openai_compat import api_completions
@@ -81,7 +86,8 @@ async def test_a_signed_out_kiro_cli_refuses_only_a_turn_that_runs_on_it(
 
     assert got == status, payload
     if status == 503:
-        assert payload["error"]["code"] == "kiro_prerequisite_required"
+        # A stored Kiro CLI choice runs on KAS, which Crew's own sign-in serves.
+        assert payload["error"]["code"] == "kas_turn_refused"
         assert payload["error"]["type"] == "service_unavailable_error"
         # A refused request leaves no slot behind.
         assert not [k for k in state._slots if k == "s1" or k.startswith("oai-")]
@@ -111,19 +117,22 @@ def test_the_endpoint_keeps_its_caller_auth() -> None:
 
 @pytest.mark.asyncio
 async def test_a_turn_started_during_the_probe_answers_busy(state) -> None:
-    _pin_applied(state, ACP_BACKEND_KIRO)
+    _pin_applied(state, ACP_BACKEND_KAS)
     slot = state.get_or_create_slot("s1")
 
-    class _ReadyAfterAnotherTurnStarted(KiroPrerequisiteService):
-        async def verified_ready(self, *, max_age_secs: float) -> bool:
-            del max_age_secs
-            slot._turn_admission_reserved = True
-            return True
+    async def _ready_after_another_turn_started(*_a, **_k):
+        slot._turn_admission_reserved = True
+        return None
 
     request = _request(state, {"model": "vanellope", "messages": _MESSAGES, "id": "s1"})
-    request.app["kiro_prerequisite_service"] = object.__new__(_ReadyAfterAnotherTurnStarted)
     run_chat = AsyncMock()
-    with patch("kiro_crew.dashboard.openai_compat._run_chat", new=run_chat):
+    with (
+        patch("kiro_crew.dashboard.openai_compat._run_chat", new=run_chat),
+        patch(
+            "kiro_crew.dashboard.openai_compat.reject_if_kiro_unverified",
+            new=_ready_after_another_turn_started,
+        ),
+    ):
         resp = await api_completions(request)
 
     assert resp.status == 409
@@ -133,19 +142,20 @@ async def test_a_turn_started_during_the_probe_answers_busy(state) -> None:
 
 @pytest.mark.asyncio
 async def test_a_refusal_keeps_a_new_slot_another_send_took_up_during_the_probe(state) -> None:
-    _pin_applied(state, ACP_BACKEND_KIRO)
+    from aiohttp import web
 
-    class _SignedOutAfterAnotherSend(KiroPrerequisiteService):
-        async def verified_ready(self, *, max_age_secs: float) -> bool:
-            del max_age_secs
-            state._slots["s1"].append("user", "sent from the dashboard")
-            return False
+    _pin_applied(state, ACP_BACKEND_KAS)
 
-    _SignedOutAfterAnotherSend._status = PrerequisiteStatus(platform="Linux")
+    async def _refused_after_another_send(*_a, **_k):
+        state._slots["s1"].append("user", "sent from the dashboard")
+        return web.json_response({"error": "no", "code": "kas_turn_refused"}, status=503)
+
     request = _request(state, {"model": "vanellope", "messages": _MESSAGES, "id": "s1"})
-    request.app["kiro_prerequisite_service"] = object.__new__(_SignedOutAfterAnotherSend)
-
-    resp = await api_completions(request)
+    with patch(
+        "kiro_crew.dashboard.openai_compat.reject_if_kiro_unverified",
+        new=_refused_after_another_send,
+    ):
+        resp = await api_completions(request)
 
     assert resp.status == 503
     assert "s1" in state._slots
@@ -182,19 +192,22 @@ async def test_a_live_provider_names_the_harness_the_turn_reuses(
 
 @pytest.mark.asyncio
 async def test_a_slot_closed_during_the_probe_is_not_run(state) -> None:
-    _pin_applied(state, ACP_BACKEND_KIRO)
+    _pin_applied(state, ACP_BACKEND_KAS)
     state.get_or_create_slot("s1")
 
-    class _ReadyAfterTheSlotClosed(KiroPrerequisiteService):
-        async def verified_ready(self, *, max_age_secs: float) -> bool:
-            del max_age_secs
-            state._slots.pop("s1")
-            return True
+    async def _ready_after_the_slot_closed(*_a, **_k):
+        state._slots.pop("s1")
+        return None
 
     request = _request(state, {"model": "vanellope", "messages": _MESSAGES, "id": "s1"})
-    request.app["kiro_prerequisite_service"] = object.__new__(_ReadyAfterTheSlotClosed)
     run_chat = AsyncMock()
-    with patch("kiro_crew.dashboard.openai_compat._run_chat", new=run_chat):
+    with (
+        patch("kiro_crew.dashboard.openai_compat._run_chat", new=run_chat),
+        patch(
+            "kiro_crew.dashboard.openai_compat.reject_if_kiro_unverified",
+            new=_ready_after_the_slot_closed,
+        ),
+    ):
         resp = await api_completions(request)
 
     assert resp.status == 404
@@ -228,3 +241,25 @@ async def test_a_kas_turn_refusal_keeps_its_own_code_and_message(state) -> None:
     assert got == 503
     assert payload["error"]["code"] == KAS_TURN_REFUSED_CODE
     assert payload["error"]["message"] == "Chats on this computer won't start."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named_slot", [False, True])
+async def test_a_signed_out_kiro_cli_never_refuses_a_kas_completion(state, named_slot) -> None:
+    """Every KAS turn runs Kiro Crew's own engine on Kiro Crew's own sign-in, so
+    kiro-cli's sign-in is not asked once the engine is installed."""
+    _pin_applied(state, ACP_BACKEND_KAS)
+    body = {"model": "vanellope", "messages": _MESSAGES}
+    if named_slot:
+        body["id"] = "s1"
+
+    with (
+        patch("kiro_crew.agent_sdk.kas_bundle.installed_bundle", return_value=object()),
+        patch("kiro_crew.auth.bridge.default_token_store"),
+        patch("kiro_crew.auth.provider.KasAuthProvider") as provider,
+    ):
+        provider.return_value.current = AsyncMock(return_value=object())
+        got, payload = await _complete(state, body)
+
+    assert got == 200, payload
+    assert payload["choices"][0]["message"]["content"] == "hi"

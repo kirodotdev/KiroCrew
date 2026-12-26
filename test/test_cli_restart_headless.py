@@ -4,6 +4,7 @@ import argparse
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -93,6 +94,13 @@ def restart(monkeypatch, tmp_path, holder):
         cli_server.platform_compat, "find_listening_pids", lambda port: [UNALLOCATABLE_PID]
     )
     monkeypatch.setattr(cli_server, "_wait_for_pids_exit", lambda *a, **kw: [])
+    # These tests pin the stop-and-spawn path, which a gateway that cannot restart
+    # in place reaches; the in-place restart is pinned in test_cli_restart_in_place.py.
+    # ``_restart`` imports that module when it runs, so a stand-in that declines is
+    # what it finds, and this file needs no import of the module itself.
+    declines = types.ModuleType("kiro_crew.cli_restart_in_place")
+    declines.restart_in_place = lambda port, *, headless: False  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kiro_crew.cli_restart_in_place", declines)
     # ``_refuse_if_lock_held`` is the real one: this home (``tmp_path``) has no
     # ``gateway.lock`` holder once the faked stop returns, as after a real stop.
     monkeypatch.setattr(cli_server, "_wait_gateway_ready", lambda *a: (cli_server._READY_OK, None))
@@ -364,6 +372,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     lock_cls = MagicMock()
     held = MagicMock()
     held.release.side_effect = lambda: order.append("release")
+    failure = RuntimeError("gateway run failed")
 
     def acquire():
         order.append("acquire")
@@ -372,7 +381,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     def run(*args, **kwargs):
         order.append("run")
         if run_fails:
-            raise RuntimeError("gateway run failed")
+            raise failure
 
     lock_cls.return_value.acquire.side_effect = acquire
     monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway"])
@@ -380,18 +389,49 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
         patch("kiro_crew.cli.GatewayLock", lock_cls),
         patch("kiro_crew.cli_server._gateway"),
         patch("kiro_crew.cli.asyncio.run", side_effect=run),
-        patch("kiro_crew.cli.faulthandler.enable"),
+        patch("faulthandler.enable"),
     ):
         from kiro_crew.cli import main
 
         try:
             main()
-        except (SystemExit, RuntimeError):
-            pass
+        except RuntimeError as exc:
+            # Only the fake run's own failure, by identity. Any other error, a
+            # SystemExit or a RuntimeError before the lock included, fails the test
+            # as itself instead of as an empty ``order``.
+            if exc is not failure:
+                raise
         finally:
             _stop_log_queue_listener()
 
     assert order == ["acquire", "run", "release"]
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "run_fails"),
+    [
+        ("_install_child_watcher", SystemExit(0), True),
+        ("_install_child_watcher", SystemExit("refused before the lock"), True),
+        ("_install_child_watcher", RuntimeError("gateway run failed"), True),
+        ("_sign_in_after_refusal", RuntimeError("failed after the release"), False),
+    ],
+    ids=["exit-0", "exit-with-a-message", "the-run-failure-text", "after-the-release"],
+)
+def test_any_other_error_fails_the_home_lock_check_as_itself(monkeypatch, step, error, run_fails):
+    """Positive control: only the fake run's own failure is absorbed by the check above.
+
+    ``_install_child_watcher`` is the last step before the lock is taken and
+    ``_sign_in_after_refusal`` the first after it is released, so a start that never
+    reached the lock, or failed after it, is reported by its own error.
+    """
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, step, fail)
+    with pytest.raises(type(error)) as raised:
+        test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
+    assert raised.value is error
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
@@ -462,19 +502,35 @@ def test_restart_access_output(restart, holder, monkeypatch, capsys, terminal, h
         assert output.out == headline + "\n🔑 Sign in: run kirocrew token for a sign-in link\n"
 
 
-def test_service_restart_reads_no_argv(restart, holder, monkeypatch, capsys):
-    """The unit's own command line starts the replacement, so nothing is read."""
+@pytest.mark.parametrize("unit_headless", [True, False, None])
+def test_service_restart_reads_no_argv(restart, holder, monkeypatch, capsys, unit_headless):
+    """The unit's own command line starts the replacement, so no process is read.
+
+    The line printed after it follows the service's start command: a headless
+    one names the API and the credential command, never a sign-in link. One
+    that cannot be read says the mode is unknown, then prints the ordinary line.
+    """
     monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 7000)
     monkeypatch.setattr(cli_server.sys.stdout, "isatty", lambda: False)
     monkeypatch.setattr(cli_server.service_controller, "restart_service", lambda: True)
-    holder.argv = ["kirocrew", "gateway", "--headless"]
+    monkeypatch.setattr(
+        cli_server.service_controller, "restarted_headless", lambda report: unit_headless
+    )
+    # The live process says the opposite of the unit: it is not what is read.
+    holder.argv = ["kirocrew", "gateway", *([] if unit_headless else ["--headless"])]
     cli_server._restart(None)
     assert holder.reads == []
     restart[0].assert_not_called()
     restart[1].assert_not_called()
-    assert capsys.readouterr().out == (
-        "✅ Restarted kirocrew service.\n\n🔑 Sign in: run kirocrew token for a sign-in link\n"
+    access = (
+        "👻 Headless: API on http://127.0.0.1:7000/v1\n"
+        "   Credential for a Crew API client: kirocrew token --bearer --port 7000\n"
+        if unit_headless
+        else "\n🔑 Sign in: run kirocrew token for a sign-in link\n"
     )
+    if unit_headless is None:
+        access = "   mode: unknown (the service's start command could not be read)\n" + access
+    assert capsys.readouterr().out == "✅ Restarted kirocrew service.\n" + access
 
 
 @pytest.mark.parametrize("headless", [True, False])
@@ -501,7 +557,7 @@ def test_restart_timeout_names_the_served_surface(restart, holder, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_dev_fleet_foreground_restart_keeps_headless(restart, holder, monkeypatch):
-    from kiro_crew.apps.builtins.dev_fleet.gateway_service import ForegroundBackend
+    from kiro_crew.service.gateway_backends import ForegroundBackend
 
     holder.argv = ["kirocrew", "gateway", "--headless"]
     monkeypatch.setattr(ForegroundBackend, "_usable_launcher", staticmethod(lambda path: path))

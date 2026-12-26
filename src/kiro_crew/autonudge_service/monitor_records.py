@@ -23,8 +23,9 @@ import time
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Awaitable, Callable, Iterator
+from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
+from kiro_crew import autonudge_stop_log
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -34,6 +35,7 @@ from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
     _MIN_IDLE_SECS,
     SERVICE_SHUTTING_DOWN_MESSAGE,
+    SLOT_TAKEN,
     MonitorCredentialFollowUpFailed,
     MonitorCredentialRollbackFailed,
     MonitorUpdateConflict,
@@ -42,6 +44,7 @@ from kiro_crew.autonudge_service.model import (
     NudgeLoop,
     _MutationAdmission,
     _stopped_row_is_replaceable,
+    keep_monitor_budget_awake,
     new_goal_token,
     terminal_notification_delivery_matches,
 )
@@ -54,10 +57,18 @@ from kiro_crew.autonudge_service.timers import (
     _drained_bookkeeping,
     _run_admitted_transaction,
 )
+from kiro_crew.monitoring.also_wake import (
+    apply_also_wake_results,
+    claim_also_wake,
+    normalize_also_wake_on,
+    release_undelivered_also_wake,
+    replace_also_wake_on,
+)
 from kiro_crew.monitoring.decision import (
     decide_monitor,
     monitor_budget_reason,
     monitor_stall_reason,
+    monitor_supplemental_stop_reason,
     stamp_monitor_alerted,
 )
 from kiro_crew.monitoring.github_provider_errors import is_unattempted_probe
@@ -65,7 +76,11 @@ from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MONITOR_BUSY_RETRY_SECS,
     MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS,
+    MONITOR_REARM_RECORD_UNSAVED,
+    MONITOR_REPLACE_IN_FLIGHT,
+    MONITOR_RETARGET_IN_FLIGHT,
     MONITOR_STATE_VERSION,
+    MONITOR_STOP_AGENT,
     MONITOR_STOP_APPROVAL_STALL,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
     MONITOR_STOP_SESSION_CLOSE,
@@ -82,6 +97,7 @@ from kiro_crew.monitoring.models import (
     MonitorProbeResult,
     MonitorState,
     MonitorVerdict,
+    agent_stop_admits_rearm,
 )
 from kiro_crew.monitoring.registry import kind_supports_objective
 
@@ -129,6 +145,7 @@ async def add_monitor(
     budgets: MonitorBudgets,
     wake_instructions: str = "",
     wake_on_terminal: bool = False,
+    also_wake_on: Sequence[str] = (),
     now: float | None = None,
     replace_existing: bool = True,
     replace_stopped: bool = False,
@@ -157,6 +174,7 @@ async def add_monitor(
             budgets=budgets,
             wake_instructions=wake_instructions,
             wake_on_terminal=wake_on_terminal,
+            also_wake_on=also_wake_on,
             now=now,
             replace_existing=replace_existing,
             replace_stopped=replace_stopped,
@@ -174,11 +192,25 @@ async def add_monitor(
 
     def _finish(t: "asyncio.Task[NudgeLoop]") -> None:
         self._inflight_adds.discard(t)
-        if not t.cancelled() and t.exception() is not None:
-            logger.warning("detached structured monitor add failed", exc_info=t.exception())
+        if t.cancelled():
+            return
+        exc = t.exception()
+        # An occupied slot is the 409 a waiting caller already holds, so it is an
+        # answer rather than a fault. A cancelled caller never sees it, so it is logged.
+        answered = (
+            isinstance(exc, MonitorUpdateConflict)
+            and str(exc) == SLOT_TAKEN
+            and not outer.cancelled()
+        )
+        if exc is None or answered:
+            return
+        logger.warning("detached structured monitor add failed", exc_info=exc)
 
+    # Registered before the shield's own callback, so it runs while ``outer`` still
+    # shows whether the caller was cancelled.
     inner.add_done_callback(_finish)
-    return await asyncio.shield(inner)
+    outer = asyncio.shield(inner)
+    return await outer
 
 
 async def _add_monitor_locked(
@@ -192,6 +224,7 @@ async def _add_monitor_locked(
     budgets: MonitorBudgets,
     wake_instructions: str,
     wake_on_terminal: bool = False,
+    also_wake_on: Sequence[str] = (),
     now: float | None,
     replace_existing: bool,
     replace_stopped: bool = False,
@@ -246,7 +279,7 @@ async def _add_monitor_locked(
                     and not displaces_default
                     and (existing.active or not replace_stopped)
                 ):
-                    raise MonitorUpdateConflict("session already has an automation")
+                    raise MonitorUpdateConflict(SLOT_TAKEN)
                 existing_monitor = existing.monitor
                 if (
                     not replace_existing
@@ -265,10 +298,17 @@ async def _add_monitor_locked(
                     and replace_stopped
                     and not displaces_default
                     and not _stopped_row_is_replaceable(existing)
+                    and not (
+                        existing_monitor is not None
+                        and agent_stop_admits_rearm(
+                            existing_monitor.outcome, existing_monitor.stopped_reason
+                        )
+                    )
                 ):
                     # Same owner ruling as the legacy add: consumer-recorded
                     # stops (USER_STOP, SESSION_CLOSE, tombstones) are
-                    # evidence, never displaced by a re-arm.
+                    # evidence, never displaced by a re-arm. The one exception
+                    # is a stop the session's own agent made (``agent_stop``).
                     raise MonitorUpdateConflict(
                         "the session's stopped automation is retained as evidence "
                         "and is not replaceable by a re-arm; its owner must clear "
@@ -279,9 +319,21 @@ async def _add_monitor_locked(
                     and existing_monitor.wake_in_flight
                     and not displaces_default
                 ):
-                    raise MonitorUpdateConflict(
-                        "existing monitor cannot be replaced while a wake is in flight"
+                    raise MonitorUpdateConflict(MONITOR_REPLACE_IN_FLIGHT)
+                if (
+                    not replace_existing
+                    and replace_stopped
+                    and not displaces_default
+                    and not _stopped_row_is_replaceable(existing)
+                    and not await asyncio.to_thread(
+                        autonudge_stop_log.keep_replaced_stop,
+                        self._store.path.parent,
+                        self._serialize_loop(existing),
                     )
+                ):
+                    # The agent_stop row reaches here only: every other kept stop
+                    # was refused above. Its record is in the stop file first.
+                    raise MonitorUpdateConflict(MONITOR_REARM_RECORD_UNSAVED)
             due = created + cadence
             # Refused HERE rather than discovered later. This is the one place a
             # caller-supplied kind reaches persistence, and a monitor stored under
@@ -290,6 +342,7 @@ async def _add_monitor_locked(
             if not kind_supports_objective(kind, objective):
                 raise ValueError(f"no monitored kind {kind!r} supports objective {objective!r}")
             validate_runtime_secs(budgets.max_runtime_secs)
+            extras = normalize_also_wake_on(kind, target, also_wake_on) if also_wake_on else []
             monitor = MonitorState(
                 kind=kind,
                 target=target,
@@ -300,8 +353,10 @@ async def _add_monitor_locked(
                 cadence_secs=cadence,
                 wake_instructions=wake_instructions,
                 wake_on_terminal=wake_on_terminal,
+                also_wake_on=extras,
                 next_probe_at=due,
             )
+            keep_monitor_budget_awake(monitor)
             loop = NudgeLoop(
                 id=self._mint_loop_id(loop_id),
                 slot_key=slot_key,
@@ -500,11 +555,16 @@ async def apply_monitor_probe(
     *,
     now: float,
     config_generation: int,
+    also_wake_results: Mapping[str, MonitorProbeResult] | None = None,
 ) -> MonitorVerdict:
     """Persist one probe decision and any wake claim as one transition.
 
     A refusal that never reaches the decision engine carries no entries: no
     observation was judged, so the verdict has nothing to name.
+
+    *also_wake_results* are this tick's reads of the open extras. They are folded
+    before the decision, and an extra owing a wake takes the tick's one wake only
+    when the target's own decision neither woke nor stopped.
     """
     async with self._lock:
         loop = self._loops.get(monitor_id)
@@ -520,6 +580,7 @@ async def apply_monitor_probe(
         elif state.wake_in_flight:
             return MonitorVerdict(decision=MonitorDecision.NO_CHANGE)
         else:
+            apply_also_wake_results(staged_state, also_wake_results or {}, now=now)
             verdict = decide_monitor(staged_state, result.observation, now=now)
             decision = verdict.decision
             staged_state.probe_count += 1
@@ -583,10 +644,16 @@ async def apply_monitor_probe(
                 )
                 staged_state.stopped_reason = (
                     monitor_stall_reason(staged_state, now=now)
+                    or monitor_supplemental_stop_reason(observation)
                     or observation.reason_code
                     or "monitor_blocked"
                 )
                 staged_state.stopped_at = now
+            if claim_also_wake(staged_state, decision):
+                verdict = MonitorVerdict(
+                    decision=MonitorDecision.WAKE_ACTIONABLE, entries=verdict.entries
+                )
+                self._set_monitor_deadline(staged, 0.0)
         # Every probe advances durable inspection state and the next
         # deadline. Persist before publishing so a restart cannot restore
         # an overdue schedule and repeat an unchanged probe early.
@@ -595,6 +662,19 @@ async def apply_monitor_probe(
             self._sync_terminal_completion_timer(loop)
     self._emit("updated", loop)
     return verdict
+
+
+async def align_monitor_budget_clock(self: AutoNudgeService, monitor_id: str) -> None:
+    """Credit a suspend or a wall-clock step back to a watch before its tick reads the budget.
+
+    Under the service lock, so a transition that staged a copy of the watch before
+    the move cannot publish the old ``created_ts`` over it.
+    """
+    async with self._lock:
+        loop = self._loops.get(monitor_id)
+        state = loop.monitor if loop is not None else None
+        if state is not None and state.outcome is None:
+            keep_monitor_budget_awake(state)
 
 
 async def stop_monitor_if_budget_exhausted(
@@ -636,8 +716,13 @@ async def stop_monitor(
     *,
     now: float | None = None,
     user_reason: str = "",
+    by_agent: bool = False,
 ) -> NudgeLoop | None:
-    """Retain a structured record with a durable user-stop outcome."""
+    """Retain a structured record with a durable user-stop outcome.
+
+    *by_agent* marks a stop the session's own agent asked for through its stop
+    tool; a dashboard stop leaves it False.
+    """
     admission = self._admit_mutation()
     return await _run_admitted_transaction(
         self,
@@ -645,6 +730,7 @@ async def stop_monitor(
             monitor_id,
             now=now,
             user_reason=user_reason,
+            by_agent=by_agent,
             admission=admission,
         ),
         cancel_callback_on_exit=True,
@@ -659,6 +745,7 @@ async def _stop_monitor_admitted(
     *,
     now: float | None,
     user_reason: str,
+    by_agent: bool = False,
     admission: _MutationAdmission,
 ) -> NudgeLoop | None:
     """The user-stop transaction ``stop_monitor`` owns once admitted."""
@@ -670,17 +757,34 @@ async def _stop_monitor_admitted(
             if loop is None or state is None:
                 return None
             if state.outcome is not None:
-                return loop
-            stopped = deepcopy(loop)
-            self._apply_monitor_user_stop(stopped, stopped_at=stopped_at)
-            assert stopped.monitor is not None
-            stopped.monitor.user_stop_reason = user_reason
-            # Keep the live state and timer untouched until the terminal
-            # snapshot is durable. A failed write must leave memory matching
-            # the still-active record on disk so restart cannot resurrect work
-            # the current process already considers stopped.
-            await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
-            self._sync_terminal_completion_timer(loop)
+                if (
+                    by_agent
+                    or state.outcome is not MonitorOutcome.USER_STOP
+                    or state.stopped_reason != MONITOR_STOP_AGENT
+                ):
+                    return loop
+                # A person's stop takes precedence over an earlier agent stop.
+                stopped = deepcopy(loop)
+                assert stopped.monitor is not None
+                stopped.monitor.stopped_reason = MONITOR_STOP_USER
+                await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
+            else:
+                stopped = deepcopy(loop)
+                # Only a LIVE watch takes the agent's reason: a row a person paused is
+                # inactive already, and the agent's stop must not change who stopped it.
+                self._apply_monitor_user_stop(
+                    stopped,
+                    stopped_at=stopped_at,
+                    reason=MONITOR_STOP_AGENT if by_agent and loop.active else MONITOR_STOP_USER,
+                )
+                assert stopped.monitor is not None
+                stopped.monitor.user_stop_reason = user_reason
+                # Keep the live state and timer untouched until the terminal
+                # snapshot is durable. A failed write must leave memory matching
+                # the still-active record on disk so restart cannot resurrect work
+                # the current process already considers stopped.
+                await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
+                self._sync_terminal_completion_timer(loop)
         self._emit("updated", loop)
         return loop
 
@@ -797,9 +901,16 @@ async def update_monitor(
     budget_patch: dict[str, int] | None = None,
     wake_instructions: str | None = None,
     creation_surface: MonitorCreationSurface | None = None,
+    also_wake_on: Sequence[str] | None = None,
     _prior_snapshot_out: list[NudgeLoop] | None = None,
 ) -> NudgeLoop | None:
-    """Patch an active structured record without implicit revival."""
+    """Patch an active structured record without implicit revival.
+
+    ``also_wake_on`` REPLACES the extras list (``[]`` clears it) and is allowed
+    while a wake is in flight: it touches neither ``last_wake_fingerprint`` nor
+    ``wake_in_flight``, and bumps ``config_generation`` so a racing probe is
+    declined. A retarget onto a listed extra drops that entry.
+    """
     admission = self._admit_mutation(
         allow_multiple_persistence=_MONITOR_UPDATE_POST_COMMIT.get() is not None
     )
@@ -814,6 +925,7 @@ async def update_monitor(
             budget_patch=budget_patch,
             wake_instructions=wake_instructions,
             creation_surface=creation_surface,
+            also_wake_on=also_wake_on,
             _prior_snapshot_out=_prior_snapshot_out,
             admission=admission,
         ),
@@ -840,6 +952,7 @@ async def _update_monitor_admitted(
     budget_patch: dict[str, int] | None,
     wake_instructions: str | None,
     creation_surface: MonitorCreationSurface | None,
+    also_wake_on: Sequence[str] | None,
     _prior_snapshot_out: list[NudgeLoop] | None,
     admission: _MutationAdmission,
 ) -> NudgeLoop | None:
@@ -856,9 +969,7 @@ async def _update_monitor_admitted(
                 objective is not None and objective != state.objective
             )
             if reset_baseline and state.wake_in_flight:
-                raise MonitorUpdateConflict(
-                    "target or objective cannot change while a wake is in flight"
-                )
+                raise MonitorUpdateConflict(MONITOR_RETARGET_IN_FLIGHT)
             prior = deepcopy(loop)
             if _prior_snapshot_out is not None:
                 _prior_snapshot_out.append(deepcopy(prior))
@@ -910,7 +1021,18 @@ async def _update_monitor_admitted(
                 validate_runtime_secs(staged_state.budgets.max_runtime_secs)
             if wake_instructions is not None:
                 staged_state.wake_instructions = wake_instructions
+            extras = staged_state.also_wake_on
+            if also_wake_on is not None:
+                extras = normalize_also_wake_on(
+                    staged_state.kind, staged_state.target, also_wake_on
+                )
+            extras_changed = replace_also_wake_on(
+                staged_state, [extra for extra in extras if extra != staged_state.target]
+            )
+            if extras_changed and not reset_baseline:
+                staged_state.config_generation += 1
             if reset_baseline:
+                staged_state.also_wake_claim = {}
                 staged_state.config_generation += 1
                 staged_state.last_observation = {}
                 staged_state.last_observation_status = None
@@ -1137,6 +1259,8 @@ async def _record_monitor_turn_completion_admitted(
             or state.last_wake_fingerprint != completion.fingerprint
         ):
             return
+        if state.outcome is None:
+            keep_monitor_budget_awake(state)
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
@@ -1149,6 +1273,7 @@ async def _record_monitor_turn_completion_admitted(
             staged_state.wake_count += 1
         staged_state.wake_in_flight = False
         staged_state.wake_delivery = None
+        staged_state.also_wake_claim = {}
         staged_state.completion_evidence_deadline = 0.0
         staged_state.last_completion_fingerprint = completion.fingerprint
         staged_state.last_completion_disposition = disposition
@@ -1209,7 +1334,13 @@ def _apply_monitor_budget_stop(
     state.stopped_at = stopped_at
 
 
-def _apply_monitor_user_stop(self: AutoNudgeService, loop: NudgeLoop, *, stopped_at: float) -> None:
+def _apply_monitor_user_stop(
+    self: AutoNudgeService,
+    loop: NudgeLoop,
+    *,
+    stopped_at: float,
+    reason: str = MONITOR_STOP_USER,
+) -> None:
     """Apply a user stop after its replacement snapshot is durable."""
     state = loop.monitor
     if state is None:
@@ -1217,7 +1348,7 @@ def _apply_monitor_user_stop(self: AutoNudgeService, loop: NudgeLoop, *, stopped
     loop.active = False
     self._retain_accepted_terminal_completion(loop, stopped_at=stopped_at)
     state.outcome = MonitorOutcome.USER_STOP
-    state.stopped_reason = MONITOR_STOP_USER
+    state.stopped_reason = reason
     state.stopped_at = stopped_at
 
 
@@ -1237,6 +1368,7 @@ def _retain_accepted_terminal_completion(
     )
     if not accepted:
         self._accepted_monitor_turns.pop(loop.id, None)
+        release_undelivered_also_wake(state)
         state.wake_in_flight = False
         state.wake_delivery = None
         state.completion_evidence_deadline = 0.0
@@ -1301,6 +1433,7 @@ async def record_monitor_dispatch_failure(
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
+        release_undelivered_also_wake(staged_state)
         staged_state.wake_in_flight = False
         staged_state.completion_evidence_deadline = 0.0
         staged_state.wake_delivery = MonitorDispatchResult.UNAVAILABLE
@@ -1489,6 +1622,7 @@ async def record_monitor_completion_evidence_unavailable(
         assert staged_state is not None
         staged_state.wake_in_flight = False
         staged_state.wake_delivery = None
+        staged_state.also_wake_claim = {}
         staged_state.completion_evidence_deadline = 0.0
         if not terminal:
             staged.active = False
@@ -1510,6 +1644,7 @@ async def _deactivate_unwired_monitor(self: AutoNudgeService, loop_id: str) -> N
         staged = deepcopy(loop)
         staged.active = False
         assert staged.monitor is not None
+        release_undelivered_also_wake(staged.monitor)
         staged.monitor.wake_in_flight = False
         staged.monitor.wake_delivery = None
         staged.monitor.completion_evidence_deadline = 0.0

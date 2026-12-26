@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -391,12 +392,21 @@ def test_validate_refuses_a_unc_path_before_resolving_it(monkeypatch, unc):
     import kiro_crew.dashboard.chat_folders as cf
 
     touched = MagicMock()
+    monkeypatch.setattr(cf, "os", SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(cf, "validate_file_path", touched)
     monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: False)
     resolved, err = _validate_steering_dirs([unc])
     assert resolved == []
     assert err and "UNC" in err
     touched.assert_not_called()
+
+
+@_needs_pinned_walk
+@pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash names a host on Windows")
+def test_validate_accepts_a_local_dir_spelled_with_a_doubled_leading_slash(tmp_path):
+    """Off Windows ``//home/x`` is the local ``/home/x`` and names no host."""
+    resolved, err = _validate_steering_dirs(["/" + str(tmp_path)])
+    assert (resolved, err) == ([str(tmp_path.resolve())], None)
 
 
 @_needs_pinned_walk
@@ -702,12 +712,16 @@ def _state(folders: list[dict[str, Any]]) -> DashboardState:
 
 
 def _make_app(state: DashboardState) -> web.Application:
+    # The owner's own dashboard session: only the owner or a teammate may
+    # declare steering (a non-owner session is refused by the owner gate).
+    state.owner_id = "U0OWNER"
     app = web.Application()
     app["state"] = state
 
     @web.middleware
     async def _publish_app(request: web.Request, handler: Any) -> Any:
         request["app"] = ""
+        request["user"] = "U0OWNER"
         return await handler(request)
 
     app.middlewares.append(_publish_app)

@@ -53,7 +53,7 @@ from security_path_resolve_bounded_helpers import (  # noqa: F401 -- the autouse
 
 import kiro_crew.executors as ex
 from kiro_crew import security
-from kiro_crew.agent_sdk import host_auth
+from kiro_crew.security import paths_targets
 from kiro_crew.subprocess_pool import OP_REALPATH_MANY, SubprocessPoolTimeout
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import wait_until
@@ -557,6 +557,35 @@ def test_unc_paths_are_never_probed_on_windows(monkeypatch) -> None:
         assert stalled.calls == []
     finally:
         stalled.release.set()
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "\\\\\\server\\share\\f.txt",
+        "\\\\\\\\server\\share\\f.txt",
+        "///server/share/f.txt",
+        "\\/\\server\\share\\f.txt",
+    ],
+)
+def test_extra_leading_separators_are_unc_and_never_probed_on_windows(monkeypatch, token) -> None:
+    # ``is_unc_shape`` calls any text with two or more leading separators a share, so the
+    # resolver must skip it too rather than hand it to ``realpath``.
+    monkeypatch.setattr(security, "_ON_WINDOWS", True)
+    stalled = _StalledResolver()
+    monkeypatch.setattr(security, "_resolved_spellings", stalled)
+    try:
+        assert security._is_unc_path(token)
+        assert security._candidate_forms(token) == {os.path.normpath(token), token}
+        assert stalled.calls == []
+    finally:
+        stalled.release.set()
+
+
+def test_drive_and_separator_only_paths_are_not_unc() -> None:
+    assert not security._is_unc_path("C:\\x")
+    assert not security._is_unc_path("\\x")
+    assert not security._is_unc_path("\\\\\\")
 
 
 def test_repeated_stalls_back_off_exponentially_and_recovery_resets(monkeypatch) -> None:
@@ -1124,7 +1153,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
     assert pool.waits[6] < 2.0, "the seventh's budget must be clamped by the exhausted allowance"
 
 
-# ---------------------------------------------------------------------------
 # The TARGET anchors -- $HOME, the override roots and the keystone leaves --
 # are the other half of every gate, and until the change these tests pin they
 # were still ``realpath``'d inline on the event loop.  Field report (Windows,
@@ -1138,7 +1166,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
 # canonically, within the budget; anything else refuses.  Three weaker
 # fallbacks each leave the fence open -- lexical spellings, a UNC skip, and
 # serving the previous canonical resolution -- and are pinned shut below.
-# ---------------------------------------------------------------------------
 
 
 class _StalledRealpath:
@@ -1167,16 +1194,17 @@ class _AnsweringRealpath(_StalledRealpath):
 
 
 def _clear_override_roots(monkeypatch) -> None:
-    """Unset every anchor variable, the host's own AND each harness's.
+    """Unset every anchor variable, the host's own AND each one an anchored row names.
 
-    A harness credential home is declared rather than listed in
-    ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a developer
-    machine's exported ``CODEX_HOME`` anchoring a real extra root -- and a case that
-    counts resolutions would then count one the assertion does not expect.
+    A harness credential home or a store's root variable is declared rather than
+    listed in ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a
+    developer machine's exported ``CODEX_HOME``, or a Windows host's ``LOCALAPPDATA``,
+    anchoring a real extra root -- and a case that counts resolutions would then
+    count one the assertion does not expect.
     """
     for _field, env in security._OVERRIDE_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
-    for env in host_auth.home_override_env_vars():
+    for env in paths_targets._ADAPTER_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
 
 

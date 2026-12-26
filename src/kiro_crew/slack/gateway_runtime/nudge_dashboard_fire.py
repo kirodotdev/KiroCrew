@@ -12,11 +12,10 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import asyncio
-
     from kiro_crew.slack.gateway import (
         MODEL_REFUSED_REASON,
         STRUCTURAL_TERMINAL_REASON,
@@ -127,6 +126,16 @@ async def _fire_dashboard_nudge(
 
     if crew_pause.holds_slot(slot):
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
+    # A disabled app's slot takes no turn: stop the loop, for a disable this process
+    # never saw in the request (``apps.app_loops``).
+    from kiro_crew.apps.app_loops import stop_loop_if_app_disabled
+
+    if (
+        wake_message is None
+        and self.autonudge_svc is not None
+        and await stop_loop_if_app_disabled(self.autonudge_svc, loop, slot)
+    ):
+        return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     # STRUCTURAL-TERMINAL GUARD (message loops only). If the slot's LAST
     # delivered turn ended on a malformed-request rejection, the backend
     # refused the payload's SHAPE, deterministically -- re-injecting the same
@@ -258,7 +267,16 @@ async def _fire_dashboard_nudge(
         _fired_sentinel = loop.stop_sentinel_path
         _fired_generation = loop.config_generation
         msg = await compose_nudge_body(_fired_message, _fired_sentinel, loop.slot_key)
-        tagged = f"{nudge_cycle_header(loop)}\n{msg}"
+        # Every item still waiting on the conductor, on every turn a loop on its
+        # thread delivers, for as long as it waits: a loop that drives the thread
+        # also skips its heartbeat (``goal_reminder._monitor_loop_drives``), so the
+        # list rides here instead. Into this whole turn only, never the steer
+        # below: a steer carries the one wake's news into a turn the conductor is
+        # already spending on something else. Below the cycle header, which stays
+        # the turn's first line for the readers that mark it automation.
+        _needs_you = await self._work_ledger_needs_you(loop, wake_message)
+        _body = f"{_needs_you}\n\n{msg}" if _needs_you else msg
+        tagged = f"{nudge_cycle_header(loop)}\n{_body}"
         if _wake_text:
             # The news FIRST, then the standing patrol instruction. Without this
             # the delivered turn carried the cycle header and the loop's own
@@ -443,8 +461,10 @@ async def _start_dashboard_wake_turn(
     dashboard_state = self.dashboard_state
     turn_slot = slot
 
-    def _append_nudge() -> None:
-        session_deliver.write_origin_row(turn_slot, visible, wake_origin, extra_meta=monitor_meta)
+    def _append_nudge() -> dict[str, Any]:
+        return session_deliver.write_origin_row(
+            turn_slot, visible, wake_origin, extra_meta=monitor_meta
+        )
 
     # An unattended app-owned nudge turn runs under the background
     # concurrency cap. This is the fleet's hot path — N armed loops fire
@@ -465,8 +485,9 @@ async def _start_dashboard_wake_turn(
         admission = asyncio.get_running_loop().create_future()
     # A row names a turn that ran, so a wake that waits for its start writes the
     # row only once the runner accepts it.
+    opener_row: dict[str, Any] | None = None
     if completion_hook is None and not owed_terminal:
-        _append_nudge()
+        opener_row = _append_nudge()
 
     def _settle_admission(result: MonitorDispatchResult) -> None:
         if admission is not None and not admission.done():
@@ -543,6 +564,11 @@ async def _start_dashboard_wake_turn(
         )
 
     run_kwargs: dict[str, Any] = {}
+    if opener_row is not None:
+        # The turn answers the row written above. Handed over rather than found by
+        # its text: a banner row's text is not the prompt, and a cold start's replay
+        # must leave out the row this turn answers.
+        run_kwargs["_current_message"] = opener_row
     # This turn IS the loop's delivered wake on its own slot. The directive
     # consumer treats that as self-arm provenance alongside a human-started
     # turn, so a member re-arming or revising its loop from inside a cycle
@@ -569,6 +595,9 @@ async def _start_dashboard_wake_turn(
     # every self-wake fire passes its true generation here.
     run_kwargs["_directive_loop_gen"] = fired_generation
     run_kwargs["_skill_trigger_text"] = trigger_text
+    # Automation wake text is context, not the owner's words, so the whole prompt
+    # goes out as injected context and a picture it names stays a path.
+    run_kwargs["_text_injected"] = True
     if owed_terminal:
         # The runner marks this accepted only past its last refusing gate, right
         # before provider entry, so a turn refused while it is being prepared (a
@@ -605,6 +634,18 @@ async def _start_dashboard_wake_turn(
         # runs no turn tail, so the exit marks itself and spawn_guarded_turn's
         # done callback hands off the queue a send built behind this task.
         if completion_hook is not None and not await completion_hook.authorize():
+            mark_turn_unstarted(turn_slot)
+            return
+        # The app may have been disabled while this turn waited for admission: the
+        # disable stopped the loop but not this queued turn, so recheck before it runs.
+        from kiro_crew.apps.app_loops import app_disabled_for_slot
+
+        if wake_message is None and await asyncio.to_thread(app_disabled_for_slot, turn_slot):
+            logger.info(
+                "AutoNudge: loop %s turn dropped on slot %s: its app was disabled",
+                loop.id,
+                loop.slot_key,
+            )
             mark_turn_unstarted(turn_slot)
             return
         # NO AUDIENCE FENCE for the work-ledger wake, by construction: the
@@ -733,6 +774,35 @@ async def _work_ledger_wake_text(self: GatewayOrchestrator, loop: NudgeLoop) -> 
     from kiro_crew import ledger_wake
 
     return ledger_wake.wake_turn_text(briefs)
+
+
+async def _work_ledger_needs_you(
+    self: GatewayOrchestrator, loop: NudgeLoop, wake_message: str | None = None
+) -> str:
+    """The ``[needs you]`` list for the ledger *loop*'s turn answers to, or ``""``.
+
+    A gated work-ledger watch's own target; a plain prompt loop or another gated
+    watch, the ledger of the thread it runs on (``ledger_attention.block_for_thread``),
+    which is empty for a thread that conducts none. A structured monitor
+    (``wake_message`` set) gets none: it does not skip the heartbeat, which carries
+    the list on its own turn. Structural rows only (``ledger_attention.render``
+    without titles), for the reason :func:`kiro_crew.ledger_wake.wake_brief` gives.
+    Read off the event loop: it lists the ledger and asks the resolvers about every
+    open item.
+    """
+    service = self.autonudge_svc
+    if service is None or wake_message is not None:
+        return ""
+    from kiro_crew import ledger_attention
+
+    if self._work_ledger_wake_loop(loop, wake_message):
+        target = str(getattr(loop.monitor, "target", "") or "")
+        return await asyncio.to_thread(
+            ledger_attention.block_for, target, titles=False, service=service
+        )
+    return await asyncio.to_thread(
+        ledger_attention.block_for_thread, loop.slot_key, titles=False, service=service
+    )
 
 
 async def _steer_work_ledger_wake(

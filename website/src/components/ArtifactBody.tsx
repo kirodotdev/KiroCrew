@@ -1,8 +1,10 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Download, Eye, Image as ImageIcon, ImageOff, RotateCw } from 'lucide-react'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { FRAME_ALIVE_TIMEOUT_MS, useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useScrollMemory } from '../hooks/useScrollMemory'
 import { useCommentBridge, type IframeSelection } from '../hooks/useCommentBridge'
@@ -24,6 +26,7 @@ import type { PierreEditorHandle } from '../pierre'
 import MarkdownOutlineRail from './MarkdownToc'
 
 import { i18nT } from '../i18n/t'
+import { saveBlob } from '../utils/download'
 import { dispatchLightbox } from './markdown/Lightbox'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 // Shared renderer for the full-page route and the chat side-panel Artifacts
@@ -57,15 +60,14 @@ const NO_DOCUMENT_BOX_HEIGHT = 480
  * the last one; silence past this window therefore means the frame is showing
  * something that is not ours.
  *
- * Deliberately NOT an automatic re-mint: a second `load` also happens when a
- * link inside an artifact navigates the frame, and silently pulling the reader
- * back would fight an action they took. Offering the re-mint is the right
- * response to either cause — in both, the frame has stopped showing the artifact
- * — which is why the window re-arms on EVERY load rather than only on a new url.
- * The two causes cannot be told apart from outside the opaque sandbox, so the
- * notice for this state is cause-neutral ("no longer showing" / "Show artifact")
+ * This window outlasts `useFrameAliveRecovery`'s deadline, so its automatic
+ * re-mint starts first and the notice is the reader's way back once those tries
+ * stop (docs/system-specs/modules/artifacts.md). It re-arms on EVERY load rather
+ * than only on a new url: whatever moved the frame, it has stopped showing the
+ * artifact. The causes cannot be told apart from outside the opaque sandbox, so
+ * the notice for this state is cause-neutral ("no longer showing" / "Show artifact")
  * rather than the `failed` state's failure claim. */
-const DOC_REPORT_GRACE_MS = 3000
+const DOC_REPORT_GRACE_MS = FRAME_ALIVE_TIMEOUT_MS + 1000
 
 
 /** Map an artifact `kind` to the FileType the ContentRenderer expects.
@@ -124,7 +126,7 @@ export function isEditableKind(kind: Artifact['kind']): boolean {
 export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   kind, content, editing, onChange, previewRef, editorRef,
   comments, activeCommentId, scrollNonce, onActivateComment, unreadRootIds,
-  heightStyle, flush, scrollMemoryKey, headingRail = false,
+  heightStyle, flush, scrollMemoryKey, headingRail = false, scrollRef,
 }: {
   kind: Artifact['kind']
   content: string
@@ -160,11 +162,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   scrollMemoryKey?: string
   /** Show the heading rail beside a read-only markdown body, the same rail a
    *  markdown FILE gets (#26608). Opt-in per caller: the full-page viewer
-   *  passes it. It wraps the scroller in a positioned box for the rail, so a
+   *  and the chat side panel pass it. It wraps the scroller in a positioned box for the rail, so a
    *  caller keeps it fixed for an instance's life, which keeps the scroller
    *  (and its scroll position) mounted across edit toggles. The rail itself
    *  shows only for two or more headings. */
   headingRail?: boolean
+  /** The body's own scroll box, for a host that reads where the reader is in it
+   *  (the detail page's Edit opens at the block at its top edge). */
+  scrollRef?: React.RefObject<HTMLDivElement>
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const fileType = fileTypeForKind(kind)
@@ -172,7 +177,8 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   const isRichType = fileType === 'json' || fileType === 'svg' || fileType === 'html' || fileType === 'image' || fileType === 'csv' || fileType === 'pdf'
   const isMarkdown = fileType === 'markdown'
   const lang = langFor(ext)
-  const scrollerRef = useRef<HTMLDivElement>(null)
+  const ownScrollerRef = useRef<HTMLDivElement>(null)
+  const scrollerRef = scrollRef ?? ownScrollerRef
   // This div is the REAL scroll container for natively-rendered artifacts —
   // the panel's outer wrapper never overflows (measured in the #5701 capture
   // harness), so the memory must live here to observe anything.
@@ -224,9 +230,11 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   )
   if (!headingRail) return scroller
   // The rail floats over the scroller's right edge, so it sits in a box that
-  // shares the scroller's size rather than inside the scrolled content.
+  // shares the scroller's size rather than inside the scrolled content. A
+  // caller's `heightStyle` sizes the scroller from its container (the side
+  // panel's `height: 100%`), so the box fills that container too.
   return (
-    <div className="relative">
+    <div className={heightStyle ? 'relative h-full' : 'relative'}>
       {scroller}
       {showRail && <MarkdownOutlineRail containerRef={scrollerRef} />}
     </div>
@@ -234,8 +242,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
 })
 
 /** Renders widget / html artifacts in a sandboxed iframe with theme-var
- * injection. */
-export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
+ * injection. In a kept host that moves (the chat's side panel across a fold),
+ * the browser reloads the frame onto its spent single-use document URL, a 404,
+ * so the frame starts over with a new document instead (`RemountOnHostMove`). */
+export const ArtifactBodyIframe = memo(function ArtifactBodyIframe(props: ComponentProps<typeof ArtifactDocumentFrame>) {
+  return <RemountOnHostMove><ArtifactDocumentFrame {...props} /></RemountOnHostMove>
+})
+
+function ArtifactDocumentFrame({
   artifact, slug, previewStyle, comments, onSelect, onOpenThread, scrollToCommentId, activeId, unreadRootIds,
   heightStyle, relayWheel = false,
 }: {
@@ -333,6 +347,7 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
         offlineScripts: frame.offlineScripts, rewriteBareLinks: frame.rewriteBareLinks,
         pageScripts: frame.pageScripts,
         relayWheel,
+        aliveReply: true,
       })
       : null,
     [artifact.content, themeVars, theme, frame.linkBridge, frame.offlineScripts, frame.rewriteBareLinks, frame.pageScripts, relayWheel],
@@ -343,10 +358,27 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
   // acknowledges the click.
   // See hooks/useSandboxDoc.ts for why each rule
   // exists.
-  const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
+  const { url: blobUrl, failed, tooLarge, pending, retry } = useSandboxDoc(srcdoc)
+  // A document the gateway refused as too large fails the same way on every
+  // retry, so the notice offers the file itself instead. It is the toolbar's
+  // export (useArtifactDetailPageDocument): a downloaded report keeps the CSP it
+  // opens with. Built on the click, not memoized: the document is the large one.
+  const [downloadFailed, setDownloadFailed] = useState(false)
+  const downloadContent = () => {
+    setDownloadFailed(false)
+    const html = buildSrcdoc({
+      html: artifact.content ?? '', themeVars, mode: theme,
+      offlineScripts: frame.offlineScripts, pageScripts: frame.pageScripts,
+    })
+    saveBlob(new Blob([html], { type: 'text/html' }), `${slug}.html`)
+      .catch(() => setDownloadFailed(true))
+  }
   // Later documents replace the first in place: an attribute change would leave
   // the spent url in the page's history for Back to 404 on (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (both artifactFrame grants allow scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retry)
   // ArtifactBody has always carried `docSilent`, but it covers a DIFFERENT
   // silent condition: a frame that loaded and then never reported its height
   // (its timer arms only once `loadedUrlRef.current === blobUrl`, i.e. after
@@ -421,8 +453,8 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
           accurate and the action is honestly a retry. `docSilent` means the frame
           navigated to something that is not ours, and from outside the opaque
           sandbox an engine renavigation onto a spent url (a failure) is
-          indistinguishable from the reader following a link inside the artifact
-          (deliberate). The copy must not assert a failure the surface cannot
+          indistinguishable from the page moving itself in place (see
+          DOC_REPORT_GRACE_MS). The copy must not assert a failure the surface cannot
           verify, and the action — the same re-mint — is labeled by what it does
           for the user (bring the artifact back), not as a "retry" of an error
           they may not have had. `failed` wins when both are set: a known failed
@@ -441,7 +473,17 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
               is in flight it carries the existing "Rendering…" string so a
               screen-reader user who pressed the action hears that something
               happened — the visual disabled state alone is silent to AT. */}
-          {failed && !pending ? (
+          {failed && tooLarge && !pending ? (
+            <ErrorNotice
+              variant="inline"
+              askAgent
+              testId="artifact-body-too-large"
+              className="min-w-0"
+              message={i18nT(downloadFailed
+                ? 'components.markdownPanel.download_failed'
+                : 'components.artifactBody.too_large')}
+            />
+          ) : failed && !pending ? (
             // The mint request itself was rejected — a read failure with nothing
             // in this subtree to lose, so the hand-off is on. `docSilent` is a
             // status about a frame that did not report, not a failure, and keeps
@@ -476,17 +518,24 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
               ignores a second press; the class repeats the default disabled look
               (opacity-30) so busy looks unchanged. The click is still
               acknowledged by the busy state, per the note above. */}
-          <Btn
-            aria-disabled={pending || undefined}
-            aria-busy={pending || undefined}
-            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
-            onClick={() => { if (!pending) retry() }}
-          >
-            {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
-            {i18nT(failed
-              ? 'components.artifactBody.retry'
-              : 'components.artifactBody.show_artifact')}
-          </Btn>
+          {failed && tooLarge && !pending ? (
+            <Btn onClick={downloadContent}>
+              <Download className="lucide-inline" />
+              {i18nT('pages.artifactDetailPage.download')}
+            </Btn>
+          ) : (
+            <Btn
+              aria-disabled={pending || undefined}
+              aria-busy={pending || undefined}
+              className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+              onClick={() => { if (!pending) retry() }}
+            >
+              {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
+              {i18nT(failed
+                ? 'components.artifactBody.retry'
+                : 'components.artifactBody.show_artifact')}
+            </Btn>
+          )}
         </div>
       )}
       {blobUrl ? (
@@ -564,7 +613,7 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
       )}
     </div>
   )
-})
+}
 
 /** The URL the image bytes stream from. The server sets Content-Type, so the
  * browser renders it directly in an <img> / downloads it via an anchor — the

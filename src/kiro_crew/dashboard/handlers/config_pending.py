@@ -10,14 +10,15 @@ owner see the changed keys and decide:
 * ``POST /api/security/config-pending/{leaf}/apply`` -- endorse the on-disk version;
 * ``POST /api/security/config-pending/{leaf}/discard`` -- restore the endorsed copy.
 
-Apply and discard name the reviewed version (``{"signature": ...}``) and refuse with
+Apply and discard name the reviewed version (``{"signature": ...}``, a body read by
+``read_bounded_json``, so one not declared JSON is ``415``) and refuse with
 409 when the file changed since, so a different edit can never ride the owner's click.
 Discard checks only that version, so an edit that is not valid JSON, or a file that was
 deleted (signature ``removed``), can always be discarded; Apply of a deleted file is
 ``409 pending_removed``.
 Both go through the leaf's own endorsing writer (``update_config_locked``, the
-denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and are
-the only callers that pass ``resolving_pending=True``: every other save of a pending
+denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and with
+``kirocrew config restore`` are the only callers that pass ``resolving_pending=True``: every other save of a pending
 file is refused (``loosening_provenance.refuse_save_if_pending``). Apply first runs
 the validation that leaf's normal save runs: the config publish
 floor (inside ``update_config_locked``), the denied-command routes' rules
@@ -32,14 +33,20 @@ other Settings > Security writes, and the POSTs sit behind the dashboard's CSRF
 barrier (they are not in ``token_auth.CSRF_EXEMPT_EXACT_METHODS``). An app token or
 an ``X-Internal-Secret`` caller (an agent's MCP tools) is not the owner, and no
 agent or MCP tool names these routes, so a sandboxed process cannot approve its own
-edit. Where there is no dashboard, the owner's terminal runs the same writer
+edit. A Shared Crew teammate reads the list and resolves nothing
+(``teammate_rules``, ``config_pending.resolve``): a held edit can carry any key, an
+allow-list or a sandbox setting included. An Apply of a ``denied_commands.json`` edit
+that changes the loopback tunnel-port list (``ssh_self_forwarded_ports``) is also
+refused ``403 owner_only`` on a request the instance pane relayed
+(``ssh_forwarded_ports.may_change_ports``), and the file stays pending. Where there is no dashboard, the owner's
+terminal runs the same writer
 (:func:`resolve_pending`) through ``kirocrew config pending`` (``cli_config_pending.py``),
 which refuses inside a Kiro Crew sandbox.
 
 :func:`sync_pending_notes` rides the event-loop heartbeat: a leaf that goes pending
-raises one bell notification per on-disk version (re-notified only for a new edit) on
-the channel users cannot mute (:data:`CHANNEL`), and a resolved leaf's note is
-acknowledged.
+(listed by two scans in a row, :func:`_settled`) raises one bell notification per
+on-disk version (re-notified only for a new edit) on the channel users cannot mute
+(:data:`CHANNEL`), and a resolved leaf's note is acknowledged.
 """
 
 from __future__ import annotations
@@ -83,6 +90,7 @@ _PUBLISHED_ATTR = "_config_pending_published"
 #: Set while a ``resolved`` mark is only in memory: its log rewrite failed, so the
 #: next sync writes again rather than leave a restart to read the old record.
 _RESOLVED_UNSAVED_ATTR = "_config_pending_resolved_unsaved"
+_LAST_SCAN_ATTR = "_config_pending_last_scan"
 
 
 def _snapshot() -> dict:
@@ -148,12 +156,18 @@ async def _write_config(leaf: str, apply: bool, signature: str) -> None:
 async def _write_denied(request: web.Request | None, apply: bool, signature: str) -> None:
     from kiro_crew.config.loader import ConfigWriteRefused
     from kiro_crew.dashboard.handlers import security
+    from kiro_crew.dashboard.handlers import ssh_forwarded_ports as fwd
+
+    # The owner's terminal (no request) may; a dashboard caller only as the machine owner.
+    may_change_ports = request is None or fwd.may_change_ports(request)
 
     def _mutate(endorsed: dict) -> None:
         if not apply:
             lp.check_pending(lp.LEAF_DENIED_COMMANDS, signature)
             return
         disk = lp.read_pending_disk(lp.LEAF_DENIED_COMMANDS, signature)
+        if not may_change_ports and fwd.changes_ports(endorsed, disk):
+            raise fwd.PortsOwnerOnly()
         # The save routes' own rules, on what the edit changes.
         reason = security.denied_edit_problem(endorsed, disk)
         if reason is not None:
@@ -161,9 +175,12 @@ async def _write_denied(request: web.Request | None, apply: bool, signature: str
         endorsed.clear()
         endorsed.update(disk)
 
-    state = await security._write_denied_state(_mutate, resolving_pending=True)
+    unsynced: list[str] = []
+    state = await security._write_denied_state(_mutate, resolving_pending=True, unsynced=unsynced)
     if request is not None:
         security._reload_live_hooks(request, state)
+        if unsynced:
+            security._notify_not_saved(request)
 
 
 async def _write_computer_use(request: web.Request | None, apply: bool, signature: str) -> bool:
@@ -237,10 +254,12 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
     if leaf not in lp.PROTECTED_LEAVES:
         _audit(request, op, "denied", "unknown_leaf")
         return web.json_response({"error": "unknown file", "code": "unknown_leaf"}, status=404)
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
+    from kiro_crew.dashboard.handlers._shared import read_bounded_json
+
+    body, bad_body = await read_bounded_json(request)
+    if bad_body is not None:
+        _audit(request, op, "denied", f"{leaf}=bad_body")
+        return bad_body
     signature = body.get("signature") if isinstance(body, dict) else None
     if not isinstance(signature, str) or not signature:
         _audit(request, op, "denied", f"{leaf}=bad_signature")
@@ -251,6 +270,10 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
     from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
     from kiro_crew.dashboard.handlers.computer_use import StateCorruptError
     from kiro_crew.dashboard.handlers.security import ConfigCorruptError
+    from kiro_crew.dashboard.handlers.ssh_forwarded_ports import (
+        PortsOwnerOnly,
+        owner_only_response,
+    )
 
     try:
         await resolve_pending(request, leaf, apply, signature)
@@ -271,6 +294,8 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
             {"error": "the file was removed; discard to put it back", "code": "pending_removed"},
             status=409,
         )
+    except PortsOwnerOnly:
+        return owner_only_response(request, op)
     except ConfigWriteRefused as exc:
         _audit(request, op, "denied", f"{leaf}=refused")
         return web.json_response({"error": str(exc), "code": "write_refused"}, status=409)
@@ -283,7 +308,8 @@ async def _resolve(request: web.Request, op: str, apply: bool) -> web.Response:
         )
     _audit(request, op, "ok", leaf)
     snapshot = await asyncio.to_thread(_snapshot)
-    await _publish(request.app["state"], snapshot["pending"])
+    state = request.app["state"]
+    await _publish(state, _settled(state, snapshot["pending"]))
     return web.json_response(snapshot)
 
 
@@ -316,23 +342,32 @@ def _fenced(lines: list[str]) -> str:
     return "\n".join([fence, *lines, fence])
 
 
+#: Where every note sends the owner. A hub's relayed crew window refuses the
+#: config-pending routes, so the note names the raising machine's own terminal and
+#: dashboard rather than "here"; the CLI refuses to run inside a sandbox.
+_REVIEW_HINT = (
+    "Review it and apply or discard it with `kirocrew config pending` in a terminal "
+    "on the machine that raised this note, or in Settings > Security on that "
+    "machine's own dashboard."
+)
+
+
 def _note_text(entry: dict) -> tuple[str, str]:
     """The note's title and body. An edit that changes ``slack.*`` lists the changed
-    keys, redacted as ``kirocrew config pending`` prints them, and sends the owner there
-    to review and apply: a member id listed by hand is expected to work at once."""
+    keys, redacted as ``kirocrew config pending`` prints them: a member id listed by
+    hand is expected to work at once. Every body ends with :data:`_REVIEW_HINT`."""
     leaf, rows = entry["leaf"], entry.get("changes") or []
     if not lp.touches_slack(leaf, rows):
         return (
             "Your config was changed outside Kiro Crew",
-            f"{leaf} was edited outside Kiro Crew. Review to apply or discard it.",
+            f"{leaf} was edited outside Kiro Crew. {_REVIEW_HINT}",
         )
     lines = lp.change_lines(rows, bool(entry.get("truncated")))
     return (
         "A Slack settings edit is held for review",
         f"{leaf} was edited outside Kiro Crew and changes Slack settings (slack.*). "
         "It is held for review and not in effect; a restart does not apply it. "
-        f"Changed keys:\n\n{_fenced(lines)}\n\n"
-        "Review it and apply or discard it with `kirocrew config pending`, or here.",
+        f"Changed keys:\n\n{_fenced(lines)}\n\n{_REVIEW_HINT}",
     )
 
 
@@ -368,6 +403,7 @@ async def _publish(state: Any, pending: list[dict]) -> None:
                 url=SETTINGS_URL,
                 group_key=f"config-pending:{leaf}",
                 meta={"config_pending_leaf": leaf},
+                waits_on_person=True,
             )
         )
         note[NOTE_KEY] = {"leaf": leaf, "signature": signature}
@@ -398,8 +434,29 @@ async def _publish(state: Any, pending: list[dict]) -> None:
         state.broadcast_ws_owners(WS_EVENT, {"count": len(current)})
 
 
+def _settled(state: Any, pending: list[dict]) -> list[dict]:
+    """*pending* without a leaf that is new to this scan.
+
+    A save endorses its copy before it renames the new file into place, so a scan
+    between the two lists the old file, and the next scan does not. A leaf not yet
+    announced therefore counts once two scans in a row list it, at any signature, so a
+    file rewritten faster than the scans is still announced. An announced version
+    counts at once: this process published its leaf, or a note a restart kept, read or
+    not, names it and is not resolved. Dropping such a version would mark its note
+    resolved and send it again on the next scan.
+    """
+    before: set[str] = getattr(state, _LAST_SCAN_ATTR, set())
+    setattr(state, _LAST_SCAN_ATTR, {p["leaf"] for p in pending})
+    counted = before | set(getattr(state, _PUBLISHED_ATTR, None) or {})
+    noted = {(r.get("leaf"), r.get("signature")) for _, r in _notes(state) if not r.get("resolved")}
+    return [p for p in pending if p["leaf"] in counted or (p["leaf"], p["signature"]) in noted]
+
+
 async def _sync(state: Any) -> None:
-    await _publish(state, await asyncio.to_thread(lp.pending_changes))
+    from kiro_crew.notifications import config_history_note
+
+    await config_history_note.publish(state)
+    await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 
 async def sync_pending_notes(state: Any, now: float) -> None:

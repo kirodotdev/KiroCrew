@@ -28,9 +28,7 @@ from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import build_help_text, parse_command
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # /yolo — the global auto-approve grant
-# ------------------------------------------------------------------
 
 
 class TestYolo:
@@ -78,14 +76,28 @@ class TestYolo:
         assert "already ON" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
-    async def test_a_refused_activation_is_reported_as_denied(self) -> None:
+    @pytest.mark.parametrize(
+        ("policy_permits_yolo", "expected"),
+        [
+            (True, "❌ YOLO mode was not turned on. Nothing changed; try again."),
+            (False, "🔒 YOLO mode is disabled by your organization's policy."),
+        ],
+    )
+    async def test_a_refused_activation_is_reported_as_denied(
+        self, monkeypatch: pytest.MonkeyPatch, policy_permits_yolo: bool, expected: str
+    ) -> None:
+        # A policy denial is named, so the owner is not told to retry it.
+        from kiro_crew import safety_override_grant
+
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", policy_permits_yolo)
         so = self._grant()
         so.activate.return_value = SimpleNamespace(active=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
         with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
             with mock.patch.object(webex_dispatch, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
-        assert "Couldn't turn YOLO on" in d.client.sent[-1][1]
+        assert d.client.sent[-1][1] == expected
         assert sel_mock.return_value.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio
@@ -104,6 +116,27 @@ class TestYolo:
         assert "YOLO OFF" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
+    async def test_yolo_off_is_confirmed_only_once_its_record_is_off_the_disk(self) -> None:
+        from kiro_crew import kept_grants
+
+        so = self._grant(active=True)
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        at_sync: list[tuple[bool, list]] = []
+
+        async def _settled() -> bool:
+            at_sync.append((so.deactivate.called, list(d.client.sent)))
+            return True
+
+        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+            with mock.patch.object(kept_grants, "settle", _settled, create=True):
+                await d.handle_message(_inbound("/yolo off"))
+        assert len(at_sync) == 1, "the off was confirmed without waiting for the disk"
+        [(deactivated, sent_then)] = at_sync
+        assert deactivated is True
+        assert not any("YOLO OFF" in str(message) for message in sent_then)
+        assert "YOLO OFF" in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_renewing_an_inactive_grant_says_so(self) -> None:
         so = self._grant()
         so.renew.return_value = SimpleNamespace(renewed=False)
@@ -113,9 +146,7 @@ class TestYolo:
         assert "not active" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # /kirocrew dashboard — presigned login link
-# ------------------------------------------------------------------
 
 
 class TestDashboardLink:
@@ -150,6 +181,28 @@ class TestDashboardLink:
         op = sel_mock.return_value.log_api_access.call_args.kwargs
         assert op["operation"] == "webex.dashboard_token"
         assert op["outcome"] == "ok"
+
+    @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        """No ``dashboard.url``: the link falls back to the local port, and while
+        another process holds the loopback family the gateway could not bind, it
+        names the literal the gateway holds. The whole token arrives: the literal
+        origin is the one the redactor treats differently from ``localhost``."""
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        d.cfg.dashboard = SimpleNamespace(url="")
+
+        with mock.patch("kiro_crew.dashboard.token_auth.generate_token", return_value=self.TOKEN):
+            with mock.patch.object(webex_dispatch, "sel"):
+                await d.handle_message(_inbound("/kirocrew dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token={self.TOKEN}" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
     async def test_a_non_direct_room_is_refused(self) -> None:
@@ -238,9 +291,7 @@ class TestDashboardLink:
         assert webex_dispatch._format_ttl(secs) == shown
 
 
-# ------------------------------------------------------------------
 # Tests: /sessions
-# ------------------------------------------------------------------
 
 
 class FakeListingLog(FakeConvLog):
@@ -375,9 +426,7 @@ class TestSessionsCommand:
         assert "and 3 older" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /model
-# ------------------------------------------------------------------
 
 
 class FakeAcpClient:
@@ -415,6 +464,11 @@ class ModelProvider(FakeProvider):
 
     def available_models(self) -> list[dict]:
         return list(self._models)
+
+    @property
+    def model_pin_refused(self) -> str:
+        # Delegates to the client, as the real ACP provider does.
+        return getattr(self.client, "model_pin_refused", "")
 
 
 class TestModelCommand:
@@ -544,6 +598,22 @@ class TestModelCommand:
         assert "Couldn't switch" in body and "RuntimeError" in body
 
     @pytest.mark.asyncio
+    async def test_a_refused_switch_that_raises_nothing_is_reported_honestly(self) -> None:
+        # The shared-runtime handle keeps its old model and records the refused
+        # id instead of raising; claiming "Now using" would be false.
+        provider = ModelProvider()
+
+        async def _refuse(model_id: str) -> None:
+            provider.client.model_pin_refused = model_id
+
+        provider.client.set_model = _refuse
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        body = d.client.sent[-1][1]
+        assert "Couldn't switch this conversation to **Model One**" in body
+        assert "Now using" not in body
+
+    @pytest.mark.asyncio
     async def test_picking_auto_records_without_claiming_a_live_switch(self) -> None:
         """ "Auto" has no ACP id meaning "let the backend choose"."""
         provider = ModelProvider()
@@ -578,9 +648,7 @@ class TestModelCommand:
         assert "Auto" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /agent (show and switch the conversation's agent)
-# ------------------------------------------------------------------
 
 
 def _agent_roster():

@@ -59,7 +59,7 @@ def installs(monkeypatch) -> list[tuple[str, ...]]:
     """Every install the job runs, by components; the fake succeeds at once."""
     seen: list[tuple[str, ...]] = []
 
-    async def fake_install(home, progress, *, components, refresh=False):
+    async def fake_install(home, progress, *, components, refresh=False, before_clear=None):
         seen.append(components)
         return harness_install.install_state(home)
 
@@ -133,7 +133,7 @@ async def test_the_fallback_gets_chromium_too_and_a_headless_one_is_warmed(
         tmp_path, kind="kiro_chromium", headless=True, installed=False, chromium=False
     )
 
-    async def fake_install(home, progress, *, components, refresh=False):
+    async def fake_install(home, progress, *, components, refresh=False, before_clear=None):
         installs.append(components)
         sup.installed, sup.chromium_present = True, True
         return harness_install.install_state(home)
@@ -180,7 +180,7 @@ async def test_a_failure_is_one_attempt_and_stays_on_the_job(tmp_path, monkeypat
     _current(monkeypatch, False)
     calls: list[tuple[str, ...]] = []
 
-    async def failing_install(home, progress, *, components, refresh=False):
+    async def failing_install(home, progress, *, components, refresh=False, before_clear=None):
         calls.append(components)
         raise harness_install.InstallError(harness_install.STAGE_INSTALLING_HARNESS, "offline")
 
@@ -233,7 +233,7 @@ async def test_startup_leaves_a_job_started_during_discovery_alone(
             await await_until(resume_discovery, what="startup discovery released")
         return await to_thread(func, *args, **kwargs)
 
-    async def fake_install(home, progress, *, components, refresh=False):
+    async def fake_install(home, progress, *, components, refresh=False, before_clear=None):
         runs.append(components)
         if len(runs) == 1:
             installing.set()
@@ -289,7 +289,7 @@ async def test_settings_sees_the_auto_job_running_and_refuses_a_second(
 
     entered = asyncio.Event()
 
-    async def slow_install(home, progress, *, components, refresh=False):
+    async def slow_install(home, progress, *, components, refresh=False, before_clear=None):
         entered.set()
         await release.wait()
         return harness_install.install_state(home)
@@ -385,6 +385,49 @@ async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) ->
     assert order == ["stop", "auto"]
 
 
+@pytest.mark.asyncio
+async def test_the_pre_exec_stops_cancel_a_running_install_until_cleanup_drops_them(
+    monkeypatch,
+) -> None:
+    """An in-place restart's exec skips the cleanup hook, so the stops it runs instead
+    must end the install job too: its pip, venv or download child outlives the exec."""
+    from aiohttp import web
+
+    from kiro_crew import pre_exec_stops
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.handlers import browser_harness_status
+
+    stops: list[str] = []
+
+    class _Sup:
+        async def stop(self) -> None:
+            stops.append("supervisor")
+
+    async def fake_auto(state, **_kw) -> str:
+        return routes.AUTO_READY
+
+    monkeypatch.setattr("kiro_crew.browser_harness.supervisor.get_supervisor", lambda _home: _Sup())
+    monkeypatch.setattr(browser_harness_status, "auto_setup_browser_harness", fake_auto)
+    state = SimpleNamespace(_background_tasks=set())
+    app = web.Application()
+    app["state"] = state  # the key the cleanup hook reads
+    server._register_browser_harness_lifecycle(app, state)
+    for hook in app.on_startup:
+        await hook(app)
+    await asyncio.gather(*list(state._background_tasks))
+    stops.clear()  # the startup reclaim's stop
+    install = asyncio.create_task(asyncio.Event().wait())
+    state._browser_harness_install_task = install
+
+    await pre_exec_stops.run_pre_exec_stops()
+
+    assert install.cancelled(), "the restart left the install job running"
+    assert stops == ["supervisor"]
+    for hook in app.on_cleanup:
+        await hook(app)
+    assert pre_exec_stops._stops == {}, "a finished cleanup left a stop registered"
+
+
 # ── an install that breaks after the startup check ──
 
 
@@ -456,7 +499,7 @@ async def test_two_repairs_at_once_start_one_job_and_keep_its_failure(
     _current(monkeypatch, False)
     runs: list[tuple[str, ...]] = []
 
-    async def failing_install(home, progress, *, components, refresh=False):
+    async def failing_install(home, progress, *, components, refresh=False, before_clear=None):
         runs.append(components)
         raise harness_install.InstallError("preparing", "boom")
 

@@ -59,21 +59,28 @@ def _calls(fake: FakeBrowser, helper: str) -> list[dict[str, Any]]:
 # --- folders ------------------------------------------------------------------
 
 
-def test_a_folder_into_a_folder_field_is_refused_not_reported_sent(
+def test_a_folder_into_a_folder_field_is_staged_with_its_layout(
     fake: FakeBrowser, audits: list, tmp_path: Path
 ) -> None:
-    # Neither a set nor a drop fills a webkitdirectory field on every build, and both
-    # answered ok while the field stayed empty: refused, nothing staged or sent.
+    top = _tree(tmp_path)
+    (top / "notes.txt").unlink()
+    (top / ".env").write_bytes(b"SECRET=1")
     fake.page["fileInput"] = {"ok": True, "multiple": False, "directory": True}
-    out = _upload(fake, {"path": str(_tree(tmp_path))})
-    assert out["code"] == "folder_field_unsupported"
-    assert "via: drop" in out["error"] and "<folder>/*" in out["error"]
-    assert _calls(fake, "set_files") == [] and _calls(fake, "drop_files") == []
-    assert not (fake.tmp / "uploads").exists() or not any((fake.tmp / "uploads").rglob("*.png"))
-    assert {row[2] for row in audits} == {"folder_field_unsupported"}
-    # Its files, by a glob, still go to a field that takes several.
-    fake.page["fileInput"] = {"ok": True, "multiple": True, "directory": True}
-    assert _upload(fake, {"path": str(tmp_path / "work" / "photos" / "*")})["ok"] is True
+    out = _upload(fake, {"path": str(top)})
+    assert out == {
+        "ok": True,
+        "ref": "e4",
+        "files": [{"file": "photos/a.png", "size": 3}, {"file": "photos/sub/b.png", "size": 4}],
+        "skipped": 1,
+    }
+    (call,) = _calls(fake, "set_files")
+    (staged,) = [Path(f) for f in call["files"]]
+    assert staged.name == "photos"
+    assert sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()) == [
+        "a.png",
+        "sub/b.png",
+    ]
+    assert {row[2] for row in audits} == {"ok"}
 
 
 def test_a_folder_into_a_plain_file_field_is_refused(
@@ -275,6 +282,7 @@ class _Cdp:
     hit_frame = "TOP"
     hits: list[str] = []
     landed = 2
+    scrolled = [0, 0]
     drop_frame = "TOP"
 
     def cdp(self, method: str, **params: Any) -> Any:
@@ -286,6 +294,8 @@ class _Cdp:
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "OBJ"}}
         if method == "Runtime.evaluate":
+            if params["expression"] == helper_worker._VIEW_JS:
+                return {"result": {"value": [*self.scrolled, 800, 600]}}
             return {"result": {"subtype": "node", "objectId": "OBJ"}}
         if method == "DOM.getNodeForLocation" and self.hits:
             return {"backendNodeId": 5, "frameId": self.hits.pop(0)}
@@ -345,6 +355,115 @@ def test_the_chooser_helper_answers_only_its_own_page_s_frames() -> None:
             assert out["code"] == "frame_refused"
 
 
+class _FolderField(_Cdp):
+    """A ``webkitdirectory`` node holding *files*, whose armed ``input`` listener fires on
+    the *fires_on*-th flag read after the set (``None``: never)."""
+
+    def __init__(self, files: int, fires_on: int | None) -> None:
+        super().__init__([])
+        self.files = files
+        self.fires_on = fires_on
+        self.flag_reads = 0
+        self.flag: Any = True  # left set by an earlier upload in the same world
+        self.armed_at: int | None = None
+
+    def cdp(self, method: str, **params: Any) -> Any:
+        if method != "Runtime.callFunctionOn":
+            return super().cdp(method, **params)
+        self.sent.append((method, params))
+        body = params["functionDeclaration"]
+        if "this.webkitdirectory" in body:
+            return {"result": {"value": True}}
+        if helper_worker._ARM_FOLDER_INPUT in body:
+            self.flag, self.armed_at = False, len(self.sent) - 1
+            return {"result": {}}
+        if "this.files.length" in body:
+            return {"result": {"value": self.files}}
+        assert f"this.{helper_worker._FOLDER_INPUT_FLAG}" in body
+        if self.armed_at is not None and "DOM.setFileInputFiles" in [m for m, _ in self.sent]:
+            self.flag_reads += 1
+            self.flag = self.flag or self.flag_reads == self.fires_on
+        return {"result": {"value": self.flag}}
+
+
+def test_the_set_helper_brings_the_tab_to_the_front_for_a_folder_field() -> None:
+    # The full build lists a folder into a folder field only for the active tab.
+    cdp = _FolderField(files=2, fires_on=2)
+    assert helper_worker._local_set_files(cdp, "W", ["/s/photos"]) == {"ok": True}
+    methods = [m for m, _ in cdp.sent]
+    assert methods.index("Page.bringToFront") < methods.index("DOM.setFileInputFiles")
+    assert cdp.armed_at is not None and cdp.armed_at < methods.index("DOM.setFileInputFiles")
+    assert methods[-1] == "Runtime.releaseObject"
+
+
+def test_a_folder_field_the_page_cleared_after_its_input_event_is_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The page's own change handler read the files, then set ``this.value = ''``.
+    monkeypatch.setattr(helper_worker, "_FOLDER_WAIT_S", 0.0)
+    cdp = _FolderField(files=0, fires_on=1)
+    assert helper_worker._local_set_files(cdp, "W", ["/s/photos"]) == {"ok": True}
+
+
+def test_a_folder_field_left_empty_is_refused_and_nothing_reported_sent(
+    fake: FakeBrowser, audits: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(helper_worker, "_FOLDER_WAIT_S", 0.0)
+    # Files the field held before, and the flag an earlier upload left set, do not count.
+    cdp = _FolderField(files=2, fires_on=None)
+    answer = helper_worker._local_set_files(cdp, "W", ["/s/photos"])
+    assert answer == {"ok": False, "code": "folder_field_unsupported"}
+    assert cdp.sent[-1][0] == "Runtime.releaseObject"
+    # The op drops the staged copy and writes that outcome for every file.
+    fake.page["fileInput"] = {"ok": True, "multiple": False, "directory": True}
+    fake.helpers["set_files"] = answer
+    out = _upload(fake, {"path": str(_tree(tmp_path))})
+    assert out["code"] == "folder_field_unsupported" and "via: drop" in out["error"]
+    assert not any((fake.tmp / "uploads").rglob("*.png"))
+    assert len(audits) == 3 and {row[2] for row in audits} == {"folder_field_unsupported"}
+
+
+def test_a_page_listener_that_stops_the_fields_input_does_not_hide_the_browsers_own() -> None:
+    # The root, not ``window``: there a shadow-root field's event is retargeted to its host.
+    cdp = _FolderField(files=2, fires_on=1)
+    assert helper_worker._local_set_files(cdp, "W", ["/s/photos"]) == {"ok": True}
+    assert cdp.armed_at is not None
+    body = cdp.sent[cdp.armed_at][1]["functionDeclaration"]
+    assert "this.addEventListener" not in body
+    assert "(this, this.getRootNode())" in body and "r.addEventListener('input'," in body
+    assert "e.target === n" in body and body.count("}, true)") == 1
+
+
+class _GoneAfterSet(_FolderField):
+    """A folder field whose world is gone at the first flag read after the set; the top
+    frame's ``loaderId`` is then *after* (``L1`` before)."""
+
+    def __init__(self, after: str) -> None:
+        super().__init__(files=2, fires_on=None)
+        self.after = after
+
+    def cdp(self, method: str, **params: Any) -> Any:
+        set_sent = "DOM.setFileInputFiles" in [m for m, _ in self.sent]
+        if method == "Page.getFrameTree":
+            self.sent.append((method, params))
+            loader = self.after if set_sent else "L1"
+            return {"frameTree": {"frame": {"id": "TOP", "loaderId": loader}}}
+        body = params.get("functionDeclaration") or ""
+        if set_sent and f"this.{helper_worker._FOLDER_INPUT_FLAG}" in body:
+            raise RuntimeError("Cannot find context with specified id")
+        return super().cdp(method, **params)
+
+
+def test_a_folder_field_whose_page_navigated_after_the_set_is_filled() -> None:
+    # A page that submits on its own change: the new document destroyed the world.
+    assert helper_worker._local_set_files(_GoneAfterSet("L2"), "W", ["/s/photos"]) == {"ok": True}
+    # The same document: the read failed for another reason, which still fails the call.
+    cdp = _GoneAfterSet("L1")
+    with pytest.raises(RuntimeError, match="context"):
+        helper_worker._local_set_files(cdp, "W", ["/s/photos"])
+    assert cdp.sent[-1][0] == "Runtime.releaseObject"
+
+
 def test_the_drop_helper_drops_files_without_pressing() -> None:
     cdp = _Cdp([])
     assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
@@ -352,6 +471,67 @@ def test_the_drop_helper_drops_files_without_pressing() -> None:
     assert [p["type"] for p in drags] == ["dragEnter", "dragOver", "drop"]
     assert drags[-1]["data"]["files"] == ["/s/a"] and drags[-1]["x"] == 3
     assert "Input.dispatchMouseEvent" not in [m for m, _ in cdp.sent]
+
+
+def test_the_drop_check_adds_how_far_the_page_is_scrolled() -> None:
+    # The hit test counts from the top of the document, the drop from the view.
+    cdp = _Cdp([])
+    cdp.scrolled = [10, 800]
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    hits = [(p["x"], p["y"]) for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    drops = [(p["x"], p["y"]) for m, p in cdp.sent if m == "Input.dispatchDragEvent"]
+    assert (set(hits), set(drops)) == ({(13, 804)}, {(3, 4)})
+
+
+def test_a_point_is_asked_again_when_the_page_scrolled_under_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Scrolls(_Cdp):
+        """A smooth scroll: each look at the view finds it further down, up to *rest*."""
+
+        rest = 30
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            out = super().cdp(method, **params)
+            if method == "Runtime.evaluate":
+                self.scrolled = [0, min(self.scrolled[1] + 10, self.rest)]
+            return out
+
+    cdp = Scrolls([])
+    frame, *_rest = helper_worker._hit(cdp, None, "TOP", 3, 4)
+    hits = [p["y"] for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    assert frame == "TOP" and hits[-1] == 34 and len(hits) > 1
+    # One that never rests is not judged at all.
+    cdp = Scrolls([])
+    cdp.rest = 10**6
+    assert helper_worker._hit(cdp, None, "TOP", 3, 4)[0] == ""
+
+
+def test_a_point_is_asked_again_while_nothing_is_drawn_there_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Late(_Cdp):
+        misses = 0
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            if method == "DOM.getNodeForLocation" and self.misses:
+                self.misses -= 1
+                raise RuntimeError("No node found at given location")
+            return super().cdp(method, **params)
+
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES - 1
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    # Never drawn: nothing is dropped.
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES
+    out = helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"])
+    assert out == {"ok": False, "code": "frame_refused"}
+    assert "Input.dispatchDragEvent" not in [m for m, _ in cdp.sent]
 
 
 @pytest.mark.parametrize(
@@ -440,9 +620,9 @@ def test_with_no_card_the_strict_hidden_folders_are_refused(
         "safe_copy_file_nolink",
         lambda src, *a, **k: copied.append(src) or real_copy(src, *a, **k),
     )
-    ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
-    )
+    # The route sets ``upload_strict`` for every upload with no card (an act grant,
+    # trust or YOLO); it is the one flag this fence reads.
+    ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_strict=True)
     for path in (str(gh / "hosts.yml"), str(gh), str(gh / "*.yml")):
         out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": path, "via": "drop"}, ctx))
         # Named before any copy, by the folder rule, not by the copy's own fence: the
@@ -510,6 +690,26 @@ def test_the_strict_check_ignores_case() -> None:
     assert upload._strict_hidden(os.path.join(home, ".config", "GH", "hosts.yml"))
     assert upload._strict_hidden(os.path.join(home, ".Kube", "config"))
     assert not upload._strict_hidden(os.path.join(home, "Pictures", "a.png"))
+
+
+def test_with_no_card_gh_and_gcloud_windows_folders_go_to_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    appdata = home / "AppData" / "Roaming"
+    hidden = [appdata / "GitHub CLI" / "hosts.yml", appdata / "GCLOUD" / "credentials.db"]
+    note = home / "Documents" / "note.txt"
+    for file in (*hidden, note):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"fixture")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    for path in hidden:
+        with pytest.raises(upload._PathRefused) as refused:
+            upload._check_path(str(path), strict=True)
+        assert refused.value.code == upload.NEEDS_CARD, path
+    assert upload._check_path(str(note), strict=True) == str(note)
 
 
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
@@ -635,7 +835,10 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     fake.helpers["current_tab"] = {"url": "https://elsewhere.test/"}
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
     out = asyncio.run(ops.run_op("upload", args, ctx))
@@ -685,7 +888,10 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):
         args = {"ref": "e4", "path": path, "via": "drop"}

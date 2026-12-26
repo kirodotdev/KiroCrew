@@ -103,6 +103,10 @@ def _home_tab_builtin_enabled(orch: GatewayOrchestrator) -> bool:
 async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
     """Build and publish the Block Kit Home Tab view."""
     try:
+        # Imported here: a module-level name in this module is one more name
+        # the ``events`` facade serves.
+        from kiro_crew.slack.sessions_view import _home_tab_mrkdwn
+
         blocks: list[dict] = []
 
         # ── Status ──
@@ -156,7 +160,11 @@ async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
                     line += f"  _…and {total - len(shown)} more_"
                 # Defense-in-depth redaction ("never trust output").
                 line = redact_credentials(redact_exfiltration_urls(line)[0])[0]
-                return {"type": "section", "text": {"type": "mrkdwn", "text": line}}
+                # A name is stored text, not markup: escape it after redaction.
+                return {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": _home_tab_mrkdwn(line)},
+                }
 
             if servers:
                 blocks.append(_capped_names_section("MCP Integrations", [s.name for s in servers]))
@@ -185,8 +193,27 @@ async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
         # ── Cron Jobs ──
         blocks.append({"type": "header", "text": {"type": "plain_text", "text": "⏰ Cron Jobs"}})
         if orch.cron_svc is not None:
+            from kiro_crew.cron import CronStoreUnreadable
+
             jobs = orch.cron_svc.list_jobs(include_disabled=True)
-            if jobs:
+            try:
+                # An unreadable store loads as an empty list: say so rather
+                # than "No cron jobs.". The probe reads a flag, no I/O.
+                orch.cron_svc.raise_if_store_unreadable()
+                store_unreadable = False
+            except CronStoreUnreadable:
+                store_unreadable = True
+            if store_unreadable:
+                blocks.append(
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": "_Cron jobs unavailable: the job store could not be read._",
+                        },
+                    }
+                )
+            elif jobs:
                 lines = []
                 for j in jobs[:15]:
                     status = "✅" if j.enabled else "⏸️"
@@ -200,7 +227,10 @@ async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
                 if len(jobs) > 15:
                     lines.append(f"_…and {len(jobs) - 15} more_")
                 blocks.append(
-                    {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}}
+                    {
+                        "type": "section",
+                        "text": {"type": "mrkdwn", "text": _home_tab_mrkdwn("\n".join(lines))},
+                    }
                 )
             else:
                 blocks.append(
@@ -386,7 +416,10 @@ async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
             if total_lessons > 5:
                 lesson_lines.append(f"_…and {total_lessons - 5} more_")
             blocks.append(
-                {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lesson_lines)}}
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": _home_tab_mrkdwn("\n".join(lesson_lines))},
+                }
             )
         elif not vs_ok and orch.ctx_builder is None:
             blocks.append(

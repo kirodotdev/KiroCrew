@@ -42,6 +42,7 @@ import base64
 import contextlib
 import hashlib
 import importlib as _importlib
+import importlib.metadata as _metadata
 import json
 import logging
 import os
@@ -55,7 +56,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import asset_downloader  # noqa: F401 - re-export
+from kiro_crew import step_progress  # noqa: F401 - re-export
+from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
+from kiro_crew.extras import dist_name as _dist_name
+from kiro_crew.platform import wheel_engine_extras as _wheel_engine_extras
 from kiro_crew.platform.tree_liveness import LIVENESS_LOCK, TREE_MARKER
 from kiro_crew.platform_compat import (  # noqa: F401 - re-export
     IS_POSIX,
@@ -68,6 +73,7 @@ from kiro_crew.platform_compat import (  # noqa: F401 - re-export
     try_acquire_lock,
     try_acquire_lock_or_raise,
 )
+from kiro_crew.release_channel import distribution_name
 from kiro_crew.subprocess_utf8 import utf8_stdout
 
 # isort: split
@@ -115,6 +121,7 @@ from kiro_crew.platform.wheel_engine_layout import (
     _is_owned_tree,
     _is_stable_target,
     _realpath,
+    _serving_tree,
     managed_venv_layout,
 )
 from kiro_crew.platform.wheel_engine_transfer import (
@@ -405,9 +412,9 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):
@@ -648,8 +655,13 @@ def build_shadow_venv(
     stable_link: Path | None = None,
     *,
     ctx: _BuildContext = _NO_CONTEXT,
+    extras: tuple[str, ...] = (),
 ) -> None:
     """Build a FRESH venv at *shadow_dir* and install *wheel_path* into it.
+
+    *extras* are installed with the wheel, in the same pip command (see
+    :func:`_carried_extras`), so a carried extra with no wheel for this host
+    fails the update like any other dependency.
 
     The interpreter is this process's own Python: the update replaces Kiro
     Crew's code, not the interpreter, so the shadow tree is built on the same
@@ -765,9 +777,10 @@ def build_shadow_venv(
     # sdist in the shadow tree (the gateway host is not required to have a C
     # toolchain, and a half-built tree is what the sentinel cleanup exists for).
     policy = _pip_binary_policy()
+    target = f"{wheel_path}[{','.join(sorted(extras))}]" if extras else str(wheel_path)
     try:
         _run(
-            shadow_pip + ["install", "--quiet"] + policy + [str(wheel_path)],
+            shadow_pip + ["install", "--quiet"] + policy + [target],
             _PIP_INSTALL_TIMEOUT_SECS,
             "pip install into the shadow venv",
             ctx=ctx,
@@ -783,7 +796,51 @@ def build_shadow_venv(
         missing = _no_wheel_packages(str(exc)) if policy else []
         if not missing:
             raise
-        raise WheelUpdateError(_no_wheel_message(missing) + f" (pip said: {exc})") from exc
+        raise WheelUpdateError(
+            _no_wheel_message(missing)
+            + _carried_extra_hint(missing, extras)
+            + f" (pip said: {exc})"
+        ) from exc
+    _wheel_engine_extras.add_memory_index_extra(shadow_pip, policy, wheel_path, extras, ctx)
+
+
+def _carried_extras() -> tuple[str, ...]:
+    """The declared extras whose every distribution is installed in THIS tree.
+
+    The update runs in the old release's process, so this reads the tree being
+    replaced. No version check: the new wheel's own pins decide.
+    """
+    carried = []
+    for extra, requirements in _extras.REQUIREMENTS.items():
+        try:
+            for requirement in requirements:
+                _metadata.distribution(_dist_name(requirement))
+        except _metadata.PackageNotFoundError:
+            continue
+        carried.append(extra)
+    return tuple(sorted(carried))
+
+
+def _carried_extra_hint(missing: list[str], extras: tuple[str, ...]) -> str:
+    """The way out when a package pip could not find belongs to a carried extra
+    and is not one the release requires without any extra, which no uninstall drops."""
+    try:
+        requires = _metadata.requires(distribution_name()) or []
+    except _metadata.PackageNotFoundError:
+        requires = []
+    base = {_dist_name(r) for r in requires if "extra" not in r.partition(";")[2]}
+    names = {_dist_name(m) for m in missing} - base
+    owned = {e: {_dist_name(r) for r in _extras.requirements_for_extra(e)} for e in extras}
+    owners = sorted(e for e, packages in owned.items() if names & packages)
+    if not owners:
+        return ""
+    # Only what pip could not find: an extra's other packages may back another extra.
+    packages = ", ".join(sorted(names & set().union(*(owned[e] for e in owners))))
+    return (
+        f". The update carries the optional extra {', '.join(owners)} because the running "
+        f"install has it; to update without compiling, uninstall {packages} from the "
+        "running install and the update stops carrying it"
+    )
 
 
 _NO_WHEEL_RE = re.compile(r"No matching distribution found for ([^\s]+)")
@@ -1196,7 +1253,7 @@ def apply_wheel_update(
     the wheel, build the shadow tree, prove it serves the promised version, run
     *install_engine* on the verified tree, run *before_promote*, promote the
     stable link, repoint the launcher, then prune superseded trees. Every failure
-    before :func:`promote` leaves the install untouched; promote itself is atomic.
+    before :func:`promote` leaves the running install untouched; promote itself is atomic.
 
     *install_engine* is the release step ``release_apply.apply_release`` supplies:
     it gets the verified tree and this apply's build context (cancel, lock,
@@ -1301,16 +1358,14 @@ def _repair_dangling_stable_link(layout: ManagedVenvLayout) -> None:
             return
     except OSError:
         return
-    for tree in (_realpath(Path(sys.prefix)), layout.legacy):
-        if tree is None or not layout.is_managed_tree(tree) or _interpreter_in(tree) is None:
-            continue
-        try:
-            promote(tree, link)
-        except WheelUpdateError as exc:
-            logger.warning("Could not repair the dangling stable link %s: %s", link, exc)
-            return
-        logger.warning("The stable link %s named a missing tree; repointed it at %s", link, tree)
+    if (tree := _serving_tree(layout)) is None:
         return
+    try:
+        promote(tree, link)
+    except WheelUpdateError as exc:
+        logger.warning("Could not repair the dangling stable link %s: %s", link, exc)
+        return
+    logger.warning("The stable link %s named a missing tree; repointed it at %s", link, tree)
 
 
 def _apply_locked(
@@ -1335,16 +1390,21 @@ def _apply_locked(
     # stable-target refusal ("already promoted, not a leftover") and abort,
     # stranding the launcher on the old venv forever. Detect that state up
     # front and finish what remains — the sentinel, the launcher — rather than
-    # refusing. Strict: a DANGLING link, or a target with no interpreter, is not
-    # promoted, and falls through to a rebuild.
+    # refusing. Strict: a DANGLING link, a target with no interpreter, or one lacking a
+    # carried extra's package is not promoted, and falls through to a rebuild.
     expected_tree = layout.versioned_tree(expected_version)
-    if _usable_promoted_tree(layout, expected_tree):
+    promoted = _usable_promoted_tree(layout, expected_tree)
+    lacking = promoted and _wheel_engine_extras.missing_from_tree(expected_tree, _carried_extras())
+    if promoted and not lacking:
         _raise_if_cancelled(ctx.cancel)
         progress(f"{expected_version} is already promoted; completing the launcher handoff…")
         with contextlib.suppress(OSError):
             (expected_tree / _SHADOW_SENTINEL).unlink(missing_ok=True)
         repoint_launcher_symlink(layout)
         return expected_tree
+    # The build refuses the link's target, and any failure from here on restarts *serving*.
+    if lacking and (serving := _serving_tree(layout)) is not None:
+        promote(serving, layout.stable_link)
     # Early refusal so a pinned host does not download a release it cannot take;
     # the enforcing read is the one just before ``promote``.
     check_policy_channel(channel)
@@ -1381,7 +1441,13 @@ def _apply_locked(
         found_before = _dir_identity(shadow_dir)
         progress(f"Building the new environment at {shadow_dir}…")
         try:
-            build_shadow_venv(wheel_path, shadow_dir, stable_link=layout.stable_link, ctx=ctx)
+            build_shadow_venv(
+                wheel_path,
+                shadow_dir,
+                stable_link=layout.stable_link,
+                ctx=ctx,
+                extras=_carried_extras(),
+            )
             progress("Verifying the new environment…")
             verify_shadow_venv(shadow_dir, version, ctx=ctx)
             if install_engine is not None:

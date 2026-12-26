@@ -15,6 +15,7 @@ design; the rootdir conftest cancels its close task with the test's loop.
 from __future__ import annotations
 
 import asyncio
+import errno
 import socket
 import threading
 import urllib.parse
@@ -32,6 +33,7 @@ from kiro_crew.auth.service import (
 )
 from kiro_crew.auth.shape import Transport
 from kiro_crew.auth.store import TokenStore
+from kiro_crew.cloud import ssm
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -252,8 +254,16 @@ async def test_loopback_second_tab_after_sign_in_gets_a_page(tmp_path, loopback_
 
 
 @pytest.mark.asyncio
-async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_shape):
+async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_shape, monkeypatch):
     """The next sign-in takes the port back, as a container maps only a few."""
+    held: list[socket.socket] = []
+
+    def _bind_and_hold():
+        sock, port = _bind_ephemeral()
+        held.append(sock)
+        return sock, port
+
+    monkeypatch.setattr(portal, "bind_allowed_port", _bind_and_hold)
     ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
     service, _ = _service(tmp_path, responses=[_FakeResp(200, ok)])
     first = await service.begin_loopback("google")
@@ -262,7 +272,9 @@ async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_sha
     assert (await _poll_until_terminal(service, first["login_id"]))["status"] == "authorized"
     second = await service.begin_loopback("google")
     try:
-        assert _port_is_closed(first["port"])
+        # The first listener's own socket, not its port number: the second listener
+        # (or another test worker) can be handed that ephemeral port again.
+        assert held[0].fileno() == -1
     finally:
         await service.cancel(second["login_id"])
 
@@ -435,6 +447,47 @@ async def test_loopback_portal_error_is_error(tmp_path, loopback_shape, error, p
         "code": "loopback_failed",
         "error": f"portal returned error: {error}",
     }
+
+
+_OK = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "landing, responses, path, status, says",
+    [
+        ("signed in", [_FakeResp(200, _OK)], "/oauth/callback", 200, "Login complete"),
+        ("exchange failed", [_FakeResp(500, "boom")], "/oauth/callback", 200, "could not finish"),
+        ("login failed", [], "/oauth/callback", 200, "Login failed"),
+        ("already finished", [_FakeResp(200, _OK)], "/oauth/callback", 200, "already finished"),
+        ("replaced", [], "/oauth/callback", 200, "replaced by a newer one"),
+        ("wrong address", [], "/oauth/callback/", 404, "could not finish here"),
+    ],
+)
+async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
+    tmp_path, loopback_shape, landing, responses, path, status, says
+):
+    service, _ = _service(tmp_path, responses=responses)
+    begin = await service.begin_loopback("google")
+    query = {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])}
+    if landing == "login failed":
+        query = {"error": "access_denied"}
+    elif landing == "replaced":
+        query["state"] = "older-sign-in"
+    url = f"http://127.0.0.1:{begin['port']}{path}?{urllib.parse.urlencode(query)}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            if landing == "already finished":
+                async with s.get(url) as first_tab:
+                    assert first_tab.status == 200
+            async with s.get(url) as resp:
+                assert (resp.status, resp.content_type) == (status, "text/html")
+                page = await resp.text()
+    finally:
+        await service.cancel(begin["login_id"])
+    assert says in page
+    assert "<title>Kiro Crew sign-in</title>" in page
+    assert "the Kiro Crew dashboard" in page
 
 
 @pytest.mark.asyncio
@@ -611,14 +664,6 @@ async def test_cancel_cannot_interleave_with_an_in_flight_save(tmp_path, loopbac
 # ── bind_allowed_port (the production binder, driven against ephemeral ports) ──
 
 
-def _free_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
-
 def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch):
     # A squatter on the first candidate must be skipped, not fatal; the port
     # actually bound must already be listening when the binder returns (a
@@ -626,13 +671,16 @@ def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch
     busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     busy.bind(("127.0.0.1", 0))
     busy.listen(1)
-    free = _free_port()
-    monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy.getsockname()[1], free))
     try:
+        busy_port = busy.getsockname()[1]
+        monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy_port, 0))
+        monkeypatch.setattr(ssm, "hold_loopback_port", lambda *_a, **_k: None)
         sock, port = portal.bind_allowed_port()
         try:
-            assert port == free
-            assert not _port_is_closed(port)
+            listening_port = sock.getsockname()[1]
+            assert port == 0
+            assert listening_port != busy_port
+            assert not _port_is_closed(listening_port)
         finally:
             sock.close()
     finally:
@@ -665,6 +713,8 @@ def test_bind_allowed_port_sets_the_platform_exclusivity_option(monkeypatch, pos
     exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", -5)
     monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", exclusive, raising=False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+    # Only the IPv4 listener's options are pinned here; the [::1] hold sets its own.
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
     # Port 0: the OS picks the port at bind time, so no other listener can take it first.
     monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
     options: list[int] = []
@@ -722,3 +772,94 @@ def test_a_sign_in_skips_a_port_another_reuseaddr_listener_holds(monkeypatch):
             sock.close()
     finally:
         held.close()
+
+
+def _ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+needs_ipv6 = pytest.mark.skipif(not _ipv6_loopback(), reason="no IPv6 loopback")
+
+
+def _v6_listener(port: int) -> socket.socket:
+    stranger = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    stranger.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    stranger.bind(("::1", port))
+    stranger.listen(1)
+    return stranger
+
+
+@needs_ipv6
+def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
+    """The redirect says ``localhost``: ``[::1]`` at the port is held while the listener lives."""
+    # Several fresh ephemeral candidates: another worker may already hold [::1] at the
+    # port the OS picks, and then the loop's skip moves on instead of failing the test.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,) * 8)
+    sock, _port = portal.bind_allowed_port()
+    bound = sock.getsockname()[1]
+    hold = getattr(sock, "_hold", None)
+    try:
+        with pytest.raises(OSError):
+            _v6_listener(bound).close()
+    finally:
+        sock.close()
+    assert hold is not None
+    # Closing the listener closes the hold with it. Checked on the socket, not by
+    # rebinding the port, which another worker may take in between.
+    assert hold.fileno() == -1
+
+
+@needs_ipv6
+def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
+    """A candidate whose ``[::1]`` hold is refused is closed, and the next one is tried.
+
+    The refusal is made at the hold seam so the OS's choice of ports cannot decide the
+    outcome; the real ``[::1]`` reservation is checked by the listener-lifetime test.
+    """
+    held: list[int] = []
+
+    def hold(port: int) -> None:
+        held.append(port)
+        if len(held) == 1:
+            raise OSError(errno.EADDRINUSE, "address already in use")
+        return None
+
+    listeners: list[socket.socket] = []
+
+    class Recorded(portal._HeldListener):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            listeners.append(self)
+
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", hold)
+    monkeypatch.setattr(portal, "_HeldListener", Recorded)
+    # Port 0: the OS picks each port at bind time, so no other listener can take it first.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0, 0))
+    sock, port = portal.bind_allowed_port()
+    try:
+        assert port == 0
+        assert len(held) == 2
+        assert sock.getsockname()[1] == held[1]
+        assert not _port_is_closed(held[1])
+        # The skipped candidate's IPv4 socket was closed. Checked on the socket, not
+        # by rebinding its port, which another worker may take in between.
+        assert len(listeners) == 2 and listeners[1] is sock
+        assert listeners[0].fileno() == -1
+    finally:
+        sock.close()
+
+
+def test_a_host_without_ipv6_loopback_still_signs_in(monkeypatch):
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
+    sock, port = portal.bind_allowed_port()
+    try:
+        assert port == 0
+        assert not _port_is_closed(sock.getsockname()[1])
+    finally:
+        sock.close()

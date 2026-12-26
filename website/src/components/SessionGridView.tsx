@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { X, Plus, Split, Loader2, Circle } from 'lucide-react'
 import { SplitGlyph } from './SplitGlyph'
 import ErrorNotice from './ErrorNotice'
 import { api, ApiError } from '../api/client'
 import SessionGridLayout from './SessionGridLayout'
 import ChatPane, { type PaneLeading } from './ChatPane'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 import { useSessionGrid, type GridLeaf, type SplitDir } from '../hooks/useSessionGrid'
 import { emitSlotFocused, endSplitPaneFocus } from '../hooks/useWebSocket'
 import PaneDim from './PaneDim'
@@ -15,12 +16,15 @@ import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
+import { includesFolded } from '../utils/fuzzyMatch'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
-import { useAppDispatch } from '../store'
+import { useAppDispatch, useAppSelector } from '../store'
+import { selectAwaitsSocketList } from '../store/dashboardSlice'
 import { requestSlotFolderOpen } from '../store/chatSlice'
 import { crewModeView } from '../lib/crewMode'
 import { isSplitChord } from '../hooks/splitChord'
 import { platformShortcut } from '../utils/platform'
+import type { PaneDraftHost } from '../utils/chatPaneDrafts'
 type Slot = {
   key: string
   /** Set on a Crew Mode worker: the root it works for. */
@@ -59,7 +63,11 @@ export default function SessionGridView({
   onFileOpen,
   onFolderOpen,
   onOpenCrewTab,
+  onOpenCapabilities,
   paneDropRef,
+  noSignIn,
+  carryHostDraft,
+  draftHost,
 }: {
   /** Leave split mode entirely (everything closed, or a lone empty placeholder). */
   onClose: () => void
@@ -90,9 +98,17 @@ export default function SessionGridView({
   /** The host's single Crew Mode dispatch-notice reveal, forwarded to each pane
    *  so a split pane uses the SAME reveal path as the single-chat surface. */
   onOpenCrewTab?: (slot: string) => void
+  /** Every pane's `onOpenCapabilities`: the host's opener for a bot's settings. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
    *  sessions sidebar's drop on a pane. */
   paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
+  /** Every pane's `noSignIn` (the host's embedded or popout chat). */
+  noSignIn?: boolean
+  /** Every pane's `carryHostDraft` (the host page's own drafts). */
+  carryHostDraft?: (from: string, next: string) => void
+  /** Every pane's `draftHost` (the host page's own drafts). */
+  draftHost?: PaneDraftHost
 }) {
   const grid = useSessionGrid(seedSlot)
   const { fillLeaf, setFocused } = grid
@@ -142,23 +158,25 @@ export default function SessionGridView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the three fields read are listed individually; `useSessionGrid` returns a fresh object literal every render, so depending on `grid` itself would rebind the document listener on every render while covering nothing these deps miss
   }, [grid.focusedId, grid.leaves, grid.splitLeaf])
 
-  const { data: slots = [] } = useQuery<Slot[]>({
-    queryKey: ['session-grid-slots'],
-    queryFn: () => api.chatSlots(),
-    refetchInterval: 3000,
-  })
+  // The list the socket keeps (`useSlotListSync`), as the sidebar reads it: no timer of its own.
+  const slots: Slot[] = useAppSelector((s) => s.dashboard.slots)
+  // A row the store holds before any whole list arrived (a resume or create), or a
+  // list the gateway labels partial while it restores, names too few sessions to prune by.
+  // So may a list read over HTTP before this socket sent its own: it carries no label.
+  const slotsComplete = useAppSelector((s) =>
+    s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial && !selectAwaitsSocketList(s) && !s.dashboard.slotsListUnconfirmed)
 
   // Once the slot list loads, heal a restored layout: drop panes whose session was
-  // deleted/archived while away. Runs once (the first non-empty slots payload).
+  // deleted/archived while away. Runs once (the first complete, non-empty list).
   const prunedRef = useRef(false)
   useEffect(() => {
-    if (prunedRef.current || slots.length === 0) return
+    if (prunedRef.current || !slotsComplete || slots.length === 0) return
     prunedRef.current = true
     grid.pruneAgainst(slots.map((s) => s.key))
     // Depend on the stable pruneAgainst callback (useCallback []), not the whole grid
     // object (new literal each render) — avoids re-scheduling the effect every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above: `grid` is a new literal every render and `pruneAgainst` is the only member this effect calls
-  }, [slots, grid.pruneAgainst])
+  }, [slots, slotsComplete, grid.pruneAgainst])
 
   // Fork source = the focused session pane, else the first session pane in the grid.
   const focusedLeaf = grid.leaves.find((l) => l.id === grid.focusedId)
@@ -217,11 +235,18 @@ export default function SessionGridView({
           onSplitRight={() => grid.splitLeaf(leaf.id, 'right')}
           onSplitDown={() => grid.splitLeaf(leaf.id, 'down')}
           onOpenFull={(slot, anchorTs, anchorMid) => onCollapse(slot, anchorTs, anchorMid, true)}
+          // A memory-mode switch's replacement session takes this pane's place.
+          onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
+          carryHostDraft={carryHostDraft}
+          draftHost={draftHost}
+          onSessionOpen={(slot) => onCollapse(slot, undefined, undefined, true)}
           openSideChat={openSideChat}
           leading={paneLeading}
           onFileOpen={openFileForPane}
           onFolderOpen={openFolderForPane}
           onOpenCrewTab={onOpenCrewTab}
+          onOpenCapabilities={onOpenCapabilities}
+          noSignIn={noSignIn}
         />
       )
     }
@@ -293,15 +318,19 @@ function PlaceholderPane({
 }) {
   const [search, setSearch] = useState('')
   const [forkError, setForkError] = useState<ForkFailureNotice | null>(null)
-  const queryClient = useQueryClient()
+  const [createError, setCreateError] = useState('')
   const dispatch = useAppDispatch()
   // Same key and shape the transcript path reads, so the two share one cache entry
   const createSession = useMutation({
-    mutationFn: () => api.createChatSlot(),
+    // The person's own New session: it starts on their stored approval mode.
+    mutationFn: () => api.createChatSlot(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true),
+    onMutate: () => setCreateError(''),
     onSuccess: (r: { key?: string }) => {
-      queryClient.invalidateQueries({ queryKey: ['session-grid-slots'] })
       if (r?.key) onPick(r.key)
     },
+    // A refused create (the memory store still starting, a rate limit) must say
+    // so: the spinner stopping alone reads as nothing having happened.
+    onError: (err) => setCreateError(errMessage(err) || i18nT('pages.chatPage.unknown_error')),
   })
   const forkSession = useMutation({
     mutationFn: () => api.forkChatSlot(forkSourceSlot as string),
@@ -309,7 +338,6 @@ function PlaceholderPane({
       // The refused condition is over. The cell usually unmounts with the new pane, so
       // this matters for the case where it does not: a success that opens no tab.
       setForkError(null)
-      queryClient.invalidateQueries({ queryKey: ['session-grid-slots'] })
       if (r?.ok && r.key) {
         onPick(r.key)
         // The pane shows the child; its sidebar row sits in the source's folder,
@@ -340,7 +368,7 @@ function PlaceholderPane({
     .filter((s) => !occupied.includes(s.key))
     .filter(
       (s) =>
-        !search || ((s.title || '') + s.key + (s.agent || '')).toLowerCase().includes(search.toLowerCase()),
+        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search),
     )
     .sort((a, b) => {
       if (!!a.pending_approval !== !!b.pending_approval) return a.pending_approval ? -1 : 1
@@ -371,7 +399,7 @@ function PlaceholderPane({
           at container 52 = pane 44 — the same columns the single-chat row uses
           (its left-[52px] / pl-[60px] are measured from container x -8).
           `control` renders the toggle inline ahead of the search field. */}
-      <div className={`relative flex items-center gap-1 py-2 pr-2 border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[44px]' : 'pl-2'}`}>
+      <div className={`relative flex items-center gap-1 py-2 pr-2 group-data-[split-top-right]/split-pane:pr-rail-offset-2 border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[44px]' : 'pl-2 group-data-[split-top-left]/split-pane:pl-rail-offset-2'}`}>
         {leading?.inset && <span aria-hidden="true" data-pane-leading-divider className="absolute left-[36px] top-1/2 -translate-y-1/2 w-px h-5 bg-border" />}
         {leading?.control}
         <input
@@ -411,9 +439,16 @@ function PlaceholderPane({
         className="mx-2 mt-2 mb-0"
         testId="grid-fork-error"
       />
+      <ErrorNotice
+        message={createError || undefined}
+        onDismiss={() => setCreateError('')}
+        askAgent
+        className="mx-2 mt-2 mb-0"
+        testId="grid-create-error"
+      />
 
       {/* Three creation entry points (Terminal arrives in Phase 2). */}
-      <div className="flex gap-1.5 p-2 border-b border-border">
+      <div className="flex gap-1.5 px-2 py-2 group-data-[split-top-left]/split-pane:pl-rail-offset-2 group-data-[split-top-right]/split-pane:pr-rail-offset-2 border-b border-border">
         <button
           disabled={createSession.isPending}
           onClick={() => createSession.mutate()}

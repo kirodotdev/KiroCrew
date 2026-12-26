@@ -94,18 +94,51 @@ the final step to GitHub, which still requires the human approval and every chec
 so arming it grants no authority a reviewer did not give. The loop stays on for the
 same 24-hour budget so a conflict found after arming is rebased the same day.
 
-## Why an agent may override a false positive itself
+## Why an agent may override, and why it quotes the person
 
 Most rounds that never converge are a reviewer re-raising a finding the code
 already answers, or asking for machinery the goal does not need. Waiting on a
-maintainer for each of those costs hours and teaches nothing. The override stays
-writer-only (the handler checks), SHA-scoped, posted after an evidence-backed
-`rebutted` disposition, and reported afterwards so a human can reverse it. The
-carve-out is fixed: a security, data-loss or corruption finding, a crash or a
-removed guard is never overridden by the agent. Those are the findings the lanes
-exist to catch, and the override record is read as proof a person checked the
-finding, so even a security finding the agent judges *not a defect* goes to a
-writer to verify and post.
+person to type each record costs hours and teaches nothing, and every record binds
+one head, so every push needs a new one. So the agent asks, and on the person's yes
+posts the record itself, from the person's account, for any finding it verified is
+not a defect.
+
+The record stays true about who decided. An unlabelled comment from that account
+says the person decided in person, which is false, so every agent record carries a
+label the handlers verify and states the person's yes, in English, with the question it answered.
+No grant entry is needed: the account already holds the authority, and asking each
+time is what keeps the person in the loop. A reader of the PR sees what the person allowed, not only that an
+agent acted. A real defect in code the PR changes is still fixed: no permission
+covers overriding it.
+
+The skill adds what the gates cannot check. The record clears a whole lane on a
+head, so every BLOCK in that lane needs its own evidence first. Nothing orders
+the record against an approval, so the agent reads the approvals before and after
+it posts. And the Sensitive Change gate has one trusted run, whose own failure
+line says whether it wants a record or a rerun.
+
+## Why local review stops at three passes
+
+The cap was ten, and loops spent all ten and more: 18 rounds and 9.5 hours on
+one change before its first push, 55 rounds on another. A fresh whole-diff
+review is not a convergent check. Each run reads the diff anew and returns new
+Medium advice, and each fix is new code for the next run to read. Meanwhile CI
+has not seen the head, and CI is where the full suites and the whole-design
+lanes run. Three passes is one full review and two verifications of its fixes.
+A Critical/High that survives them is rarely one more patch away: the mechanism
+that carries it is too large for the PR, so the cap sends it to question 3
+(remove) instead of to pass 4. Security, data-loss, corruption and crash defects
+are the exception, because pushing one is worse than a slow PR.
+
+## Why the second finding in one mechanism changes the approach
+
+`--rounds` counts fixes per span, and a span is one path and one lane. A
+mechanism spread over several files produces findings on several spans, so the
+count stays low while the same test is patched at one call site per round. At
+about 35 minutes a CI round, eleven rounds on one PR went to two tests that
+were each spelled at several sites, and to a retry that kept producing cases.
+One predicate ends the first kind: there is one place left to be wrong.
+Deleting the generator ends the second: there is nothing left to re-spell.
 
 ## Why the fetch in Phase 1 must succeed
 
@@ -164,8 +197,24 @@ from reading shared state:
   handled as bytes: cleaned like `git commit -F`, passed through the
   prepare-commit-msg and commit-msg hooks (`git hook run`, with an index of the
   squash's tree and `GIT_EDITOR=:`), cleaned again as `commit.cleanup` says, and
-  refused if that leaves it empty. A git older than 2.36 cannot run hooks by
-  name, so it refuses when such a hook exists instead of skipping it.
+  refused if that leaves it empty. A git older than 2.36 has no `git hook run`,
+  so the guard starts each hook as that command does: the executable file
+  `git rev-parse --git-path hooks/<name>` names, from the top of the worktree,
+  stdin from the null device, its output on stderr, and the variables git adds
+  for a hook (`GIT_EXEC_PATH`, `GIT_PREFIX`, the exec path first on `PATH`, and
+  `GIT_DIR` where the worktree's `.git` is a file, as in a linked worktree). A
+  hook name with no slash (`core.hooksPath=.`) is looked up on `PATH`, as git
+  looks it up, so neither runs the file at the top of the worktree unless an
+  empty `PATH` entry names that directory, and a file found with no `#!` line
+  goes to the shell by the name found. Each hook
+  is found right before it runs, as each `git hook run` finds it, so a
+  prepare-commit-msg that installs commit-msg or moves `core.hooksPath` is
+  seen. Each stays in the guard's process group and is stopped like every other
+  child, so a child it started in the background can outlive a squash refused at
+  the bound, as with a stopped `git hook run`. On
+  Windows a hook is a `#!` script that only git's own launcher starts, so there
+  it refuses when such a hook, or the `<name>.exe` Git for Windows runs when the
+  hook file is absent, exists instead of skipping it.
   Pre-commit hooks do not run, because they ran when the squashed commits were
   made. The branch ref (named once, never HEAD) then moves exactly once, by
   compare-and-swap from the vetted tip, and the outcome is read back from the
@@ -200,13 +249,21 @@ from reading shared state:
   another; entries older than 180 days are pruned. Every mode that can say
   SAFE refuses while HEAD changes, against the base, a path nothing accounts
   for. That is what a squash or commit made by hand from a stale index looks
-  like. A path is accounted for in four ways:
+  like. A path is accounted for in five ways:
   - it is recorded for one of the branch's own commits;
   - it is recorded for a past tip in the branch's reflog, which is what a
     re-sync rebase, a conflict resolution or a squash rewrote, followed
     through any rename the base made since. `--amend` reads the base as last
     fetched for this, so it accounts for a path exactly as the push check
     does;
+  - one of the branch's own commits changes exactly what a recorded commit
+    changes: the same paths, modes and status, and the same patch read byte
+    for byte (`git patch-id --verbatim`, binary content included). That is a
+    rebased copy of the guard's commit that the branch name was moved onto
+    (`git checkout -B`, `switch -C`, `branch -f`, `git reset`), a
+    cherry-pick of it onto a reset branch, or a new branch started from such
+    a copy. A copy with one byte, space or mode bit more matches nothing, and
+    neither does a record whose commit git can no longer read;
   - it is published: a commit on the pushed branch (`origin/<branch>`) whose
     author is not this checkout's identity changes it, and HEAD holds
     exactly that copy, as with a maintainer's commit already on the pull
@@ -224,7 +281,8 @@ from reading shared state:
   re-created branch, a name reset with `git switch -C`, `checkout -B`,
   `branch -f` or a `git reset` of the checked-out branch (the reflog is read
   back only to that reset), or a detached HEAD
-  in another worktree, inherits nothing: none has those tips. A worktree
+  in another worktree, inherits no recorded path: none has those tips. Only
+  a commit carrying a recorded change unaltered counts there. A worktree
   carried from HEAD (`git worktree add -b`)
   carries them. The record proves who committed a path, not what a later hand
   edit put in it. A stale hunk inside a path the branch committed through the
@@ -293,8 +351,7 @@ Residuals, on the record:
   still not refused there, unlike `preflight.py`'s worktree fence; moving that
   fence into push_guard is a follow-up.
 - The replay scan runs one `diff-tree` and one `patch-id` per commit, each with
-  its own bound. Batching them, and one overall deadline, are follow-ups, as
-  are `diff_signals.py` and `green_age.py` still resolving short base names.
+  its own bound. Batching them, and one overall deadline, are follow-ups.
 
 ## Why a green expires, and why the check is client-side
 
@@ -410,6 +467,8 @@ The implicit form (`--force-with-lease` with no SHA) silently accepts a
 just-fetched remote-tracking ref, so a maintainer commit pushed between iterations is
 overwritten without the lease firing. The pin must record the remote tip *before*
 any fetch/rebase/squash that could advance the ref.
+The push names the recorded SHA itself, not a shell variable: the push floor
+refuses any `$` expansion in a push, because it cannot verify the target.
 
 The pre-squash ancestor check (`git merge-base --is-ancestor origin/<branch> HEAD`)
 is not re-run after the squash because it can never pass on a rewritten branch — the
@@ -423,6 +482,23 @@ that could edit its own profile could drop the lane that reviews it. Reading
 `.prepare-pr.toml`, the Kiro Crew markers, and the workflow globs from the base ref
 closes that. A ref resolving to nothing is a hard error rather than a silent fall
 back to the checkout, because the fall-back case is exactly the attack.
+
+The markers then select `profiles/kirocrew.json` beside the running script, which
+is usually the installed skill, not the repository's file. An installed copy from an
+earlier release gates a change with an earlier gate list and still reads all-pass. So
+`resolve_profile.py` compares the profile that copy resolves to with the one the base
+ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
+resolves to, field by field, and exits 2 on any difference, naming the fields. Line
+endings and formatting do not count. The checkout's own copy is compared like any
+other: a branch that is behind the base, or that edits the file, would otherwise gate
+itself with its own list. A copy no commit of the base ref held is refused too, because
+a local edit of an earlier install carries an earlier gate list that only its content
+shows, and history cannot tell it from a newer copy: a shallow clone has none. A base
+ref with no file at that path has nothing to compare with, and a listing or read of the
+base ref's copy that fails is exit 2, never a pass. The refusal names a detached
+worktree of the base commit rather than reading the base ref's profile into the running
+copy, because the running copy's scripts and `SKILL.md` ship with its profile: an
+installed copy's are just as far behind, and the checkout's are the branch's.
 
 ## Why the gate list is data, not prose
 
@@ -496,7 +572,7 @@ the `- **...**` title bullets, and scopes a ruling's coverage by its recorded
 rationale. So `target=` naming a single lane keeps a Design concern from riding along
 on the GPT comment, and one-rationale-per-finding keeps a reused reason from silently
 claiming findings it was never checked against. A rationale reused across several
-findings is the blanket line from "Common mistakes" with a marker on top of it.
+findings is a blanket disposition line with a marker on top of it.
 
 ## Why review repairs are delegated by reviewer family
 
@@ -675,10 +751,10 @@ every path derived from it, so splitting the assignment across lines does not he
 
 ## Why the driver is `monitor_start` and not a cron
 
-A turn is capped at 2 hours and a CI round here costs 20–40 minutes, so an in-turn
-poll loop reliably hits the cap around iteration 3–4 — losing the loop, though not
-the work. `monitor_start` gives each round a fresh turn and survives a tab close or
-gateway restart.
+A turn is capped at 4 hours by default (`agent.chat_turn_timeout_secs`) and a CI
+round here costs 20–40 minutes, so an in-turn poll loop hits the cap after 6–12
+rounds — losing the loop, though not the work. `monitor_start` gives each round a
+fresh turn and survives a tab close or gateway restart.
 
 Cron and heartbeat cannot drive the fix loop, and both report success while doing
 nothing. A cron has no owning slot, so its tool calls hit a deny-by-default approval
@@ -761,7 +837,9 @@ runtime to be the bound that ends the loop. 600 x 144 is exactly 86400.
 ## How the profile resolves, and what its JSON carries
 
 Most-specific-wins: repo-root `.prepare-pr.toml` → Kiro Crew markers (auto-loads
-`profiles/kirocrew.json`) → stack auto-detect → generic fallback. The JSON always
+the `profiles/kirocrew.json` beside the running script, refused when it does not
+resolve to the base ref's copy, see *Why the profile is read from the base ref*) → stack
+auto-detect → generic fallback. The JSON always
 has `setup[]`, `gates[]`, `reviewers[]` (each
 `{name, model, model_tier, contract, rubric}`), `rule_files[]`, `single_commit`,
 `base_branch`, and `readiness{status_context, defer_label}`.

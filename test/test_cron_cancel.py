@@ -41,6 +41,7 @@ from kiro_crew.cron_script import (
     kill_running_process,
     run_command_sandboxed,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers.cron import api_cron_cancel
 from kiro_crew.testing.wait import LoopHop, await_until, finished, wait_until
 
@@ -462,11 +463,12 @@ class TestCronServiceCancel:
             "fence down cron:fenced",
         ], "the ending fence lifted before the run's terminal record and audit were written"
         tree_kill.assert_not_awaited()
-        assert mock_sel().log_tool_invocation.call_args.kwargs["outcome"] == "failed"
-        assert (
-            "kill failed: a cold start under the key was past its spawn door when the run was ended"
-            in (job.last_error or "")
-        )
+        # The audit names the start; the user's record does not call the fence's
+        # own refusal a failed kill.
+        audit = mock_sel().log_tool_invocation.call_args.kwargs
+        assert audit["outcome"] == "failed"
+        assert "past its spawn door" in audit["metadata"]["kill_failed"]
+        assert re.fullmatch(r"Cancelled by user after \d+s", job.last_error or ""), job.last_error
 
     @pytest.mark.asyncio
     async def test_cancel_names_a_session_registered_under_the_key_after_the_pop_as_a_failed_kill(
@@ -743,7 +745,7 @@ class TestCronServiceCancel:
         """A sequential run's earlier agent, kept alive for its sub-agents, is ended beside the hung newest.
 
         Mirrors the reaper (``TestEveryKeyOfTheRunIsEnded``): both keys the run
-        registered are reset and their processes killed, newest first, and the
+        registered are reset, newest first, and their processes killed, and the
         audit lists every key ended. A cancel that ended the newest key alone
         recorded ``cancelled`` while the earlier agent's session still ran.
         """
@@ -780,7 +782,8 @@ class TestCronServiceCancel:
         ):
             assert await svc.cancel("seq1") is True
 
-        assert [called.args[0] for called in group_kill.call_args_list] == [6002, 6001], (
+        # The keys end concurrently, each kill on its own thread: any order is right.
+        assert sorted(called.args[0] for called in group_kill.call_args_list) == [6001, 6002], (
             "cancel ended only the newest agent's key and recorded cancelled while the earlier "
             "agent's session, kept alive for its pending sub-agents, still runs"
         )
@@ -938,6 +941,8 @@ def _make_state(job: CronJob | None, cancel_result: bool = True) -> MagicMock:
     state = MagicMock()
     state.crons = MagicMock()
     state.crons.list_jobs.return_value = [job] if job else []
+    state.crons.list_jobs_async = AsyncMock(return_value=[job] if job else [])
+    state.crons.raise_if_store_unreadable = MagicMock()
     state.crons.cancel = AsyncMock(return_value=cancel_result)
     state.push_refresh = MagicMock()
     return state
@@ -1412,7 +1417,8 @@ class TestCancelledOneShotIsParked:
         svc = CronService(base_dir=tmp_path, on_job=on_job)
         await _start_without_timer(svc)
         job = await svc.add_job_async("remind-once", "msg", at_ts=time.time() - 1)
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         real_merge = svc._merge_terminal_state_locked
         real_read = Path.read_bytes
 

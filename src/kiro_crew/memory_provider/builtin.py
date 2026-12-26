@@ -4,10 +4,9 @@ A thin adapter over the functions every built-in path already calls: lessons are
 ``lesson.*`` rows (``write_lesson``; deleted by key with ``delete_semantic``), facts and preferences are
 the other semantic rows (``set_semantic`` / ``delete_semantic``), episodes are
 episodic rows (``write_episodic`` / ``delete_episodic``). The prompt builders and
-the recall route keep calling those functions directly when Crew's memory answers,
-so the default path is the one it always was; this adapter serves what needs one
-contract for every provider: the host item routes, migrations, export and import,
-and the conformance kit.
+the recall route call those functions directly when Crew's memory answers, not
+through this adapter; it serves what needs one contract for every provider: the
+host item routes, migrations, export and import, and the conformance kit.
 
 Item ids name the row they came from -- ``lesson:<key>``, ``fact:<key>``,
 ``episode:<id>``, ``lesson:jsonl.<row digest>[.<copy>]`` (Global V1's lessons file),
@@ -59,6 +58,8 @@ _EPISODE_PREFIX = "episode:"
 #: ``jsonl`` is Global V1's lessons file and ``document`` its Markdown memory
 #: (preferences, projects, history); both are authoritative beside the index.
 _SECTIONS = ("lesson", "jsonl", "fact", "episode", "document")
+#: The largest integer the index binds as a ``LIMIT``/``OFFSET`` (SQLite's signed 64 bits).
+_MAX_LIST_OFFSET = 2**63 - 1
 _DOCUMENT_PREFIX = "doc:"
 _JSONL_PREFIX = "lesson:jsonl."
 _HISTORY_PREFIX = "doc:history."
@@ -163,8 +164,45 @@ def written_by_of_meta(meta: Mapping[str, str]) -> dict[str, str] | None:
         return None
 
 
+def _cursor_offset(raw: str) -> int | None:
+    """The offset a list cursor spells, or None when it spells none the index can take.
+
+    ``str.isdigit`` also passes ``"\u00b2"``, which ``int`` refuses, and the index
+    refuses an offset past 64 bits; a longer run is not read at all.
+    """
+    if not raw.isdigit() or len(raw) > len(str(_MAX_LIST_OFFSET)):
+        return None
+    try:
+        offset = int(raw)
+    except ValueError:
+        return None
+    return offset if offset <= _MAX_LIST_OFFSET else None
+
+
+def _legacy_lesson(row: dict) -> dict | None:
+    """A ``learn_add`` row stored as one string, read as the mapping ``write_lesson`` stores.
+
+    The string is ``"<rule>"`` or ``"<rule> — NOT: <clause>"``. The prompt serves it as
+    a rule and ``learn_list`` lists it, through the key-aware codec that splits the
+    clause only when the row's key proves where the rule ends. A value that does not
+    decode is ``None``, since both of them skip it.
+    """
+    from kiro_crew.vector_memory_runtime.lessons import (
+        _decoded_lesson_value,
+        _lesson_fields_for_row,
+    )
+
+    value = _decoded_lesson_value(row)
+    if not isinstance(value, str):
+        return None
+    fields = _lesson_fields_for_row(value, str(row.get("key", "")))
+    return None if fields is None else {"rule": fields[0], "negative": fields[1]}
+
+
 def _lesson_item(row: dict) -> MemoryItem | None:
     value = _decoded(row.get("value_json", row.get("value")))
+    if isinstance(value, str):
+        value = _legacy_lesson(row)
     if not isinstance(value, dict) or not isinstance(value.get("rule"), str):
         return None
     scopes = (f"repo:{value['repo_scope']}",) if value.get("repo_scope") else ()
@@ -461,7 +499,10 @@ def _merge_file_lesson(item: NewItem, repo_scope: str | None, store: str) -> Wri
             repo_scope=repo_scope,
             applies="on_topic" if item.kind == "finding" else "always",
             written_by=written_by_of_meta(item.meta),
-        )
+        ),
+        # A new item met the cap in the provider content screen before ``put``;
+        # a move or restore copies a lesson already stored, as the index branch does.
+        new_lesson=False,
     )
     return WriteResult(outcome if outcome in ("inserted", "unchanged") else "refused")
 
@@ -528,7 +569,7 @@ class BuiltinMemoryProvider(BlockingProvider):
         vectors = self._vectors(scope)
         if item_id.startswith((_JSONL_PREFIX, _DOCUMENT_PREFIX)):
             return self._file_item(scope, vectors, item_id)
-        if item_id.startswith(_LESSON_PREFIX) or item_id.startswith(_FACT_PREFIX):
+        if item_id.startswith((_LESSON_PREFIX, _FACT_PREFIX)):
             key = item_id.split(":", 1)[1]
             row = vectors.get_semantic(key)
             if row is None:
@@ -559,8 +600,9 @@ class BuiltinMemoryProvider(BlockingProvider):
         section, offset = "lesson", 0
         if cursor:
             name, _, raw = cursor.partition(":")
-            if name in _SECTIONS and raw.isdigit():
-                section, offset = name, int(raw)
+            spelled = _cursor_offset(raw)
+            if name in _SECTIONS and spelled is not None:
+                section, offset = name, spelled
         page = CAPABILITIES.max_page
         while True:
             if section == "lesson" and wanted & LESSON_KINDS:
@@ -736,6 +778,21 @@ class BuiltinMemoryProvider(BlockingProvider):
         text = item.text.strip()
         if not vm._EPISODIC_TEXT_MIN <= len(text) <= vm._EPISODIC_TEXT_MAX:
             return WriteResult("refused", reason="episode_length")
+        # The store's injection screen answers REFUSED too; checked here with the same
+        # predicate so it is reported as a refusal, never as a duplicate.
+        if vm._contains_injection(text):
+            from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
+
+            # The same audited reject event the store's own screen logs.
+            vectors._log_event(
+                SemanticRejectCode.INJECTION.value,
+                "episodic",
+                "",
+                None,
+                vm._injection_audit_snippet(text),
+                "owner",
+            )
+            return WriteResult("refused", reason="blocked_content")
         # Merge-only, as an import is: a full store refuses the episode instead of
         # retiring one of Crew's own.
         outcome = vectors.write_episodic_outcome(
@@ -762,7 +819,12 @@ class BuiltinMemoryProvider(BlockingProvider):
         return WriteResult("deduped")
 
     def blocking_revisions(self, scope: ProviderScope, item_id: str) -> list[Revision]:
-        """The row's history from ``memory_revisions``, newest first (at most 200)."""
+        """The row's history from ``memory_revisions``, newest first (at most 200).
+
+        Accepted changes only: a ``conflict`` row is a proposal awaiting review (an
+        inferred forget, or an automated update the store did not apply), not a change
+        the row took.
+        """
         if item_id.startswith((_LESSON_PREFIX, _FACT_PREFIX)) and not item_id.startswith(
             _JSONL_PREFIX
         ):
@@ -776,7 +838,7 @@ class BuiltinMemoryProvider(BlockingProvider):
             with vectors._db_lock:
                 rows = vectors.db.execute(
                     "SELECT revision, operation, source, created_at FROM memory_revisions "
-                    "WHERE record_id = ? ORDER BY id DESC LIMIT 200",
+                    "WHERE record_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 200",
                     (record_id,),
                 ).fetchall()
         except sqlite3.Error:

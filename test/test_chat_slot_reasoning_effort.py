@@ -40,11 +40,14 @@ def _mock_state(slot: _ChatSlot | None = None, provider: object = None) -> Dashb
     # No live AcpProvider by default → handler falls back to session reset
     # (matches prior behaviour for the "no session yet" path).
     state.sessions.get_provider = MagicMock(return_value=provider)
+    # A free turn lease, which the live effort push takes without waiting.
+    state.sessions.try_acquire = AsyncMock(return_value=True)
     if isinstance(provider, MagicMock):
         # A spec double answers every method with a mock; these sessions advertise
         # no ultracode or Fast mode switch.
         provider.ultracode_enabled.return_value = None
         provider.fast_mode_enabled.return_value = None
+        provider.auto_mode_enabled.return_value = None
     return state
 
 
@@ -1022,8 +1025,10 @@ class TestChatSlotReasoningEffortLiveProvider:
             assert slot.reasoning_effort == ""
             provider.change_effort.assert_not_awaited()
             provider.clear_effort.assert_not_awaited()
+            # Default drops what a respawn reads now, with no RPC under the turn.
+            provider.forget_effort.assert_awaited_once_with()
             state.sessions.reset.assert_not_called()
-            state.sessions.record_effort_override.assert_not_called()
+            state.sessions.record_effort_override.assert_called_once_with("dashboard:test", "")
 
     @pytest.mark.asyncio
     async def test_no_active_turn_pushes_live(self):

@@ -815,8 +815,12 @@ async def test_api_spawn_resume_reports_and_holds(h) -> None:
     state = SimpleNamespace(subagents=hz.mgr)
 
     def req(agent_id: str, wait: str = "0") -> SimpleNamespace:
+        # The run's own tool calls as an internal caller: no app claim to judge.
         return SimpleNamespace(
-            app={"state": state}, match_info={"agent_id": agent_id}, query={"wait_secs": wait}
+            app={"state": state},
+            match_info={"agent_id": agent_id},
+            query={"wait_secs": wait},
+            get={}.get,
         )
 
     body = json.loads((await spawn_resume.api_spawn_resume(req(s.id))).text)
@@ -849,7 +853,10 @@ async def test_api_spawn_resume_reports_and_holds(h) -> None:
     assert "dash:1" in lanes_body["lanes"] and "capacity" in lanes_body
     no_mgr = await spawn_resume.api_spawn_resume(
         SimpleNamespace(
-            app={"state": SimpleNamespace(subagents=None)}, match_info={"agent_id": "a"}, query={}
+            app={"state": SimpleNamespace(subagents=None)},
+            match_info={"agent_id": "a"},
+            query={},
+            get={}.get,
         )
     )
     assert no_mgr.status == 503
@@ -1093,3 +1100,10 @@ async def test_lane_snapshot_counts_a_queued_resume_once_as_waiting(h) -> None:
             assert (a["queued"], a["waiting"], a["running"]) == (0, 1, 0), a
             b = snap["lanes"]["dash:b"]
             assert (b["queued"], b["waiting"], b["running"]) == (0, 0, 1), b
+
+
+def test_clamp_weight_infinite_falls_back_to_default() -> None:
+    from kiro_crew.taskq.lanes import clamp_weight
+
+    assert clamp_weight(float("inf")) == 1
+    assert clamp_weight(float("-inf"), default=3) == 3

@@ -20,8 +20,11 @@ purpose AND holding it is harmful: the two agent timeout budgets (a stored
 ``agent.subagent_timeout_secs: 1800`` reaps every subagent at 30 minutes), the spawn
 memory floor (``agent.spawn_min_memory_gb: 4.0`` stalls the queue on a 16 GB laptop),
 ``agent.kas_persist_mcp_sign_in: false`` (every remote MCP sign-in asked again per
-session) and, on Windows only, ``agent.sandbox_allow_unsandboxed_exec: false`` (it
-refuses every KAS spawn there, where an undeclared key resolves to true). A wide
+session), ``agent.kas_api_key_sign_in: false`` (a ``KIRO_API_KEY`` signs nothing
+in), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
+recall on a large store reads the whole store) and, on Windows only,
+``agent.sandbox_allow_unsandboxed_exec: false`` (it refuses every KAS spawn there,
+where an undeclared key resolves to true). A wide
 numeric range is not the test: ``instances.warm_set_cap`` 5 is an ordinary config.
 Rows whose old value another suite pins as supported stay report-only:
 ``test_a_real_false_still_turns_it_off``,
@@ -76,8 +79,8 @@ logger = logging.getLogger(__name__)
 class SupersededDefault:
     """One shipped default change that already-materialized installs never saw.
 
-    ``dotted_key`` addresses a scalar field as ``<section>.<field>`` (the only
-    shape the current entries need). ``old_default`` and ``new_default`` are the
+    ``dotted_key`` addresses a scalar field as ``<section>.<field>``, or through
+    nested sections (``memory.index.mode``). ``old_default`` and ``new_default`` are the
     literal values before and after the change; an install is reported as drifted
     only when its stored value equals ``old_default``. ``changed_in`` names the
     PR the change shipped in, so the report can say when the divergence started.
@@ -98,6 +101,11 @@ class SupersededDefault:
     on this install (``None`` means everywhere), for when another field decides
     whether the change is observable. It reads that field's EFFECTIVE value, overlay
     included, because that is what runs.
+
+    ``stamp_bounded``: ``applies`` reads only ``meta.lastTouchedVersion``. Every
+    ``config.json`` write that acks a value stamps this build, and a value in
+    ``config.local.json`` is never adopted, so when ``applies`` is False for this
+    build's stamp an explicit write needs no ack (:func:`ack_explicit_write`).
     """
 
     dotted_key: str
@@ -109,9 +117,130 @@ class SupersededDefault:
     note: str | None = None
     meaning_moved: bool = False
     applies: Callable[[dict], bool] | None = None
+    stamp_bounded: bool = False
 
 
 _ABSENT = object()
+
+
+def _stamp(base: dict) -> str:
+    """``meta.lastTouchedVersion``: the build that last wrote *base*, or ``""``."""
+    meta = base.get("meta")
+    stamp = meta.get("lastTouchedVersion") if isinstance(meta, dict) else None
+    return stamp if isinstance(stamp, str) else ""
+
+
+def _written_before_default_sharing(base: dict) -> bool:
+    """Whether a build older than 0.15 last wrote *base* (its ``meta`` stamp says so).
+
+    Only such a file can hold ``mcp_gateway.enabled: false`` as the old default a
+    full rewrite materialized. A file a 0.15+ build wrote, or one with no stamp,
+    holds a choice, so it is never adopted.
+    """
+    parts = _stamp(base).split(".")
+    if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return False
+    return (int(parts[0]), int(parts[1])) < (0, 15)
+
+
+def _stamp_before_release(stamp: str, release: tuple[int, int, int]) -> bool:
+    """Whether *stamp* names a build before *release*, counting its pre-releases.
+
+    The shapes ``__version__`` takes, and so the stamp: ``0.16.0`` (a release),
+    ``0.16.0.7`` (a ``BUILD_VERSION`` build of it), ``0.16.0.dev20261203120000``
+    (nightly wheel), ``0.16.0-nightly.20261203t120000`` (nightly desktop),
+    ``0.16.0rc4`` (insider wheel), ``0.16.0-insider.4`` / ``0.16.0-rc.2`` (insider
+    desktop). The last four are before ``0.16.0``. A stamp none of these reads as
+    is False: a file no build is known to have written holds choices.
+    """
+    parts = stamp.split(".")
+    version = _stamp_release_line(stamp)
+    if version is None:
+        return False
+    if version != release:
+        return version < release
+    patch = parts[2]
+    tail = patch[len(patch) - len(patch.lstrip("0123456789")) :]
+    if tail:
+        return tail.startswith(("-", "rc"))  # a semver pre-release, or PEP 440 rc
+    return len(parts) > 3 and parts[3].startswith("dev")
+
+
+def _stamp_release_line(stamp: str) -> tuple[int, int, int] | None:
+    """The ``major.minor.patch`` a stamp names, its pre-release tail dropped, or None.
+
+    ``0.17.0-rc.3``, ``0.17.0rc3`` and ``0.17.0.dev20261203120000`` all name
+    ``(0, 17, 0)``; a stamp none of :func:`_stamp_before_release`'s shapes reads as is
+    None.
+    """
+    parts = stamp.split(".")
+    if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    patch = parts[2]
+    digits = len(patch) - len(patch.lstrip("0123456789"))
+    if not digits:
+        return None
+    return (int(parts[0]), int(parts[1]), int(patch[:digits]))
+
+
+#: The 0.17.0 pre-releases cut before Settings had the key controls: release/0.17.0
+#: was cut again from main for rc.4, which carries Stop using key and Remove key, and
+#: so does the 0.17.0 stable built from it.
+_PRE_KEY_CONTROL_0170_RCS = frozenset({1, 2, 3})
+
+
+def _stamp_0170_lacks_key_controls(stamp: str) -> bool:
+    """Whether a ``0.17.0`` stamp names a build without the key controls.
+
+    Before them: rc.1 to rc.3 (``0.17.0-rc.3``, ``0.17.0rc3``), and the 0.17.0
+    nightlies (``0.17.0.dev...``, ``0.17.0-nightly...``), built while main said
+    0.17.0. With them: rc.4 and later, and the bare ``0.17.0`` release. A
+    ``BUILD_VERSION`` build (``0.17.0.7``) names no RC, so it keeps its ``false``,
+    the safe side.
+    """
+    rest = stamp[len("0.17.0") :]
+    if rest.startswith((".dev", "-nightly")):
+        return True
+    for prefix in ("-rc.", "rc"):
+        if rest.startswith(prefix) and rest[len(prefix) :].isdigit():
+            return int(rest[len(prefix) :]) in _PRE_KEY_CONTROL_0170_RCS
+    return False
+
+
+def _written_before_key_controls(base: dict) -> bool:
+    """Whether a build without Settings' key controls last wrote *base*.
+
+    Only such a file can hold ``agent.kas_api_key_sign_in: false`` as the default a
+    whole-document save materialized: v0.14.0 to v0.16 and the 0.17.0 builds before
+    rc.4 wrote it on every one (:func:`_stamp_0170_lacks_key_controls`). A 0.17.0
+    build from rc.4 on and a 0.18.0 build, a nightly or insider one included, carry
+    Stop using key and Remove key, whose ``false`` an earlier pre-release wrote with
+    no ack. Such a file may also hold a ``false`` an earlier pre-release wrote on its
+    own; the two cannot be told apart, so it keeps its ``false``, the safe side. So
+    does a file with no stamp: a hand-written or mounted ``config.json``. The stamp
+    sits in ``config.json``, which the agent sandbox seals, unlike the ack sidecar.
+    """
+    stamp = _stamp(base)
+    version = _stamp_release_line(stamp)
+    if version is None:
+        return False
+    if version == (0, 17, 0):
+        return _stamp_0170_lacks_key_controls(stamp)
+    return version < (0, 17, 0)
+
+
+def _written_before_memory_index_on(base: dict) -> bool:
+    """Whether a build before 0.16.0 last wrote *base*, 0.16.0 pre-releases included:
+    only such a file can hold ``memory.index.mode: "off"`` as the default a full
+    rewrite materialized (main and its nightly and insider builds said 0.16.0 and
+    still shipped ``off``). A file a 0.16.0 release or later wrote, or one with no
+    stamp, holds a choice.
+
+    shortcut: a pre-release built after the default turned on reads as before too,
+    so on it an ``off`` nobody acknowledged (a hand edit) is replaced once, with the
+    restore line; drop the pre-release case once no 0.16.0 pre-release is in use.
+    """
+    return _stamp_before_release(_stamp(base), (0, 16, 0))
 
 
 def _overlay_stt_provider() -> object:
@@ -134,7 +263,7 @@ def _overlay_stt_provider() -> object:
         if local_path.exists() and not local_path.is_file():
             return _ABSENT
         raw = json.loads(read_endorsed_config_text(local_path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike.
         return _ABSENT
     stt = raw.get("stt") if isinstance(raw, dict) else None
@@ -319,11 +448,32 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     # unless agent.member_dispatch is also False. False is a supported operator
     # withdrawal, so this stays report-only: Doctor can name the stale-default
     # possibility without overriding an operator's explicit security choice.
+    # ``meaning_moved`` puts the ``note`` on the load-path line, so an operator
+    # who chose False to withdraw it from every agent reads what still dispatches
+    # before choosing ``--keep``.
     SupersededDefault(
         dotted_key="agent.session_control",
         old_default=False,
         new_default=True,
         changed_in="#8375",
+        meaning_moved=True,
+        note=(
+            "false still lets a Bot's DM session and the Conductor in your own "
+            "dashboard tab drive the workers they created; set "
+            "agent.member_dispatch to false to withdraw that too"
+        ),
+    ),
+    # MCP sharing is on by default so every stdio server shares one backend. A
+    # stored False in a file a pre-0.15 build wrote may be the old default a full
+    # rewrite wrote out, or the owner's own off from the Settings switch; the bytes
+    # are the same. Report-only: an off the owner chose is never turned back on.
+    SupersededDefault(
+        dotted_key="mcp_gateway.enabled",
+        old_default=False,
+        new_default=True,
+        changed_in="0.15.0",
+        note="A shared server's backend runs in the global sandbox (outside it on Windows).",
+        applies=_written_before_default_sharing,
     ),
     # A stored 7200 cuts a turn at two hours, below the longest turn the shipped
     # budgets produce, so the agent stops mid-work. auto_adopt: a runaway backstop
@@ -337,22 +487,26 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     ),
     # A stored 1800 reaps every subagent at 30 minutes, which is what a wide fan-out
     # of ordinary work exceeds, so the parent collects timeouts instead of results.
-    # Single meaning, like the turn ceiling above, so it auto-adopts too.
+    # Report-only since the default became no deadline: adopting removes the stored
+    # value, so an unacknowledged 1800 the operator typed would leave every run with no
+    # deadline at all, which only the operator decides. Installs adopted before keep
+    # their ledger record.
     SupersededDefault(
         dotted_key="agent.subagent_timeout_secs",
         old_default=1800,
-        new_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
         changed_in="#8891",
-        auto_adopt=True,
     ),
-    # A stored 100 may be an intentional cost/turn cap. Value equality cannot
-    # distinguish that choice from a materialized default, so only an absent
-    # key follows the new budget automatically; the operator may adopt or keep.
+    # A stored 10800 is the deadline the old default put on every subagent. It may
+    # be a cap the operator chose, so the row stays report-only: adopting it lifts
+    # that deadline, which only the operator decides.
     SupersededDefault(
-        dotted_key="agent.subagent_max_turns",
-        old_default=100,
-        new_default=1000,
-        changed_in="#12203",
+        dotted_key="agent.subagent_timeout_secs",
+        old_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
+        changed_in="#54932",
     ),
     # A stored 4.0 means 4 GB must stay free AFTER every start, which a 16 GB
     # laptop rarely has, so subagents never leave the queue. No suite pins a stored
@@ -499,6 +653,27 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         changed_in="#28630",
         auto_adopt=True,
     ),
+    # A stored false leaves a KIRO_API_KEY the gateway starts with unused, and every
+    # release from v0.14.0 to v0.17.0-rc.3 wrote it on a whole-document save, the
+    # first start included. auto_adopt, by owner decision (the ``docs/decisions/``
+    # entry ``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``):
+    # while false was the
+    # default, Settings' key controls were in no release, so a stored false in a file
+    # a build before the key controls last wrote is the materialized default. A false
+    # in a file a build with them wrote (a nightly's Stop using key wrote it with no ack, and an
+    # owner's choice cannot be told from an earlier nightly's default), or in one with
+    # no stamp, is kept. One-shot: the false Stop using key, Remove key or a
+    # config write saves goes into a file stamped by this build, and a false set
+    # back after the adoption is kept.
+    SupersededDefault(
+        dotted_key="agent.kas_api_key_sign_in",
+        old_default=False,
+        new_default=True,
+        changed_in="#56424",
+        auto_adopt=True,
+        applies=_written_before_key_controls,
+        stamp_bounded=True,
+    ),
     # A stored false refuses every KAS agent spawn on Windows. Old full saves
     # (``asdict(agent)``) wrote it on every host without asking, and a stored key
     # outranks the Windows platform default of true. Kiro CLI sessions delegate to
@@ -578,20 +753,135 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "restart the gateway"
         ),
     ),
+    # The memory index answers recall from candidates instead of reading every row.
+    # Builds before 0.16 shipped it "off" and wrote every default into config.json,
+    # so an upgraded install keeps it off with bytes nobody chose. auto_adopt: "off"
+    # was the only value those builds offered as the default, and holding it makes
+    # every recall on a large store read the whole store. An "off" written since
+    # (the stamp is 0.16+, or a Settings save or `config set` acks it) is kept.
+    SupersededDefault(
+        dotted_key="memory.index.mode",
+        old_default="off",
+        new_default="on",
+        changed_in="0.16.0",
+        auto_adopt=True,
+        applies=_written_before_memory_index_on,
+    ),
+    # The lesson origin gate went from off to enforce. Builds before 0.16 wrote
+    # "off" into every full save, so an upgraded install keeps lessons from turns
+    # no person sent becoming standing rules with bytes nobody chose.
+    #
+    # REPORT-ONLY: "off" is the documented rollback of the gate, so a stored off may
+    # be the owner's choice; the report names it so `--keep` reads as one. No stamp
+    # gate: the gateway restamps config.json on start, which would end the report
+    # before anyone answered it, so only `--keep` (or a changed value) silences it.
+    SupersededDefault(
+        dotted_key="memory.lesson_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#48470",
+        note=(
+            "off is the gate's rollback, and with it lessons from turns no person "
+            "sent (another session, an auto-nudge, a cron run) can become standing rules"
+        ),
+    ),
+    # The fact origin gate and the private lesson dedup went from off to enforce. Older
+    # full saves wrote "off" for both, so an upgraded install keeps writing facts from
+    # turns no person sent, and keeps every copy of a lesson, with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.fact_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the gate's rollback, and with it facts about you (pref.* and user.*) "
+            "can be written from turns no person sent"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.member_lesson_dedup",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the dedup's rollback, and with it a private store keeps every copy "
+            "of a lesson it already holds"
+        ),
+    ),
+    # Four memory stages went from off to enforce in the 0.14 line (kind routing, lesson
+    # fold and rule authority order, then the relevance rule). A config.json a build
+    # before it wrote holds "off" for each, so an upgraded install keeps the old blocks
+    # with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.kind_routing",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the stage's rollback, and with it consolidation writes status notes "
+            "(a ticket, a CI run, a next step) as facts"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.lesson_fold",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the fold's rollback, and with it the rule block keeps every copy of "
+            "a near-duplicate rule"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.rule_authority_order",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the order's rollback, and with it the rule block lists rules by "
+            "relevance, not the ones you taught first"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.relevance_rule",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#43098",
+        note=(
+            "off is the rule's rollback, and with it a word of one or two letters "
+            "admits findings and activity into a new session"
+        ),
+    ),
 )
 
 
-def _split_dotted(dotted_key: str) -> tuple[str, str]:
-    """Split ``"<section>.<field>"`` into its two parts.
+def _split_dotted(dotted_key: str) -> tuple[tuple[str, ...], str]:
+    """Split ``"<section>[.<subsection>...].<field>"`` into its sections and field.
 
-    Only the two-level shape is supported, which is all the current entries need;
-    a malformed key raises so a bad registry entry fails loudly in tests rather
-    than silently reporting nothing in production.
+    ``agent.subagent_timeout_secs`` is ``(("agent",), "subagent_timeout_secs")``;
+    ``memory.index.mode`` is ``(("memory", "index"), "mode")``. A malformed key (no
+    section, or an empty part) raises so a bad registry entry fails loudly in tests
+    rather than silently reporting nothing in production.
     """
-    section, _, field = dotted_key.partition(".")
-    if not section or not field or "." in field:
-        raise ValueError("superseded-default key must be '<section>.<field>': " + repr(dotted_key))
-    return section, field
+    parts = dotted_key.split(".")
+    if len(parts) < 2 or not all(parts):
+        raise ValueError(
+            "superseded-default key must be '<section>[.<subsection>...].<field>': "
+            + repr(dotted_key)
+        )
+    return tuple(parts[:-1]), parts[-1]
+
+
+def _section_of(data: dict, sections: tuple[str, ...]) -> dict | None:
+    """The nested object *sections* names in *data*, or ``None`` when one is missing."""
+    node: object = data
+    for name in sections:
+        node = node.get(name) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else None
 
 
 #: Name of the acknowledgment file inside the data home. Its own file rather than
@@ -698,7 +988,7 @@ def _read_ack_document_status() -> tuple[object, bool]:
         os.close(fd)
     try:
         return json.loads(raw.decode("utf-8")), True
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # Covers both failure modes without restating them: UnicodeDecodeError and
         # json.JSONDecodeError are both ValueError subclasses.
         logger.debug("Ignoring malformed superseded-default acknowledgments: %s", e)
@@ -970,7 +1260,10 @@ def ack_explicit_write(dotted_key: str, value: object) -> bool:
     the filter :func:`auto_adoptable` applies first.
 
     Only ``auto_adopt`` rows are acked. A report-only row loses nothing on load, so
-    its report keeps working the way it always has.
+    its report keeps working the way it always has. Nor is a ``stamp_bounded`` row
+    whose ``applies`` is False for this build's stamp: the write itself keeps the
+    value, so the ledger is not touched, and one that cannot be read does not stop
+    the write.
 
     The caller must hold the config write lock and call this BEFORE the config
     write, the same config-then-ack order :func:`record_acks` uses. A failure
@@ -986,16 +1279,38 @@ def ack_explicit_write(dotted_key: str, value: object) -> bool:
             continue
         if type(value) is not type(entry.old_default) or value != entry.old_default:
             return False
+        if entry.stamp_bounded and not _applies_to_this_build(entry):
+            return False
         _update_acked(lambda existing: {**existing, dotted_key: value})
         return True
     return False
 
 
+def _applies_to_this_build(entry: SupersededDefault) -> bool:
+    """Whether *entry* can adopt a value from a ``config.json`` this build stamped."""
+    from kiro_crew import __version__
+
+    return entry.applies is None or entry.applies({"meta": {"lastTouchedVersion": __version__}})
+
+
+def ack_explicit_write_tree(dotted_key: str, value: object) -> None:
+    """:func:`ack_explicit_write` for *value* and, when it is a section, every key in it.
+
+    A whole-section write (``config set memory '{...}'``, a Settings save of one
+    section) carries ``memory.index.mode`` as a child, not as the key it names. Same
+    caller contract: under the config lock, before the write, and a failure aborts it.
+    """
+    ack_explicit_write(dotted_key, value)
+    if isinstance(value, dict):
+        for child, child_value in value.items():
+            ack_explicit_write_tree(f"{dotted_key}.{child}", child_value)
+
+
 def _stored_value(base_data: dict, dotted_key: str) -> object:
     """Return what *base_data* stores at *dotted_key*, or ``_ABSENT``."""
-    section, field = _split_dotted(dotted_key)
-    section_data = base_data.get(section)
-    if not isinstance(section_data, dict) or field not in section_data:
+    sections, field = _split_dotted(dotted_key)
+    section_data = _section_of(base_data, sections)
+    if section_data is None or field not in section_data:
         return _ABSENT
     return section_data[field]
 
@@ -1022,6 +1337,17 @@ def _is_acked(entry: SupersededDefault, stored: object, acked: dict[str, object]
         return False
     ack = acked[entry.dotted_key]
     return type(stored) is type(ack) and stored == ack
+
+
+def drift_is_acked(entry: SupersededDefault, acked: dict[str, object]) -> bool:
+    """Whether the operator acknowledged the value a drifted *entry* reports.
+
+    A drifted entry's stored value is its ``old_default``. A key can have one row per
+    old default (a limit that moved twice), and an acknowledgment answers the one value
+    it was given for, so the key alone does not say: an operator who kept an old 100 and
+    later stores 1000 has not affirmed the 1000.
+    """
+    return _is_acked(entry, entry.old_default, acked)
 
 
 def superseded_default_drift(
@@ -1057,9 +1383,9 @@ def superseded_default_drift(
         acked = acked_superseded()
     drifted: list[SupersededDefault] = []
     for entry in SUPERSEDED_DEFAULTS:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         stored = section_data[field]
         if type(stored) is not type(entry.old_default) or stored != entry.old_default:
@@ -1070,6 +1396,29 @@ def superseded_default_drift(
             continue
         drifted.append(entry)
     return drifted
+
+
+#: Set by :func:`hold_auto_adoption`; read by :func:`auto_adoptable`.
+_adoption_held = False
+
+
+def hold_auto_adoption(held: bool = True) -> None:
+    """Adopt nothing, and write nothing back, on this process's loads while held.
+
+    For ``kirocrew config defaults``, where an operator answers these rows by name:
+    the CLI loads the config several times before the command runs, and if one of
+    those loads adopted first, ``--keep`` could never keep the stored value. Any
+    other write-back would restamp the file, and the old stamp is what
+    ``memory.index.mode``'s ``applies`` reads. ``--adopt`` writes by name itself.
+    The CLI entry point releases it when the command returns.
+    """
+    global _adoption_held
+    _adoption_held = held
+
+
+def adoption_held() -> bool:
+    """Whether :func:`hold_auto_adoption` holds this process's loads."""
+    return _adoption_held
 
 
 def auto_adoptable(
@@ -1101,7 +1450,11 @@ def auto_adoptable(
     re-arms the one-shot over a value the operator restored, which is the one outcome
     the ledger exists to prevent; declining to adopt this load costs at most a
     deferral to the next one.
+
+    Returns nothing while :func:`hold_auto_adoption` holds.
     """
+    if _adoption_held:
+        return []
     if adopted is None:
         adopted = adopted_superseded_if_readable()
         if adopted is None:
@@ -1253,9 +1606,9 @@ def coerced_value_drift(base_data: dict) -> list[tuple[CoercedValue, object]]:
     """Return ``(entry, stored value)`` for each registered key the loader coerces."""
     found: list[tuple[CoercedValue, object]] = []
     for entry in COERCED_VALUES:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         stored = section_data[field]
         if entry.is_coerced(stored):
@@ -1284,9 +1637,9 @@ def adopt_coerced_keys(base_data: dict, entries: list[tuple[CoercedValue, object
     """
     adopted: list[str] = []
     for entry, stored in entries:
-        section, field = _split_dotted(entry.dotted_key)
-        section_data = base_data.get(section)
-        if not isinstance(section_data, dict) or field not in section_data:
+        sections, field = _split_dotted(entry.dotted_key)
+        section_data = _section_of(base_data, sections)
+        if section_data is None or field not in section_data:
             continue
         replacement = entry.adopted_value(stored)
         if replacement is None:
@@ -1310,9 +1663,9 @@ def drop_drifted_keys(base_data: dict, dotted_keys: list[str]) -> list[str]:
     """
     removed: list[str] = []
     for dotted in dotted_keys:
-        section, field = _split_dotted(dotted)
-        section_data = base_data.get(section)
-        if isinstance(section_data, dict) and field in section_data:
+        sections, field = _split_dotted(dotted)
+        section_data = _section_of(base_data, sections)
+        if section_data is not None and field in section_data:
             del section_data[field]
             removed.append(dotted)
     return removed
@@ -1451,7 +1804,7 @@ def render_doctor_section(issues: list[str]) -> None:
     except FileNotFoundError:
         print("  drift:       ✅ no config file yet (current defaults apply)")
         return
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print(f"  drift:       ⚠️  could not read {path}: {e}")
         issues.append("stored defaults unreadable")
         return
@@ -1471,7 +1824,7 @@ def render_doctor_section(issues: list[str]) -> None:
         return
     unacked = 0
     for entry in drifted:
-        if entry.dotted_key in acked:
+        if drift_is_acked(entry, acked):
             print(f"  drift:       ✅ acknowledged as intentional: {drift_summary(entry)}")
         else:
             unacked += 1

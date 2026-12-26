@@ -103,6 +103,26 @@ def test_an_answered_person_wait_is_the_worker_s_again():
     assert only["stale_at_ms"] == NOW_MS - 2 * 60_000 + WINDOW_MS
 
 
+def test_a_standing_ask_is_never_stalled_and_a_decide_for_a_hold_is():
+    # The person put the item on hold and the conductor left its ask standing: an
+    # hour of quiet still counts it as the person's, never as stalled.
+    asked = dict(ASK, written_at=_stamp(59))
+    held = _item("h", status="question", reason="needs_human", last_report_at=_stamp(60), ask=asked)
+    summary = _summary([held])
+    assert (summary["person"], summary["items"]) == (1, [])
+    # A `decide` clears the ask, so the same quiet item is its worker's: stale now.
+    decided = _item(
+        "h",
+        status="question",
+        reason="needs_human",
+        last_report_at=_stamp(60),
+        decided_at=_stamp(30),
+    )
+    summary = _summary([decided])
+    assert summary["person"] == 0
+    assert summary["items"][0]["stale_at_ms"] == NOW_MS
+
+
 def test_a_quiet_item_is_stale_now_and_a_looping_worker_never():
     quiet = _item("q", last_report_at=_stamp(40))
     assert _summary([quiet])["items"][0]["stale_at_ms"] == NOW_MS
@@ -139,6 +159,29 @@ def test_a_remote_worker_is_never_flagged_stalled_here():
     quiet = _item("r", worker_instance_id="peer-1", last_report_at=_stamp(40))
     (only,) = _summary([quiet], closed={"dashboard:chat-w"})["items"]
     assert only == {"worker": "", "stale_at_ms": 0, "looping": False}
+
+
+@pytest.mark.parametrize("no_worker", [None, ""])
+@pytest.mark.parametrize("minutes_ago", [1, 60])
+def test_an_item_with_no_worker_and_no_report_is_never_stalled(no_worker, minutes_ago):
+    """The Board reads it Not started: there is no crew member to call stalled."""
+    planned = _item(
+        "p",
+        worker_session_key=no_worker,
+        status=None,
+        last_report_at=None,
+        created_at=_stamp(minutes_ago),
+    )
+    summary = _summary([planned])
+    assert summary["open"] == 1
+    assert summary["items"] == [{"worker": "", "stale_at_ms": 0, "looping": False}]
+
+
+def test_a_silent_worker_and_a_reported_item_that_lost_its_worker_still_stall():
+    silent = _item("s", status=None, last_report_at=None)
+    released = _item("r", worker_session_key=None, last_report_at=_stamp(40))
+    items = _summary([silent, released])["items"]
+    assert [i["stale_at_ms"] for i in items] == [NOW_MS, NOW_MS]
 
 
 def test_remember_keeps_open_items_by_slot_and_reports_only_a_move():

@@ -36,11 +36,17 @@ from kiro_crew.mcp_discovery_server_info import (
     _mcp_json_paths,
     _mcp_sources,
     _scope_priority,
+    crew_grant_refused,
 )
-from kiro_crew.mcp_oauth_projection import oauth_withheld
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
-from kiro_crew.user_json import loads_user_jsonc, wide_bom_reason
+from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
@@ -184,8 +190,9 @@ def _load_mcp_json_by_source(
     unknown path falls back to :data:`SCOPE_KIROCREW`.
 
     *skipped* gets ``(path, reason)`` for each file skipped because it is saved
-    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`), so the
-    dashboard can name it.
+    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`) or is
+    otherwise not UTF-8 text (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), so
+    the dashboard can name it.
     """
     result: dict[str, dict[str, Any]] = {
         SCOPE_KIROCREW: {},
@@ -205,7 +212,8 @@ def _load_mcp_json_by_source(
         try:
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
-            data = loads_user_jsonc(safe_read_file(str(p)))
+            # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.
             # A UTF-16/UTF-32 file (a Windows redirect's default) fails one way or
@@ -216,12 +224,16 @@ def _load_mcp_json_by_source(
             logger.warning(
                 "Failed to load MCP config from %s: %s", p, reason if reason is not None else exc
             )
+            if reason is None and isinstance(exc, UnicodeDecodeError):
+                # Not UTF-8 and not UTF-16/UTF-32 either (Latin-1, say). The log
+                # above keeps the codec's byte position; the dashboard gets the repair.
+                reason = NOT_UTF8_REASON
             if reason is not None and skipped is not None:
                 skipped.append((p, reason))
             continue
         except OSError as exc:
-            # PermissionError (subclass of OSError) is raised by
-            # safe_read_file when is_sensitive_path() blocks the read.
+            # PermissionError (subclass of OSError) is raised by safe_read_file
+            # when the sensitive-path gate refuses the read.
             logger.warning("Failed to load MCP config from %s: %s", p, exc)
             continue
         if not isinstance(data, dict):
@@ -336,10 +348,51 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
         scopes=_spec_scopes(spec),
         client_id=_spec_client_id(spec),
         oauth_withheld=oauth_withheld(spec.get("oauth")),
+        config_client_secret=names_client_secret(spec.get("oauth")),
+        oauth_issuer=oauth_issuer(spec.get("oauth")),
+        oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
         source=source,
         registry_pointer=(
             mcp_entry_is_registry_governed(spec) and not spec.get("command") and not spec.get("url")
         ),
+    )
+
+
+def _rebuild_merged_spec(raw: str, by_source: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The spec the rebuild merges for the key *raw*: the highest-priority global
+    holding it, then the Kiro Crew store's fields on top."""
+    from kiro_crew.mcp_provenance import without_marker
+
+    merged: dict[str, Any] = {}
+    for scope in _scope_priority(by_source):
+        spec = by_source.get(scope, {}).get(raw)
+        if scope != SCOPE_KIROCREW and isinstance(spec, dict):
+            merged = without_marker(spec)
+            break
+    store_spec = by_source.get(SCOPE_KIROCREW, {}).get(raw)
+    if isinstance(store_spec, dict):
+        merged.update(store_spec)
+    return merged
+
+
+def _alias_renders_raw(
+    alias: str, raw: str, by_source: dict[str, dict[str, Any]], agent_cfg: dict
+) -> bool:
+    """Whether the rebuild mounts the *raw* key's ``disabledTools`` on *alias*.
+
+    Applies the rebuild's own predicate, ``rendered_alias_projects_raw_tools``, to
+    the spec the rebuild merges for *raw* (:func:`_rebuild_merged_spec`) and the
+    alias entry it rendered into the agent config. The predicate lives with the
+    rebuild because the rendered entry carries the command the rebuild resolved,
+    and the source's command is resolved the way the rebuild emits it before the
+    two are compared.
+    """
+    from kiro_crew.agent import mcp_aliases
+
+    merged = _rebuild_merged_spec(raw, by_source)
+    rendered = agent_cfg.get("mcpServers", {}).get(alias)
+    return mcp_aliases.rendered_alias_projects_raw_tools(
+        alias, merged, rendered, by_source.values()
     )
 
 
@@ -504,22 +557,43 @@ def list_servers() -> list[McpServerInfo]:
     #     names alias to themselves, so non-scoped servers are unaffected. When
     #     both forms are present, presence flags are unioned and the entry whose
     #     own key is already the canonical alias is kept as the representative.
+    #     The row reports the ``disabledTools`` the rebuild mounts under the
+    #     canonical name. When no scope declares the alias and its rendered
+    #     spec matches the raw key's apart from ``disabledTools``, the alias is
+    #     the rebuild's rendering of the raw key (``_alias_renders_raw``). The
+    #     row then takes the raw key's list, or none when no scope gives the
+    #     raw key one, because ``reconcile_raw_key_tool_overrides`` aligns the
+    #     alias mount with the merged raw entry. In any
+    #     other layout the alias entry is the canonical mount, the raw key
+    #     mounts as a ``-<n>`` sibling, and the row keeps the alias's own list.
     canonical_servers: dict[str, McpServerInfo] = {}
+    raw_name_of: dict[str, str] = {}
     for name, server in servers.items():
         canon = mcp_server_alias(name)
         rep = canonical_servers.get(canon)
         if rep is None:
             server.name = canon
             canonical_servers[canon] = server
+            raw_name_of[canon] = name
             continue
         union = {
             scope: bool(rep.presence.get(scope)) or bool(server.presence.get(scope))
             for scope in rep.presence
         }
-        chosen = server if name == canon else rep
+        rep_raw = raw_name_of[canon]
+        if name == canon:
+            chosen, chosen_raw, other, other_raw = server, name, rep, rep_raw
+        else:
+            chosen, chosen_raw, other, other_raw = rep, rep_raw, server, name
+        if _alias_renders_raw(chosen_raw, other_raw, by_source, agent_cfg):
+            value = other.disabled_tools if other_raw in disabled_tools_claimed else []
+            # A copy of a list; a malformed value (hand-edited ``null``) is
+            # carried as-is, as the reconcile mounts it, instead of crashing.
+            chosen.disabled_tools = list(value) if isinstance(value, list) else value
         chosen.name = canon
         chosen.presence = union
         canonical_servers[canon] = chosen
+        raw_name_of[canon] = chosen_raw
     servers = canonical_servers
 
     # 3c. Consent is per SCOPE: a ``disabled: true`` ANYWHERE withholds the
@@ -594,14 +668,23 @@ def list_servers() -> list[McpServerInfo]:
         if cached is not None and cached.identity == identity:
             s.auth_challenge = cached.auth_challenge
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
-            # Crew custody is read live and is not part of the identity: once the
-            # flag is off or chats leave KAS, Crew's grant says nothing about the
-            # runtime's, so the row falls back to "Not verified" until a re-probe.
+            # Crew custody (the bridge's routing) and Crew's grant are read live, not
+            # part of the identity, so a deleted grant or a card taking the server
+            # over shows at once; once custody ends the row reads "Not verified"
+            # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
+            from kiro_crew.connections.oauth_clients import provider_for_server
 
-            if not cached.auth_crew_held or crew_oauth.manages(s.name):
+            if not cached.auth_crew_held:
                 s.auth_grant_present = cached.auth_grant_present
-                s.auth_crew_held = cached.auth_crew_held
+            elif key := crew_oauth.routed_slug(
+                s.name,
+                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                provider_for_server,
+            ):
+                s.auth_crew_held = True
+                s.auth_grant_present = crew_oauth.holds_grant(key)
+                s.auth_grant_refused = crew_grant_refused(key, s.auth_grant_present)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

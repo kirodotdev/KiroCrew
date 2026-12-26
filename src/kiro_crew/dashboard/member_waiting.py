@@ -21,7 +21,8 @@ window loads, and ``slot_transcript._parse_options``):
 
 The person answering clears them by construction. A row a human send path
 marked (``history.HUMAN_TURN_META_KEY`` -- a typed message, an ``[OPTIONS]``
-chip pressed in the chat, a steer) ends the walk, and so does a change card the
+chip pressed in the chat, a steer the person did not take back) ends the walk, as
+does a note a follow-up note chip wrote (``meta.optionAction``), and so does a change card the
 person pressed in that thread (applied, partly applied, failed on apply, or
 declined): a crewmate question asked before that press is answered by it, the
 way a typed reply answers every question above it. An answered card leaves the
@@ -44,8 +45,10 @@ from kiro_crew.crew_log.entry_types import (
     CREWMATE_TEXT_LIMIT,
     CREWMATE_WAITING_LIMIT,
 )
-from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.dashboard.slot_row_memo import is_option_note_row, is_posted_note_row
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import is_retracted_steer_row
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.warm_task_brief_contract import WARM_TASK_BRIEF_MESSAGE_KINDS
 
 logger = logging.getLogger(__name__)
@@ -63,7 +66,12 @@ OPTION_MAX_CHARS = 80
 
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    # Pulled back to a whole character (a flag, an accent, a vowel sign) so no half
+    # shows before the ellipsis; one character wider than the limit keeps the plain cut.
+    cut = _grapheme_boundary(text, limit - 1) or (limit - 1)
+    return text[:cut].rstrip() + "…"
 
 
 def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[dict[str, Any]]:
@@ -80,7 +88,15 @@ def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[
         if not isinstance(row, dict):
             continue
         meta = row.get("meta")
-        if isinstance(meta, dict) and meta.get(HUMAN_TURN_META_KEY) is True:
+        if (
+            isinstance(meta, dict)
+            and meta.get(HUMAN_TURN_META_KEY) is True
+            and not is_retracted_steer_row(row)
+        ):
+            return []
+        # A note a follow-up note chip wrote is the person's pick, as the chip bar
+        # and the sidebar's badge read it (``slot_row_memo.is_option_note_row``).
+        if is_option_note_row(row):
             return []
         if answered_at and _seconds(row.get("ts")) <= answered_at:
             return []
@@ -193,7 +209,8 @@ def pending_options(rows: list[dict[str, Any]]) -> str | None:
         raw = row.get("meta")
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         # A live Stop card carries its kind only in ``cls``; the shared check reads both.
-        if role in ("user", "queued") or is_stop_event_row(row):
+        # A note chip's pick answers the offer above it, as the chip bar reads it.
+        if role in ("user", "queued") or is_stop_event_row(row) or is_option_note_row(row):
             return ""
         note = is_posted_note_row(row)
         speech = role == "assistant" and not is_system_notice(role, meta)
@@ -225,12 +242,15 @@ def _seconds(stamp: Any) -> float:
     return float(seconds) if stamp and bucket == 0 else 0.0
 
 
-def _change_cards(state: Any, slot_key: str) -> tuple[list[dict[str, Any]], float]:
+def _change_cards(
+    state: Any, slot_key: str, read: "list[list[dict[str, Any]]] | None" = None
+) -> tuple[list[dict[str, Any]], float]:
     """The thread's change cards still waiting on the person, and when they last pressed one.
 
     ``(items, answered_at)``: one item per pending card, and the epoch second of
     the newest card the person pressed in this thread (0 when none). A store
-    that cannot be read counts as no card.
+    that cannot be read counts as no card. *read*, when given, receives the
+    store's answer for the thread once it has been read.
     """
     from kiro_crew.dashboard import change_cards
     from kiro_crew.dashboard.state import _redact
@@ -238,6 +258,8 @@ def _change_cards(state: Any, slot_key: str) -> tuple[list[dict[str, Any]], floa
     try:
         store = change_cards.card_store_for(state)
         cards = store.pending(slot_key)
+        if read is not None:
+            read.append(cards)
         # A press answers the questions before it even once its card is dismissed or
         # past the display TTL, which ``pending`` hides: read it from every card.
         answered_at = store.last_finished_at(slot_key, frozenset(_PRESSED_STATUSES))
@@ -280,7 +302,11 @@ def waiting_items(state: Any, slot_key: str, *, cards: bool = True) -> list[dict
 
 
 def waiting_list(
-    state: Any, slot_key: str, *, cards: bool = True
+    state: Any,
+    slot_key: str,
+    *,
+    cards: bool = True,
+    read: "list[list[dict[str, Any]]] | None" = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """The thread *slot_key*'s open questions to the user, newest first, at most
     :data:`MAX_ITEMS`, and how many there are in all.
@@ -290,14 +316,16 @@ def waiting_list(
     ``card`` (a change card waiting on its buttons). Empty when the thread is not
     open in this gateway or cannot be read. *cards* False skips the change-card
     store (the caller could not warm it off the loop), so no ``card`` item is listed
-    and no card press ends the walk.
+    and no card press ends the walk. *read*, when given, receives the store's
+    answer for the thread's cards if the store was read, and stays empty if not,
+    so a caller that needs the same cards does not ask the store again.
     """
     slot = state.get_slot(slot_key) if state is not None and slot_key else None
     if slot is None:
         return [], 0
     try:
         rows = list(slot.sidebar_messages())
-        pending, answered_at = _change_cards(state, slot_key) if cards else ([], 0.0)
+        pending, answered_at = _change_cards(state, slot_key, read) if cards else ([], 0.0)
         items = _card_items(state, slot) + pending + _option_items(rows, answered_at)
     except Exception:
         logger.debug("waiting items unreadable for %s", slot_key, exc_info=True)

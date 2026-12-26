@@ -28,6 +28,7 @@ from test_ratchet_scope import (
 )
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = repo_root()
 _SPEC = importlib.util.spec_from_file_location(
@@ -85,6 +86,7 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

@@ -22,6 +22,7 @@
 export const CORE_APP_ROUTE_SEGMENTS = new Set([
   '_jobs',
   '_sel',
+  'artifacts',
   'bot-grants',
   'browser-sites',
   'config',
@@ -33,6 +34,7 @@ export const CORE_APP_ROUTE_SEGMENTS = new Set([
   'manifest',
   'migrate-cleanup',
   'open',
+  'owner-ceilings',
   'token',
   'uninstall',
   'update',

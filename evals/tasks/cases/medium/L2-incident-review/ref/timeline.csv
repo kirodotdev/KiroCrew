@@ -1,0 +1,9 @@
+time_utc,event
+2026-02-17T12:40:00Z,deploy api v3.18.0
+2026-02-17T13:55:00Z,deploy worker v2.9.0
+2026-02-17T14:03:00Z,queue_over_1000
+2026-02-17T14:05:00Z,deploy api v3.18.1
+2026-02-17T14:07:33Z,first_5xx
+2026-02-17T14:31:00Z,deploy api v3.18.2
+2026-02-17T14:50:00Z,deploy worker v2.8.4
+2026-02-17T14:52:10Z,last_5xx

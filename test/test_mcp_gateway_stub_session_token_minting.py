@@ -365,7 +365,7 @@ async def test_the_runtime_names_the_session_before_its_stubs_can_register(
 
     sent: list[tuple[Any, ...]] = []
 
-    async def _record(socket_path, pid, session_key, channel_id, token):
+    async def _record(socket_path, pid, session_key, channel_id, token, work_dir="", *_a, **_kw):
         sent.append((socket_path, pid, session_key, token))
         return True
 
@@ -458,7 +458,9 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
 
     class _Handle:
@@ -480,6 +482,7 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
 
     class _Runtime:
         _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
         pid = 4242
         _crew_agent = ""
         _last_activity = 0.0
@@ -489,6 +492,52 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
     provider._runtime = _Runtime()
     provider.rekey(PARENT_KEY, None, "", None)
     assert pushed == [(4242, PARENT_KEY, TOKEN_A)]
+
+
+@pytest.mark.parametrize("switched_off", [True, False])
+def test_a_process_with_mcp_switched_off_pushes_no_claim(
+    monkeypatch: pytest.MonkeyPatch, switched_off: bool
+) -> None:
+    """A KAS process spawned for a tool-less agent (``kirocrew-lite``) starts no
+    MCP server for any session on it, so no stub ever registers to read a claim.
+    Neither the per-turn re-claim nor a warm-pool rekey sends one to gatewayd.
+    The signed token mapping still moves on rekey: it is read with no daemon."""
+    import kiro_crew.acp.session_provider as sp_mod
+
+    pushed: list[tuple[Any, ...]] = []
+    published: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sp_mod,
+        "schedule_claim",
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
+    )
+    monkeypatch.setattr(
+        sp_mod, "schedule_session_token_publish", lambda token, key: published.append((token, key))
+    )
+
+    class _Handle:
+        stub_session_token = TOKEN_A
+
+        def rebind_watchdog(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def bind_session_key(self, _key: str) -> None:
+            pass
+
+        class last_prompt_stats:  # noqa: N801 - mirrors the real attribute name
+            @staticmethod
+            def reset_context_state() -> None:
+                pass
+
+    runtime = _bare_runtime(monkeypatch)
+    runtime._mcp_switched_off = switched_off
+    provider = sp_mod.AcpSessionProvider(_Handle(), runtime, session_key=PARENT_KEY)
+    provider.reclaim()
+    provider.rekey(SUB_KEY, None, "", None)
+    assert pushed == ([] if switched_off else [(PARENT_KEY, TOKEN_A), (SUB_KEY, TOKEN_A)])
+    assert published == [(TOKEN_A, SUB_KEY)]
 
 
 #: Every ``create_session`` call that opens a session on a runtime SHARED with
@@ -611,7 +660,9 @@ async def test_warm_reuse_claims_the_fresh_sessions_stubs(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
     provider._handle = _Handle(TOKEN_A)
@@ -646,13 +697,16 @@ async def test_a_cold_started_session_can_re_bind_after_a_respawn(
 
     class _Runtime:
         _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
         pid = _PID
 
     pushed: list[tuple[Any, ...]] = []
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
 
     # What a provider that never learned its key would have pushed — and what
@@ -723,6 +777,7 @@ async def test_a_subagents_own_turn_re_establishes_its_claim(
 
     class _Runtime:
         _mcp_gateway_socket = "/tmp/kirocrew-gw.sock"
+        _work_dir = "/tmp/ws"
         pid = _PID
         process_instance = "runtime-test-instance"
 
@@ -733,7 +788,9 @@ async def test_a_subagents_own_turn_re_establishes_its_claim(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider(_Handle(), _Runtime(), session_key=SUB_KEY)
     async for _event in provider.stream("go"):
@@ -748,7 +805,9 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(
         client_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token: pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     client = client_mod.AcpClient.__new__(client_mod.AcpClient)
     client._stub_session_token = TOKEN_A
@@ -756,6 +815,7 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     client._session_key = PARENT_KEY
     client._channel_id = None
     client._process = None
+    client._spawn_work_dir = "/tmp/ws"
     client.reclaim()
     assert pushed == [(PARENT_KEY, TOKEN_A)]
     # A client with no injected stubs pushes nothing: there is no token to name.
@@ -908,7 +968,8 @@ def test_real_kiro_cli_delivers_the_token_and_still_overrides_the_spec() -> None
                     with contextlib.suppress(OSError):
                         stream.close()
                 wait_until(
-                    lambda: (root / "marks" / "INJECTED").exists(),
+                    lambda: (root / "marks" / "INJECTED").read_text(encoding="utf-8"),
+                    ignoring=(FileNotFoundError, PermissionError),
                     describe=lambda: (
                         f"driver exit: {proc.returncode}\n"
                         + f"driver stdout: {(stdout or '')[-2000:]}\n"

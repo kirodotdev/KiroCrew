@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
+from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway.launch_approval import (
     LaunchApprovals,
     ResolvedLaunch,
@@ -59,6 +60,8 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
     # Deferred: ``config.loader`` imports the rewriter's path helpers.
     from kiro_crew.config.loader import _session_work_dir
     from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.backend import _windows_work_dir
+    from kiro_crew.mcp_gateway.folder_use import edition_folder_free, edition_per_chat
     from kiro_crew.mcp_gateway.rewriter import default_socket_path, resolve_overlay_dir
 
     cfg_gw = cfg.mcp_gateway
@@ -69,11 +72,15 @@ def rewrite_kwargs(cfg: KiroCrewConfig, stub_servers: frozenset[str]) -> dict[st
         "mate_source_dir": mate_agents_dir(),
         "overlay_dir": resolve_overlay_dir(cfg_gw.overlay_dir),
         "socket_path": Path(cfg_gw.socket_path) if cfg_gw.socket_path else default_socket_path(),
-        "work_dir": _session_work_dir(None),
+        "work_dir": _windows_work_dir() if platform_compat.IS_WINDOWS else _session_work_dir(None),
         "sandbox_mode": cfg.agent.sandbox,
         "approval_mode": cfg.agent.approval_mode,
         "stub_servers": stub_servers,
         "pooling_enabled": cfg_gw.enabled,
+        "cwd_answers": cfg_gw.cwd_use,
+        "cwd_bindings": cfg_gw.cwd_use_launch,
+        "folder_free": edition_folder_free(),
+        "per_chat": edition_per_chat(stub_servers),
     }
 
 
@@ -192,7 +199,9 @@ def launch_preview(
     return None, display_launches(name, launches[name])
 
 
-def matches_entry(entry: Mapping[str, Any], launches: list[ResolvedLaunch]) -> bool:
+def matches_entry(
+    entry: Mapping[str, Any], launches: list[ResolvedLaunch], *, server: str | None = None
+) -> bool:
     """Whether the complete resolved set is exactly the card's one launch.
 
     A token read during Apply can bind freshness, but cannot authorize launches
@@ -216,11 +225,13 @@ def matches_entry(entry: Mapping[str, Any], launches: list[ResolvedLaunch]) -> b
     ):
         return False
     emitted, _ = emit_mcp_entry(
-        entry, lambda cmd, spec_env: (_resolve_target_command(cmd, spec_env or {}, None), "")
+        entry,
+        lambda cmd, spec_env: (_resolve_target_command(cmd, spec_env or {}, None), ""),
+        server=server,
     )
     if emitted is None:
         return False
     command, args, env = emitted["command"], emitted.get("args", []), emitted.get("env", {})
     return launches[0].fingerprint == launch_fingerprint(command, args, env) and launches[
         0
-    ].derived_env == frozenset({env_fingerprint(_expand_env_map(env))})
+    ].derived_env == frozenset({env_fingerprint(_expand_env_map(env, server=server))})

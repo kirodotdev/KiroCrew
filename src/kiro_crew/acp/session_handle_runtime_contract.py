@@ -34,7 +34,14 @@ class AcpRuntimeDead(AcpRuntimeError):
     ``AcpSessionProvider._translate_dead`` onto the ``AcpProcessDied`` the caller
     recovers from. False for every other death, including a lock-phase stall that
     wrote nothing.
+
+    ``scope_start_refused`` is True when the child exited during scope admission
+    while the user manager was not up (``acp.user_manager_exit``), so no scope could
+    be made, the agent never ran, and one more start is safe. Set only by
+    ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False) -> None:
         super().__init__(*args)
@@ -92,6 +99,33 @@ class AcpAgentUnavailable(AcpRuntimeError):
     def __init__(self, message: str, *, agent: str) -> None:
         super().__init__(message)
         self.agent = agent
+
+
+def host_refused(error: object) -> bool:
+    """Whether *error* is the host's own answer refusing a request: an error reply
+    the reader turned into an exception with its JSON-RPC frame (``rpc_error``).
+
+    Anything raised on this side is not: a frame too large to read, a reply that
+    did not parse, a lost connection, a timeout, a dead runtime. The host may have
+    acted on the request then, so a record of what it might have started stays.
+    """
+    return (
+        isinstance(error, AcpRuntimeError)
+        and getattr(error, "rpc_error", None) is not None
+        and not isinstance(error, (AcpRuntimeDead, AcpRequestTimeout, AcpFrameTooLarge))
+    )
+
+
+def answer_lost(error: object) -> bool:
+    """Whether *error* means a request reached the host and its answer was lost on
+    the way back: a frame too large to read, or the runtime dying under it.
+
+    For a caller that only holds what a whole start raised, where most failures
+    (a refusal this side made before anything was sent, a resume this side would
+    not restore) leave no session: those are not this. A timeout is not either:
+    its late answer has a collector of its own (``StartCollector``).
+    """
+    return isinstance(error, (AcpFrameTooLarge, AcpRuntimeDead)) and not host_refused(error)
 
 
 class AcpRequestTimeout(AcpRuntimeError):
@@ -204,6 +238,10 @@ class AcpRuntimeProtocol(Protocol):
     _session_harness_states: dict[str, Any]
     """What the host prepared for each session, by session id."""
 
+    recording_allowed: bool
+    """Whether agent-supplied text may reach the log. Latched False once anything on
+    the process runs outside persistent memory."""
+
     @property
     def pid(self) -> int | None:
         """Subprocess pid (sandbox launcher parent under the Linux namespace
@@ -307,6 +345,7 @@ class AcpRuntimeProtocol(Protocol):
         method: str,
         params: dict[str, Any],
         on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+        on_answered: "Callable[[], None] | None" = None,
     ) -> "asyncio.Future[dict[str, Any]]": ...
 
     def forget_request(self, future: "asyncio.Future[dict[str, Any]]") -> None: ...
@@ -337,12 +376,7 @@ class AcpRuntimeProtocol(Protocol):
 
     def unregister_session(self, session_id: str) -> None: ...
 
-    @property
-    def is_cloud_sandbox(self) -> bool: ...
-
-    async def terminate_session(
-        self, session_id: str, *, delete_cloud_session: bool = False
-    ) -> None: ...
+    async def terminate_session(self, session_id: str) -> None: ...
 
     def can_release(self) -> bool: ...
 

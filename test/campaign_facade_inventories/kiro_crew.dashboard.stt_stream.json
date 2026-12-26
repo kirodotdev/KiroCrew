@@ -1,0 +1,43 @@
+{
+ "base_public_names": [
+  "DECODE_ABORT_GRACE_SECS",
+  "KiroCrewConfig",
+  "LagTolerantWebSocketResponse",
+  "PROVIDER_LOCAL",
+  "RELAYED_SESSION_ERROR_CODES",
+  "STREAM_SAMPLE_RATE_HZ",
+  "StartPriority",
+  "api_ws_stt",
+  "availability_detail",
+  "aws_consent",
+  "check_origin",
+  "install_hint",
+  "logger",
+  "mark_audit_claimed",
+  "redact_credentials",
+  "redact_exfiltration_urls",
+  "run_bg_oneliner",
+  "run_codex_session",
+  "sel",
+  "streaming_providers",
+  "stt",
+  "voice_metrics"
+ ],
+ "note": "Frozen at the split of src/kiro_crew/dashboard/stt_stream.py: stt_stream.py keeps the route, its session cap, the Transcribe path and the helper-process sessions; the shared limits, codes, redaction and audits, the semantic endpointer and the resident whisper.cpp session moved verbatim into the stt_stream_wire, _endpointer and _local owners, served through the facade's _facade_mirror. Rebound names are the BASE project imports the facade still binds and the owner-defined names its kept code imports.",
+ "rebound": {
+  "KiroCrewConfig": "kiro_crew.config.loader",
+  "LagTolerantWebSocketResponse": "kiro_crew.dashboard.ws_heartbeat",
+  "PROVIDER_LOCAL": "kiro_crew.dashboard.stt_stream_wire",
+  "RELAYED_SESSION_ERROR_CODES": "kiro_crew.dashboard.stt_stream_wire",
+  "STREAM_SAMPLE_RATE_HZ": "kiro_crew.dashboard.stt_stream_wire",
+  "availability_detail": "kiro_crew.transcribe",
+  "aws_consent": "kiro_crew",
+  "check_origin": "kiro_crew.dashboard.origin",
+  "install_hint": "kiro_crew.extras",
+  "mark_audit_claimed": "kiro_crew.dashboard.origin",
+  "run_codex_session": "kiro_crew.dashboard.stt_adapted_stream",
+  "sel": "kiro_crew.sel",
+  "streaming_providers": "kiro_crew.dashboard.stt_stream_wire",
+  "stt": "kiro_crew"
+ }
+}

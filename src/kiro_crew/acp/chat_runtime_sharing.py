@@ -40,10 +40,8 @@ things that registry deliberately does not decide, plus the cap:
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
-import sys
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -85,10 +83,6 @@ CHAT_RUNTIME_SHARING_PREVIEW: Final[str] = "chat_runtime_sharing"
 #: Measured on a pod, bundle route, three shared chats on 0.66.104: all three
 #: answered in parallel, and while one ran ``sleep 60`` the other two answered.
 KAS_CHAT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 104)
-
-#: The engine package's manifest below one kiro-cli ``kas/<version>-<sha256>``
-#: extract (``kas_extract_repair.SERVER_ENTRY_PARTS`` names its server entry).
-_RELAY_ENGINE_PACKAGE_PARTS: Final = ("node_modules", "@kiro", "agent", "package.json")
 
 
 def chat_runtime_sharing_enabled(cfg: Any) -> bool:
@@ -142,75 +136,21 @@ def _bundle_engine_version() -> str | None:
     return installed.version if installed is not None else None
 
 
-def _relay_engine_version() -> str | None:
-    """The engine kiro-cli's relay runs, or ``None`` when it cannot be known.
-
-    kiro-cli unpacks its embedded engine into ``<data dir>/kas/<version>-<sha256>/``
-    (:mod:`kiro_crew.acp.kas_extract_repair`) and runs it from there; kiro-cli's
-    ``--version`` names no engine and the relay's ``initialize`` carries no
-    ``agentInfo``. So the version is that extract's ``@kiro/agent`` manifest, for
-    the kiro-cli version Crew spawns. No extract yet (kiro-cli never ran v3 here),
-    or a manifest that does not read, is unknown. Several extracts for one
-    kiro-cli version answer the OLDEST, so a stale one can only refuse.
-    """
-    from kiro_crew.identity_stores import state_db_candidates  # noqa: PLC0415
-    from kiro_crew.kiro_cli import installed_kiro_cli_version  # noqa: PLC0415
-    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
-
-    cli = installed_kiro_cli_version()
-    if cli is None:
-        return None
-    prefix = ".".join(str(n) for n in cli) + "-"
-    found: list[tuple[tuple[int, int, int], str]] = []
-    data_dirs = {db.parent for db in state_db_candidates(sys.platform, Path.home(), os.environ)}
-    for data_dir in data_dirs:
-        extracts = data_dir / "kas"
-        if not extracts.is_dir():
-            continue
-        for entry in extracts.iterdir():
-            if not entry.name.startswith(prefix) or not entry.is_dir():
-                continue
-            manifest = entry.joinpath(*_RELAY_ENGINE_PACKAGE_PARTS)
-            try:
-                data = json.loads(manifest.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return None
-            raw = data.get("version") if isinstance(data, dict) else None
-            if not isinstance(raw, str):
-                return None
-            parsed = parse_kiro_cli_version(raw)
-            if parsed is None:
-                return None
-            found.append((parsed, raw))
-    return min(found)[1] if found else None
-
-
-def relay_engine_shares_chats() -> bool:
-    """Whether the engine kiro-cli's relay runs may host several chats. Blocking; never raises."""
-    try:
-        return engine_shares_chats(_relay_engine_version())
-    except Exception:  # noqa: BLE001 - an unreadable extract is not a shareable engine
-        return False
-
-
 def kas_chat_sharing_ready(pin: str = "") -> bool:
     """Whether the next KAS spawn runs an engine that may host several chats.
 
     True only when the engine that route will run is at or above
-    :data:`KAS_CHAT_SHARING_MIN_ENGINE`: on the bundle route the installed
-    pinned bundle (:func:`_bundle_engine_version`), on the relay the engine
-    kiro-cli unpacked (:func:`_relay_engine_version`). A kiro-cli version alone
-    is not enough: kiro-cli 3.1.0 through 3.2.1 ship engines that queue chats.
-    With the preview on the route is the bundle (``kas_route`` rule
-    ``REASON_SHARING_PREVIEW``); until the first spawn has installed it, there is
-    no installed engine and the chat keeps its own process. *pin* is the
-    session's own Bot pin, which decides the route as the spawn decides it.
+    :data:`KAS_CHAT_SHARING_MIN_ENGINE`: the installed pinned bundle
+    (:func:`_bundle_engine_version`), since every KAS spawn runs Crew's own engine
+    (``acp/kas_route.py``). Until the first spawn has installed it, there is no
+    installed engine and the chat keeps its own process. *pin* is the session's
+    own Bot pin, passed to the route as the spawn passes it.
     An unreadable version or route answers False: absence of evidence keeps the
     session on its own process. KAS machine mode (``agent_sdk/kas_machine.py``)
     answers False too: the sharing key does not carry its token file and cell, so
     a start under it neither founds nor joins a shared process. Each refusal is
-    logged with its cause. Blocking (reads config and files, may run
-    ``kiro-cli --version`` once); call it off the event loop.
+    logged with its cause. Blocking (reads config and files); call it off the
+    event loop.
     """
     try:
         from kiro_crew.acp.kas_route import resolve_kas_route
@@ -221,10 +161,7 @@ def kas_chat_sharing_ready(pin: str = "") -> bool:
             return False
 
         route = resolve_kas_route(pin=pin)
-        if route.bundle:
-            version = _bundle_engine_version()
-        else:
-            version = _relay_engine_version()
+        version = _bundle_engine_version()
     except Exception:  # noqa: BLE001 - a failed probe keeps the unshared path
         logger.info(
             "chat-runtime-sharing: KAS engine readiness unreadable; not sharing", exc_info=True
@@ -285,7 +222,7 @@ def chat_sharing_ineligible_reason(
     """WHY this session may not share a chat runtime, or ``""`` when it may.
 
     ``remote_workspace`` is True for a start placed in a session environment (a
-    remote workspace or a Kiro Cloud sandbox): that placement is attached to the
+    remote workspace): that placement is attached to the
     PROCESS, so a second session on it would run in the first one's environment.
     ``kas_engine_ready`` is :func:`kas_chat_sharing_ready`, read by the caller off
     the loop; it is asked only for a KAS start. ``member_shares_root`` is True
@@ -313,8 +250,21 @@ def chat_sharing_ineligible_reason(
         return "harness_switched_off"
     if backend == ACP_BACKEND_KAS and not kas_engine_ready:
         return "kas_engine_not_shareable"
+    if backend == ACP_BACKEND_KAS:
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed  # noqa: PLC0415
+
+        if host_is_registry_governed():
+            # The registry loopback site attests a session by its engine process,
+            # so a governed host keeps one session per KAS process.
+            return "mcp_registry_governed"
     if remote_workspace:
         return "session_environment"
+    # A conversation's own working directory is its process's: a shared process was
+    # spawned in another folder (``session_mounts``).
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(session_key):
+        return "session_workspace"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:
         return "memory_mode_not_shareable"
     if telemetry_channel_of(session_key) != "dashboard":
@@ -384,16 +334,34 @@ def eligible_for_chat_sharing(
     )
 
 
-#: Reads a dashboard session key's tree root: the top of its creator chain, by
-#: the rule the slot list nests on (``crew_mode.share_tree_root``). Wired by the
-#: gateway (``DashboardState``); unset in a process with no chat slots.
-_tree_root_reader: Callable[[str], str] | None = None
+#: Reads a dashboard session key's tree root (the top of its creator chain, by
+#: the rule the slot list nests on) and whether that placement is verified
+#: (``crew_mode.share_tree_placement``). Wired by the gateway (``DashboardState``);
+#: unset in a process with no chat slots.
+_tree_placement_reader: Callable[[str], tuple[str, bool]] | None = None
 
 
-def set_share_tree_reader(reader: Callable[[str], str] | None) -> None:
-    """Install the gateway's session-key -> tree-root reader (``None`` removes it)."""
-    global _tree_root_reader
-    _tree_root_reader = reader
+def set_share_tree_placement_reader(reader: Callable[[str], tuple[str, bool]] | None) -> None:
+    """Install the gateway's session-key -> (root, verified) reader (``None`` removes it)."""
+    global _tree_placement_reader
+    _tree_placement_reader = reader
+
+
+def share_tree_placement_of(session_key: str) -> tuple[str, bool]:
+    """``(root, verified)`` for *session_key*; unverified as its own root when unreadable."""
+    reader = _tree_placement_reader
+    if reader is None or not session_key:
+        return session_key, False
+    try:
+        root, verified = reader(session_key)
+    except Exception:  # noqa: BLE001 - an unreadable lineage is unverified
+        logger.debug(
+            "chat-runtime-sharing: a session's tree placement is unreadable", exc_info=True
+        )
+        return session_key, False
+    if not isinstance(root, str) or not root:
+        return session_key, False
+    return root, verified is True
 
 
 def share_tree_root_of(session_key: str) -> str:
@@ -404,17 +372,7 @@ def share_tree_root_of(session_key: str) -> str:
     shares with nobody, which is the safe direction. Two trees never share,
     because the root is a key field.
     """
-    reader = _tree_root_reader
-    if reader is None or not session_key:
-        return session_key
-    try:
-        root = reader(session_key)
-    except Exception:  # noqa: BLE001 - an unreadable lineage is a tree of one
-        logger.debug(
-            "chat-runtime-sharing: tree root unreadable for %s", session_key, exc_info=True
-        )
-        return session_key
-    return root if isinstance(root, str) and root else session_key
+    return share_tree_placement_of(session_key)[0]
 
 
 def member_scope_of(session_key: str) -> tuple[str, str]:
@@ -596,6 +554,11 @@ class ChatRuntimeKey:
         KAS process (``kas_cli_settings.kiro_cli_telemetry_enabled``). KAS takes the
         opt-out once, in ``initialize``, so a chat whose folder opts out must not
         join a process started with telemetry on. Always True for other backends.
+    ``codex_external_sandbox``
+        On codex, whether ``agent.codex_external_sandbox`` was on. Codex is told at
+        spawn whether to offer the ``external-sandbox`` mode, so a chat that starts
+        after the setting changed must not join a process started before. Always False
+        for other backends.
     ``tree_root``
         The root of the session tree the session belongs to
         (:func:`share_tree_root_of`): the top of its creator chain, read once at
@@ -649,6 +612,7 @@ class ChatRuntimeKey:
     harness_pin: str
     agent_env: tuple[tuple[str, str], ...]
     kas_telemetry: bool
+    codex_external_sandbox: bool = False
     tree_root: str = ""
     member_id: str = ""
     memory_store: str = ""
@@ -676,6 +640,7 @@ class ChatRuntimeKey:
         harness_pin: str | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
+        codex_external_sandbox: bool = False,
         tree_root: str | None = None,
         member_id: str | None = None,
         memory_store: str | None = None,
@@ -720,6 +685,7 @@ class ChatRuntimeKey:
             harness_pin=harness_pin or "",
             agent_env=_freeze_env(agent_env),
             kas_telemetry=bool(kas_telemetry),
+            codex_external_sandbox=bool(codex_external_sandbox),
             tree_root=tree_root or "",
             member_id=member_id or "",
             memory_store=memory_store or "",
@@ -782,7 +748,10 @@ TOOL_SURFACE_FIELDS: Final[frozenset[str]] = frozenset({"agent", "spec_generatio
 
 
 def agent_pins_tool_surface(
-    work_dir: str | Path | None, agent: str, tool_search: "ToolSearchSettings | None"
+    work_dir: str | Path | None,
+    agent: str,
+    tool_search: "ToolSearchSettings | None",
+    session_key: str = "",
 ) -> bool:
     """Whether *agent* must not share a process founded by another agent spec.
 
@@ -794,7 +763,9 @@ def agent_pins_tool_surface(
     Tool Search settings are sent and the spec grants no loader, or when the
     spec cannot be read. A loader-granting agent with tools
     shares across agents: whatever the founder's ``neverDefer`` leaves deferred,
-    its own loader can still reach. Blocking (reads the spec); call it off the
+    its own loader can still reach. A Bot's worker on *session_key* is judged on
+    the spec that session runs, the Bot's own file merged in
+    (``mate_worker_projection``). Blocking (reads the spec); call it off the
     event loop.
 
     shortcut: a loader-granting joiner's job tools may sit behind the loader when
@@ -802,13 +773,19 @@ def agent_pins_tool_surface(
     """
     try:
         from kiro_crew.acp.client_mcp_array import spec_is_toolless
-        from kiro_crew.acp.harness.kas import resolve_projected_spec
+        from kiro_crew.acp.harness.kas import (
+            MATE_WORKER_AGENT,
+            mate_worker_projection,
+            resolve_projected_spec,
+        )
         from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
         from kiro_crew.config.paths import kiro_agents_dir
 
         # A read, not a spawn: no materialization here. A spec not written yet is
         # unreadable, which pins the session to its own agent (the safe answer).
-        spec = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)[0]
+        spec, prompt_dir = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
+        if agent == MATE_WORKER_AGENT and session_key:
+            spec = mate_worker_projection(spec, prompt_dir, session_key)
     except Exception:  # noqa: BLE001 - an unreadable spec keeps its own agent's process
         logger.debug("chat-runtime-sharing: tool surface unreadable for %s", agent, exc_info=True)
         return True
@@ -1038,9 +1015,10 @@ def agent_spawns_native_subagents(
 
     On KAS, the spec KAS is handed (``resolve_projected_spec``), which also finds
     the Bot conductor and worker in the crewmate folder. Elsewhere, kiro-cli's
-    order (the work directory's agents, then the user's), with the projection's
-    own reader. Blocking: call it off the event loop. Any failure to find or read
-    the spec answers True (fail closed).
+    order (the work directory's agents, then the user's, which for the Bot
+    conductor and worker is the crewmate folder, ``paths.spec_dir_for``), with
+    the projection's own reader. Blocking: call it off the event loop. Any
+    failure to find or read the spec answers True (fail closed).
 
     shortcut: read once before placement, not re-confirmed after acquisition
     like the keyed inputs; a spec edited to grant subagents in that window can
@@ -1049,7 +1027,7 @@ def agent_spawns_native_subagents(
     try:
         from kiro_crew.agent import is_registered_agent_name, kiro_agents_dir_path
         from kiro_crew.agent_sdk.agent_specs import agent_spec_absent, load_agent_spec
-        from kiro_crew.config.paths import project_agents_dir
+        from kiro_crew.config.paths import project_agents_dir, spec_dir_for
 
         if not is_registered_agent_name(agent):
             return True
@@ -1062,7 +1040,9 @@ def agent_spawns_native_subagents(
         scopes: list[Path] = []
         if work_dir:
             scopes.append(project_agents_dir(work_dir))
-        scopes.append(kiro_agents_dir_path())
+        # The user level as every by-name spec reader resolves it: the Bot
+        # conductor and worker are read from the crewmate folder (``spec_dir_for``).
+        scopes.append(spec_dir_for(agent, kiro_agents_dir_path()))
         for scope in scopes:
             if scope.is_dir() and not agent_spec_absent(scope, agent):
                 return spec_grants_native_subagents(load_agent_spec(scope, agent))
@@ -1093,8 +1073,6 @@ __all__ = [
     "engine_shares_chats",
     "kas_chat_sharing_ready",
     "member_scope_of",
-    "relay_engine_shares_chats",
-    "set_share_tree_reader",
     "share_tree_root_of",
     "spec_grants_native_subagents",
 ]

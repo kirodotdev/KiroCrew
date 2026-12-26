@@ -18,6 +18,7 @@ import pytest
 from redaction_structured_cases import github_classic, synth
 
 from kiro_crew import agent_panel
+from kiro_crew.testing.links import make_dir_link
 
 CREW = "fleet-crew"
 
@@ -846,7 +847,7 @@ def test_a_symlinked_records_directory_is_refused_not_followed(tmp_path):
         shutil.rmtree(root)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    root.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(root, elsewhere)
 
     with pytest.raises(agent_panel.PanelError) as caught:
         agent_panel.panel_dir()
@@ -870,7 +871,7 @@ def test_a_symlinked_template_directory_is_refused_too(tmp_path):
         shutil.rmtree(root)
     elsewhere = tmp_path / "tpl-elsewhere"
     elsewhere.mkdir()
-    root.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(root, elsewhere)
 
     with pytest.raises(agent_panel.PanelError) as caught:
         agent_panel.override_templates_dir()

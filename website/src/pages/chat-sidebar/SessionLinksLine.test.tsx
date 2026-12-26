@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SessionStatusLinksLine } from './SessionLinksLine'
 import type { SidebarSourceLink } from './types'
+import { pressMouse } from '../../test/mousePress'
 
 const gh = (number: number, extra: Partial<SidebarSourceLink> = {}): SidebarSourceLink => ({
   provider: 'github', number, label: `#${number}`, kind: 'change', state: 'open',
@@ -41,7 +42,7 @@ describe('SessionStatusLinksLine (#38200)', () => {
   it('expands the chip strip on a click and folds it on the next, without reaching the row', () => {
     const onRow = renderLine([gh(1), gh(2)])
     const count = screen.getByTestId('session-links-count')
-    fireEvent.mouseDown(count)
+    pressMouse(count)
     fireEvent.click(count)
     expect(count).toHaveAttribute('aria-expanded', 'true')
     expect(count).toHaveAccessibleName('Hide linked items')
@@ -76,6 +77,38 @@ describe('SessionStatusLinksLine (#38200)', () => {
     renderLine([gh(1, { ci: 'failed', state: 'closed' }), gh(2, { ci: 'failed', state: 'merged' })])
     expect(screen.queryByTestId('session-links-failed')).toBeNull()
     expect(screen.getByTestId('session-links-count')).toHaveAccessibleName('Show 2 linked items')
+  })
+
+  it('starts open with defaultOpen, folds on a click, and keeps that pick when the default changes', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const line = (defaultOpen: boolean) => (
+      <QueryClientProvider client={qc}>
+        <SessionStatusLinksLine status={<div>s</div>} slotKey="s1" links={[gh(1)]} defaultOpen={defaultOpen}
+          connected isActive={false} onActivateSlot={() => {}} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(line(true))
+    const count = screen.getByTestId('session-links-count')
+    expect(count).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('session-links-expanded')).toBeInTheDocument()
+    fireEvent.click(count)
+    expect(count).toHaveAttribute('aria-expanded', 'false')
+    rerender(line(true))
+    expect(count).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('follows a default change on a row nobody pressed', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const line = (defaultOpen: boolean) => (
+      <QueryClientProvider client={qc}>
+        <SessionStatusLinksLine status={<div>s</div>} slotKey="s1" links={[gh(1)]} defaultOpen={defaultOpen}
+          connected isActive={false} onActivateSlot={() => {}} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(line(false))
+    expect(screen.queryByTestId('session-links-expanded')).toBeNull()
+    rerender(line(true))
+    expect(screen.getByTestId('session-links-count')).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('has no red dot when nothing failed', () => {

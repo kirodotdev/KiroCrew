@@ -21,11 +21,12 @@ a second file.
 
 Layer one lives in owner modules beside this one, and this module is the import
 path of every name they define: ``paths_lists`` holds the declarations,
-``paths_resolver`` the bounded resolver, and ``paths_targets`` the home-directory
-target sets built from both. The public path gates, their matchers, the scan-size
-ceiling and layer two stay here. A read through this module answers with the
-owner's object, and a write reaches every owner that binds the name
-(:mod:`kiro_crew._facade_mirror`).
+``paths_resolver`` the bounded resolver, ``paths_wsl_profiles`` the Windows profiles a
+WSL host mounts, ``paths_app_rows`` the state of each listing of the rows installed apps
+declare, and ``paths_targets`` the home-directory target sets built from them.
+The public path gates, their matchers, the scan-size ceiling and layer two stay here.
+A read through this module answers with the owner's object, and a write reaches every
+owner that binds the name (:mod:`kiro_crew._facade_mirror`).
 
 The command-line gate does not match paths. Sensitive paths are enforced by the OS
 sandbox on the agent's process tree and by :func:`is_sensitive_path` on every
@@ -47,10 +48,11 @@ import asyncio
 import importlib as _importlib
 import logging
 import math
+import ntpath
 import os
 import sys as _sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew.edition_install_fence import install_root_write as _install_root_write
 
@@ -138,6 +140,10 @@ def _path_in_home_dirs(
     :func:`_candidate_forms`'s answer for these arguments, and *roots*
     :func:`_decision_roots`'s, from a caller that matches one path against several
     lists (:func:`_matches_gate_rows`), so one decision resolves each once.
+
+    A candidate at a floor entry in a profile of a WSL users folder the target set fences
+    (its drive has no usable listing, :func:`paths_wsl_profiles._wsl_windows_profiles`), or
+    under one, is a stall, not a match (:func:`_raise_if_fenced`).
     """
     if not path_str:
         return False
@@ -148,11 +154,12 @@ def _path_in_home_dirs(
         # The anchors are bounded the same way (see _rebuild_targets_bounded):
         # a stall with no prior canonical resolution to serve refuses too.
         sensitive_targets = _home_dir_targets(home_dirs, inline=pre_resolved, roots=roots)
+        _raise_if_fenced(candidates, sensitive_targets)
         from kiro_crew.config.paths import scratch_root_override_path_hint
 
         scratch_override = scratch_root_override_path_hint()
         if scratch_override is not None:
-            from kiro_crew.agent_scratch_trees import TREE_INDEX_FILENAME
+            from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
             scratch_targets = (
                 {os.path.realpath(os.path.expanduser(scratch_override))}
@@ -163,7 +170,8 @@ def _path_in_home_dirs(
             for cand in candidates:
                 cand_cf = cand.casefold()
                 if (
-                    os.path.basename(cand_cf) == TREE_INDEX_FILENAME or cand_cf.endswith(".tmp")
+                    os.path.basename(cand_cf) in (TREE_INDEX_FILENAME, OWNERS_FILENAME)
+                    or cand_cf.endswith(".tmp")
                 ) and os.path.dirname(cand_cf) in scratch_parents:
                     return True
     except PathResolutionStalled:
@@ -187,6 +195,29 @@ def _path_in_home_dirs(
     # A target is the candidate or one of its ancestors: look those up rather than
     # scanning every target (:func:`_has_target_ancestor`).
     return any(_has_target_ancestor(cand.casefold(), sensitive_targets) for cand in candidates)
+
+
+def _raise_if_fenced(candidates: set[str], targets: set[str], *, parents: bool = False) -> None:
+    """Raise the stall of a fenced WSL users folder with a candidate in one of its profiles
+    whose spelling there (:func:`paths_wsl_profiles._wsl_fence_spellings`) is one of
+    *targets* or under one, or under *parents* sits directly in one. Any other candidate
+    under the folder is left to the caller's usual match.
+    """
+    fences = _wsl_fenced_folders()
+    for cand in candidates if fences else ():
+        for folder, spelled in _wsl_fence_spellings(cand.casefold(), fences):
+            if (
+                os.path.dirname(spelled) in targets
+                if parents
+                else _has_target_ancestor(spelled, targets)
+            ):
+                # Aliased: bare, these names are facade-mirror exports (_loggable_stall_prefix).
+                from .paths_resolver import StallCause as _StallCause
+                from .paths_resolver import StallStage as _StallStage
+                from .paths_resolver import _stall_prefix as _prefix
+
+                cause, stage = _StallCause.INLINE_TIMEOUT, _StallStage.TARGETS
+                raise PathResolutionStalled(folder, _prefix(folder), cause=cause, stage=stage)
 
 
 def _is_keystone_publish_artifact(
@@ -234,6 +265,8 @@ def _is_keystone_publish_artifact(
         )
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
+        artifacts = {c for c in candidates if c.casefold().endswith(_KEYSTONE_ARTIFACT_SUFFIXES)}
+        _raise_if_fenced(artifacts, artifact_parents, parents=True)
     except PathResolutionStalled:
         if strict:
             raise
@@ -281,6 +314,8 @@ def _matches_gate_rows(
     """
     if not path_str:
         return False
+    if _is_device_namespace(path_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
@@ -345,9 +380,9 @@ def _matches_gate_rows(
 # (`config`, `config.json`): membership here denies these directory names at any
 # depth and covers those two dirs whole. `path_contains_sensitive()` supplies the
 # complementary ancestor/root protection. Owned here so every consumer
-# (design_critique's local-target guard, design_tweak's project-folder guard)
-# screens against the same set — a credential directory added for one app is
-# automatically denied by the others.
+# (design_critique's local-target guard, and an app backend through
+# `backend_sdk.DENIED_ROOT_PARTS`) screens against the same set — a credential
+# directory added for one app is automatically denied by the others.
 DENIED_ROOT_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 
@@ -369,16 +404,18 @@ def is_sensitive_path(path_str: str, base_dir: str | None = None) -> bool:
     And the installed apps' declared credential masks (:func:`_matches_gate_rows`),
     read from a listing, since an install can add one while the gateway runs.
 
-    The decision is :func:`sensitive_path_refusal`'s -- this is its boolean
-    spelling, so the two cannot diverge. A stall is refused there (a string) and is
-    therefore ``True`` here: the callers that only hold this boolean keep refusing
-    fail-closed; what they lose is the distinct WORDING, which is the gate
-    consumers' business.
+    The decision is :func:`sensitive_path_refusal`'s plus :func:`as_written_refusal`'s,
+    because Kiro Crew's own readers open the spelling as written. A stall is refused
+    there (a string) and is therefore ``True`` here: the callers that only hold this
+    boolean keep refusing fail-closed; what they lose is the distinct WORDING, which is
+    the gate consumers' business.
     """
-    return sensitive_path_refusal(path_str, base_dir) is not None
+    if sensitive_path_refusal(path_str, base_dir) is not None:
+        return True
+    return as_written_refusal(path_str, base_dir) is not None
 
 
-def is_sensitive_resolved_path(resolved: str) -> bool:
+def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True) -> bool:
     """:func:`is_sensitive_path` for a path the caller has ALREADY canonicalised.
 
     Same decision and same targets, with NO ``mc-pathres`` submission on either
@@ -391,12 +428,17 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     such an input is the same string back, since a canonical path has no link
     left to follow. Handing this an unresolved spelling is a link bypass, and
     calling it from the event loop forfeits the bound the pool exists to give
-    that loop -- so it is for exactly one shape of caller: a bulk WALK on a
-    worker thread that already resolves every entry to detect symlink loops and
-    prove containment, and only then asks whether the entry is fenced.
+    that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
+    so that spelling is resolved inline on the calling thread unless *follow_expansions*
+    is false, which a caller that must follow no link passes (the match stays lexical).
+    On WSL so is a spelling with a Windows 8.3 short-shaped name, which ``realpath`` keeps
+    (``paths_targets._candidate_forms``).
+    Its callers are bulk WALKs that pass only paths they resolved, readers that
+    just canonicalised, and two callers that must not resolve (they follow no link and expand
+    no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
     Why a separate entry point rather than "just call the pool anyway": the pool
-    is sized for the event loop (two workers by default --
+    is sized for the event loop (two workers by default, plus two for submitted calls --
     ``executors._MAX_PATH_RESOLVE_WORKERS`` -- so a wedged mount can pin at most
     that many threads), and it is FIFO. A walk over a thousand skill directories, each
     submitting a resolution the walk had already performed plus an anchor
@@ -409,9 +451,23 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
 
     A wedged mount therefore does not surface here as a refusal: it blocks the
     calling thread inside ``realpath``, exactly as that thread's own walk of the
-    same mount would. Nothing is admitted while it blocks.
+    same mount would. Nothing is admitted while it blocks. On WSL the mount table and the
+    fixed ``/mnt/c/Users`` are read on the calling thread too, so that folder blocks as
+    ``$HOME`` does (a table that cannot be read lists that folder alone), and each other
+    Windows drive is listed, its profiles' floor entries resolved, on a thread of its own
+    (:func:`paths_wsl_profiles._wsl_windows_profiles`). A drive is decided by its newest
+    listing that finished; while it has none, or that one failed for a reason other than a
+    missing users folder, this answers True for only a floor entry in any profile of its
+    users folder, the paths under one and the publish temp or lock beside one (at once while
+    a listing that missed the budget runs); every other path is decided as usual.
     """
-    return _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True)
+    token = _resolve_expanded_inline.set(follow_expansions)
+    try:
+        if _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True):
+            return True
+    finally:
+        _resolve_expanded_inline.reset(token)
+    return as_written_refusal(resolved, pre_resolved=True) is not None
 
 
 def is_sensitive_canonical_path(resolved: str) -> bool:
@@ -445,7 +501,8 @@ def is_sensitive_canonical_path(resolved: str) -> bool:
 def canonical_path_refusal(resolved: str) -> str | None:
     """:func:`is_sensitive_canonical_path` as reason-or-``None``: same gate per thread.
 
-    Only the on-loop (bounded) gate can stall, so only it can return the stall wording.
+    Only the on-loop (bounded) gate can return the stall wording: off the loop a stall (a
+    floor entry in a fenced WSL users folder) is refused with the match wording.
     """
     try:
         asyncio.get_running_loop()
@@ -453,7 +510,7 @@ def canonical_path_refusal(resolved: str) -> str | None:
         if is_sensitive_canonical_path(resolved):
             return f"Blocked: access to sensitive path: {resolved}"
         return None
-    return sensitive_path_refusal(resolved)
+    return sensitive_path_refusal(resolved) or as_written_refusal(resolved)
 
 
 #: The fixed opening of an unverifiable-path refusal. Consumers tell a stall from a
@@ -484,7 +541,8 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
     ``audit_bash_exfiltration``, ``is_denied``), so ``hooks.on_tool_call`` applies
     it the same way.
 
-    The ONE decision: :func:`is_sensitive_path` is ``refusal is not None``. A path
+    The ONE decision: :func:`is_sensitive_path` is ``refusal is not None``, plus on Windows
+    :func:`as_written_refusal` (below). A path
     whose canonical form (or whose anchors) could not be established within the
     resolve budget is refused exactly as a match is, fail-closed, and this function
     is never a way to let one through -- but the two refusals get different WORDS.
@@ -495,7 +553,45 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
     the session has been locked down, or that a different spelling might pass, and
     each of those costs a wasted round where "could not verify within budget, retry
     shortly" costs one wait.
+
+    A spelling the gate expands is judged by its expansions alone; Kiro Crew's own readers,
+    which open it as written, add :func:`as_written_refusal`.
+
+    On Windows a stream of a file (:func:`_without_named_stream`) is refused when the file is.
     """
+    refusal = _sensitive_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _without_named_stream(path_str: str) -> str:
+    r"""*path_str* with a ``:stream`` or ``:stream:$TYPE`` suffix dropped from its last name.
+
+    Windows opens ``C:\d\f:s`` as a stream of ``C:\d\f`` and creates ``f`` when it is
+    absent, so the deny gates also judge the file the stream belongs to. Only a deny
+    gate calls this: what a stream spelling is ALLOWED to reach is still matched as
+    written. The drive (``C:``, a namespace prefix) is split off first, so it is never
+    read as a stream. Identity off Windows, where ``:`` is an ordinary name byte.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import _ON_WINDOWS as _on_windows
+    from .paths_resolver import _WIN_DEFAULT_STREAM_RE as _default_stream
+
+    if not _on_windows:
+        return path_str
+    drive, rest = ntpath.splitdrive(path_str)
+    cut = max(rest.rfind("\\"), rest.rfind("/")) + 1
+    name, colon, stream = rest[cut:].partition(":")
+    # A default stream (``::$DATA``) is the namespace fold's to drop, not this one's.
+    if not name or not colon or _default_stream.fullmatch(colon + stream):
+        return path_str
+    return drive + rest[:cut] + name
+
+
+def _sensitive_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_path_refusal` for *path_str* exactly as named (no stream drop)."""
     try:
         matched = _matches_gate_rows(path_str, _SENSITIVE_HOME_DIRS, base_dir, strict=True)
     except PathResolutionStalled as exc:
@@ -503,9 +599,123 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
     return f"Blocked: access to sensitive path: {path_str}" if matched else None
 
 
+def profile_folder_refusal(
+    path_str: str,
+    *,
+    canonical: bool = False,
+    base_dir: str | None = None,
+    resolve: bool = False,
+    contains: bool = False,
+    contains_under: tuple[str, ...] = (),
+) -> str | None:
+    """:func:`sensitive_path_refusal` matched against the Windows profile-folder rows' targets
+    alone (no scratch-root rule), which a spelling can name where its realpath does not;
+    *path_str* is matched as written (no expansion), anchored under *base_dir* when relative,
+    and resolved as the gate resolves a spelling only when *resolve* is set; *canonical*
+    answers as :func:`canonical_path_refusal` (anchors inline off the event loop, bounded on
+    it); *contains* also matches an ancestor of a target, as :func:`path_contains_sensitive`
+    does; a non-empty *contains_under* limits both matches (a path in a target, a folder
+    holding one) to the targets under those roots."""
+    inline = False
+    if canonical:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            inline = True
+    rows = [d for d in _SENSITIVE_HOME_DIRS if d in _PROFILE_FOLDER_LEAVES]
+    try:
+        candidates = _spelling_forms(path_str, base_dir, pre_resolved=not resolve)
+        targets = _home_dir_targets(rows, inline=inline)
+    except PathResolutionStalled as exc:
+        return _stall_refusal(exc, path_str)
+    folds = (str, _fold_same_file_alias, _fold_unc_namespace)  # the spellings the targets carry
+    under = tuple(
+        f"{fold(r).casefold().rstrip(os.sep)}{os.sep}" for r in contains_under for fold in folds
+    )
+    held = {t for t in targets if t.startswith(under)} if under else targets
+    ancestors = _target_ancestors(held) if contains else frozenset()
+    matched = any(
+        _has_target_ancestor(c.casefold(), held) or c.casefold().rstrip(os.sep) in ancestors
+        for c in candidates
+    )
+    return f"Blocked: access to sensitive path: {path_str}" if matched else None
+
+
+def as_written_refusal(
+    path_str: str,
+    base_dir: str | None = None,
+    *,
+    pre_resolved: bool = False,
+    contains: bool = False,
+    handed: str | None = None,
+) -> str | None:
+    """The refusal for a spelling the gate reads by an expansion, judged as written.
+
+    :func:`sensitive_path_refusal` judges a ``~``, a set ``$NAME`` or a ``%NAME%``
+    (:func:`gate_expands_spelling`) by its expansions alone. Kiro Crew's own readers open it
+    as written, so on Windows this judges that spelling, anchored under *base_dir* when
+    relative, against the profile-folder rows' targets alone (:func:`profile_folder_refusal`):
+    resolved as the gate resolves a spelling, unless the caller resolved it (*pre_resolved*:
+    matched lexically, its anchors resolved as :func:`canonical_path_refusal` resolves them)
+    or marked it (:func:`caller_canonicalised`: matched lexically). *handed* is the absolute
+    spelling a reader was given before it resolved *path_str* itself: while a profile-folder
+    root is held in its written spelling alone (:func:`_held_roots`) it is
+    matched as written against those rows, since where such a root resolves is never looked
+    up and so no realpath names it. *contains* also refuses a directory that holds such a
+    target (:func:`path_contains_sensitive`). For *handed* only a store under a held root
+    counts (a path in it, or with *contains* a folder holding it); a store whose folder
+    resolves is left to the realpath check, as on a host with nothing held. A stall refuses
+    with the unverifiable wording. ``None`` for any other spelling, and off Windows, where
+    those rows do not exist.
+    """
+    if not _PROFILE_FOLDER_LEAVES:
+        return None
+    if handed is not None and (roots := _held_roots()):
+        # A store whose folder resolves is left to the realpath check, for a path in or above it.
+        held = profile_folder_refusal(
+            handed, canonical=pre_resolved, contains=contains, contains_under=roots
+        )
+        if held is not None:
+            return held
+    if not gate_expands_spelling(path_str):
+        return None
+    if pre_resolved:
+        return profile_folder_refusal(
+            path_str, base_dir=base_dir, canonical=True, contains=contains
+        )
+    marked = path_str == _caller_canonical.get()
+    return profile_folder_refusal(
+        path_str, base_dir=base_dir, resolve=not marked, contains=contains
+    )
+
+
+def _held_roots() -> tuple[str, ...]:
+    """The roots only profile-folder rows name that are off the logical home's drive.
+
+    :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
+    in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
+    Lexical: it reads the environment and asks no volume anything.
+    """
+    home = str(Path.home())
+    roots = (_qualified_env_root(e) for e in _PROFILE_FOLDER_ONLY_ENVS)
+    return tuple(r for r in roots if r is not None and _held_off_drive(r, home))
+
+
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
-    """:func:`is_sensitive_write_path` as reason-or-``None``: same decision, a stall
-    still refuses, worded as the stall :func:`sensitive_path_refusal` words it."""
+    """:func:`is_sensitive_write_path` as reason-or-``None``: same decision except the
+    as-written half that boolean adds (:func:`as_written_refusal`); a stall still refuses,
+    worded as the stall :func:`sensitive_path_refusal` words it. On Windows a stream of a
+    protected file (:func:`_without_named_stream`) is refused as the file is."""
+    refusal = _sensitive_write_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_write_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_write_path_refusal` for *path_str* exactly as named (no stream drop)."""
+    if _is_device_namespace(path_str):
+        return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
         # One candidate and one anchor-root resolution for every list below.
         candidates = _candidate_forms(path_str, base_dir) if path_str else set()
@@ -527,9 +737,33 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
         matched = matched or under(_app_readonly_dir_rows())
         if not matched and (rule_rows := _permission_rule_rows()):
             matched = under(rule_rows)
+        if not matched and (hooks_targets := _configured_kiro_hooks_targets()):
+            # Absolute folders, matched as they are: a home-relative row would be
+            # re-anchored under a relocated data home like the crew-home declarations.
+            from kiro_crew.config.paths import at_or_under
+
+            # A spelling that differs only in case or Unicode form is asked of the
+            # volume, not folded: on one that keeps the difference it is another folder.
+            matched = any(
+                at_or_under(cand, target) for cand in candidates for target in hooks_targets
+            )
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
-        remedy = matched and _path_in_home_dirs(path_str, _MCP_REGISTRY_ROWS, base_dir, strict=True)
+        # Call-time imports: keep the modules off the MCP servers' import budget.
+        from kiro_crew.app_manifest_files import app_manifest_write
+        from kiro_crew.project_mcp_files import project_mcp_write
+
+        project_mcp = project_mcp_write(path_str, base_dir) or app_manifest_write(
+            path_str, candidates, roots
+        )
+        remedy = project_mcp or (
+            matched and _path_in_home_dirs(path_str, _MCP_REGISTRY_ROWS, base_dir, strict=True)
+        )
+        matched = matched or project_mcp
+        if not matched:  # call-time import: kept off the MCP listing path's budget
+            from kiro_crew.sandbox_git_control import git_control_write
+
+            matched = git_control_write(path_str, base_dir)
     except PathResolutionStalled as exc:
         return _stall_refusal(exc, path_str)
     if not matched:
@@ -538,7 +772,67 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
     return f"{refusal}. {MCP_REGISTRY_REMEDY}" if remedy else refusal
 
 
-def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> str:
+class UnverifiablePathRefusal(str):
+    """A stall refusal that keeps which resolver branch refused and the prefix it names.
+
+    A ``str`` because every gate and consumer reads a refusal as text, and the text is
+    what the agent is shown. The transport floor's audit row reads the two fields off it
+    (``permission_floor.audit_refusal``), so the row says why the path went unverified
+    even where the text names no prefix: a stall that charged none names none.
+    ``resolver_branch`` is ``<stage>.<cause>`` (``StallStage`` and ``StallCause``).
+    """
+
+    #: The two fields the row carries. ``resolver_branch`` is ``<stage>.<cause>``, built
+    #: only from :class:`StallStage` and :class:`StallCause` ids, so it is never
+    #: path-derived and cannot carry agent text. ``stalled_prefix`` IS path-derived, so
+    #: it passes through :func:`_loggable_stall_prefix`, the only guard either needs.
+    resolver_branch: str
+    stalled_prefix: str
+
+    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text alone.
+    def __new__(
+        cls, reason: str, stall: PathResolutionStalled | None = None, path_str: str = ""
+    ) -> UnverifiablePathRefusal:
+        self = super().__new__(cls, reason)
+        self.resolver_branch = f"{stall.stage}.{stall.cause}" if stall is not None else ""
+        self.stalled_prefix = _loggable_stall_prefix(stall, path_str) if stall is not None else ""
+        return self
+
+
+#: What :func:`_loggable_stall_prefix` records in place of a candidate stall prefix the
+#: gate built by expanding a ``$VAR``, ``~`` or a relative base. A fixed marker, never a
+#: path, so the row still shows a prefix was computed and withheld rather than leaving the
+#: field blank, and no expansion-derived value can reach the log through it.
+_WITHHELD_STALL_PREFIX = "<expanded-withheld>"
+
+
+def _loggable_stall_prefix(stall: PathResolutionStalled, path_str: str) -> str:
+    """The stall prefix safe to RECORD in the audit row, or a fixed withheld marker.
+
+    ``stall.prefix`` is the cooldown key, and for a CANDIDATE stall the gate took it from
+    the EXPANDED path: ``_candidate_forms`` resolves ``$VARS``, ``~`` and a relative base
+    dir before the prefix is computed. So a path the agent only NAMES as ``$SECRET/x``
+    yields a prefix holding the VALUE of ``$SECRET``, which ``path_str`` itself does not
+    show. Record the prefix only when it is a leading portion of the raw text, i.e.
+    expansion added nothing the raw ``path_str`` does not already show; otherwise record
+    :data:`_WITHHELD_STALL_PREFIX`, a fixed marker that is never a path. The anchor stages (roots, targets, app-rows)
+    resolve ``$HOME`` / ``KIROCREW_HOME``, not agent text, so their prefix is
+    operator-known and is always recorded. The cooldown key itself is unchanged; only
+    what is logged is. The row's other added field, ``resolver_branch``, is built from
+    enum ids alone and needs no guard.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import StallStage as _StallStage
+
+    if stall.stage != _StallStage.CANDIDATE:
+        return stall.prefix
+    if _fold_windows_alias(path_str).casefold().startswith(stall.prefix.casefold()):
+        return stall.prefix
+    return _WITHHELD_STALL_PREFIX
+
+
+def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> UnverifiablePathRefusal:
     # Caller text follows the fixed prefix. The stalled prefix is named only while its
     # cooldown is open: most raises (wait allowance spent, pool saturated, load, clamped
     # grace) never charge it, so naming it there would blame the wrong cause. A stalled
@@ -556,11 +850,13 @@ def _stall_refusal(exc: PathResolutionStalled, path_str: str) -> str:
     else:
         cause = ""
         wait = "Retry the same call after a short wait"
-    return (
+    return UnverifiablePathRefusal(
         f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time"
         f"{cause}), so it is refused fail-closed. "
         f"This is NOT a match: the path is not known to be sensitive. {wait}; do not "
-        f"re-spell it. Path: {path_str!r}"
+        f"re-spell it. Path: {path_str!r}",
+        exc,
+        path_str,
     )
 
 
@@ -582,7 +878,10 @@ def path_contains_sensitive(
     and any ``KIROCREW_HOME`` re-anchoring, plus the installed apps' declared
     credential masks) are matched against the directory's candidate forms by a
     set lookup of the directory among the targets' ancestors, so the check costs
-    the same whatever the size of the tree under *dir_str*. Shares :func:`_candidate_forms` and
+    the same whatever the size of the tree under *dir_str*; on WSL a folder in a profile of
+    a users folder the target set fences counts too when its spelling there
+    (``_wsl_fence_spellings``) holds a floor entry, as the forward gate refuses those
+    entries in every profile there. Shares :func:`_candidate_forms` and
     :func:`_home_dir_targets` with :func:`_path_in_home_dirs` so the
     symlink/casefold hardening cannot drift between the two directions.
 
@@ -594,9 +893,14 @@ def path_contains_sensitive(
     caller on the event loop forfeits the bound the pool exists to give it. See
     there for why a bulk walk may claim it. One question per directory, so the
     walk that asks it would pay a pool hop per directory for nothing.
+
+    A spelling the gate expands is also judged as written (:func:`as_written_refusal`
+    with *contains*), as a sweep rooted there opens it as written.
     """
     if not dir_str:
         return False
+    if _is_device_namespace(dir_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         roots = _decision_roots(inline=pre_resolved)
         target_sets = [_home_dir_targets(_SENSITIVE_HOME_DIRS, inline=pre_resolved, roots=roots)]
@@ -607,21 +911,25 @@ def path_contains_sensitive(
         candidates = _candidate_forms(dir_str, base_dir, pre_resolved=pre_resolved)
     except PathResolutionStalled:
         return True  # fail closed: see _path_in_home_dirs
+    fences = _wsl_fenced_folders()
     for cand in candidates:
         # Normalize away a trailing separator so `/home/u/` and `/home/u`
         # produce the same prefix (a bare `/` or `C:\` root rstrips to ""/"C:",
         # whose prefix form still matches everything under it — correct: every
         # sensitive path is inside the filesystem root).
         cand_cf = cand.casefold().rstrip(os.sep)
+        # In a profile of a fenced WSL users folder, also as its targets spell it there.
+        spellings = [cand_cf, *(s for _, s in _wsl_fence_spellings(cand_cf, fences))]
         for targets in target_sets:
             # Equality (the dir IS the sensitive path) is is_sensitive_path's
             # job, but including it here fails safe for callers using only this
             # gate. A target lies under the directory exactly when the directory
             # is one of that target's ancestors (:func:`_target_ancestors`), so it
             # is looked up rather than every target scanned.
-            if cand_cf in targets or cand_cf in _target_ancestors(targets):
+            if any(s in targets or s in _target_ancestors(targets) for s in spellings):
                 return True
-    return False
+    refusal = as_written_refusal(dir_str, base_dir, pre_resolved=pre_resolved, contains=True)
+    return refusal is not None
 
 
 def is_sensitive_write_path(path_str: str, base_dir: str | None = None) -> bool:
@@ -639,8 +947,14 @@ def is_sensitive_write_path(path_str: str, base_dir: str | None = None) -> bool:
     it here would leave a keystone temp writable through the edit gate while the
     read+write gate refused it, the same one-path-only hole the pairing notes above warn
     about.
+
+    A spelling the gate expands is also judged as written (:func:`as_written_refusal`), as
+    in :func:`is_sensitive_path`; the agent's edit gate asks
+    :func:`sensitive_write_path_refusal`.
     """
-    return sensitive_write_path_refusal(path_str, base_dir) is not None
+    if sensitive_write_path_refusal(path_str, base_dir) is not None:
+        return True
+    return as_written_refusal(path_str, base_dir) is not None
 
 
 def sensitive_home_dirs() -> tuple[str, ...]:
@@ -695,6 +1009,112 @@ def _permission_rule_rows() -> list[str]:
     return list(_KIRO_PERMISSION_RULE_LEAVES) if on is True else []
 
 
+def _configured_kiro_hooks_targets() -> list[str]:
+    """The ``agent.kiro_hooks_dir`` folder as absolute targets, so its hooks are fenced too.
+
+    Crew reads the user's hooks from that folder instead of ``~/.kiro/hooks`` (which
+    ``_WRITE_PROTECTED_HOME_PATHS`` fences), so an agent's file tools must not write
+    there either. Read live from ``config.json`` at each check, as the hooks readers
+    read it, and accepted by their rule (``resolve_kiro_hooks_dir``): the folder the
+    setting resolves to, a relative one from this process's directory, must lie under
+    the resolved ``$HOME``, not equal or hold one of ``kiro_state_roots`` (``~/.kiro``,
+    the data home, ``KIRO_HOME``), not be, hold or sit inside the agent scratch root, not
+    name anything but a folder, and contain no ``..`` path segment. Both the absolute
+    written spelling and resolved folder are targets, matched as the volume compares
+    names (``config.paths.at_or_under``).
+    No targets when the setting is unset, unreadable or rejected: Crew then reads the
+    default folder. The resolution
+    goes through the gate's bounded resolver, so a stall raises
+    :class:`PathResolutionStalled`, which the gate refuses.
+    """
+    try:
+        from kiro_crew.config import config_path
+        from kiro_crew.config.loader_locations import read_merged_config_files
+
+        agent_section = read_merged_config_files(config_path()).get("agent")
+        value = agent_section.get("kiro_hooks_dir") if isinstance(agent_section, dict) else None
+        if not (isinstance(value, str) and value and "\0" not in value):
+            return []
+        # Reject ``..`` in the setting and its expanded spelling, as the reader does.
+        from kiro_crew.config.paths import (
+            _is_unsafe_home,
+            kiro_hooks_dir_as_written,
+            kiro_hooks_dir_has_parent_segment,
+            peek_data_home,
+        )
+
+        written = str(kiro_hooks_dir_as_written(value))
+        if kiro_hooks_dir_has_parent_segment(value) or kiro_hooks_dir_has_parent_segment(written):
+            return []
+        try:
+            os.fsencode(value)
+            os.fsencode(written)
+        except (UnicodeEncodeError, ValueError):
+            return []
+        home = os.path.expanduser("~")
+        # ``kiro_state_roots``, resolved below: the data home the readers use, so an
+        # override they ignore moves neither root; ``KIRO_HOME`` as set.
+        kiro_override = os.environ.get("KIRO_HOME")
+        data_home = str(peek_data_home())
+        roots = [
+            os.path.join(home, ".kiro"),
+            data_home,
+            *([os.path.expanduser(kiro_override)] if kiro_override else []),
+        ]
+        # ``agent_scratch.scratch_root``, read without I/O (validating an override here could
+        # wait on a share): until this process validates a set override the root is unknown.
+        from kiro_crew.agent_scratch import _SUBDIR as _SCRATCH_SUBDIR
+        from kiro_crew.config.paths import pinned_scratch_root_override
+
+        scratch_known, override = pinned_scratch_root_override()
+        scratch = str(override or os.path.join(data_home, _SCRATCH_SUBDIR))
+    except Exception:  # noqa: BLE001 - an unreadable setting leaves Crew on the default
+        logger.debug("could not read agent.kiro_hooks_dir for the file fence", exc_info=True)
+        return []
+    # Aliased, as in _loggable_stall_prefix: the bare names are facade-mirror exports.
+    from .paths_resolver import StallCause as _StallCause
+    from .paths_resolver import _non_folders as _non_folders_of
+    from .paths_resolver import _realpaths_or_none as _resolve_all
+    from .paths_resolver import _run_resolution_bounded as _bounded
+    from .paths_resolver import _stall_prefix as _prefix_of
+
+    anchors = [written, home, scratch, *roots]
+
+    def _resolve(_expanded: str) -> tuple[list[str | None], bool]:
+        answers = _resolve_all(anchors)
+        return answers, bool(answers[0] and _non_folders_of([answers[0]])[0])
+
+    # In the resolver child within the gate's budget, as the root anchors are: a
+    # folder that does not answer raises PathResolutionStalled, which the gate refuses.
+    found = _bounded(written, _resolve)
+    if found is None:
+        raise PathResolutionStalled(
+            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED
+        )
+    (resolved, real_home, real_scratch, *real_roots), not_a_folder = found
+    if not resolved or not real_home or not _strictly_under(resolved, real_home):
+        return []
+    if not_a_folder:
+        return []  # not a folder: the readers reject it too
+    if kiro_override and real_roots[2] and _is_unsafe_home(Path(real_roots[2])):
+        del real_roots[2]  # ``kiro_home`` ignores it too; ``~/.kiro`` is already listed
+    from kiro_crew.config.paths import at_or_under
+
+    if any(r and at_or_under(r, resolved) for r in real_roots):
+        return []  # holds Kiro state: the readers reject it too
+    if (
+        scratch_known
+        and real_scratch
+        and (at_or_under(resolved, real_scratch) or at_or_under(real_scratch, resolved))
+    ):
+        return []  # in or holding the scratch folder: the readers reject it (unknown: fence)
+    return list(dict.fromkeys(os.path.normpath(t) for t in (resolved, written)))
+
+
+def _strictly_under(path: str, root: str) -> bool:
+    return os.path.normcase(path).startswith(os.path.normcase(root.rstrip(os.sep)) + os.sep)
+
+
 def crew_home_prefixes() -> tuple[str, ...]:
     """Public view of the known crew data-home prefixes.
 
@@ -710,7 +1130,9 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     Applies the SAME anchoring as :func:`_home_dir_targets_uncached` -- the
     ``$HOME`` projection of every :data:`_SENSITIVE_HOME_DIRS` leaf, plus each
     env-override re-anchor -- so a caller building a sandbox mask inherits the
-    read gate's anchor rules instead of re-deriving them. That is the whole point
+    read gate's anchor rules instead of re-deriving them (the gate's WSL Windows
+    profile anchors, :func:`paths_wsl_profiles._wsl_windows_profiles`, are not applied
+    here, as ``KIROCREW_OS_HOME`` is not). That is the whole point
     of this living here: a mask that projected leaves under ``Path.home()`` only
     would silently miss a credential the operator relocated with
     ``KIROCREW_HOME``, ``CLAUDE_CONFIG_DIR`` or ``CLAUDE_HOME``, which is exactly
@@ -731,8 +1153,48 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     and the macOS profile emits both a ``subpath`` and a ``literal`` deny for each
     entry, so both a directory and a plain file leaf are valid entries.
     """
+    return _anchored_home_targets(exclude_leaves, _SENSITIVE_HOME_DIRS)
+
+
+def credential_rule_targets() -> tuple[str, ...]:
+    """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
+    root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
+    Blocking (resolves the roots); call it off the loop."""
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False)  # these rows take none
+    masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
+    return (*masked, *_profile_folder_written_targets(roots))
+
+
+def _profile_folder_written_targets(roots: _ResolvedRoots) -> tuple[str, ...]:
+    """Each profile-folder store under a moved folder as configured (fully qualified), and each
+    one where *roots* find its folder, in the floor's plain spellings: the mask holds one only on
+    the home's drive. No store is looked up."""
+    home, stores = str(Path.home()), list[str]()
+    rows = [
+        (leaf, root, found, under)
+        for leaf, envs, under in _OVERRIDE_ANCHORED_LEAVES
+        if leaf in _PROFILE_FOLDER_LEAVES
+        for env, root, found in roots.profile_roots
+        if env in envs and root
+    ]
+    for leaf, root, found, under in rows:
+        written = os.path.join(root, *_leaf_segments(under))
+        if os.path.normcase(written) != os.path.normcase(os.path.join(home, *_leaf_segments(leaf))):
+            stores.append(written)
+        if found:
+            stores.append(os.path.join(found, *_leaf_segments(under)))
+    folds = (str, _fold_same_file_alias, _fold_unc_namespace)
+    return tuple(sorted({fold(store) for store in stores for fold in folds}))
+
+
+def _anchored_home_targets(
+    exclude_leaves: tuple[str, ...], leaves: Sequence[str], *, roots: _ResolvedRoots | None = None
+) -> tuple[str, ...]:
+    """*leaves* less *exclude_leaves*, anchored as :func:`sandbox_credential_targets` says, on
+    *roots* when the caller already resolved them."""
     excluded = set(exclude_leaves)
-    leaves = [d for d in _SENSITIVE_HOME_DIRS if d not in excluded]
+    listed = set(leaves)
+    kept = [d for d in leaves if d not in excluded]
     # Resolved INLINE, not through _resolved_root_key: that one is bounded for
     # the event loop and RAISES on a stall, and this runs off the loop already
     # (``_sandbox_preflight`` wraps it in ``asyncio.to_thread``). A sandbox mask
@@ -741,8 +1203,8 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     # interpreter, since no bounded-call deadline is armed (``_outside_bounded_call``),
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
-    # adapter on expiry rather than starting it unmasked.
-    resolved = _resolve_root_anchors(str(Path.home()))
+    # adapter on expiry rather than starting it unmasked. The mask takes no WSL profile.
+    resolved = roots or _resolve_root_anchors(str(Path.home()), profiles=False)
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -751,12 +1213,12 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     # form would leave every credential reachable through the symlinked one.
     home_anchors = {resolved.home, resolved.logical_home}
     targets: set[str] = {
-        os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in leaves
+        os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
     # KIROCREW_HOME: the crew secrets (signing keys, governance ceiling, .env)
     # live directly under the override, not under either default crew prefix.
     if resolved.crew_home:
-        for d in leaves:
+        for d in kept:
             for prefix in _CREW_HOME_PREFIXES:
                 if d == prefix or d.startswith(prefix + "/"):
                     leaf = d[len(prefix) :].lstrip("/")
@@ -766,16 +1228,48 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
                         else resolved.crew_home
                     )
                     break
-    # An adapter's credential store follows that adapter's own home override.
+    # KAS's key store follows ``KIRO_HOME``, as it does in the read gate.
+    if resolved.kiro_home and _KAS_KEYS_DIR in kept:
+        targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
+    # A credential store follows its own home override, a profile-folder row its folder as found,
+    # else as configured. One whose root is off the drive of both home spellings is not masked:
+    # the file tools refuse it, and a volume the mask never checked must not refuse a harness start.
     adapter_roots = dict(resolved.adapter_roots)
+    profile_roots = {env: found or root for env, root, found in resolved.profile_roots}
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
-        if leaf in excluded or leaf not in _SENSITIVE_HOME_DIRS:
+        if leaf in excluded or leaf not in listed:
             continue
+        profile = leaf in _PROFILE_FOLDER_LEAVES
         for env in root_envs:
-            root = adapter_roots.get(env)
-            if root:
+            root = profile_roots.get(env) if profile else adapter_roots.get(env)
+            if root and (not profile or _on_drive_of(root, *home_anchors)):
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # A named policy file is masked wherever its home leaf is, while its loader opens a file.
+    for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if path and leaf in kept and os.path.isfile(Path(os.environ.get(env, "").strip())):
+            targets.add(path)
+    # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
+    # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
+    if resolved.kiro_home:
+        for leaf in _KIRO_CLI_WRITE_TIER_LEAVES:
+            if leaf in excluded or leaf not in listed:
+                continue
+            under = _leaf_segments(leaf)[1:]
+            targets.add(os.path.join(resolved.kiro_home, *under) if under else resolved.kiro_home)
     return tuple(sorted(targets))
+
+
+def write_protected_home_targets() -> tuple[str, ...]:
+    """:func:`sandbox_credential_targets` for the static write-only rows.
+
+    The rows of :data:`_WRITE_PROTECTED_HOME_PATHS`, anchored under both home
+    spellings and under each override root, for a harness rule that must reach
+    the write gate before a file tool writes one of them. The rows the write gate
+    reads live (kiro-cli's permission rules while their fence is on, the installed
+    apps' read-only dirs) are not included, so two sessions build the same set.
+    Blocking (resolves the roots); call it off the loop.
+    """
+    return _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS)
 
 
 # ---------------------------------------------------------------------------
@@ -783,9 +1277,10 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
 # ---------------------------------------------------------------------------
 # Everything above is layer one, with the declarations, the bounded resolver and the
 # target sets it reads from the owners imported at this module's foot (``paths_lists``,
-# ``paths_resolver``, ``paths_targets``), reading nothing in this package but the shell
-# reader one layer below. The gate below composes the tiers that sit ABOVE this module -- the
-# egress tier and the rules catalog -- each of which load-imports layer one. That is
+# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_app_rows``, ``paths_targets``),
+# reading nothing in this package but the shell reader one layer below. The gate below
+# composes the tiers that sit ABOVE this module -- the egress tier and the rules
+# catalog -- each of which load-imports layer one. That is
 # why the references to them are call-time imports inside the body that needs them
 # and never module-level: a module-level import of either would close a load-time
 # cycle, and the alternative, handing them in as parameters, would put the tier
@@ -809,15 +1304,15 @@ def is_sensitive_bash_command(
     runtime control for what a script may open.
 
     This gate does NOT match PATHS in command text. Sensitive paths are enforced where
-    the spelling of a command cannot talk around them: the OS sandbox hides the
-    credential stores (``~/.aws``, ``~/.gnupg``, SSH keys) from the agent's process
-    tree and mounts the governance keystone (``security_policy.json``, ``profiles/``,
-    ``admission_policy.json``, ``computer_use.json``) read-only in every mode, and
-    :func:`is_sensitive_path` refuses every resolved path the file tools open. A text
-    matcher over ``cat ~/.aws/credentials`` adds no protection on top of that and
-    denies ordinary read-only commands whenever a fenced spelling appears as data
-    (a grep pattern, a commit message, a note), so no such matcher runs here; a
-    keystone READ through the shell is permitted by design.
+    the spelling of a command cannot talk around them: for a process tree it confines,
+    the OS sandbox hides the credential stores its tier masks (``~/.gnupg`` in every
+    tier; AWS credentials at ``cc`` and ``strict``; SSH keys at ``strict``) and mounts the keystone
+    (``security_policy.json``, ``profiles/``, ``admission_policy.json``, ``computer_use.json``)
+    read-only in every sandbox tier, and :func:`is_sensitive_path` refuses every resolved
+    path the file tools open. A text matcher over ``cat ~/.aws/credentials`` adds no fence
+    a respelling cannot undo and denies ordinary read-only commands whenever a fenced
+    spelling appears as data (a grep pattern, a commit message, a note), so no such
+    matcher runs here; a keystone READ through the shell is permitted by design.
 
     Three checks, in order:
 
@@ -876,16 +1371,23 @@ def is_sensitive_bash_command(
 # Owners never import this module. New work goes to the owner of its responsibility:
 #   ``paths_lists`` -- the sensitive and write-protected declarations
 #   ``paths_resolver`` -- the bounded resolver and its stall accounting
+#   ``paths_wsl_profiles`` -- the Windows profiles a WSL host mounts
+#   ``paths_app_rows`` -- the state of one listing of the rows installed apps declare
 #   ``paths_targets`` -- the home-directory target sets and their cache, and the candidate
 #   spellings of a path the matchers compare (``_candidate_forms``)
 from kiro_crew import _facade_mirror  # noqa: E402
 
 from .paths_lists import (  # noqa: E402
     _CREW_HOME_PREFIXES,
+    _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KEYSTONE_ARTIFACT_SUFFIXES,
+    _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
+    _PROFILE_FOLDER_LEAVES,
+    _PROFILE_FOLDER_ONLY_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -894,29 +1396,42 @@ from .paths_lists import (  # noqa: E402
 )
 from .paths_resolver import (  # noqa: E402
     PathResolutionStalled,
+    _fold_same_file_alias,
+    _fold_unc_namespace,
     _fold_windows_alias,
+    _held_off_drive,
+    _is_device_namespace,
+    _on_drive_of,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
+    _qualified_env_root,
+    gate_expands_spelling,
 )
 from .paths_targets import (  # noqa: E402
     _OVERRIDE_ANCHORED_LEAVES,
     _app_credential_mask_rows,
     _app_readonly_dir_rows,
+    _caller_canonical,
     _candidate_forms,
     _decision_roots,
     _has_target_ancestor,
     _home_dir_targets,
     _machine_token_targets,
+    _resolve_expanded_inline,
     _resolve_root_anchors,
     _ResolvedRoots,
+    _spelling_forms,
     _target_ancestors,
 )
+from .paths_wsl_profiles import _wsl_fence_spellings, _wsl_fenced_folders  # noqa: E402
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.paths_lists",
     "kiro_crew.security.paths_resolver",
+    "kiro_crew.security.paths_wsl_profiles",
+    "kiro_crew.security.paths_app_rows",
     "kiro_crew.security.paths_targets",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
@@ -928,22 +1443,35 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.security.paths_app_rows import (  # noqa: F401
+        _AppRowsListing,
+        _Listed,
+    )
     from kiro_crew.security.paths_lists import (  # noqa: F401
+        _APPDATA_ANCHORED_LEAVES,
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,
+        _DESKTOP_COOKIE_DIRS,
+        _DESKTOP_PACKAGE_NAMES,
+        _DESKTOP_USER_DATA_PARENTS,
         _KIRO_AGENTS_DIR,
-        _KIRO_CLI_WRITE_TIER_LEAVES,
+        _KIRO_HOOKS_DIR,
         _KIRO_MATE_AGENTS_DIR,
         _KIRO_MATE_STATE_LEAVES,
+        _KIRO_SETTINGS_INTERNAL_JSON,
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
+        _ADMIN_SHARE_RE,
+        _ASCII_LOWER,
         _CHILD_FAULT_WARN_STREAK,
+        _DOT_DOT_SEGMENT_RE,
         _FS_BLOCKING_SYSCALLS,
         _FS_BLOCKING_SYSCALLS_BY_ARCH,
+        _LOOPBACK_V4_TEXT_RE,
         _ON_WINDOWS,
         _PATH_RESOLVE_COOLDOWN_MAX_SECS,
         _PATH_RESOLVE_COOLDOWN_SECS,
@@ -956,49 +1484,78 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_CAP_SECS,
         _PATH_RESOLVE_WAIT_FLOOR_SECS,
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
+        _SHARE_PREFIX,
+        _SYSTEM_ROOT_RE,
+        _SYSTEM_ROOT_SHARE_RE,
+        _UNC_DEVICE_PREFIX_RE,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
+        _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
+        StallCause,
+        StallStage,
         _absolutized,
+        _child_batch,
         _child_blocked_in_filesystem,
         _child_budget,
         _child_fallback_warned,
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _climbs_past_drive,
+        _expanded_env_root,
+        _expanded_spellings,
         _extend_cooldown,
+        _fold_loopback_admin_share,
+        _fold_windows_namespace,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _keeps_short_name,
+        _lexical_root,
         _load_arm_budget_spent,
+        _local_admin_share,
         _mark_stalled,
+        _non_folders,
         _outside_bounded_call,
+        _own_share_hosts,
         _path_resolve_load_probes,
         _path_resolve_thread_waits,
         _pool_down_to_last_child,
         _realpath_inline,
         _realpath_or_none,
+        _realpaths_of_files_in_folders,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _share_host_key,
+        _short_names_open,
+        _spelling_joins,
         _stall_prefix,
+        _system_root,
+        _tool_expandvars,
+        _trim_windows_name_ends,
         bounded_judgment,
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,
+        _ADAPTER_SPELLING_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
+        _APP_ROWS_ABANDON_SECS,
         _APP_ROWS_BUDGET_SECS,
         _APP_ROWS_TTL_SECS,
         _HOME_TARGETS_TTL_COST_RATIO,
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
         _OVERRIDE_ROOT_ENVS,
+        _PROFILE_FOLDER_ENVS,
         _TTL_COST_RATIO_DEFAULT,
         _TTL_COST_RATIO_ENV,
         _TTL_COST_RATIO_MAX,
@@ -1010,31 +1567,62 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _anchor_targets,
         _app_rows_clock,
         _AppMaskRows,
-        _AppRowsListing,
         _BuiltTargets,
         _cached_home_dir_targets,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
-        _Listed,
         _listed_rows,
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
+        caller_canonicalised,
+    )
+    from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
+        _ANY_PROFILE,
+        _MOUNTINFO,
+        _WSL_LISTING_LOCK,
+        _WSL_LISTING_LOST_SECS,
+        _WSL_LISTING_TTL_SECS,
+        _WSL_LOST_LISTINGS_MAX,
+        _WSL_WINDOWS_USERS,
+        _anchored_under,
+        _Anchors,
+        _Answer,
+        _answered,
+        _answers,
+        _fixed_job,
+        _fixed_listed,
+        _fixed_ran,
+        _fixed_waited,
+        _folded,
+        _listed,
+        _Profiles,
+        _profiles_under,
+        _recorded,
+        _started,
+        _table_read,
+        _wsl_drive_targets,
+        _wsl_fences,
+        _wsl_fixed,
+        _wsl_listed,
+        _wsl_listing,
+        _wsl_lost,
+        _wsl_seq,
+        _wsl_users_folders,
+        _wsl_windows_profiles,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
+    from kiro_crew import identity_stores  # noqa: F401
     from kiro_crew.agent_sdk import (  # noqa: F401
         host_auth,
         native_allow_stores,
@@ -1047,11 +1635,15 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         AUTH_SQLITE_DB,
         AUTH_SQLITE_SIDECAR_SUFFIXES,
         fenced_home_dirs,
+        override_anchored_leaves,
     )
     from kiro_crew.memory_stores import (  # noqa: F401
         MEMORY_STORES_DIR_NAME,
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
+        OP_LONG_NAME_SPELLINGS,
+        OP_NON_FOLDERS,
+        OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
         SubprocessPoolTimeout,

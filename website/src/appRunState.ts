@@ -31,6 +31,7 @@
 import { toDate } from './i18n/format'
 import type { CronJob } from './types'
 import { MAX_TIMER_DELAY_MS } from './utils/timerDelay'
+import { isCancelledByUser } from './utils/cronCancelled'
 
 /**
  * The run state of an app's scheduled work, as one value for its rail row.
@@ -131,7 +132,9 @@ export function isHealthSignal(job: CronJob): boolean {
  */
 function jobState(job: CronJob, nowMs: number): AppRunState | null {
   if (job.is_running === true) return 'running'
-  if (job.last_status === 'error') return 'error'
+  // A run the user cancelled, or one that met a spent usage limit and waits for
+  // its reset, is not a failure to flag.
+  if (job.last_status === 'error') return isCancelledByUser(job) || job.usage_limit_held === true ? null : 'error'
   if (job.last_status !== 'ok') return null
   // `toDate` owns the seconds-vs-milliseconds question for the whole dashboard
   // (`i18n/format.ts` documents a value below SECONDS_CEILING as seconds), so

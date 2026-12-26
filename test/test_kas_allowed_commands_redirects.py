@@ -41,6 +41,16 @@ def _in(cwd: Path, command: str):
     return event
 
 
+def _plain_absolute_target(tmp_path: Path) -> str:
+    """An absolute file outside the session directory whose path needs no quoting.
+
+    The grant reads only a line that holds no quote, so a redirect into a temp folder
+    whose path holds ``(`` or a space, quoted or not, asks instead. The target sits
+    under the temp folder's root, ``/`` or a drive, which never holds either.
+    """
+    return (Path(tmp_path.anchor) / "srv" / "build" / "out.txt").as_posix()
+
+
 # What kiro-cli 3.3.0's v3 engine ran under the entry ``echo hi``, here on ``make build``.
 _KIRO_CLI_RUNS = [
     "make build > out.txt",
@@ -67,7 +77,7 @@ def test_a_plain_redirect_beside_a_matching_command_runs_without_a_prompt(
 def test_an_absolute_target_outside_the_session_directory_is_granted(tmp_path: Path) -> None:
     """kiro-cli does not hold a redirect to its allowedPaths; only Crew's floors
     judge the file."""
-    outside = (tmp_path / "elsewhere" / "out.txt").as_posix()
+    outside = _plain_absolute_target(tmp_path)
     verdict = _judge(_in(tmp_path / "work", f"make build > {outside}"), ["make build"])
     assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
 
@@ -156,7 +166,7 @@ def test_a_relative_target_inside_a_chain_asks(tmp_path: Path) -> None:
 def test_an_absolute_target_inside_a_chain_whose_every_part_matches_is_granted(
     tmp_path: Path,
 ) -> None:
-    target = (tmp_path / "out.txt").as_posix()
+    target = _plain_absolute_target(tmp_path)
     verdict = _judge(_in(tmp_path, f"cd sub && make build > {target}"), ["cd .*", "make build"])
     assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
 

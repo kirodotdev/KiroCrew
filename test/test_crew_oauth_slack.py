@@ -245,7 +245,7 @@ async def test_a_refresh_rotates_the_single_use_refresh_token(tmp_path, monkeypa
     store = TokenStore(SecretVault(tmp_path))
     store.replace(SLUG, Tokens("a1", "r1", time.time() - 10, "", None, "123.456"))
     try:
-        assert await crew_oauth.access_token(SLUG, store=store) == "a2"
+        assert (await crew_oauth.access_grant(SLUG, store=store))[0] == "a2"
     finally:
         await server.close()
     assert seen[0][1] == {
@@ -268,7 +268,7 @@ async def test_a_dead_refresh_token_asks_for_a_reconnect_and_keeps_the_pair(tmp_
     store.replace(SLUG, Tokens("a1", "r1", time.time() - 10, ""))
     try:
         with pytest.raises(CrewOAuthError) as err:
-            await crew_oauth.access_token(SLUG, store=store)
+            await crew_oauth.access_grant(SLUG, store=store)
     finally:
         await server.close()
     assert err.value.code == "needs_auth"
@@ -780,12 +780,14 @@ class _SlackHome:
         """The agent specs and ``mcp.json`` files that carry the operator's Client ID.
 
         ``config.json`` is where Settings -> Connections keeps the public Client ID,
-        so that file and the copies Kiro Crew keeps of it are not among them.
+        so that file and the copies Kiro Crew keeps of it, beside it and in
+        ``config-history``, are not among them.
         """
         return [
             name
             for name in self.files_holding(OP_ID)
             if not pathlib.PurePath(name).name.startswith("config.json")
+            and pathlib.PurePath(name).parent.name != "config-history"
         ]
 
 
@@ -844,9 +846,10 @@ def test_a_scope_copy_after_the_store_is_damaged_writes_no_operator_client(
 ):
     """The store's ``slack`` entry is lost, then Apply copies the spec back into it.
 
-    ``broken-by-hand``: ``<data home>/mcp.json`` does not parse. ``entry-removed``:
-    the entry was deleted and a rebuild ran. Either way the copy has no operator
-    client to carry, because the spec never held one.
+    ``broken-by-hand``: ``<data home>/mcp.json`` does not parse, so the spec keeps
+    the store's copy. ``entry-removed``: the entry was deleted and a rebuild ran, so
+    the copy left the spec with its source and there is nothing to copy back.
+    Either way no file carries the operator client, because the spec never held one.
     """
     home = _SlackHome(tmp_path, monkeypatch, {"url": SLACK_URL}, app_saved=True)
     home.rebuild()
@@ -854,11 +857,12 @@ def test_a_scope_copy_after_the_store_is_damaged_writes_no_operator_client(
         home.store.write_text('{"mcpServers": {"slack": {"url": ', encoding="utf-8")
     else:
         home.store.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
-        home.rebuild()
+        home._agent.rebuild_agent_config(refresh_forks=False)
+        assert SLUG not in json.loads(home.spec.read_text(encoding="utf-8"))["mcpServers"]
 
     found = home.copy_into_store()
 
-    assert found == {"url": SLACK_URL}
+    assert found == ({"url": SLACK_URL} if damage == "broken-by-hand" else None)
     # Whatever the write did with the damaged file, no file holds the client.
     assert home.files_holding(OP_SECRET) == []
     assert home.files_naming_the_client() == []

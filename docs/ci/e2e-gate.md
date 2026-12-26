@@ -24,7 +24,10 @@ The real private-workflow MCP test runs separately in the
 `e2e-private-namespace` job on a hosted Linux runner (`kirocrew-linux-4-core` in
 this repository, `ubuntu-latest` in a fork). That job enables unprivileged user
 namespaces, requires `unshare --mount --map-root-user true` to succeed, and fails
-if either the precondition or the test fails.
+if either the precondition or the test fails. Before the test it compiles
+`src/kiro_crew` into the bytecode cache the suite's conftest points every
+interpreter at, so its first gateway boot reads the product's bytecode instead of
+compiling it inside the 60 s readiness window.
 
 `setup.py::E2eTestCommand` is the entry point (registered under `cmdclass` as
 `test_e2e`). It runs exactly two pytest files:
@@ -83,11 +86,18 @@ order:
    `session/set_mode`, `session/set_model`, `session/prompt`) and switches
    behavior on bracket markers in the prompt (the full marker set, such as
    `[[TOOL]]` and `[[SLOW]]`, is documented in the `fake_acp_backend.py` module
-   docstring), which is what makes agent-driven specs deterministic offline. Spawned as the KAS relay (the
-   `acp --agent-engine v3` argv, which is how crew-member DMs run by default) it
-   also reports every managed MCP server the session declared as `connected`
-   through `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's
-   readiness barrier releases the first prompt instead of timing out.
+   docstring), which is what makes agent-driven specs deterministic offline.
+   KAS chats (the default harness, and how crew-member DMs run) never run
+   kiro-cli: they run Kiro Crew's own engine. `spawn_feature_gateway` therefore
+   also lays down a fake engine root beside the throwaway home
+   (`kiro_crew.testing.fake_kas_engine`) and points the gateway at it through
+   the desktop app's existing engine-root variable, `KIROCREW_BUNDLED_KAS_DIR`:
+   its install record names a launcher for the same fake backend. Spawned with
+   the engine's argv (`... --transport=stdio ...`), the fake also reports every
+   managed MCP server the session declared as `connected` through
+   `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's readiness
+   barrier releases the first prompt instead of timing out. A pod gets the same
+   root through `KIROCREW_POD_KAS_ENGINE_DIR`.
 3. Boots a real gateway with `spawn_feature_gateway(fixture="minimal",
    approval="reads")`, on an isolated temporary `KIROCREW_HOME` seeded
    atomically with gateway startup.
@@ -119,6 +129,7 @@ Config facts worth knowing before you touch a spec:
 | `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
+| `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
 | `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
@@ -477,8 +488,8 @@ download manager; the fake ACP model backend is the only stand-in.
 | Scenario | How the gateway gets there | What the spec asserts and photographs |
 |---|---|---|
 | `missing-custom-legacy` | `memory.embed_model_path` set to a file that does not exist, plus `embed_model_legacy_ids`, written to the gateway's own `config.json` (the knob is config-file-only by design) | `setup_error_code=model_path_not_found` + `legacy_embedding_vectors`; the legacy warning says "fix the path first" and owns the only settings link, that link focuses the model path field, no duplicate error pointer appears, the Embedding Model field shows `No file at that path.` exactly once with none of the backend prose, the button reads `Rebuild memory vectors` (the field still holds the configured path) and is disabled, no rebuild line |
-| `missing-custom-pointer` | The same missing `memory.embed_model_path`, with NO `embed_model_legacy_ids` | `setup_error_code=model_path_not_found` and an empty `setup_warning_code`; no legacy warning, so the Vector Memory card renders the short `embedding-setup-error-pointer` (the fault and its cost: keyword search meanwhile) that carries neither the message nor the path, names "settings" exactly once through its only settings link (`href="#embed-model-path"`, focuses the field) rather than restating the destination in prose, and no diagnostic block; `No file at that path.` appears exactly once, under the field, the full path appears in no text node (it remains in the input value and disclosure tooltip), the custom filename appears exactly once in the existing model disclosure with the API's dimension and not in either error notice, `Rebuild memory vectors` is disabled, no rebuild line |
-| `configured-inactive` | A fresh gateway: the bundled file was never downloaded | `model_id`/`model_dim` known, `model_active=false`; header `data-state=inactive` reading `Configured: … · not active`, never `Active model unknown`; badge muted (`text-[var(--muted)]`, never the `text-ok` success colour); no re-embedding progressbar, no rebuild line, no field error, no alert, no raw `setup_error` prose, no keyword-search reassurance; the Vector Memory card's Embeddings stat tile (`embeddings-stat-badge`) reads `data-state=inactive` / `not active` in the same muted colour, never `text-warn`/`text-ok` and never `model loading`; the button offers an ENABLED `Rebuild memory vectors` for the unchanged bundled default. Second image: that stat tile scrolled into the viewport (it sits on the Vector Memory card, above the header framed by the first image) so the muted `not active` tile is photographed, not only asserted. Third image: that button clicked opens the confirm modal under the card's own neutral `Embedding Model` title (never `Change the embedding model?`), with a `Rebuild memory vectors` confirm (no `Change model`) and the configured-model reload and vector-rebuild warning (no "new one" claim); the modal is then CANCELLED, the dialog is gone, and the status read afterwards shows no apply in flight (`reembed.step` not `applying`/`running`, `model_active` still `false`) — nothing is submitted to a gateway whose bundled file is absent. The manifest records `reapplyConfirm.opened/cancelled` and the step read after cancel |
+| `missing-custom-pointer` | The same missing `memory.embed_model_path`, with NO `embed_model_legacy_ids` | `setup_error_code=model_path_not_found` and an empty `setup_warning_code`; no legacy warning, so the setup status inside the Embedding Model card renders the short `embedding-setup-error-pointer` (the fault and its cost: keyword search meanwhile) that carries neither the message nor the path, names "settings" exactly once through its only settings link (`href="#embed-model-path"`, focuses the field) rather than restating the destination in prose, and no diagnostic block; `No file at that path.` appears exactly once, under the field, the full path appears in no text node (it remains in the input value and disclosure tooltip), the custom filename appears exactly once in the existing model disclosure with the API's dimension and not in either error notice, `Rebuild memory vectors` is disabled, no rebuild line |
+| `configured-inactive` | A fresh gateway: the bundled file was never downloaded | `model_id`/`model_dim` known, `model_active=false`; header `data-state=inactive` reading `Configured: … · not active`, never `Active model unknown`; badge muted (`text-[var(--muted)]`, never the `text-ok` success colour); no re-embedding progressbar, no rebuild line, no field error, no alert, no raw `setup_error` prose, no keyword-search reassurance, never `model loading`; the button offers an ENABLED `Rebuild memory vectors` for the unchanged bundled default. Second image: that button clicked opens the confirm modal under the card's own neutral `Embedding Model` title (never `Change the embedding model?`), with a `Rebuild memory vectors` confirm (no `Change model`) and the configured-model reload and vector-rebuild warning (no "new one" claim); the modal is then CANCELLED, the dialog is gone, and the status read afterwards shows no apply in flight (`reembed.step` not `applying`/`running`, `model_active` still `false`) — nothing is submitted to a gateway whose bundled file is absent. The manifest records `reapplyConfirm.opened/cancelled` and the step read after cancel |
 | `deferred-repair` | `memory.embed_rebuild_generation` set, a `memory_stores` entry declared but never opened, two facts written through `PUT /api/memory/semantic` | `reembed.step=deferred`; the single `embed-model-repair-status` line names only the NON-ZERO counts exactly as the API reports them, each with its own plural form, joined by `Intl.ListFormat` for the UI language (the spec recomputes the expected sentence from the API counts), never their sum, never a `0 …` clause, and not `repair_unknown`; the status has no progress bar and no alert; the muted `Keyword search still works. Safe to leave this page.` reassurance renders exactly once under it, and no failure hint |
 | `download-failed` | Exported `KIROCREW_EMBED_MODEL_URL=https://127.0.0.1:<closed port>/…` and an empty `OLLAMA_MODELS`; boot with a missing custom path so the boot-time background download (6 attempts, hours of backoff, holds the manager lock) declines; `restart(skip_model_download=False)`; remove the path from `config.json`; the spec POSTs `/api/memory/enable-embeddings` (the dashboard's Retry) | Polls until `download_step == "failed"` (not `waiting_retry`), requires `waiting_retry` to have been observed, `download_attempt=3`, `setup_error_code=model_download_failed`; photographs the terminal notice with `View details` collapsed, then expanded, then collapsed again; the raw `setup_error` prose is inside the expanded details and nowhere else (not in the notice, not on the Embedding Model card), and no field error or rebuild line renders |
 
@@ -516,6 +527,15 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
@@ -794,6 +814,66 @@ above, and the `e2e-boot-matrix` job sets it. An unmet PRECONDITION (the package
 fake ACP backend missing, `kiro_crew.testing` not importable) is a graceful
 `pytest.skip` on a local run and a `pytest.fail` on the job.
 
+## The Crew API contract cases
+
+`test/e2e/test_crew_api_contract.py` calls each Crew API operation on a real
+gateway and holds the answer to the spec
+(`docs/request-for-change/assets/crew-api/` and the error table in
+`docs/request-for-change/rfc-crew-api.md`): the status, the `X-Request-Id`,
+`Crew-API-Version` and `WWW-Authenticate` headers, the body's schema, and the
+error's row in the table. The Linux leg of `e2e-boot-matrix` runs it after the
+boot tests, with the same `KIROCREW_E2E` and `KIROCREW_E2E_REQUIRE` markers. Its
+canary is "some passed and none skipped", not a count, because the count grows
+with every operation.
+
+One gateway serves the whole module, booted by the boot matrix's own `_booted`
+(the engine is the packaged fake ACP backend behind
+`test/e2e/crew_api_contract_gated_engine.py`, which makes its one tool call ask
+for approval of a command the gateway holds, so the Owner approval routes have
+an approval to read and answer; it runs no command). A case is a row, not a boot, so
+the module costs one boot however many operations it covers. The callers are
+the machine owner (a session minted through `/api/token/local`), an app the
+owner approved through local authorization, a call with no credential and a
+call with a credential the gateway did not sign.
+
+That gateway turns the `bot_messaging` Feature Preview off in its overlay, so the
+bot messaging operations' `CASES` read the off answers (404 `not_found`). The
+preview is on by default, so the module boots a second gateway with nothing set
+and, once its chat server listens, runs the `ON_CASES` in
+`test/e2e/crew_api_contract_bot_messaging_on.py`: a read, a write, and an
+unknown id that answers 404, for every bot messaging operation. A 204 the spec
+documents with no body passes only when the answer has none.
+
+To cover an operation, add
+`test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
+that needs something on the gateway first (a grant, a grant request nobody
+answered) names a `before` step, which runs on the booted gateway ahead of its
+call. `test/test_crew_api_contract_coverage.py` runs with the unit tests, boots
+nothing, and fails when an operation the spec marks `x-crew-status: available`
+has no such file, or when a case asks for a status or an error code the spec
+does not document. The first check reads that mark alone: while no operation in
+the spec carries it, the test skips and says so, and a served route without
+cases is not reported. A case that fails because the gateway and the spec disagree
+is not rewritten to the gateway's answer: one of the two is fixed, or the
+difference is named in `test/e2e/crew_api_contract_differences.py`.
+
+The fake backend answers the turns, so the cases hold the gateway's side of
+`POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
+what a signed-in engine says.
+
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
+
 ## Real-`kiro-cli` opt-in smoke
 
 `test/e2e/test_real_kiro_smoke.py` is the one test in this gate that uses the
@@ -810,16 +890,43 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- KAS never runs kiro-cli, so the smoke selects the Kiro CLI harness in the
+  harness-owned `config.json` and boots with `fake_kas_engine=False`, so no fake
+  engine root is planted. A kiro-cli that offers engine v3 moves that pick onto
+  KAS (`kiro_cli_pick_backend`), which then runs Kiro Crew's own engine and needs
+  Kiro Crew's own sign-in in the harness-owned home.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
   auto-approval of the confined nonce read; the exact allow-once polling verifier
   and rejection of a different path remain independently covered offline.
-- A private project agent is derived with the existing grant-stripping helper,
-  from a minimal test spec rather than a host spec. It mounts only the test's
-  `@real-smoke/read` MCP tool: no native filesystem, shell, network, global MCP,
-  lifecycle hooks, resources, or native automatic grants. No host agent file is
-  created or changed.
+- A private agent is derived with the existing grant-stripping helper, from a
+  minimal test spec rather than a host spec. The preflight writes it into the
+  harness-private `<KIROCREW_HOME>/kiro/agents` before boot, because Kiro Crew
+  drops a folder agent's `mcpServers` and the tool would never start. The tool's
+  server gets that same `KIROCREW_HOME`, so its audit log never lands in the real
+  data home. It mounts only the test's `@real-smoke/read` MCP tool: no native
+  filesystem, shell, network, global MCP, lifecycle hooks, resources, or native
+  automatic grants. No host agent file is created or changed.
+- kiro-cli can load a tool before it calls it, and that loading step is a tool
+  event too. The smoke counts only tool calls whose input names a file (`path` or
+  `operations`); the loading step names a tool `id`, so it is not counted. It
+  counts each call id once: an auto-approved call gets a second tool row with the
+  same call id.
 - A test-only policy confines `filesystem.read` to the exact nonce path and MCP
   access to that one tool. The gateway must report the read ceiling installed.
   The small stdio tool reuses `run_mcp_stdio_loop` and the production
@@ -844,6 +951,13 @@ nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
 
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
+
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
 is the native writer control, not the Python-only session-reader overrides. A
@@ -854,7 +968,8 @@ settings, credential files, or real-home transcript directories are inspected,
 copied, linked, or modified by this preflight.
 
 After each successful turn the smoke requires nonempty, regular native transcript
-files under the owned `KIRO_HOME/sessions/cli` directory. This observes actual
+files under the owned `KIRO_HOME/sessions` tree: kiro-cli's `cli/<uuid>.jsonl`, or
+the KAS route's per-session `<id>/sess_<uuid>/messages.jsonl`. This observes actual
 native files without reading their contents or depending on a deferred session
 map. The harness owns the entire directory from before native process startup:
 a transcript written before session creation responds or initialization fails is
@@ -1198,6 +1313,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
 
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
+
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and
 still places the stand-in and pins `3 passed`; every step whose text names one of
@@ -1224,7 +1353,8 @@ and in the boot canary above.
 
 `nightly.yml`'s `process-leak-invariant` job (`Process Leak Invariant + Chaos
 (Linux)`) runs `test/e2e/test_process_leak_invariant.py` and
-`test/e2e/test_process_chaos.py` on `ubuntu-latest`. It is not a PR gate.
+`test/e2e/test_process_chaos.py` on `kirocrew-linux-4-core` in this repository
+(`ubuntu-latest` in a fork). It is not a PR gate.
 
 - **A real `systemd --user` session.** The suites need a usable `systemd --user`
   scope backend. The job creates one the same way `pod-scenarios` does

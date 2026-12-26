@@ -3,7 +3,10 @@ import { cleanup, screen, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
 /**
- * Settings → Display button-group labels rendered under the `en-XA` pseudolocale.
+ * Settings button-group labels that once lived in Display, rendered under the
+ * `en-XA` pseudolocale: Mode (Display → Appearance), Interface (now Chat →
+ * Transcript) and the session colors' Display Mode and Intensity (now Chat →
+ * Sessions, SessionColorsSettings).
  *
  * Interface (Chat), Mode (Auto / Light / Dark) and the sidebar colors' Display Mode
  * (Solid Tint / Gradient) used to be English literals, and Intensity (Soft … Intense)
@@ -36,6 +39,26 @@ vi.mock('../api/client', () => {
       kirocrewConfig: kirocrewConfigMock,
       patchConfig: patchConfigMock,
       installTheme: vi.fn(() => Promise.resolve({ ok: true })),
+      // ChatPanel (the Interface case) reads these on mount; quiet defaults,
+      // the same shape ChatPanel.plainDiff.test.tsx serves.
+      dashboardConfig: () => Promise.resolve({
+        restore_sessions: false, restore_window_minutes: 30, merge_queued_messages: false,
+        widget_density: 'more', verbosity: 'default', quick_send: false, session_grid: false,
+        tail_fork_enabled: false, link_previews: false,
+      }),
+      voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
+      sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
+      models: () => Promise.resolve([{ model_name: 'auto', description: 'Default' }]),
+      updateDashboardConfig: () => Promise.resolve({}),
+      updateVoiceConfig: () => Promise.resolve({}),
+      updateSttConfig: () => Promise.resolve({}),
+      tipsStatus: () => Promise.resolve({ enabled_config: true, opted_out: false }),
+      tipsFeedback: () => Promise.resolve({ ok: true }),
+      featureVideoStatus: () => Promise.resolve({
+        enabled: true, download_enabled: false, release: 'r1',
+        cached: 0, total: 0, downloading: null,
+      }),
+      featureVideoFetchAll: () => Promise.resolve({ ok: true }),
     },
     ApiError,
   }
@@ -97,10 +120,13 @@ vi.mock('../hooks/useSessionPalette', () => ({
 
 import { i18next } from '../i18n/all'
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { ChatPanel } from '../pages/settings/ChatPanel'
+import { SessionColorsSettings } from '../pages/settings/SessionColorsSettings'
 
 const XA = 'en-XA'
 const xa = (key: string) => i18next.getFixedT(XA)(`pages.settings.displayPanel.${key}`)
 const route = (sub: string) => `/settings?tab=display&sub=${sub}`
+const SESSIONS_ROUTE = '/settings?tab=chat&sub=sessions'
 
 beforeEach(async () => {
   vi.clearAllMocks()
@@ -114,9 +140,10 @@ afterEach(async () => {
   await i18next.changeLanguage('en')
 })
 
-describe('DisplayPanel button-group labels under the pseudolocale', () => {
+describe('Settings button-group labels under the pseudolocale', () => {
   it('translates the Interface option Chat and keeps writing the wire value', async () => {
-    renderWithProviders(<DisplayPanel />, { route: route('view') })
+    // Chat → Transcript, where the Chat / CLI switch lives now.
+    renderWithProviders(<ChatPanel />, { route: '/settings?tab=chat&sub=transcript' })
     const label = xa('interface_chat')
     expect(label).toMatch(/^\[/)
     fireEvent.click(await screen.findByRole('radio', { name: label }))
@@ -125,7 +152,7 @@ describe('DisplayPanel button-group labels under the pseudolocale', () => {
   })
 
   it('translates the Mode options Auto / Light / Dark / Scheduled and keeps writing the wire values', async () => {
-    renderWithProviders(<DisplayPanel />, { route: route('theme') })
+    renderWithProviders(<DisplayPanel />, { route: route('appearance') })
     for (const [key, english, wire] of [
       ['theme_mode_auto', 'Auto', 'system'],
       ['theme_mode_light', 'Light', 'light'],
@@ -141,7 +168,7 @@ describe('DisplayPanel button-group labels under the pseudolocale', () => {
   })
 
   it('translates the session-color Display Mode options and keeps writing the wire values', async () => {
-    const { store } = renderWithProviders(<DisplayPanel />, { route: route('sidebar') })
+    const { store } = renderWithProviders(<SessionColorsSettings />, { route: SESSIONS_ROUTE })
     const gradient = xa('color_mode_gradient')
     const tint = xa('color_mode_solid_tint')
     expect(gradient).toMatch(/^\[/)
@@ -155,7 +182,7 @@ describe('DisplayPanel button-group labels under the pseudolocale', () => {
   })
 
   it('translates the session-color Intensity options and keeps writing the wire values', async () => {
-    const { store } = renderWithProviders(<DisplayPanel />, { route: route('sidebar') })
+    const { store } = renderWithProviders(<SessionColorsSettings />, { route: SESSIONS_ROUTE })
     for (const [wire, english] of [
       ['soft', 'Soft'], ['clear', 'Clear'], ['vivid', 'Vivid'], ['bold', 'Bold'], ['intense', 'Intense'],
     ] as const) {

@@ -8,6 +8,15 @@ so the roles still alternate. The model then reads it as its own earlier reply
 and opens a later turn by writing it again. That text is not a reply: it must
 never become a transcript row.
 
+A turn loop that reads the stream's text itself streams each prompt through
+:func:`drop_echo`: a team-channel agent's post (``channel._stream_task``),
+``kirocrew chat`` (``cli_chat._send_and_print``), a task-runner step
+(``task_executor.execute_task``), a sub-agent's prompts
+(``subagent_manager/run_turn.py``), an eval scenario turn (``eval/runner.py``) and
+a webhook hook turn (``dashboard/handlers/hooks.py``). The native Slack turn
+streams each prompt through it too, and the channel turn driver each timed-out
+call's continuation: their own hold, below, covers only a turn's first text.
+
 The live stream holds a segment while it could still be this text and drops it
 when it is: the dashboard runner (``stream_chunks._on_text_chunk``), the channel
 turn driver (``messaging.driver.TurnDriver``), the shared collector
@@ -23,6 +32,15 @@ backend keeps its placeholder.
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterable, AsyncIterator
+from dataclasses import replace
+from typing import Any
+
+from kiro_crew.agent_sdk.context import (
+    CONTEXT_EVENT_COMPLETED,
+    CONTEXT_EVENT_TEXT,
+    CONTEXT_EVENT_TOOL,
+)
 
 #: How every spelling of the placeholder opens, the backend's long form and the
 #: short form a model repeats alike.
@@ -36,10 +54,69 @@ _ECHO_RE = re.compile(r"\s*" + re.escape(OPENER) + r"[^()]*\)")
 _MAX_ECHO_CHARS = 400
 
 
-def echo_prefix_len(text: str) -> int:
-    """Length of the placeholder that *text* starts with, or 0 when it does not."""
-    m = _ECHO_RE.match(text)
-    return m.end() if m else 0
+async def drop_echo(events: AsyncIterable[Any]) -> AsyncIterator[Any]:
+    """Yield one prompt's *events* without every placeholder its text opens with.
+
+    For a turn loop that reads the stream's text itself. The prompt's opening
+    text chunks are held while they could still be the placeholder; a tool call,
+    the completion and the stream's end settle them: every whole placeholder is
+    dropped, anything else goes out as it came. Words after the placeholders go
+    out on the chunk that ends the hold. Every other event passes as it arrives.
+    """
+    held: list[Any] | None = []  # None once the prompt's text has started
+    async for event in events:
+        if held is not None and event.kind == CONTEXT_EVENT_TEXT:
+            held.append(event)
+            text = "".join(e.text for e in held)
+            # Whole placeholders before the last one are done with: the hold stays
+            # at the size of one, however many the text opens with.
+            start, cut = 0, echo_prefix_len(text)
+            while cut and (more := echo_prefix_len(text, start + cut)):
+                start, cut = start + cut, more
+            if start:
+                text = text[start:]
+                held = [replace(event, text=text)]
+            if could_be_echo(text):
+                continue
+            rest = text[cut:].lstrip() if cut else text
+            if cut and rest and could_be_echo(rest):
+                # The placeholder, then the start of another one: held until it
+                # ends or stops matching.
+                continue
+            # The placeholder, then the model's own words after it.
+            out = [replace(event, text=rest)] if cut else held
+            held = None
+            for chunk in out:
+                yield chunk
+            continue
+        if held and event.kind in (CONTEXT_EVENT_TOOL, CONTEXT_EVENT_COMPLETED):
+            out = _unless_echo(held)
+            held = None if out else []
+            for chunk in out:
+                yield chunk
+        yield event
+    for chunk in _unless_echo(held or []):
+        yield chunk
+
+
+def _unless_echo(chunks: list[Any]) -> list[Any]:
+    """*chunks*, or none when their text is the whole placeholder. A placeholder and
+    the start of another that never ended go out as that start, on the last chunk."""
+    text = "".join(e.text for e in chunks)
+    if is_echo(text):
+        return []
+    cut = echo_prefix_len(text)
+    return [replace(chunks[-1], text=text[cut:].lstrip())] if cut else chunks
+
+
+def echo_prefix_len(text: str, start: int = 0) -> int:
+    """Length of the placeholder that *text* starts with, or 0 when it does not.
+
+    Read from *start*, so a run of placeholders is walked without copying the text
+    after each one.
+    """
+    m = _ECHO_RE.match(text, start)
+    return m.end() - start if m else 0
 
 
 def is_echo(text: str) -> bool:

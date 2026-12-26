@@ -1,7 +1,7 @@
 """The Instances routes that read a connected peer, and the proxy to it.
 
-The proxy path policy, the peer's capabilities, approval state and versions, its live
-session list, the redaction of a peer's replies, and ``api_instances_proxy``.
+The proxy path policy, the peer's capabilities, approval state, versions and bots, its
+live session list, the redaction of a peer's replies, and ``api_instances_proxy``.
 
 Owner of :mod:`kiro_crew.dashboard.handlers_instances`, which is its only import path:
 callers and tests reach every name here as ``handlers_instances.<name>``.
@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _manager_unavailable_response,
     _registry,
 )
+from kiro_crew.dashboard.nest_parent import NEST_VIA
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.instances.constants import (
@@ -46,6 +47,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.registry import is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelState
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
@@ -105,15 +107,15 @@ _PROXY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~:@!$&'()*+,;=-]+$")
 
 # The peer surface the proxy will forward, as canonical segment prefixes — a
 # positive ALLOWLIST, one named prefix per row. The proxy carries the
-# remote-crew chat view and nothing else, so only the peer's `api/chat`
-# subtree and its `api/stream` event feed are reachable (each a prefix grant:
-# every route under it, including mutating ones — that breadth is the chat
-# feature's own wire surface).
-# Everything outside the named prefixes is refused — including the peer's own
-# `api/instances` control plane (no chaining a hub through a peer into a
-# third machine) and the peer's token-minting routes, whose JSON replies
-# would otherwise carry a minted peer credential back through the hub
-# in-band.
+# remote-crew chat view, so the peer's `api/chat` subtree and its `api/stream`
+# event feed are reachable (each a prefix grant: every route under it,
+# including mutating ones — that breadth is the chat feature's own wire
+# surface); the hub's view of a crew's rooms is `_PROXY_ALLOWED_ROUTES` below.
+# Everything outside the named prefixes and the exact room routes below is
+# refused — including the peer's own `api/instances` control plane (no
+# chaining a hub through a peer into a third machine) and the peer's
+# token-minting routes, whose JSON replies would otherwise carry a minted peer
+# credential back through the hub in-band.
 #
 # `api/stream` is the peer's own SSE broadcast endpoint (its `api_stream`
 # handler), the out-of-turn half of the chat view: the per-turn reply streams
@@ -139,15 +141,90 @@ _PROXY_ALLOWED_PREFIXES: tuple[tuple[str, ...], ...] = (
 )
 
 
-# Derived from the allowlist so the refusal (and its SEL audit line) stays
-# honest as rows are added.
-_PROXY_PATH_DENIED_REASON = "path is outside the proxied peer surface (%s)" % ", ".join(
-    _URL_PATH_SEP.join(prefix) for prefix in _PROXY_ALLOWED_PREFIXES
+# One segment of an exact route shape that stands for exactly one vetted
+# segment (a room id), never for several.
+_PROXY_ROUTE_ANY_SEGMENT = "*"
+
+
+# Names the crew's router registers as fixed siblings of the room id under
+# `api/channels`, so `_PROXY_ROUTE_ANY_SEGMENT` never stands for one:
+# `GET api/channels/presets` is the crew's team-preset list, not a room read.
+_PROXY_ROUTE_RESERVED_SEGMENTS: tuple[str, ...] = ("presets",)
+
+
+# The room post, whose body `api_instances_proxy` also vets: top-level posts only.
+_PROXY_ROOM_POST_ROUTE: tuple[str, tuple[str, ...]] = (
+    "POST",
+    ("api", "channels", _PROXY_ROUTE_ANY_SEGMENT, "messages"),
 )
 
 
-def _proxy_canonical_path(raw: str) -> tuple[str, str]:
-    """Canonicalize *raw* into a forwardable path, or return a denial reason.
+# The peer routes the proxy forwards for ONE method each, as exact
+# (method, shape) rows: the shape must match the whole canonical path, segment
+# for segment. This is the hub's list, read and post in a connected crew's rooms
+# (the "a hub lists, reads and posts in a connected crew's rooms" entry in
+# docs/decisions/):
+# nothing else under `api/channels` — closing a room, member changes, a room
+# approval and the WhatsApp and Weixin setup routes — stays on the crew's own
+# dashboard, which is why these are exact rows and never a prefix grant.
+_PROXY_ALLOWED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("GET", ("api", "channels")),
+    ("GET", ("api", "channels", _PROXY_ROUTE_ANY_SEGMENT)),
+    _PROXY_ROOM_POST_ROUTE,
+)
+
+
+# Derived from both allowlists so the refusal (and its SEL audit line) stays
+# honest as rows are added.
+_PROXY_PATH_DENIED_REASON = "path is outside the proxied peer surface (%s)" % ", ".join(
+    [_URL_PATH_SEP.join(prefix) for prefix in _PROXY_ALLOWED_PREFIXES]
+    + [f"{method} {_URL_PATH_SEP.join(shape)}" for method, shape in _PROXY_ALLOWED_ROUTES]
+)
+
+
+def _proxy_route_matches(
+    row: tuple[str, tuple[str, ...]], method: str, segments: list[str]
+) -> bool:
+    """Whether the exact route *row* admits *method* on the vetted *segments*."""
+    row_method, shape = row
+    return (
+        row_method == method
+        and len(shape) == len(segments)
+        and all(
+            want == seg
+            or (want == _PROXY_ROUTE_ANY_SEGMENT and seg not in _PROXY_ROUTE_RESERVED_SEGMENTS)
+            for want, seg in zip(shape, segments)
+        )
+    )
+
+
+def _proxy_room_post_body(body: bytes) -> tuple[bytes, str]:
+    """The bytes a proxied room post forwards for *body*, or a refusal reason.
+
+    Returns ``(forwarded, "")`` on success and ``(b"", reason)`` on refusal.
+
+    The hub posts top-level messages only, so a body carrying the
+    ``thread_id`` that ``api_channel_post`` reads is refused, and so is one
+    that is not a JSON object, which cannot be read for it. What is forwarded
+    is the vetted object re-serialized, which the caller sends as
+    ``application/json``, never *body* under the client's ``Content-Type``:
+    ``json.loads`` detects only UTF-8/16/32 while the crew decodes with the
+    declared ``charset=``, so a UTF-7 body spelling ``+AHQ-hread_id`` would
+    reach the crew as a ``thread_id`` this check never saw.
+    """
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):  # RecursionError: a body nested too deep
+        payload = None
+    if not isinstance(payload, dict):
+        return b"", "room post body is not a JSON object"
+    if payload.get("thread_id") is not None:
+        return b"", "a thread reply is outside the proxied room post"
+    return json.dumps(payload).encode(), ""
+
+
+def _proxy_canonical_path(raw: str, method: str) -> tuple[str, str]:
+    """Canonicalize *raw* into a forwardable path for *method*, or return a denial reason.
 
     Returns ``(path, "")`` on success and ``("", reason)`` on refusal.
 
@@ -162,7 +239,8 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
     rebuild the outbound path from exactly the segments that were vetted. The
     proxy exists for the remote-crew chat surface, not as a general tunnel-HTTP
     escape hatch, so the vetted shape is narrow on purpose — only the prefixes
-    in `_PROXY_ALLOWED_PREFIXES` are forwarded. Allowing the needed surface
+    in `_PROXY_ALLOWED_PREFIXES` (any method) and the exact rows in
+    `_PROXY_ALLOWED_ROUTES` (their own method) are forwarded. Allowing the needed surface
     (rather than denying known-bad prefixes) is what keeps every peer route the
     feature never asked for — the `api/instances` control plane, the peer's
     token-minting routes, anything added to the peer later — unreachable by
@@ -186,7 +264,7 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
             return "", "empty path segment"
         if not seg.strip("."):
             return "", "path traversal"
-        if not _PROXY_SEGMENT_RE.match(seg):
+        if not _PROXY_SEGMENT_RE.fullmatch(seg):
             return "", "illegal character in path segment"
     for prefix in _PROXY_ALLOWED_PREFIXES:
         # A malformed row must fail CLOSED: an empty row would prefix-match
@@ -195,6 +273,8 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
         # here (and refused by the constant's shape test).
         if len(prefix) >= 2 and tuple(segments[: len(prefix)]) == prefix:
             return _URL_PATH_SEP.join(segments), ""
+    if any(_proxy_route_matches(row, method.upper(), segments) for row in _PROXY_ALLOWED_ROUTES):
+        return _URL_PATH_SEP.join(segments), ""
     return "", _PROXY_PATH_DENIED_REASON
 
 
@@ -282,8 +362,7 @@ def _cap_rows(payload: object, fields: dict[str, int]) -> list[dict[str, object]
     Allowlist, not passthrough: the browser gets the keys this gateway knows how
     to render and nothing else, so a peer on a build with extra fields cannot
     inject content into a picker. ``context_window`` is the one numeric field and
-    is coerced rather than clamped — a bogus value reads as "unknown", which the
-    frontend already handles by falling back to the reference window.
+    is coerced rather than clamped — a bogus value reads as "unknown" (0).
     """
     if not isinstance(payload, list):
         return []
@@ -325,7 +404,7 @@ async def api_instances_capabilities(request: web.Request) -> web.Response:
     exactly that control instead of showing an empty menu that looks like the peer
     has no models.
     """
-    denied = _guard(request, "capabilities")
+    denied = await _guard(request, "capabilities")
     if denied is not None:
         return denied
     # Owner-only, same bar as the proxy and the federated search: the reads run
@@ -392,6 +471,18 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         # A read that answered without a usable version still names why it is unknown.
         unavailable.setdefault("version", "capability_malformed_reply")
     agents_payload = raw.get("agents")
+    settings = agents_payload if isinstance(agents_payload, dict) else {}
+    # The crew's model settings, whole or not at all: a cut id would read as a real one.
+    model_settings: dict[str, str | None] = {}
+    for key in ("default_model", "fallback_model"):
+        value = settings.get(key)
+        text = _cap_str(value, ADVERTISED_MODEL_ID_MAX_CHARS + 1)
+        if len(text) > ADVERTISED_MODEL_ID_MAX_CHARS:
+            unavailable[key] = "capability_value_too_long"
+            value = None
+        elif key in settings and not isinstance(value, str):
+            unavailable[key] = "capability_malformed_reply"
+        model_settings[key] = text if isinstance(value, str) else None
     workspaces_payload = raw.get("workspaces")
     workspaces = _cap_rows(
         _cap_list(workspaces_payload, "workspaces"), {"name": 128, "path": _CAP_MAX_STR}
@@ -419,7 +510,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         "ahead": _remote_is_behind(peer_version, kiro_crew.__version__),
         "agents": _cap_rows(
             _cap_list(agents_payload, "agents"),
-            {"name": 128, "description": _CAP_MAX_STR, "scope": 32, "model": 128},
+            {
+                "name": 128,
+                "description": _CAP_MAX_STR,
+                "scope": 32,
+                "model": ADVERTISED_MODEL_ID_MAX_CHARS,
+            },
         ),
         # What answers when the bound session has picked nothing. A local
         # session falls back to THIS machine's default agent, which for a
@@ -431,10 +527,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
             if isinstance(agents_payload, dict)
             else ""
         ),
+        # ``None`` from a crew too old to send them, or for one too long to show.
+        **model_settings,
         "models": _cap_rows(
             _cap_list(raw.get("models"), "models"),
             {
-                "model_name": 128,
+                "model_name": ADVERTISED_MODEL_ID_MAX_CHARS,
                 "display_name": 128,
                 "description": _CAP_MAX_STR,
                 "context_window": 0,
@@ -462,7 +560,7 @@ async def api_instances_approval_state(request: web.Request) -> web.Response:
     a field of ``/capabilities``: the window polls it, and the roster reads must
     not ride every poll. Owner-only, the same bar as the capability read.
     """
-    denied = _guard(request, "approval_state")
+    denied = await _guard(request, "approval_state")
     if denied is not None:
         return denied
     from kiro_crew.dashboard.handlers._shared import _owner_denial_response
@@ -506,7 +604,7 @@ async def api_instances_versions(request: web.Request) -> web.Response:
     Owner-only on top of ``_guard``: the reads run on each peer with the owner's
     manager-held credential.
     """
-    denied = _guard(request, "versions")
+    denied = await _guard(request, "versions")
     if denied is not None:
         return denied
     if not is_owner_dashboard_request(request):
@@ -568,6 +666,64 @@ async def api_instances_versions(request: web.Request) -> web.Response:
     return web.json_response({"local_version": local, "instances": rows})
 
 
+async def api_instances_bots(request: web.Request) -> web.Response:
+    """GET /api/instances/bots — the bots on every CONNECTED crew, for the Bots page.
+
+    The page lists them in a section of their own, one group per crew, so a user
+    who remembers a bot but not which crew hosts it finds it in one place. One
+    ``/api/agents`` read per connected crew through
+    :meth:`SshTunnelManager.peer_capability`, the closed-path carrier the crew
+    window's header already reads that roster through, run concurrently: no
+    carrier path and no proxy prefix is added. A crew whose read fails carries the
+    carrier's code in ``error`` and no bots, so the page can say so rather than
+    leave the crew out. The rows are the crew's roster up to the row cap, not the
+    subset its own Bots page lists by default (they carry none of the fields that
+    page filters on); the rows past the cap are counted in ``omitted``.
+
+    Owner-only through ``_guard``: the reads run on each peer with the owner's
+    manager-held credential.
+    """
+    denied = await _guard(request, "bots")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    mgr = getattr(state, "instances_manager", None)
+    if mgr is None:
+        _audit("bots", "success", request_id="no-manager")
+        return web.json_response({"crews": []})
+    connected = [
+        iid
+        for iid, st in mgr.status_all().items()
+        if getattr(st, "state", None) is TunnelState.CONNECTED
+    ]
+    results = await asyncio.gather(
+        *(mgr.peer_capability(iid, "/api/agents") for iid in connected),
+        return_exceptions=True,
+    )
+    crews: list[dict[str, object]] = []
+    for iid, outcome in zip(connected, results):
+        bots: list[dict[str, object]] = []
+        read_error = ""
+        omitted = 0
+        if isinstance(outcome, BaseException):
+            logger.info("Peer bots read on %s raised (%s)", iid, type(outcome).__name__)
+            read_error = "capability_unreachable"
+        else:
+            ok, payload = outcome
+            if ok:
+                rows = _cap_list(payload, "agents")
+                bots = _cap_rows(rows, {"name": 128, "display_name": 128})
+                if isinstance(rows, list):
+                    omitted = max(0, len(rows) - _CAP_MAX_ROWS)
+            else:
+                read_error = (
+                    _cap_str(payload.get("code"), 64) if isinstance(payload, dict) else ""
+                ) or "capability_error"
+        crews.append({"id": iid, "bots": bots, "error": read_error, "omitted": omitted})
+    _audit("bots", "success")
+    return web.json_response({"crews": crews})
+
+
 #: Every field ``useInstanceSessions.ts`` reads off a peer slot, with the clamp
 #: each one gets. An ALLOWLIST rather than a passthrough, for the same reason as
 #: ``_cap_rows``: the peer's ``/api/chat/slots`` projection carries far more than
@@ -601,7 +757,7 @@ _PEER_SLOT_STR_FIELDS: dict[str, int] = {
 #: approval badge or a question it never claimed. The hook normalizes these too —
 #: doing it here as well is what makes the WIRE honest, so this route answers the
 #: same way for any reader, not only the one frontend that happens to re-check.
-_PEER_SLOT_BOOL_FIELDS = ("running", "pending_approval", "needs_input", "needs_full_chat")
+_PEER_SLOT_BOOL_FIELDS = ("running", "pending_approval", "needs_input")
 
 
 #: The two keys ALLOWLISTED from a peer row's ``parent`` citation (``{slot, key}``,
@@ -629,8 +785,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
     A citation is a dict with a string ``key`` or a string ``slot``; one that has
     neither nests nothing and names nobody, so it is treated as no citation at all
     rather than forwarded as an empty object. Anything else -- ``None``, a string,
-    a list -- is not a citation.
-
+    a list -- is not a citation. ``via`` crosses only as the literal ``"nest"``:
+    without it the sidebar reads an owner-named parent as the tab's creator.
     """
     if not isinstance(value, dict):
         return None
@@ -639,6 +795,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
         shaped = _cap_str(value.get(field), limit)
         if shaped:
             out[field] = shaped
+    if out and value.get("via") == NEST_VIA:
+        out["via"] = NEST_VIA
     return out or None
 
 
@@ -692,6 +850,12 @@ def _clean_peer_slot(row: object) -> dict[str, object] | None:
     if row.get("slack_list_hidden") is True:
         out["slack_list_hidden"] = True
     return out
+
+
+#: The chat-slots read's codes for a crew that did not answer at all, which
+#: :func:`api_instances_chat_slots` answers ``proxy_peer_restarting`` while this
+#: hub is restarting that crew (``SshTunnelManager.restart_in_progress``).
+_NO_ANSWER_CODES = frozenset({"proxy_peer_unreachable", "peer_slots_interrupted"})
 
 
 class PeerSlotsUnavailable(Exception):
@@ -909,7 +1073,7 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
     row it replaces for this read — that row admits the peer's mutating verbs
     too, and nothing here needs them.
     """
-    denied = _guard(request, "chat_slots")
+    denied = await _guard(request, "chat_slots")
     if denied is not None:
         return denied
     # Owner-only, the same bar as the proxy and the capability read: this executes
@@ -933,6 +1097,13 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
         peer = await read_peer_slots(state, instance_id)
     except PeerSlotsUnavailable as e:
         _audit("chat_slots", e.outcome, request_id=instance_id, error=e.audit_detail)
+        # A crew that does not answer while this hub restarts it is its Update or
+        # Restart, not a fault: the sidebar's poll leaves this code out of the
+        # error journal. Only the no-answer codes; a refusal keeps its own.
+        if e.code in _NO_ANSWER_CODES and state.instances_manager.restart_in_progress(instance_id):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=e.status)
 
     shaped = [
@@ -1040,7 +1211,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
     browser sees it, because the window renders peer text directly: a JSON
     body as one document, an SSE stream one event at a time.
     """
-    denied = _guard(request, "proxy")
+    denied = await _guard(request, "proxy")
     if denied is not None:
         return denied
     # Owner-only, strictly: `_guard` verifies an authenticated dashboard subject,
@@ -1073,7 +1244,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
     # The forwarded path is the CANONICAL one this returns, never the raw
     # match_info: vetting one string and sending another is the gap that let a
     # double-encoded traversal through.
-    path, reason = _proxy_canonical_path(path)
+    path, reason = _proxy_canonical_path(path, request.method.upper())
     if reason:
         _audit("proxy", "denied", request_id=instance_id, error=reason)
         return web.json_response({"error": reason, "code": "proxy_path_denied"}, status=400)
@@ -1105,6 +1276,19 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
                 )
             chunks.append(chunk)
         body = b"".join(chunks)
+    content_type = request.headers.get("Content-Type", "")
+    if _proxy_route_matches(
+        _PROXY_ROOM_POST_ROUTE, request.method.upper(), path.split(_URL_PATH_SEP)
+    ):
+        # The room post forwards exactly what was vetted, never the client's
+        # bytes under the client's charset.
+        body, reason = _proxy_room_post_body(body)
+        if reason:
+            _audit("proxy", "denied", request_id=instance_id, error=reason)
+            return web.json_response(
+                {"error": reason, "code": "proxy_thread_reply_denied"}, status=400
+            )
+        content_type = "application/json"
 
     try:
         async with mgr.proxy_request(
@@ -1113,7 +1297,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
             path,
             params=params,
             data=body or None,
-            content_type=request.headers.get("Content-Type", ""),
+            content_type=content_type,
         ) as upstream:
             # Content-type gate: JSON and SSE only. A compromised peer must
             # not serve HTML (or anything active) that would execute on the
@@ -1270,6 +1454,16 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
         # 503 (not connected / no credential) or 502 (peer-side failure).
         if e.http_status == 503:
             return web.json_response({"error": e.message, "code": e.code}, status=503)
+        # A read while this hub restarts the crew, as on the chat-slots route. A
+        # write keeps the 502: no answer does not prove the crew never acted on it.
+        if (
+            e.code == "proxy_peer_unreachable"
+            and request.method.upper() == "GET"
+            and mgr.restart_in_progress(instance_id)
+        ):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=502)
 
 

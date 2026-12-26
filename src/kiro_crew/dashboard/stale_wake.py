@@ -1,16 +1,16 @@
 """Wake a Bot when fields it writes on its Dashboard page go out of date.
 
-Preview ``dashboard_stale_wake`` (needs ``dashboard_stale_fields``). The out-of-date
-mark (``dashboard_agentic.stale_fields``) reaches a Bot only inside a turn: the
+On in every build but LTS, under the same gate as the out-of-date mark itself
+(``dashboard_agentic.stale_fields_enabled``). That mark reaches a Bot only inside a turn: the
 ``[DASHBOARD]`` block of a turn someone started, or a Daily Goal Reminder or Heartbeat
 (``goal_reminder.fire``). A Bot with neither check-in on is never woken, so its page
 stays out of date until someone talks to it. This module closes that gap.
 
 The schedule is ONE gateway-owned cron job (installer key :data:`MANAGED_KEY`, every
 :data:`TICK_EXPR`), the cron store's own installer contract that the goal check-ins use
-(:func:`sync_job`): no scheduler of its own. It exists only while the preview is on;
-the config watcher installs or removes it when the switch moves, the gateway matches it
-once when its scheduler starts, and a tick that finds the preview off removes it. When it fires, the gateway's cron callback hands the job
+(:func:`sync_job`): no scheduler of its own. It exists in every build but LTS: the
+gateway matches it once when its scheduler starts, and a tick in an LTS build removes
+it. When it fires, the gateway's cron callback hands the job
 here (:func:`fire`), which looks at every Bot and, for one whose fields are due,
 starts one hidden turn in its own thread through the goal check-ins' path
 (``goal_reminder._load_thread``, ``mate_welcome.dispatch_hidden_turn``).
@@ -28,6 +28,9 @@ A Bot that is mid-turn, has a turn queued in its thread, is held by a crew pause
 is driven by a monitor loop is not woken; it is tried again on the next tick. Every wake is recorded on the
 Bot's crew log as ``dashboard/stale_wake`` (actor ``gateway``, reason
 ``stale_fields``, the field names), since each one is a model turn the person pays for.
+No preview switch turns it off: ``kirocrew cron pause`` on the job stops every wake
+and a restart keeps it paused (:func:`sync_job`), and a field's own ``stale_after_s``
+sets how often it can wake the Bot, ``0`` (never out of date) meaning never.
 """
 
 from __future__ import annotations
@@ -40,13 +43,11 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
 
 logger = logging.getLogger(__name__)
 
-#: The feature preview that turns the wake on. It needs ``dashboard_stale_fields``.
-PREVIEW: str = "dashboard_stale_wake"
 #: The cron store's installer key of the one job that drives every wake.
 MANAGED_KEY: str = "dashboard-stale-wake"
 #: How often the job looks: a field goes stale on the hour scale, so ten minutes late
@@ -65,30 +66,12 @@ _SOURCE = "dashboard_stale_wake"
 _PREAMBLE = crewmate_prompts.text("wake.preamble")
 
 
-def switch_state() -> bool | None:
-    """Whether :data:`PREVIEW` and ``dashboard_stale_fields`` are both on, from one
-    config read; ``None`` when that read cannot say (a load that fails, or a config
-    file or its ``dashboard`` section that did not parse). TOTAL."""
-    try:
-        from kiro_crew.config import KiroCrewConfig
-        from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-
-        cfg = KiroCrewConfig.load()
-    except Exception:  # noqa: BLE001 -- an unreadable config says nothing
-        return None
-    if {DEGRADED_WHOLE_CONFIG, "dashboard"} & set(cfg.degraded_sections):
-        return None
-    from kiro_crew.edition_locks import feature_previews
-
-    previews = feature_previews(cfg.dashboard.feature_previews)
-    if not isinstance(previews, dict):
-        return False
-    return previews.get("dashboard_stale_fields") is True and previews.get(PREVIEW) is True
-
-
 def enabled() -> bool:
-    """Whether the wake is on; an unreadable config reads as off. TOTAL."""
-    return switch_state() is True
+    """Whether this build wakes Bots: every build but LTS, the gate of the mark itself
+    (``dashboard_agentic.stale_fields_enabled``). TOTAL."""
+    from kiro_crew import dashboard_agentic
+
+    return dashboard_agentic.stale_fields_enabled()
 
 
 def is_stale_wake_job(job: Any) -> bool:
@@ -96,25 +79,45 @@ def is_stale_wake_job(job: Any) -> bool:
     return getattr(job, "managed_by", "") == MANAGED_KEY
 
 
+_ENABLED = "enabled"
+
+
+def _pause_state(job: Any) -> str:
+    """The part of a stale-wake job the LTS removal compares: enabled or paused."""
+    return _ENABLED if getattr(job, "enabled", False) else "paused"
+
+
 async def sync_job(crons: Any) -> None:
-    """Make the cron store hold the stale-wake job exactly while :func:`enabled`."""
+    """Make the cron store hold the stale-wake job exactly while :func:`enabled`.
+
+    One job already there is kept as it is, paused or not: ``kirocrew cron pause`` is
+    how an owner stops every wake, so a restart must not turn a paused job back on. In
+    an LTS build only an enabled job is removed: a paused one fires nothing, and keeping
+    it keeps the pause for a later build of another edition on the same data home.
+    """
     if crons is None:
         return
-    state = await asyncio.to_thread(switch_state)
-    if state is None:
-        # A config that cannot be read says nothing about the switch: keep the job
-        # as it is rather than remove a job the person has on.
-        return
-    wanted = state
+    wanted = enabled()
     jobs = [j for j in await crons.list_jobs_async(include_disabled=True) if is_stale_wake_job(j)]
     # An unreadable store loads as no jobs: refuse rather than add a second job over it.
     crons.raise_if_store_unreadable()
-    if wanted and len(jobs) == 1 and jobs[0].enabled:
+    if wanted and len(jobs) == 1:
+        return
+    if not wanted:
+        for job in jobs:
+            if job.enabled:
+                # Compared under the store lock: a pause that lands after the list
+                # above keeps the row.
+                await crons.remove_job_if_async(
+                    job.id,
+                    expected_revision=_ENABLED,
+                    revision_of=_pause_state,
+                    actor=_ACTOR,
+                    source=_SOURCE,
+                )
         return
     for job in jobs:
         await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
-    if not wanted:
-        return
     await crons.add_managed_job_async(
         MANAGED_KEY,
         name="Dashboard: wake Bots with out-of-date fields",
@@ -143,10 +146,9 @@ _SYNC_TASKS: set[asyncio.Task[None]] = set()
 def schedule_sync(crons: Any) -> None:
     """Run :func:`sync_job_logged` once in the background, off the caller's path.
 
-    For the scheduler's start: the switch may already be on (or off) then, and the
-    config watcher only reports a switch that moves. With it off, a job left from
-    before is removed here: its own tick cannot do it when the fire-time gate refuses
-    the run. Must run on the event loop.
+    For the scheduler's start, the one time the job is matched. In an LTS build a job
+    left from an earlier build is removed here: its own tick cannot do it when the
+    fire-time gate refuses the run. Must run on the event loop.
     """
     task = asyncio.get_running_loop().create_task(sync_job_logged(crons))
     _SYNC_TASKS.add(task)
@@ -190,12 +192,17 @@ def _book_path() -> Any:
     return data_home() / BOOK_NAME
 
 
-def read_book() -> dict[str, dict[str, Any]]:
-    """The book of past wakes, ``{}`` when absent or damaged. Blocking IO. TOTAL."""
+def read_book() -> dict[str, dict[str, Any]] | None:
+    """The book of past wakes, ``{}`` when absent or damaged, ``None`` when it is there
+    but cannot be read: a tick from an empty book would wake Bots inside
+    :data:`FLOOR_S` and save over every other row. Blocking IO. TOTAL."""
     try:
-        raw = _book_path().read_bytes()
-    except OSError:
+        raw = read_bytes_with_retry(_book_path())
+    except FileNotFoundError:
         return {}
+    except OSError:
+        logger.warning("dashboard stale wake: the book could not be read", exc_info=True)
+        return None
     if len(raw) > _BOOK_MAX_BYTES:
         return {}
     try:
@@ -300,6 +307,11 @@ async def _wake_one(
     fields = due_fields(book.get(slug), stale, now)
     if not fields or not line:
         return False
+    # A held Bot starts no turn, so its thread is not loaded for one, as for a
+    # check-in: a thread the person closed stays closed for the whole pause.
+    await crew_pause.ensure_loaded()
+    if crew_pause.holds_turn(slot_key) or crew_pause.resume_running(slot_key):
+        return False
     if await goal_reminder._load_thread(state, slot_key):
         return False
     slot = state.get_slot(slot_key)
@@ -312,13 +324,18 @@ async def _wake_one(
         return False
     if crew_pause.holds_slot(slot):
         return False
-    if getattr(slot, "_queue", None):
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
         # A thread with a turn queued is skipped and tried again on the next tick:
-        # booking it here would lose the wake if that queued turn is cancelled.
+        # booking it here would lose the wake if that queued turn is cancelled. A
+        # held restored card waits for a person and never runs, so it does not count.
         return False
     if goal_reminder._monitor_loop_drives(slot_key):
         return False
-    language = await asyncio.to_thread(hidden_turn_language)
+    language = await asyncio.to_thread(
+        hidden_turn_language, "", getattr(slot, "reply_language", "")
+    )
     if goal_reminder.gateway_stopping():
         return False
     again, skip = goal_reminder._idle_thread(state, slot_key, member)
@@ -327,16 +344,19 @@ async def _wake_one(
     row = woken_row(stale, now)
     if not await asyncio.to_thread(write_book, {**book, slug: row}):
         raise BookUnwritable(slug)
-    # The save ran off the loop: a turn may have started meanwhile. No await
-    # between this check and the dispatch.
+    # The save ran off the loop: a turn, a Resume or a monitor loop may have started
+    # meanwhile (the dispatch itself refuses a held Bot). No await between this check and
+    # the dispatch.
     again, skip = goal_reminder._idle_thread(state, slot_key, member)
+    held = crew_pause.resume_running(slot_key) or goal_reminder._monitor_loop_drives(slot_key)
     started = False
-    if not skip and again is slot and not goal_reminder.gateway_stopping():
+    if not skip and again is slot and not held and not goal_reminder.gateway_stopping():
         started = dispatch_hidden_turn(
             state,
             slot,
             with_language(wake_prompt(line), language, in_thread=True),
             human_seen=False,
+            sound_automation=True,
         )
     if started is False:
         # Put the saved row back; if that fails too, this period goes unwoken,
@@ -355,25 +375,22 @@ def quiet_outcome(outcome: str) -> bool:
 
 async def fire(state: Any, crons: Any = None) -> str:
     """One tick of the stale-wake job; returns a one-line outcome for the run log."""
-    switch = await asyncio.to_thread(switch_state)
-    if switch is None:
-        # Torn or unreadable config: wake no one and leave the job in place.
-        return "skipped: the config could not be read"
-    if not switch:
-        # The switch went off while the gateway was down: the job removes itself.
+    if not enabled():
+        # A job an earlier build left in an LTS build's store removes itself.
         try:
             await sync_job(crons)
         except Exception:
             logger.debug("dashboard stale wake: removing the job failed", exc_info=True)
-        return "skipped: the preview is off"
+        return "skipped: off in the LTS edition"
     if state is None:
         return "skipped: the dashboard is not running"
     listed = await asyncio.to_thread(bots)
     # Only Bots in the crew keep a row, so the book stays the crew's size.
     present = {slug for slug, _member, _slot in listed}
-    book = {
-        slug: row for slug, row in (await asyncio.to_thread(read_book)).items() if slug in present
-    }
+    stored = await asyncio.to_thread(read_book)
+    if stored is None:
+        return "skipped: the wake book could not be read"
+    book = {slug: row for slug, row in stored.items() if slug in present}
     woken = 0
     for slug, member, slot_key in listed:
         try:

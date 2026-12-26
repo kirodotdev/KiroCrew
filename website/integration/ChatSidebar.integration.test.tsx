@@ -7,8 +7,8 @@ vi.mock('@radix-ui/react-context-menu', () => import('./__mocks__/@radix-ui/reac
 
 import ChatSidebar from '../src/pages/ChatSidebar'
 import AppConfirmHost from '../src/components/AppConfirmHost'
-import { renderWithProviders, createTestStore } from './helpers'
-import { sseConnected } from '../src/store/dashboardSlice'
+import { renderWithProviders, createTestStore, openSessionSubmenu } from './helpers'
+import { sseConnected, sseSlots, sseSlotsPartial } from '../src/store/dashboardSlice'
 import { server } from './mocks/server'
 import { http, HttpResponse } from 'msw'
 import { __resetAuthRecoveryStateForTests } from '../src/api/client'
@@ -446,11 +446,16 @@ describe('ChatSidebar Folder Grouping', () => {
       { ...baseSlots[1], folder_id: 'f1' },
       baseSlots[2],
     ]
-    renderWithProviders(<ChatSidebar {...defaultProps} slots={slotsWithFolder} />)
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    store.dispatch(sseSlotsPartial(false))
+    store.dispatch(sseSlots(slotsWithFolder))
+    renderWithProviders(<ChatSidebar {...defaultProps} slots={slotsWithFolder} />, { store })
 
     await waitFor(() => expect(screen.getByText('Team')).toBeInTheDocument())
-    const folderHeader = screen.getByText('Team').closest('.flex')
-    expect(folderHeader).toHaveTextContent('2')
+    // The count is the folder row's last item, after its action cluster.
+    const folderRow = screen.getByText('Team').closest('[data-folder-row]')
+    expect(folderRow?.lastElementChild?.textContent).toBe('2')
   })
 
   it('sessions are draggable', async () => {
@@ -734,6 +739,8 @@ describe('ChatSidebar Cleanup', () => {
     renderWithProviders(<ChatSidebar {...defaultProps} />)
     const row = await screen.findByText('Pipeline debug')
     fireEvent.contextMenu(row)
+    // Copy link sits in the menu's Copy submenu.
+    await openSessionSubmenu('session-menu-copy')
     const copyItem = await screen.findByRole('menuitem', { name: /Copy link/ })
     fireEvent.click(copyItem)
     await waitFor(() => expect(writeText).toHaveBeenCalled())

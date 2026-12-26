@@ -25,6 +25,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
     _make_session,
 )
 
+from kiro_crew import supervised_tree
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.testing.wait import await_until
 
@@ -530,11 +531,8 @@ class TestApiTerminalWs:
         assert "--init-file" not in args
         assert "pass_fds" not in spawn.call_args.kwargs
         child_env = spawn.call_args.kwargs["env"]
-        assert child_env["PROMPT_COMMAND"] == child_env[terminal._READY_HOOK_VAR]
-        assert (
-            child_env[terminal._READY_TOKEN_VAR] in child_env["PROMPT_COMMAND"]
-            or "%s" in child_env["PROMPT_COMMAND"]
-        )
+        assert child_env["PROMPT_COMMAND"].startswith(terminal._PROMPT_LINE)
+        assert "KiroCrewReady" in child_env[terminal._PROMPT_CODE_VAR]
 
     @pytest.mark.asyncio
     async def test_spawn_asks_the_shim_for_the_terminal_and_passes_no_preexec_fn(self):
@@ -570,7 +568,7 @@ class TestApiTerminalWs:
         spawn.assert_awaited_once()
         assert "preexec_fn" not in spawn.call_args.kwargs
         args = spawn.call_args.args
-        assert args[0] == sys.executable
+        assert args[0] == supervised_tree.supervisor_interpreter()
         assert "--ctty-fd=0" in args, "fd 0 is the PTY the child must claim"
         # start_new_session is the setsid the claim depends on, and it is applied
         # by _posixsubprocess in C rather than by Python in a fork child.
@@ -794,6 +792,53 @@ class TestApiTerminalWs:
         ws.send_str.assert_not_awaited()
         ws.close.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("shell", "keeps_module_path"),
+        [
+            (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", False),
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", True),
+        ],
+    )
+    async def test_windows_powershell_gets_no_module_path_from_the_gateway(
+        self, monkeypatch, shell, keeps_module_path
+    ):
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``.
+        A Windows PowerShell 5.1 terminal gets the rest of the environment without
+        it and builds its own; a PowerShell 7 terminal keeps it."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_TERMINAL_KEPT", "kept")
+        req = _make_request(registry={}, session_id="win-psmodulepath")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        envs: list[dict[str, str]] = []
+
+        def _pty(argv, **kwargs):
+            envs.append(kwargs["env"])
+            raise RuntimeError("no pseudo-console here")
+
+        with (
+            patch.object(terminal.platform_compat, "IS_POSIX", False),
+            patch.object(terminal.platform_compat, "IS_WINDOWS", True),
+            patch.object(
+                terminal, "_resolve_shell_with_fence_shells", return_value=(shell, None, {})
+            ),
+            patch("kiro_crew.conpty.WindowsPty", side_effect=_pty),
+            patch.object(terminal, "_get_config", return_value={"enabled": True}),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
+            patch.object(terminal, "_sel") as mock_sel,
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            await terminal.api_terminal_ws(req)
+
+        assert len(envs) == 1
+        kept = [key for key in envs[0] if key.upper() == "PSMODULEPATH"]
+        assert bool(kept) is keeps_module_path
+        assert envs[0]["KC_TERMINAL_KEPT"] == "kept"
+        assert envs[0]["KIROCREW_TERMINAL"] == "1"
+
 
 # ── scrollback ring buffer ──
 
@@ -948,6 +993,70 @@ class TestSweepTerminals:
         assert "12 hours" in note.body
         # The feed reaches every dashboard session: no session id in the note.
         assert "s1" not in note.body and "s1" not in json.dumps(note.meta)
+
+    @pytest.mark.asyncio
+    async def test_one_sweep_posts_one_note_for_every_shell_it_ends(self):
+        shells = [
+            _make_session(session_id=sid, alive=True, disconnect=_DETACHED_AT + offset)
+            for sid, offset in (("a", 0), ("b", 5), ("c", 9))
+        ]
+        bus = MagicMock()
+        app, registry = _sweep_app(*shells, bus=bus)
+        mock_kill, mock_sel = await _sweep(app, terminal._ORPHAN_TIMEOUT_S + 10)
+        assert mock_kill.await_count == 3
+        assert registry == {}
+        # The audit trail stays per shell.
+        audits = [c.kwargs for c in mock_sel.return_value.log_api_access.call_args_list]
+        assert [a["operation"] for a in audits] == ["terminal.session.reap"] * 3
+        assert [a["resources"].split(",")[0] for a in audits] == [
+            "session=a",
+            "session=b",
+            "session=c",
+        ]
+        bus.push.assert_called_once()
+        note = bus.push.call_args.args[0]
+        assert note.title == "Terminal closed"
+        assert note.body.startswith(
+            "3 terminal shells, and everything running in them, were ended after 12 hours"
+        )
+        assert note.meta == {"count": 3, "idle_s": terminal._ORPHAN_TIMEOUT_S + 10}
+
+    @pytest.mark.asyncio
+    async def test_a_sweep_that_ends_one_shell_words_its_note_in_the_singular(self):
+        ended = _make_session(session_id="ended", alive=True, disconnect=_DETACHED_AT)
+        exited = _make_session(session_id="exited", alive=False, disconnect=None)
+        kept = _make_session(session_id="kept", alive=True, disconnect=None)
+        bus = MagicMock()
+        app, registry = _sweep_app(ended, exited, kept, bus=bus)
+        await _sweep(app, terminal._ORPHAN_TIMEOUT_S + 1)
+        assert registry == {"kept": kept}
+        bus.push.assert_called_once()
+        note = bus.push.call_args.args[0]
+        assert note.body.startswith(
+            "A terminal shell, and everything running in it, was ended after 12 hours"
+        )
+        assert note.meta == {"count": 1, "idle_s": terminal._ORPHAN_TIMEOUT_S + 1}
+
+    @pytest.mark.asyncio
+    async def test_a_failing_teardown_still_announces_the_shells_already_ended(self):
+        first = _make_session(session_id="a", alive=True, disconnect=_DETACHED_AT)
+        second = _make_session(session_id="b", alive=True, disconnect=_DETACHED_AT)
+        bus = MagicMock()
+        app, _registry = _sweep_app(first, second, bus=bus)
+        with (
+            patch.object(terminal, "_read_terminal_config", return_value={}),
+            patch.object(
+                terminal,
+                "_kill_session",
+                new_callable=AsyncMock,
+                side_effect=[None, RuntimeError("teardown failed")],
+            ),
+            patch.object(terminal, "_sel"),
+            pytest.raises(RuntimeError, match="teardown failed"),
+        ):
+            await terminal._sweep_terminals(app, _DETACHED_AT + terminal._ORPHAN_TIMEOUT_S + 1)
+        bus.push.assert_called_once()
+        assert bus.push.call_args.args[0].meta["count"] == 1
 
     @pytest.mark.asyncio
     async def test_keeps_a_shell_detached_for_longer_than_a_lunch_break(self):

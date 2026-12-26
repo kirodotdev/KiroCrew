@@ -181,13 +181,12 @@ async def _stt_startup_prewarm() -> None:
     # memory-capped container `/proc/meminfo` reports the host, so a 1.6 GB model can
     # clear a host-wide check and then be OOM-killed against the cgroup limit -- and
     # because this runs on every boot, that is a crash loop no config change escapes.
-    # `subagent._available_memory_gb` already takes the minimum of the host reading
-    # and the tightest visible cgroup headroom on every platform, so it answers the
-    # question this gate is actually asking; `resource_status` reuses it the same way
-    # and for the same reason.
-    from kiro_crew.subagent import _available_memory_gb
+    # `subagent._gateway_available_memory_gb` takes the minimum of the host reading
+    # and the tightest visible cgroup headroom of this process on every platform, so
+    # it answers the question this gate is actually asking: the model loads in-process.
+    from kiro_crew.subagent import _gateway_available_memory_gb
 
-    available_gb = await asyncio.to_thread(_available_memory_gb)
+    available_gb = await asyncio.to_thread(_gateway_available_memory_gb)
     available_mib = int(available_gb * 1024) if available_gb > 0 else 0
     # A custom model carries no pinned size, so `model.size_bytes` is 0 and a guard
     # keyed on it is dead -- it would admit an arbitrarily large local file into the
@@ -231,8 +230,8 @@ async def _stt_startup_prewarm() -> None:
         # a real session) report it against a user who is actually asking.
         logger.debug("Boot prewarm of the speech model did not complete: %s", result.detail)
         return
-    # Off the loop: `capabilities` reads the build (a native call) behind its
-    # preflight gate, which can spawn the probe child if the wheel changed.
+    # Off the loop: `capabilities` asks the preflight gate, which can spawn the
+    # probe child if the wheel changed.
     backend = (await asyncio.to_thread(engine.WhisperEngine.capabilities)).backend
     logger.info(
         "Speech model %s warmed in the background %.1fs after boot (backend=%s); "

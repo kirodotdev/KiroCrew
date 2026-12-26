@@ -15,6 +15,7 @@ from aiohttp.test_utils import make_mocked_request
 from member_memory_helpers import document_store
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request, seed_body
+from taskrunner_switch_helpers import turn_task_runner_on
 
 from kiro_crew import hooks, mcp_core, memory_schema, memory_stores
 from kiro_crew.config import loader
@@ -174,6 +175,7 @@ def test_spawn_parent_claim_drops_only_a_sessionless_empty_parent(header, parent
 async def test_private_taskrunner_start_forwards_protected_origin(env):
     from kiro_crew.execution_context import read_session_execution
 
+    turn_task_runner_on()  # after ``env`` wrote its config: a new install starts it off
     runner = SimpleNamespace(
         _work_dir=env.home / "tasks",
         _ctx=env.state.context_builder,
@@ -214,7 +216,9 @@ async def test_taskrunner_status_uses_ordinary_internal_transport(env):
         _work_dir=env.home / "tasks",
     )
     env.state.task_runner = runner
-    response = await taskrunner.api_taskrunner_status(request(env, internal=True))
+    # A host caller: a sandboxed one sees only its own runs (test_sandboxed_caller_own_target).
+    with mock.patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: True):
+        response = await taskrunner.api_taskrunner_status(request(env, internal=True))
     assert response.status == 200
     assert [row["task_id"] for row in json.loads(response.text)["runs"]] == [
         "alice-run",
@@ -705,6 +709,17 @@ async def test_invalid_source_or_destination_never_writes(env, source, target):
     )
     assert response.status in {400, 404, 409}
     assert all(t.get_all_semantic() == [] for t in env.tiers.values())
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_selection_is_refused_before_any_copy(env):
+    env.tiers[""].set_semantic("project.database", "PostgreSQL", 1.0, "user_explicit")
+    item = {"kind": "fact", "id": "project.database"}
+    response = await memory_member.api_memory_seed(
+        request(env, body=seed_body(item, item), owner=True)
+    )
+    assert response.status == 400
+    assert env.tiers["member-alice"].get_all_semantic() == []
 
 
 @pytest.mark.asyncio

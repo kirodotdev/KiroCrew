@@ -23,6 +23,7 @@ REPO = Path(__file__).resolve().parent.parent
 #: Files that start fire-and-forget tasks. The guard below keeps a dropped
 #: ``create_task(...)`` out of them.
 GUARDED = (
+    "src/kiro_crew/browser_harness/relay.py",
     "src/kiro_crew/dashboard/server.py",
     "src/kiro_crew/dashboard/state_parts/dashboard_services.py",
     "src/kiro_crew/dashboard/handlers/weixin_qr.py",

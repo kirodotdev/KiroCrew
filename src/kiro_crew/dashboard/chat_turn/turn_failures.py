@@ -11,16 +11,32 @@ A new arm that ends the turn goes here; one that retries, resets or replays it g
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.dashboard.chat_delivery import attachment_meta
-from kiro_crew.dashboard.chat_utils import MODEL_UNAVAILABLE_KIND, TRANSIENT_RETRY_KIND
-from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
+from kiro_crew.dashboard.chat_utils import (
+    ERROR_KIND_META_KEY,
+    MODEL_UNAVAILABLE_KIND,
+    THROTTLE_ERROR_KIND,
+    TRANSIENT_RETRY_KIND,
+    payload_for_replay,
+)
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    AUTH_REQUIRED_KIND,
+    CARRIED_USER_SEGMENT_META_KEY,
+    KIRO_CLI_SIGN_IN_KIND,
+    MENTION_TYPED_WORDS_META_KEY,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
+from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
 from kiro_crew.session_capabilities import CapabilityStartupError
 
@@ -34,6 +50,7 @@ if TYPE_CHECKING:
         _MemoryUnavailable,
         acp_error_is_transient,
         logger,
+        mark_signout_retained,
         run_bg_oneliner,
     )
     from kiro_crew.dashboard.chat_turn.account_identity import _mark_kiro_signed_out
@@ -54,7 +71,11 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
-    from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery
+    from kiro_crew.dashboard.chat_turn.turn_ledgers import (
+        _prompt_hooks_ran,
+        _queue_recovery,
+        _user_segment_to_carry,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
 
@@ -127,6 +148,8 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # callbacks, provenance, and containment stamp survive post-login retry.
     # One auth failure owns one identity. Clear any older retry before this
     # turn decides whether it produced an exact replacement row.
+    for item in turn._queued_entries if _prompt_hooks_ran(turn) else ():
+        item["meta"] = {**(item.get("meta") or {}), PROMPT_HOOKS_RAN_META: True}
     await _requeue_auth_retry(
         slot,
         _message_without_merge_cards,
@@ -135,8 +158,20 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         _turn_actor=_turn_actor,
         _consumed_reported=turn._consumed_reported,
         _current_message=_current_message,
+        _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
+        _put_back_row=turn._current_replay_message,
+        _queued_entries=turn._queued_entries,
+        _incoming_message=turn._incoming_message,
+        _directive_user_origin=turn._directive_user_origin,
+        _prompt_on_channel=bool(
+            getattr(turn, "_mirror_echo_posted", False) or turn._prompt_on_channel
+        ),
+        _attachment_meta=turn._attachment_meta,
+        _prompt_depth=turn._prompt_depth,
+        _message_is_typed=turn._message_is_typed,
     )
+    mark_signout_retained(slot)
     _auth_required = True
     turn._auth_required = _auth_required
     needs_session_reset = True
@@ -182,6 +217,7 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
         _prompt_depth=_prompt_depth,
         _turn_emitted=_turn_emitted,
         _is_synthetic=_is_synthetic,
+        _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
         _stop_pressed=functools.partial(_stop_pressed, turn),
         turn=turn,
@@ -207,6 +243,7 @@ _POISON_CANARY_TIMEOUT_SECS = 30.0
 async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     """Any other ACP error: the error card and the turn's failure record."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
 
     _directive_loop_gen = turn._directive_loop_gen
     _directive_loop_id = turn._directive_loop_id
@@ -222,6 +259,9 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     slot = turn.slot
     state = turn.state
     await _persist_partial_reply(turn, "error: terminal")
+    # A Kiro 402 names no reset: read usage before the card's row is built, so it
+    # carries one. After the partial reply is kept: a cancel here must not lose it.
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)
     # ── Poisoned-conversation escalation ────────────────────────────
     # A transient-classified error that reaches this terminal branch
     # with ZERO output means a full retry ladder was exhausted
@@ -393,8 +433,19 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         )
         # The verbatim requeue carries the retry identity forward via
         # _queue_recovery itself (one mechanism for every recovery
-        # family), so this site needs no site-local re-stamp.
-        _queue_recovery(turn, 0, _message_without_merge_cards, kind=SYNTHETIC_RECOVERY_KIND)
+        # family), so this site needs no site-local re-stamp. The
+        # recovery provenance is the current row's recognized owner,
+        # passed explicitly rather than reconstructed from the text.
+        _queue_recovery(
+            turn,
+            0,
+            _message_without_merge_cards,
+            kind=SYNTHETIC_RECOVERY_KIND,
+            # Verbatim replay, tagged like its siblings: ORIGINAL for the
+            # person's words, CONTINUATION for the runner's own text.
+            payload=payload_for_replay(turn._is_synthetic),
+            provenance=turn._current_recovery_provenance,
+        )
         # Fresh conversation ⇒ fresh ladder for the recovery cycle.
         slot._transient_5xx_retries = 0
         slot._infra_retries = 0
@@ -445,6 +496,17 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # as a host with no backend, so a non-owner reads one plain line.
             _card_text = host_sandbox_row_text(_card_text)
             _unentitled_meta = {**(_unentitled_meta or {}), **host_sandbox_row_meta(_host_refusal)}
+        # The transport's tag of the error the card holds, never the prose, and only on
+        # the plain card that ends a prompt's spent retries: a card with a kind or notice
+        # of its own already says what ended the turn, a Stop ended it on purpose, and
+        # an agent-started turn retries nothing and has no row of its own.
+        if (
+            _unentitled_meta is None
+            and getattr(exc, "throttle", None) is True
+            and not turn._agent_started
+            and not _stop_pressed(turn)
+        ):
+            _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
         slot.append(
             "error",
             _card_text,
@@ -668,11 +730,89 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)
         return "an unknown harness"
     return harness_label(backend_to_stored(backend))
+
+
+def _chat_crewmate(session_key: str) -> str:
+    """The bot *session_key* runs as, or ``""`` when it is none or cannot be read."""
+    from kiro_crew.crewmate_harness import crewmate_for_session
+
+    try:
+        return crewmate_for_session(KiroCrewConfig.load(), session_key)
+    except Exception:  # noqa: BLE001 - the row must still be written
+        logger.debug("Reading %s's bot failed", session_key, exc_info=True)
+        return ""
+
+
+def _tool_limits_harnesses(session_key: str, *, bot_setting: bool) -> list[str]:
+    """The stored ids of the harnesses that would carry *session_key*'s tool limits.
+
+    Read from the set its start refused on (``crewmate_harness.tool_limits_harnesses``);
+    empty when none can be read. The dashboard names them and drops the ones its
+    Agent Harness page shows no row for. Blocking.
+    """
+    from kiro_crew.crewmate_harness import tool_limits_harnesses
+    from kiro_crew.members import is_crewmate_worker_session
+
+    try:
+        return tool_limits_harnesses(
+            KiroCrewConfig.load(),
+            worker=is_crewmate_worker_session(session_key),
+            bot_setting=bot_setting,
+        )
+    except Exception:  # noqa: BLE001 - the row must still be written
+        logger.debug("Reading %s's tool-limit harnesses failed", session_key, exc_info=True)
+        return []
+
+
+async def _tool_limits_row(session_key: str, exc: BaseException) -> tuple[str, dict[str, object]]:
+    """The ``capability_tool_limits_unsupported`` row's text and meta for *session_key*.
+
+    A chat that picked its own harness keeps it whatever the bot's setting says
+    (``_chat_harness_name``), and the dashboard starts a new chat on the harness
+    Settings names, so it is sent there; only a bot's chat, which never carries
+    such a pick, gets the bot's setting and the card's button (``member``).
+    ``harnesses`` holds the stored ids of the harnesses that can, as a JSON list
+    the dashboard names and joins in the reader's language; the English text and
+    a row without it give the step without names.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.members import session_backend_pick
+
+    harness = await asyncio.to_thread(_chat_harness_name, session_key)
+    # Only a bot's own chat (its DM or worker) follows the bot's harness
+    # setting; any other chat, picked or not, is sent to Settings → Agent
+    # Harness, the harness its next new chat starts on.
+    has_pick = session_backend_pick(session_key) is not None
+    bot = "" if has_pick else await asyncio.to_thread(_chat_crewmate, session_key)
+    picked = has_pick or not bot
+    ids = await asyncio.to_thread(_tool_limits_harnesses, session_key, bot_setting=not picked)
+    step = (
+        "Pick another agent harness, then start a new chat."
+        if picked
+        else "In this bot's settings, pick another agent harness, then send your message again."
+    )
+    text = (
+        f"capability_tool_limits_unsupported: {harness} can't apply this bot's "
+        "tool limits. " + step
+    )
+    args: dict[str, str | int] = {"setting": harness}
+    if picked:
+        args["picked"] = 1
+    if ids:
+        args["harnesses"] = json.dumps(ids)
+    meta: dict[str, object] = dict(_terminal_error_meta(exc) or {})
+    meta.update(
+        gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED, **args)
+    )
+    if bot:
+        meta["member"] = bot
+    return text, meta
 
 
 def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
@@ -722,11 +862,29 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if _mirror_echo_owed(turn):
         # Without the echo flag the linked channel gets the answer with no question.
         meta[MIRROR_ECHO_OWED_META_KEY] = True
+    if _prompt_hooks_ran(turn):
+        # A re-send whose earlier attempt ran the prompt hooks is still a replay to them.
+        meta[PROMPT_HOOKS_RAN_META] = True
+    if turn._text_injected or any(source == SOURCE_INJECTED for source, _ in segments_of(text)):
+        # Text the person did not write, or did not write all of (an API request's
+        # earlier messages), goes out as context again: the queue can hand it back as
+        # plain text, which would read as the person's own.
+        meta[TEXT_INJECTED_META_KEY] = True
+        if (carried := _user_segment_to_carry(turn)) is not None:
+            # Resent as plain text, it does not say which part is the person's: the
+            # resend reads only an API request's last user message for skills.
+            meta[CARRIED_USER_SEGMENT_META_KEY] = carried
+    elif (typed_words := getattr(turn, "_mention_typed_words", None)) is not None:
+        # A prompt body that is context stays context: only the words typed beside
+        # its mention are the person's on the re-send too.
+        meta[MENTION_TYPED_WORDS_META_KEY] = typed_words
     return text, meta
 
 
 async def _on_error(turn: _ChatTurn, exc) -> None:
     """Any other error the turn raised."""
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
+
     # As in _on_acp_error_card: a recovery the loop's cycle queued, or a turn that
     # carries its steered wake, is that cycle.
     _wake_id, _wake_gen = turn._wake_cycle or ("", 0)
@@ -750,6 +908,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         await _persist_partial_reply(turn, "error: terminal")
     except Exception:
         logger.debug("Keeping the partial reply failed for slot %s", slot.key, exc_info=True)
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)  # as in _on_acp_error_card
     _err_text = redact(str(exc))
     from kiro_crew.memory_startup import MemoryStartupUnavailable
     from kiro_crew.memory_stores import UnknownMemoryStore  # noqa: F811
@@ -786,27 +945,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     elif (
         isinstance(exc, CapabilityStartupError) and str(exc) == "capability_tool_limits_unsupported"
     ):
-        harness = _chat_harness_name(session_key)
-        _err_text = (
-            "capability_tool_limits_unsupported: This Bot's saved "
-            "capabilities turn off single tools on an MCP server. The backend "
-            f"its chats run on ({harness}) cannot turn off single "
-            "tools, so they would be on. On the member's Capabilities page, turn "
-            "the whole server off or turn those tools back on, then start a new "
-            "chat."
-        )
-        # This branch's text is fixed and ours, so it carries a token the
-        # dashboard localizes. The other arms keep ``str(exc)`` / a composed
-        # worker reason and stay English (the text is the exception's own).
-        from kiro_crew.dashboard import gateway_notice as gn
-
-        _err_meta = dict(_terminal_error_meta(exc) or {})
-        _err_meta.update(
-            gn.gateway_notice_meta(
-                gn.GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED,
-                setting=harness,
-            )
-        )
+        _err_text, _err_meta = await _tool_limits_row(session_key, exc)
     else:
         # A session start on the SHARED runtime lands here (see the sibling
         # note below), and its ``session_start_failed`` tag is what lets the
@@ -826,8 +965,16 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     # capability/session-start refusal (`_err_meta["code"]`) carry their own
     # guided-fix card and a retry repeats them unchanged, so they are not the
     # "work silently stopped" case the bell exists for. A host that cannot build a
-    # sandbox still rings it: the owner is the one who can fix it.
-    if _host_refusal is not None or not (isinstance(_err_meta, dict) and _err_meta.get("code")):
+    # sandbox still rings it: the owner is the one who can fix it. With Smart
+    # notification on, the bell is the list of everything that waits on the person, and
+    # such a chat waits on the fix its card offers, so it rings for that end too.
+    from kiro_crew.notifications import inbox
+
+    if (
+        _host_refusal is not None
+        or not (isinstance(_err_meta, dict) and _err_meta.get("code"))
+        or inbox.enabled()
+    ):
         turn.died_notice = "chat_stopped_error"
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
     # A session start on the SHARED runtime raises AcpRequestTimeout /

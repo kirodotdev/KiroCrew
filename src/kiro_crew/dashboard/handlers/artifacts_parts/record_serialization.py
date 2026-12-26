@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import itertools
 from typing import Any
 
 from kiro_crew.dashboard.state import _normalize_slot_key
@@ -19,6 +20,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.security.redaction import _wrapped_b64_runs
 from kiro_crew.validation import infer_use_case
 
 #: Shown in the Source column when an artifact's originating session does not
@@ -105,8 +107,16 @@ def _serialize(art: Any, *, include_content: bool = False, state: Any = None) ->
             cleaned, _ = redact_exfiltration_urls(val)
             cleaned, _ = redact_credentials(cleaned)
             out[key] = cleaned
+            # A rename sends the whole name back, so the page must know the
+            # shown name is not the stored one (as with content below).
+            if key == "name" and cleaned != val:
+                out["name_redacted"] = True
     if isinstance(out.get("tags"), list):
-        out["tags"] = [_redact_text(t) if isinstance(t, str) else t for t in out["tags"]]
+        original_tags = out["tags"]
+        out["tags"] = [_redact_text(t) if isinstance(t, str) else t for t in original_tags]
+        # A tag change sends the whole list back.
+        if out["tags"] != original_tags:
+            out["tags_redacted"] = True
     if include_content and out.get("content"):
         original = out["content"]
         cleaned = original
@@ -133,6 +143,9 @@ def _serialize(art: Any, *, include_content: bool = False, state: Any = None) ->
     pub = out.get("publication")
     if isinstance(pub, dict) and isinstance(pub.get("last_error"), str) and pub["last_error"]:
         pub["last_error"] = _redact_text(pub["last_error"])
+    # Read-time, by this gateway's clock, so the page and the publish route agree.
+    if isinstance(pub, dict) and art.publication is not None:
+        pub["expired"] = art.publication.is_expired()
     if isinstance(out.get("webapp_metadata"), dict):
         out["webapp_metadata"] = _redact_webapp_metadata(out["webapp_metadata"])
     # Image block: ``alt`` and ``original_filename`` are derived from markdown the
@@ -217,12 +230,18 @@ def _id_embeds_hard_credential(value: str) -> bool:
     text. A benign high-entropy id decodes to non-credential bytes (or fails to
     decode), so this preserves the exemption while closing the encoded-token
     hole. Only the hard floor is applied to the decoded bytes — NOT the entropy
-    heuristic — so a benign id that merely *looks* base64 is not rewritten."""
+    heuristic — so a benign id that merely *looks* base64 is not rewritten.
+
+    A base64 block wrapped over lines is read as the run it wraps
+    (``_wrapped_b64_runs``), by the same hard floor, so a wrapped id answers as
+    its one-run form does."""
     if _HARD_CREDENTIAL_RE.search(value):
         return True
-    for m in _B64_CHUNK_RE.finditer(value):
+    chunks = (m.group() for m in _B64_CHUNK_RE.finditer(value))
+    joined = (run for run in _wrapped_b64_runs(value) if _B64_CHUNK_RE.fullmatch(run))
+    for chunk in itertools.chain(chunks, joined):
         try:
-            decoded = base64.b64decode(m.group(), validate=True).decode("utf-8", errors="ignore")
+            decoded = base64.b64decode(chunk, validate=True).decode("utf-8", errors="ignore")
         except Exception:
             continue
         if _HARD_CREDENTIAL_RE.search(decoded):

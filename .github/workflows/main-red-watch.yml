@@ -21,6 +21,14 @@ name: Main Red Watch
 # from the open pull requests whose body declares the issue (`Fixes #N`). When a later push
 # run of `CI` ends green, it comments on the issue and closes it.
 #
+# A JOB ISSUE: a job of `RED_JOBS` in `.github/scripts/main_red_previous.py`
+# (`Backend Lint & Type Check`, `Bundle Size Gate`, `Frontend Lint & Type Check`;
+# a matrix leg `<name> (...)` is the job) names no test and breaks main on its
+# own. The watcher files it as `ci: Main is red: <job>`, with the job names in the
+# record where a test issue holds node ids; a record holds one kind, never both.
+# `Coverage Gate` is not one (it is red whenever a test job is), nor is
+# `Await Fast Gate` (a barrier wait).
+#
 # WARN ONLY: it writes an issue and nothing else. It comments on no pull request,
 # assigns nobody and mentions nobody but the author of a pull request whose
 # body declares the issue (the line names who is fixing it). No check of any
@@ -41,8 +49,8 @@ name: Main Red Watch
 # summary. A read refused by the API rate limit is named as that, with the reset
 # time, and ends the reading: a log read after it would fail the same way.
 #
-# WHEN IT OPENS: with no issue open, only when some test is red in two failed
-# jobs of the run, which for a break is the Linux and the Windows shard that
+# WHEN IT OPENS: with no issue open, a test issue only when some test is red in
+# two failed jobs of the run, which for a break is the Linux and the Windows shard that
 # both carry it. MEASURED on the same two weeks against 30 verified breaks of
 # main: opening on any named test files 39 issues, 17 of them for a test that
 # was not a break (mostly known flaky tests), and shows 29 of the 30; this rule
@@ -61,13 +69,21 @@ name: Main Red Watch
 # and the annotations of its failed jobs, and a read that fails opens nothing.
 # A run that opens nothing ends with a warning, in the log and in the job
 # summary, that names the tests it saw red in one job and what the look back
-# found. Once an issue is open every red run updates it.
+# found. Once an issue is open every red run that names a test updates it.
+#
+# A job issue opens, with no issue open, on a run where those rules open nothing
+# (it names no test, or its tests share no file with the previous verdict run)
+# when a job of `RED_JOBS` is red in this run and in the previous verdict run. It
+# reads that run's job list only, and the record starts at that run (streak 2,
+# its commit the first bad one), holding the jobs red in both runs and never the
+# tests seen in one job.
 #
 # LIMITS OF AN ANNOTATION: `conftest.py` annotates the first 10 failing tests of
 # a job and counts the rest in a notice, so a job with more names 10 here. 1 of
 # the 229 red backend jobs on main in those two weeks had more than 10.
 #
-# WHEN IT WRITES NOTHING: a failed run with no pytest node id in any failed job.
+# WHEN IT WRITES NOTHING: a failed run with no pytest node id in any failed job,
+# unless a job of `RED_JOBS` is red and the rules above file or update it.
 # That covers a Fast Gate barrier timeout (the job waited, no test ran), a
 # Coverage Gate failure and a run that failed before the tests started; it says
 # so in a warning with the counts of what it read, never in silence. When
@@ -77,12 +93,17 @@ name: Main Red Watch
 # issue only when the full backend suite ran in it (the `Backend Tests` shards'
 # coverage upload ran, which `ci.yml` skips on a frontend-only or leaf-only
 # reduced scope), so a run that skipped or reduced the tests (a docs-only push, the
-# merge queue's macOS-only push path) cannot close a red it never tried.
+# merge queue's macOS-only push path) cannot close a red it never tried. A job
+# issue closes on a green run where its job and every job its record holds
+# passed (a leg counts), reduced or not, and needs that proof too only when its
+# record holds a test id.
 #
 # STREAK: the issue stays open while main stays red. Each later red run that
 # names failing tests replaces the set, keeps the first-red SHA and adds one to
 # the streak. A re-run of the same run id does not add one, and a run older than
-# the last red one that finishes late changes nothing. The record is a JSON
+# the last red one that finishes late changes nothing. A red run that names no
+# test updates a job issue whose record holds no test id, with the jobs of
+# `RED_JOBS` it is red on, and leaves any other issue alone. The record is a JSON
 # comment at the end of the body (`main-red-state`); the issue is found by its
 # author (the Actions token), that comment and the title prefix, so it works
 # whether or not the label exists and an issue a person writes is never trusted.
@@ -101,7 +122,44 @@ name: Main Red Watch
 # API CALLS: a red run costs the job list, one annotation read per failed job
 # (first 20 jobs; a second read, the log, only for a job whose annotations could
 # not be read or, on a backend test job, name no test), the issue reads and
-# writes, and, once it names a test, the run list (one read).
+# writes, and, once it names a test, the run list (one read). A run that names
+# no test reads nothing more unless a job of `RED_JOBS` failed; then it reads the
+# issue lists and, with none open, the run list and the previous verdict run's
+# job list (one read each, the look back's reused). A green run reads the issue
+# lists first, then this run's job list once to close a job issue and once for
+# the full-backend proof when that is needed.
+#
+# LIMITS OF A JOB ISSUE: a test issue open when a job breaks stays the one open
+# issue; the job issue opens on the first red run whose watcher runs after it
+# closes, when that run and the verdict run before it are red on the job. A job
+# issue can get a test id: a Bundle issue on any red run that names one, a
+# Backend Lint issue on a frontend-only push (backend-lint skipped) or the run
+# where lint is fixed and a test fails, a Frontend Lint issue on a backend-only
+# push or the run where it is fixed and a test fails. Pull requests then
+# deselect that test until the issue closes or a later run names other tests,
+# and the close needs the full-backend proof too: a Bundle or Frontend Lint issue
+# then closes on a green meta push (`.github/**`, `scripts/**`), a push touching
+# backend and frontend, or one matching no bucket, a Backend Lint issue also on
+# a backend-only push; a frontend-only push closes neither unless the scope step
+# falls back to the full suite. While any watcher issue is open, a job issue
+# included, `main-red-suspect.yml` stands down (it opens no "Main may be red"
+# issue and tells no pull request about one). While a job issue is open,
+# `main-red-pr-notice.yml` no longer stops early on a failed same-repo pull
+# request run, whatever job failed: it reads the issue timeline, the run's jobs
+# and an annotation set per failed job (up to 20, plus log fallbacks), three
+# more reads when the failures name a test, and writes nothing. Each pull
+# request's main-red skip summary says "1 id(s) failed validation and run"
+# (worded for a test id; nothing is deselected and the suite runs). A job red
+# twice in a row for an infrastructure reason (black's process pool, a mypy
+# timeout) opens a job issue, which closes on the next green run of that job. A
+# run none of whose failed jobs could be read fails the step before any of this.
+# The red-cause census does not count a job red as broken main. "In a row" counts
+# verdict runs: a green push that skipped the job (backend-only for Bundle or
+# Frontend Lint, frontend-only or docs-only for Backend Lint) is a green verdict
+# between two reds, so with alternating pushes a break can stay unfiled longer
+# and "First bad commit" can name a later commit than the real first red. The
+# replay counts no run that names no test, so a watcher run dropped during a
+# job streak shortens the streak and can name a later first bad commit.
 #
 # A SPENT RATE LIMIT: the token draws on the installation limit every workflow
 # of the repository shares, and a red main is when the fleet spends it. Every
@@ -234,7 +292,7 @@ jobs:
           # prefix and the state record in the body.
           have_label=0
           if gh label create main-red --repo "$REPO" --force --color B60205 \
-            --description "Main's CI is red on a named test; filed by main-red-watch.yml" >/dev/null 2>&1; then
+            --description "Main's CI is red on a named test or lint/bundle job; filed by main-red-watch.yml" >/dev/null 2>&1; then
             have_label=1
           else
             echo "::notice::Could not ensure the main-red label; looking up the issue by title prefix."
@@ -260,17 +318,6 @@ jobs:
           }
 
           if [ "$CONCLUSION" = "success" ]; then
-            # The proof is a full backend run: the shard coverage upload only runs
-            # when the scope step did not reduce the run (a frontend-only or
-            # leaf-only push), so a skipped upload means the reported tests were
-            # not tried.
-            gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
-              --jq '.jobs[] | select(.name | startswith(env.PROOF_JOB_PREFIX)) | .steps[]? | select(.name == env.PROOF_STEP_NAME) | .conclusion' \
-              > "$work/proof-steps.txt"
-            if ! grep -qx success "$work/proof-steps.txt" || grep -qxv success "$work/proof-steps.txt"; then
-              echo "$RUN_URL did not run the full backend suite ($PROOF_JOB_PREFIX / $PROOF_STEP_NAME not passed in every job); a reduced green run closes nothing."
-              exit 0
-            fi
             find_open_issue
             if [ -z "$existing" ]; then
               echo "Green run and no open main-red issue."
@@ -280,8 +327,35 @@ jobs:
               echo "Issue #$existing records a red run newer than $RUN_URL; leaving it open."
               exit 0
             fi
+            # A job issue closes on a run where its job, and every job its record
+            # holds, passed; a leg counts.
+            passed="its tests"
+            flaky="a test"
+            if job="$(python3 "$previous" job-issue "$work/issues.json" --number "$existing")"; then
+              gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
+                --jq '.jobs[] | select(.conclusion == "success") | .name' > "$work/green-jobs.txt"
+              if ! python3 "$previous" jobs-passed "$work/green-jobs.txt" --job "$job" --prev-body "$work/prev-body.md"; then
+                echo "$RUN_URL did not pass $job and every job issue #$existing records; leaving it open."
+                exit 0
+              fi
+              passed="\`$job\`"
+              flaky="\`$job\`"
+            fi
+            # The proof is a full backend run: the shard coverage upload only runs
+            # when the scope step did not reduce the run (a frontend-only or
+            # leaf-only push), so a skipped upload means the reported tests were
+            # not tried. A record of jobs alone names no test to try.
+            if [ -z "$job" ] || python3 "$previous" holds-test "$work/prev-body.md"; then
+              gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate \
+                --jq '.jobs[] | select(.name | startswith(env.PROOF_JOB_PREFIX)) | .steps[]? | select(.name == env.PROOF_STEP_NAME) | .conclusion' \
+                > "$work/proof-steps.txt"
+              if ! grep -qx success "$work/proof-steps.txt" || grep -qxv success "$work/proof-steps.txt"; then
+                echo "$RUN_URL did not run the full backend suite ($PROOF_JOB_PREFIX / $PROOF_STEP_NAME not passed in every job); a reduced green run closes nothing."
+                exit 0
+              fi
+            fi
             gh issue comment "$existing" --repo "$REPO" \
-              --body "Main is green again: the \`CI\` push run for \`$short_sha\` passed its tests ($RUN_URL). Closing. If a test is still flaky, the next red run opens a fresh issue."
+              --body "Main is green again: the \`CI\` push run for \`$short_sha\` passed $passed ($RUN_URL). Closing. If $flaky is still flaky, the next red run opens a fresh issue."
             gh issue close "$existing" --repo "$REPO" --reason completed
             exit 0
           fi
@@ -368,12 +442,6 @@ jobs:
           if [ "$fetched" -gt 0 ] && [ "$readable" -eq 0 ]; then
             say error "Could not read the annotations or the log of any of the $fetched failed job(s) of $RUN_URL, so this run cannot say whether main is red on a test."
             exit 1
-          fi
-
-          python3 "$script" extract "$work/logs" > "$work/failures.json"
-          if [ "$(jq 'length' "$work/failures.json")" = "0" ]; then
-            say warning "No failing pytest node id in $RUN_URL: $failed failed job(s), $notes_read annotation set(s) and $logs_read log(s) read, 0 node ids (a barrier timeout, a coverage gate, a job that is not a backend test, or an early failure); writing nothing."
-            exit 0
           fi
 
           # What a failed read says: sets `looked`.
@@ -517,15 +585,90 @@ jobs:
             fi
           }
 
-          find_open_issue
-          catch_up
+          # A job of `RED_JOBS` (`main_red_previous.py`) names no test and is red
+          # on a break of its own. With no issue open, this run opens one by job
+          # when the previous verdict run was red on the same such job: it reads
+          # that run's job list only, once, writes the jobs red in both runs to
+          # failures.json and seeds $work/prev-body.md with that run's record, so
+          # the issue's first red is that run. Returns 1 with `looked` saying what
+          # it found; a read that fails opens nothing.
+          job_look_back() {
+            case "$RUN_NUMBER" in ''|*[!0-9]*) looked="This run has no run number to look back from"; return 1 ;; esac
+            case "$WORKFLOW_ID" in ''|*[!0-9]*) looked="This run has no workflow id to look back with"; return 1 ;; esac
+            if ! read_runs; then
+              return 1
+            fi
+            if ! prev="$(python3 "$previous" previous-verdict "$work/runs.json" --run-number "$RUN_NUMBER" --repo "$REPO")"; then
+              looked="None of the 100 finished push runs before this one reached a verdict"
+              return 1
+            fi
+            IFS=$'\t' read -r prev_id prev_conclusion prev_url <<< "$prev"
+            if [ "$prev_conclusion" = success ]; then
+              looked="The previous run of main that reached a verdict ($prev_url) was green"
+              return 1
+            fi
+            mkdir -p "$work/past"
+            if [ ! -d "$work/past/$prev_id" ] && ! gh api "repos/$REPO/actions/runs/$prev_id/jobs?per_page=100" --paginate \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.id, .name] | @tsv' \
+              > "$work/past/$prev_id.jobs" 2> "$work/read-error.txt"; then
+              unread "the jobs of $prev_url"
+              return 1
+            fi
+            if ! both="$(python3 "$previous" red-jobs "$work/failed-jobs.txt" --also "$work/past/$prev_id.jobs" \
+              --out "$work/failures.json" --rows-out "$work/red-jobs.txt")"; then
+              looked="The previous run of main that reached a verdict ($prev_url) was not red on the same job"
+              return 1
+            fi
+            if ! python3 "$previous" seed "$work/runs.json" --run-id "$prev_id" --failures "$work/failures.json" \
+              --repo "$REPO" --out-body "$work/prev-body.md"; then
+              looked="The previous run of main that reached a verdict ($prev_url) has no commit in the run list"
+              return 1
+            fi
+            caught=""
+            looked="The previous run of main that reached a verdict ($prev_url) was red on the same job ($both)"
+          }
+
+          python3 "$script" extract "$work/logs" > "$work/failures.json"
+          # Which failed jobs `render` reads the Runner OS from.
+          render_jobs=(--jobs "$work/failed-jobs.txt" --logdir "$work/logs")
+          caught=""
+          named_test=1
+          if [ "$(jq 'length' "$work/failures.json")" = "0" ]; then
+            nothing="No failing pytest node id in $RUN_URL: $failed failed job(s), $notes_read annotation set(s) and $logs_read log(s) read, 0 node ids (a barrier timeout, a coverage gate, a job that is not a backend test, or an early failure)"
+            if ! python3 "$previous" red-jobs "$work/failed-jobs.txt" --out "$work/failures.json" \
+              --rows-out "$work/red-jobs.txt" > /dev/null; then
+              say warning "$nothing; writing nothing."
+              exit 0
+            fi
+            named_test=0
+            render_jobs=(--jobs "$work/red-jobs.txt")
+            # An open issue is updated only when it is a job issue whose record
+            # holds no test id: a run that names no test says nothing about a test.
+            find_open_issue
+            if [ -n "$existing" ]; then
+              if ! python3 "$previous" job-issue "$work/issues.json" --number "$existing" > /dev/null \
+                || python3 "$previous" holds-test "$work/prev-body.md"; then
+                say warning "$nothing, and the open issue #$existing tracks a test; writing nothing."
+                exit 0
+              fi
+            elif ! job_look_back; then
+              say warning "$nothing. $looked; writing nothing."
+              exit 0
+            else
+              say notice "$RUN_URL: $looked, so an issue is opened."
+            fi
+          else
+            find_open_issue
+            catch_up
+          fi
+
           render() {
             # $1: the issue number or empty. Exit 10 means an older run finished late.
             rc=0
             python3 "$script" render --failures "$work/failures.json" \
               --prev-body "$work/prev-body.md" ${2:+--timeline "$2"} \
               --repo "$REPO" --sha "$HEAD_SHA" --run-id "$RUN_ID" --run-url "$RUN_URL" \
-              --jobs "$work/failed-jobs.txt" --logdir "$work/logs" \
+              ${render_jobs[@]+"${render_jobs[@]}"} \
               ${1:+--issue-number "$1"} --out-title "$work/title.txt" --out-body "$work/body.md" || rc=$?
             if [ "$rc" = 10 ]; then
               exit 0
@@ -593,13 +736,25 @@ jobs:
                 looked="The previous run of main that reached a verdict ($prev_url) was not red on the same test file"
               fi
             }
-            if ! once="$(python3 "$script" confirmed "$work/logs")"; then
+            if [ "$named_test" = 1 ] && ! once="$(python3 "$script" confirmed "$work/logs")"; then
               look_back
-              if [ -z "$again" ]; then
+              if [ -n "$again" ]; then
+                say notice "$RUN_URL: $once. $looked, so an issue is opened."
+              elif python3 "$previous" red-jobs "$work/failed-jobs.txt" --out "$work/jobs-now.json" \
+                --rows-out "$work/red-jobs.txt" > /dev/null; then
+                # The issue then tracks the job, never the tests seen in one job.
+                tests_looked="$looked"
+                if ! job_look_back; then
+                  [ "$looked" = "$tests_looked" ] && jobs_looked="" || jobs_looked=" $looked."
+                  say warning "$RUN_URL: $once and no main-red issue is open; not opening an issue for a failure seen in one job. $tests_looked.$jobs_looked"
+                  exit 0
+                fi
+                render_jobs=(--jobs "$work/red-jobs.txt")
+                say notice "$RUN_URL: $once. $looked, so an issue is opened."
+              else
                 say warning "$RUN_URL: $once and no main-red issue is open; not opening an issue for a failure seen in one job. $looked."
                 exit 0
               fi
-              say notice "$RUN_URL: $once. $looked, so an issue is opened."
             fi
             say_caught
             render ""

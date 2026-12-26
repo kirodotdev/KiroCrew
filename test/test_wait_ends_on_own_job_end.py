@@ -1,0 +1,400 @@
+"""A `wait` ends early when a background job of its own session ends.
+
+KAS holds a job's end notice for a session that is mid-turn, and the turn reads it at
+its next model call. A `wait` is a long gap between two model calls, so without this the
+agent sleeps past the result it waits for. The frames below follow KAS 0.66: the held
+row is the live wake fixture's row plus ``bufferOnly`` (``buffer`` in the engine), and
+the read is a ``steering_injected`` frame shaped like ``steering-live.jsonl``'s.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.acp import kas_background_jobs as jobs
+from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.agent_sdk import background_settle as settle
+from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard.handlers.sessions import _service_wait_ping, api_session_keepalive
+from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.mcp_tools.control import _WaitStep
+
+SID = "kas-job-session-1"
+JOB = "tooluse_job1"
+NOTICE = f"notify-job-{JOB}"
+SLOT = "test"
+
+
+def _frame(update: dict) -> JsonRpcMessage:
+    return JsonRpcMessage.from_dict(
+        {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": SID, "update": update},
+        }
+    )
+
+
+def _notice_row(*, buffered: bool = True, job: str = JOB) -> JsonRpcMessage:
+    note = {
+        "kind": "system-notification",
+        "status": "success",
+        "notifyId": f"notify-job-{job}",
+        "jobId": job,
+        "jobEnd": {"status": "completed", "durationMs": 15038},
+    }
+    if buffered:
+        note["bufferOnly"] = True
+    return _frame(
+        {
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "[JOB NOTIFICATION] ..."},
+            "_meta": {"kiro": {"notification": note, "source": "steer"}},
+        }
+    )
+
+
+def _read(notice_id: str = NOTICE) -> JsonRpcMessage:
+    return _frame(
+        {
+            "sessionUpdate": "session_info_update",
+            "_meta": {
+                "kiro": {"kind": "steering_injected", "messageId": notice_id, "content": "..."}
+            },
+        }
+    )
+
+
+def _turn_end() -> JsonRpcMessage:
+    return _frame(
+        {
+            "sessionUpdate": "session_info_update",
+            "_meta": {"kiro": {"kind": "turn_end", "stopReason": "end_turn"}},
+        }
+    )
+
+
+@pytest.fixture
+def session(monkeypatch):
+    """A provider whose ACP session is :data:`SID`."""
+    provider = SimpleNamespace(last_steer_monotonic=0.0, touch_activity=MagicMock())
+    monkeypatch.setattr(
+        bt, "provider_session", lambda p: (SID, "kas") if p is provider else ("", "")
+    )
+    return provider
+
+
+# ── the record ──
+
+
+def test_a_held_notice_ends_one_wait_until_the_turn_reads_it():
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    held.note_held(SID, NOTICE)
+    assert held.take_for_wait(SID, "w1") is True
+    assert held.take_for_wait(SID, "w2") is False
+    held.note_held(SID, "notify-job-two")
+    assert held.take_for_wait(SID, "w2") is True
+    held.note_read(SID, NOTICE)
+    held.note_read(SID, "notify-job-two")
+    assert held._HELD == {}
+
+
+def test_the_wait_a_notice_ended_is_told_again():
+    """The reply that ended it may not have reached it: its next ping asks again."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    held.note_held(SID, NOTICE)
+    assert held.take_for_wait(SID, "w1") is True
+    assert held.take_for_wait(SID, "w1") is True
+    assert held.take_for_wait(SID, "w2") is False
+    assert held.take_for_wait(SID, "") is False
+
+
+def test_a_turn_end_ends_no_wait_for_what_the_turn_did_not_read():
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    held.note_held(SID, NOTICE)
+    held.note_turn_end(SID, "end_turn")
+    assert held.take_for_wait(SID, "w1") is False
+
+
+def test_the_record_is_bounded(monkeypatch):
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    monkeypatch.setattr(held, "NOTICES_MAX", 2)
+    monkeypatch.setattr(held, "SESSIONS_MAX", 2)
+    for n in range(3):
+        held.note_held(f"s{n}", "n")
+    assert list(held._HELD) == ["s1", "s2"]
+    for n in range(3):
+        held.note_held("s2", f"n{n}")
+    assert list(held._HELD["s2"]) == ["n1", "n2"]
+
+
+def test_the_record_keeps_what_the_job_store_keeps():
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    assert held.SESSIONS_MAX == bt.MAX_SESSIONS
+    assert held.NOTICES_MAX == bt.MAX_TASKS_PER_SESSION
+
+
+def test_a_dropped_notice_is_counted_and_said(monkeypatch, caplog):
+    """The sleep a dropped notice would have ended runs to its end: the log says so,
+    the first time and each time a cause's total doubles."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    monkeypatch.setattr(held, "NOTICES_MAX", 1)
+    monkeypatch.setattr(held, "SESSIONS_MAX", 1)
+    caplog.set_level("WARNING", logger=held.__name__)
+    for n in range(6):
+        held.note_held(f"s{n}", "n")
+    held.note_held("s5", "n2")
+    held.note_held("s5", "x" * 300)
+    held.note_held("s 5", "n3")
+
+    said = [r.getMessage() for r in caplog.records if r.name == held.__name__]
+    assert [m.split(" so far")[0].split("(cause: ")[1] for m in said] == [
+        "session), 1",
+        "session), 2",
+        "session), 4",
+        "notice), 1",
+        "id), 1",
+        "id), 2",
+    ]
+    assert "a wait one of them would have ended runs to its own end" in said[0]
+    assert said[0].endswith("and one a failed turn lost is not told")
+    assert held._DROPPED == {"session": 5, "notice": 1, "text": 0, "id": 2}
+    assert list(held._HELD) == ["s5"]
+    assert list(held._HELD["s5"]) == ["n2"]
+
+
+# ── from the frames ──
+
+
+def test_the_frames_hold_a_busy_sessions_notice_until_its_read():
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    assert jobs.observe_frame(SID, _notice_row()) is True
+    assert list(held._HELD[SID]) == [NOTICE]
+    jobs.observe_frame(SID, _read())
+    assert SID not in held._HELD
+
+
+@pytest.mark.parametrize("notice_id", ["n" * 300, 7, None])
+def test_a_notice_whose_id_is_not_kept_is_counted(caplog, notice_id):
+    """Too long, not a string, or missing: the record keeps no such id, and says so."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    caplog.set_level("WARNING", logger=held.__name__)
+    row = _notice_row()
+    note = row.params["update"]["_meta"]["kiro"]["notification"]
+    if notice_id is None:
+        del note["notifyId"]
+    else:
+        note["notifyId"] = notice_id
+    assert jobs.observe_frame(SID, row) is True
+    assert SID not in held._HELD
+    assert held._DROPPED["id"] == 1
+    assert [r.levelname for r in caplog.records if r.name == held.__name__] == ["WARNING"]
+
+
+def test_a_notice_kas_starts_a_turn_for_is_not_held():
+    """An idle session's notice opens a wake turn: no turn is running to hold it for."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    assert jobs.observe_frame(SID, _notice_row(buffered=False)) is True
+    assert SID not in held._HELD
+
+
+def test_a_user_steer_read_mid_turn_leaves_a_held_notice():
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    jobs.observe_frame(SID, _notice_row())
+    jobs.observe_frame(SID, _read("steer-2"))
+    assert list(held._HELD[SID]) == [NOTICE]
+
+
+def test_the_turn_end_frame_ends_the_wait_hold_of_the_sessions_notices():
+    """What the turn did not read waits for KAS to clear it (test_kas_lost_job_notices)."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    jobs.observe_frame(SID, _notice_row())
+    jobs.observe_frame(SID, _turn_end())
+    assert held.take_for_wait(SID, "w1") is False
+
+
+@pytest.mark.parametrize("opened_by", [{"userMessageTag": "prompt_2"}, {}])
+def test_a_new_turn_drops_a_notice_an_earlier_turn_left(opened_by):
+    """KAS exited before the turn's end frame and the session came back under its id:
+    the next turn, a person's prompt or a wake, sleeps on no notice of the old one."""
+    from kiro_crew.agent_sdk import held_job_notices as held
+
+    jobs.observe_frame(SID, _notice_row())
+    start = {"sessionUpdate": "session_info_update"}
+    start["_meta"] = {"kiro": {"kind": "turn_start", **opened_by}}
+    jobs.observe_frame(SID, _frame(start))
+    assert held.take_for_wait(SID, "w1") is False
+    # A notice held once the new turn runs is that turn's own.
+    jobs.observe_frame(SID, _notice_row(job="tooluse_job2"))
+    assert held.take_for_wait(SID, "w1") is True
+
+
+# ── the keepalive route ──
+
+
+def _state(slot: _ChatSlot | None) -> DashboardState:
+    state = MagicMock(spec=DashboardState)
+    state._slots = {slot.key: slot} if slot is not None else {}
+    state.get_slot = MagicMock(side_effect=lambda name: state._slots.get(name))
+    state.push_slots_update = MagicMock()
+    state.sessions = MagicMock()
+    state.subagents = None
+    return state
+
+
+def _ping(state, body: dict, provider, *, tab: str = SLOT, key: str = "known") -> dict:
+    reply: dict = {"ok": True}
+    with patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value=tab):
+        _service_wait_ping(state, key, body["wait_id"], body, reply, provider)
+    return reply
+
+
+def test_a_job_end_during_a_chats_wait_ends_it_once(session):
+    slot = _ChatSlot(SLOT)
+    state = _state(slot)
+    first = _ping(state, {"wait_id": "w1", "seconds": 600, "remaining": 600}, session)
+    assert "end_wait" not in first
+
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(state, {"wait_id": "w1", "seconds": 600, "remaining": 595}, session)
+    assert reply["end_wait"] == "w1"
+    assert reply["end_wait_reason"] == "job_end"
+    assert slot._wait_state is None
+
+    # The model waits again before its next model call read the notice: it sleeps.
+    again = _ping(state, {"wait_id": "w2", "seconds": 600, "remaining": 600}, session)
+    assert "end_wait" not in again
+    assert slot._wait_state["wait_id"] == "w2"
+
+
+def test_a_notice_held_before_the_wait_ends_it_at_once(session):
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(_state(_ChatSlot(SLOT)), {"wait_id": "w1", "remaining": 600}, session)
+    assert reply["end_wait_reason"] == "job_end"
+
+
+def test_the_button_still_reads_as_the_users(session):
+    slot = _ChatSlot(SLOT)
+    state = _state(slot)
+    _ping(state, {"wait_id": "w1", "remaining": 600}, session)
+    slot._end_wait_request = "w1"
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(state, {"wait_id": "w1", "remaining": 595}, session)
+    assert reply["end_wait"] == "w1"
+    assert "end_wait_reason" not in reply
+    # The notice is left for the next sleep.
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session)
+    assert later["end_wait_reason"] == "job_end"
+
+
+def test_a_tabless_session_ends_on_its_job_alone(session):
+    state = _state(None)
+    quiet = _ping(state, {"wait_id": "w1", "remaining": 600}, session, tab="")
+    assert quiet == {"ok": True}
+    jobs.observe_frame(SID, _notice_row())
+    done = _ping(state, {"wait_id": "w1", "wait_done": True}, session, tab="")
+    assert done == {"ok": True}
+    reply = _ping(state, {"wait_id": "w1", "remaining": 590}, session, tab="")
+    assert reply == {"ok": True, "end_wait": "w1", "end_wait_reason": "job_end"}
+    # Its reply was lost, so the same sleep pings again: it is told again.
+    lost = _ping(state, {"wait_id": "w1", "remaining": 585}, session, tab="")
+    assert lost == reply
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab="")
+    assert later == {"ok": True}
+    state.push_slots_update.assert_not_called()
+
+
+def test_another_sessions_job_does_not_end_the_wait(session):
+    jobs.observe_frame("another-session", _notice_row())
+    reply = _ping(_state(None), {"wait_id": "w1", "remaining": 600}, session, tab="")
+    assert reply == {"ok": True}
+
+
+def _app(state) -> web.Application:
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post("/api/session-keepalive", api_session_keepalive)
+    return app
+
+
+async def _post(state, key: str, body: dict):
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post(
+            "/api/session-keepalive", json=body, headers={"X-Session-Key": key}
+        )
+        return resp.status, await resp.json()
+
+
+@pytest.mark.asyncio
+async def test_a_runs_wait_ends_on_its_job_and_nothing_is_touched(session, monkeypatch):
+    """A cron run or a sub-agent holds its session outside the pool."""
+    state = _state(None)
+    state.sessions.get_provider = MagicMock(return_value=None)
+    monkeypatch.setattr(
+        settle, "run_jobs", lambda key: (session, []) if key == "subagent:a1" else (None, [])
+    )
+    jobs.observe_frame(SID, _notice_row())
+    with patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value=""):
+        status, reply = await _post(state, "subagent:a1", {"wait_id": "w1", "remaining": 600})
+        missing = await _post(state, "subagent:other", {"wait_id": "w1", "remaining": 600})
+
+    assert status == 200
+    assert reply == {"ok": True, "end_wait": "w1", "end_wait_reason": "job_end"}
+    session.touch_activity.assert_not_called()
+    assert missing[0] == 404
+
+
+@pytest.mark.asyncio
+async def test_a_cron_runs_wait_leaves_its_jobs_tab_alone(session, monkeypatch):
+    """A cron run's key folds to its job's tab: the tab's queue and countdown stay the
+    tab's, and the run's sleep ends on its own job alone."""
+    slot = _ChatSlot(SLOT)
+    state = _state(slot)
+    state.sessions.get_provider = MagicMock(return_value=None)
+    run = "cron:job1:run1"
+    monkeypatch.setattr(settle, "run_jobs", lambda key: (session, []) if key == run else (None, []))
+    queued = frozenset({"tab-message"})
+    with (
+        patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value=SLOT),
+        patch("kiro_crew.dashboard.chat_runner.turn_end_starts", return_value=queued),
+    ):
+        status, quiet = await _post(state, run, {"wait_id": "w1", "remaining": 600})
+        jobs.observe_frame(SID, _notice_row())
+        _, reply = await _post(state, run, {"wait_id": "w1", "remaining": 590})
+
+    assert status == 200
+    assert quiet == {"ok": True}
+    assert reply == {"ok": True, "end_wait": "w1", "end_wait_reason": "job_end"}
+    assert slot._wait_state is None
+    assert slot._wait_queue_seen == frozenset()
+    state.push_slots_update.assert_not_called()
+
+
+# ── the tool ──
+
+
+def test_the_tool_says_the_jobs_result_comes_next():
+    step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
+    with patch.object(_WaitStep, "_retire_card"):
+        text = step._finish(ended_early=True, ended_by="", end_reason="job_end")
+    assert text.startswith("Wait ended early after ")
+    assert text.endswith(
+        ": a background job of this session ended, and you read its result next. Wait "
+        "again only for something other than that job. Was waiting for: CI run"
+    )

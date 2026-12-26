@@ -38,6 +38,39 @@ def _policy(**telemetry: object) -> dict:
     return {"version": 1, "boot": {"fail_closed": True}, "capabilities": {"telemetry": telemetry}}
 
 
+def _batch(name: str):
+    """One real SDK batch holding one counter: every reader narrows what it sends."""
+    from opentelemetry.sdk.metrics.export import (
+        AggregationTemporality,
+        Metric,
+        MetricsData,
+        NumberDataPoint,
+        ResourceMetrics,
+        ScopeMetrics,
+        Sum,
+    )
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    point = NumberDataPoint(attributes={}, start_time_unix_nano=0, time_unix_nano=0, value=1)
+    data = Sum(
+        data_points=[point],
+        aggregation_temporality=AggregationTemporality.DELTA,
+        is_monotonic=True,
+    )
+    metric = Metric(name=name, description="", unit="", data=data)
+    scope = ScopeMetrics(scope=InstrumentationScope("test"), metrics=[metric], schema_url="")
+    resource = ResourceMetrics(resource=Resource.create({}), scope_metrics=[scope], schema_url="")
+    return MetricsData(resource_metrics=[resource])
+
+
+def _names(batches: list) -> "list[list[str]]":
+    return [
+        [m.name for rm in b.resource_metrics for sm in rm.scope_metrics for m in sm.metrics]
+        for b in batches
+    ]
+
+
 @pytest.fixture(autouse=True)
 def _fresh_lock_log():
     edition_locks.reset_logged()
@@ -199,12 +232,12 @@ def test_a_running_policy_reader_stops_when_the_policy_moves_its_collector(
     assert reader is not None
     try:
         exporter = reader._exporter
-        assert exporter.export("batch-1") is MetricExportResult.SUCCESS
+        assert exporter.export(_batch("kirocrew.batch.one")) is MetricExportResult.SUCCESS
         ctx.governance = parse_policy(_policy(enabled=True, otlp_endpoint=MOVED))
-        assert exporter.export("batch-2") is MetricExportResult.FAILURE
+        assert exporter.export(_batch("kirocrew.batch.two")) is MetricExportResult.FAILURE
         ctx.governance = parse_policy(_policy(enabled=True))
-        assert exporter.export("batch-3") is MetricExportResult.FAILURE
-        assert sent == ["batch-1"]
+        assert exporter.export(_batch("kirocrew.batch.three")) is MetricExportResult.FAILURE
+        assert _names(sent) == [["kirocrew.batch.one"]]
     finally:
         reader.shutdown()
     rows = [c[1] for c in fake_sel.log_governance_decision.call_args_list]
@@ -246,13 +279,13 @@ def test_a_process_without_a_context_follows_the_live_policy(
         key = metrics_provider._endpoints_key(cfg)
         reader = metrics_provider._build_otlp_reader(dest, cfg)
         assert reader is not None
-        assert reader._exporter.export("batch-1") is MetricExportResult.SUCCESS
+        assert reader._exporter.export(_batch("kirocrew.batch.one")) is MetricExportResult.SUCCESS
         # The admin turns telemetry off: the next export stops, and the rebuild
         # fingerprint moves so the consent worker drops the reader.
         policy["now"] = parse_policy(_policy(enabled=False))
-        assert reader._exporter.export("batch-2") is MetricExportResult.FAILURE
+        assert reader._exporter.export(_batch("kirocrew.batch.two")) is MetricExportResult.FAILURE
         assert metrics_provider._endpoints_key(cfg) != key
-        assert sent == ["batch-1"]
+        assert _names(sent) == [["kirocrew.batch.one"]]
     finally:
         if reader is not None:
             reader.shutdown()
@@ -279,7 +312,7 @@ def test_a_collector_added_during_a_build_is_picked_up_on_the_recheck(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     real = metrics_provider._otlp_destinations
 
@@ -320,7 +353,7 @@ def test_a_policy_that_starts_permitting_the_host_gets_a_reader_on_the_recheck(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     metrics_provider.reset_for_testing()
     try:
@@ -351,7 +384,7 @@ def test_the_recording_default_alone_never_exports_to_the_policy_collector(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     metrics_provider.reset_for_testing()
     try:

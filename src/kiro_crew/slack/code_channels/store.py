@@ -47,9 +47,9 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +119,9 @@ class Route:
     seeded_at: float = 0.0
     #: The origin thread the message was in (its own ts when it opened one).
     origin_thread_ts: str = ""
+    #: The shared user (``slack.shared_access``) whose message asked for the
+    #: channel; ``""`` when the owner asked. Copied onto the binding it opens.
+    opener: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,8 +144,12 @@ class Binding:
     git checkout the channel's worktree was first cut from, written by the
     gateway when it cut it: a workspace record rebuilt later (lost, evicted)
     while the session already runs in that worktree uses it instead of the
-    worktree's own top level. ``""`` / ``0`` mean unset, so a record written
-    before these fields existed loads unchanged.
+    worktree's own top level. ``opener`` is the shared user
+    (``slack.shared_access``) who asked for the channel, the one person besides
+    the owner it admits (:func:`.shared_refusal.opener_admitted`); ``""`` is the
+    owner's channel, so a row written before openers were recorded stays the
+    owner's alone. ``""`` / ``0`` mean unset, so a record written before these
+    fields existed loads unchanged.
 
     **A Conductor thread** (``thread=True``, kept in the ``thread_bindings``
     table, never in ``bindings``) is the same record for one thread of an
@@ -151,6 +158,17 @@ class Binding:
     conversation as (:data:`ROOM_IM`, :data:`ROOM_PRIVATE` or
     :data:`ROOM_PUBLIC`), and ``ended_at`` is stamped when the thread ends; an
     ended thread admits no more dispatch and never becomes a plain thread again.
+    Its ``opener`` is the shared user who started it, if one did; the thread admits
+    every shared user besides the owner (:func:`.shared_refusal.opener_admitted`).
+
+    **A Channel Conductor** (``channel_wide=True``, also a thread binding) is the
+    Conductor of every thread in its channel: its anchor is the thread it is
+    answering now, and :meth:`CodeChannelStore.move_thread_binding` moves it, with
+    the session's Slack link, to the thread the owner writes in next
+    (:mod:`kiro_crew.slack.channel_handler`). One per channel. It is never
+    stamped ended: :meth:`CodeChannelStore.drop_channel_conductor` removes its
+    row, so the thread it answered last is an ordinary thread of the channel.
+    It has no ``opener``: only the owner starts one.
     """
 
     channel_id: str
@@ -171,6 +189,8 @@ class Binding:
     thread: bool = False
     room: str = ""
     ended_at: float = 0.0
+    opener: str = ""
+    channel_wide: bool = False
 
     @property
     def origin_link(self) -> tuple[str, str] | None:
@@ -610,10 +630,12 @@ class CodeChannelStore:
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(self.path, json.dumps(payload, indent=2, ensure_ascii=False))
+            atomic_write(self.path, json.dumps(payload, indent=2, ensure_ascii=False), fsync=True)
         except Exception as exc:
             logger.warning("code channel store write failed: %s", exc)
             raise StoreWriteError(str(exc)) from exc
+        # Best effort: the rename above has already published this write.
+        fsync_dir(self.path.parent, best_effort=True)
         # Revocations, retired keys and worker records first: a lock-free reader
         # that sees a binding gone must already see the channel as revoked and its
         # session's key as retired, or a dropped conductor's key would be in neither.
@@ -628,6 +650,12 @@ class CodeChannelStore:
     def get_route(self, session_id: str) -> Route | None:
         self._read()
         return self._routes.get(session_id)
+
+    def route_to(self, channel_id: str) -> Route | None:
+        """The newest route whose recorded destination is *channel_id*, or None."""
+        self._read()
+        found = [r for r in self._routes.values() if channel_id and r.channel_id == channel_id]
+        return max(found, key=lambda r: r.created_at) if found else None
 
     def record_decision(self, route: Route) -> Route:
         """Store *route*'s decision unless one is already recorded.
@@ -898,14 +926,29 @@ class CodeChannelStore:
                 self._commit(resume={**self._resume, key: dict(record)})
             return True
 
-    def put_binding(self, binding: Binding) -> Binding:
-        """Store *binding* unless the channel is already bound; returns the stored one."""
+    def put_binding(
+        self,
+        binding: Binding,
+        *,
+        admit: Callable[[], bool] | None = None,
+        keep_revoked: bool = False,
+    ) -> Binding | None:
+        """Store *binding* unless the channel is already bound; returns the stored one.
+
+        *admit*, asked under the lock right before the write, refuses it: None, and
+        nothing written, when it answers False. *keep_revoked* refuses it the same way
+        when the channel is revoked, so the write can never clear a revocation.
+        """
         with self._lock:
             self._ensure_loaded()
             self._refuse_quarantined(binding.channel_id)
             existing = self._bindings.get(binding.channel_id)
             if existing is not None:
                 return existing
+            if keep_revoked and binding.channel_id in self._revoked:
+                return None
+            if admit is not None and not admit():
+                return None
             stored = Binding(**{**asdict(binding), "created_at": binding.created_at or time.time()})
             self._commit(
                 bindings={**self._bindings, binding.channel_id: stored},
@@ -953,11 +996,29 @@ class CodeChannelStore:
             return None
         return {k: v for k, v in self._revoked.items() if k != channel_id}
 
-    def replace_binding(self, binding: Binding) -> Binding:
-        """Overwrite the channel's binding (its session was closed and remade)."""
+    def replace_binding(
+        self,
+        binding: Binding,
+        *,
+        expected_session: str = "",
+        admit: Callable[[], bool] | None = None,
+    ) -> Binding | None:
+        """Overwrite the channel's binding (its session was closed and remade).
+
+        With *expected_session*, only while the stored binding still names that
+        session; with *admit*, only while it answers True. Both are asked under the
+        lock with the write: None, and nothing written, when the channel was unbound,
+        revoked or rebound meanwhile, or *admit* refuses.
+        """
         with self._lock:
             self._ensure_loaded()
             self._refuse_quarantined(binding.channel_id)
+            if expected_session:
+                current = self._bindings.get(binding.channel_id)
+                if current is None or current.session_key != expected_session:
+                    return None
+            if admit is not None and not admit():
+                return None
             stored = Binding(**{**asdict(binding), "created_at": binding.created_at or time.time()})
             self._commit(
                 bindings={**self._bindings, binding.channel_id: stored},
@@ -1050,6 +1111,58 @@ class CodeChannelStore:
             stored = Binding(**{**asdict(binding), "created_at": binding.created_at or time.time()})
             self._commit(thread_bindings={**self._thread_bindings, key: stored})
             return stored
+
+    def move_thread_binding(self, channel_id: str, from_ts: str, to_ts: str) -> Binding:
+        """Move a live Channel Conductor's binding from thread *from_ts* to *to_ts*.
+
+        One commit: the row leaves its old key and is filed under the new one, so
+        the thread it answers is always the one its anchor names. Refused
+        (:class:`StoreWriteError`) unless *from_ts* holds a live ``channel_wide``
+        binding, and for a target thread that is bound, quarantined, a code
+        channel's anchor or a revoked one. A thread a dropped Channel Conductor
+        answered last holds none of these, so the next one moves there.
+        """
+        old_key = thread_key(channel_id, from_ts)
+        new_key = thread_key(channel_id, to_ts)
+        with self._lock:
+            self._ensure_loaded()
+            existing = self._thread_bindings.get(old_key)
+            if existing is None or not existing.channel_wide or existing.ended_at:
+                raise StoreWriteError(f"channel conductor {old_key}: not a live channel conductor")
+            if from_ts == to_ts:
+                return existing
+            if new_key in self._quarantined_threads or new_key in self._thread_bindings:
+                raise StoreWriteError(f"channel conductor {new_key}: the thread is bound")
+            if any(b.anchor_ts == to_ts for b in self._bindings.values()) or any(
+                r.anchor_ts == to_ts for r in self._revoked.values()
+            ):
+                raise StoreWriteError(f"channel conductor {new_key}: the thread is fenced")
+            moved = Binding(**{**asdict(existing), "anchor_ts": to_ts})
+            threads = {k: v for k, v in self._thread_bindings.items() if k != old_key}
+            self._commit(thread_bindings={**threads, new_key: moved})
+            return moved
+
+    def drop_channel_conductor(self, channel_id: str, anchor_ts: str) -> Binding | None:
+        """Remove the Channel Conductor's row at *anchor_ts*; the removed row, or None.
+
+        One commit. Its session key is retired, so a worker its session created
+        stays a code-channel worker for good, and nothing goes into ``revoked``:
+        the anchor is an ordinary thread of the channel again. None when that
+        thread has no row; refused (:class:`StoreWriteError`) for a row that is
+        not ``channel_wide``.
+        """
+        key = thread_key(channel_id, anchor_ts)
+        with self._lock:
+            self._ensure_loaded()
+            existing = self._thread_bindings.get(key)
+            if existing is None:
+                return None
+            if not existing.channel_wide:
+                raise StoreWriteError(f"conductor thread {key}: not a channel conductor")
+            self._commit(
+                thread_bindings={k: v for k, v in self._thread_bindings.items() if k != key}
+            )
+            return existing
 
     def end_thread_binding(
         self, channel_id: str, anchor_ts: str, *, at: float | None = None

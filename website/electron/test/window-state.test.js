@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const {
   sanitizeWindowState,
   captureWindowState,
+  trackFrameDrift,
   isVisibleOn,
   DEFAULT_BOUNDS,
 } = require("../window-state");
@@ -92,6 +93,36 @@ test("fullScreen is coerced to a boolean", () => {
   assert.strictEqual(sanitizeWindowState({ width: 1000, height: 700 }, OPTS).fullScreen, false);
 });
 
+test("restoreFullScreen:false drops a saved fullscreen and keeps the normal bounds", () => {
+  const saved = { x: 10, y: 10, width: 1000, height: 700, fullScreen: true };
+  const s = sanitizeWindowState(saved, { ...OPTS, restoreFullScreen: false });
+  assert.strictEqual(s.fullScreen, false);
+  assert.strictEqual(s.width, 1000);
+  assert.strictEqual(s.height, 700);
+  assert.strictEqual(s.x, 10);
+  assert.strictEqual(s.y, 10);
+});
+
+test("restoreFullScreen:true still restores a saved fullscreen", () => {
+  const saved = { width: 1000, height: 700, fullScreen: true };
+  assert.strictEqual(sanitizeWindowState(saved, { ...OPTS, restoreFullScreen: true }).fullScreen, true);
+});
+
+test("the main window restores a saved fullscreen on macOS only", () => {
+  // Windows and Linux fullscreen has no caption buttons and no menu bar, so a
+  // relaunch into it leaves F11 as the only, unseen, way out.
+  const source = require("node:fs")
+    .readFileSync(require("node:path").join(__dirname, "..", "window-lifecycle.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const createWindow = source.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
+  assert.ok(createWindow, "createWindow missing");
+  assert.match(
+    createWindow[1],
+    /sanitizeWindowState\([\s\S]*?restoreFullScreen:\s*IS_MAC,[\s\S]*?\}\);/,
+    "createWindow must pass restoreFullScreen: IS_MAC to sanitizeWindowState",
+  );
+});
+
 // ── sanitizeWindowState: Keep on Top carry-through ──
 
 test("alwaysOnTop flag round-trips with bounds intact", () => {
@@ -138,22 +169,30 @@ test("isVisibleOn: only a sliver on-screen is NOT visible", () => {
 
 // ── captureWindowState ──
 
-function fakeWin({ normal, fullScreen = false, alwaysOnTop = false, destroyed = false }) {
+function fakeWin({
+  normal,
+  // By default getBounds returns a different (fullscreen) frame to prove
+  // captureWindowState prefers getNormalBounds.
+  bounds = { x: 0, y: 0, width: 3840, height: 2160 },
+  fullScreen = false,
+  alwaysOnTop = false,
+  maximized = false,
+  destroyed = false,
+}) {
   return {
     isDestroyed: () => destroyed,
     isFullScreen: () => fullScreen,
     isAlwaysOnTop: () => alwaysOnTop,
+    isMaximized: () => maximized,
     getNormalBounds: () => normal,
-    // getBounds intentionally returns a different (fullscreen) frame to prove
-    // captureWindowState prefers getNormalBounds.
-    getBounds: () => ({ x: 0, y: 0, width: 3840, height: 2160 }),
+    getBounds: () => bounds,
   };
 }
 
 test("captureWindowState uses getNormalBounds, not the fullscreen frame", () => {
   const win = fakeWin({ normal: { x: 12, y: 34, width: 1000, height: 700 }, fullScreen: true });
   const s = captureWindowState(win);
-  assert.deepStrictEqual(s, { x: 12, y: 34, width: 1000, height: 700, fullScreen: true, alwaysOnTop: false });
+  assert.deepStrictEqual(s, { x: 12, y: 34, width: 1000, height: 700, fullScreen: true, alwaysOnTop: false, maximized: false });
 });
 
 test("captureWindowState returns null for a destroyed window", () => {
@@ -180,6 +219,146 @@ test("round-trip: a fullscreen window restores fullscreen with its normal size",
   assert.strictEqual(restored.height, 760);
   assert.strictEqual(restored.x, 100);
   assert.strictEqual(restored.y, 80);
+});
+
+// ── maximized carry-through ──
+
+test("round-trip: a maximized window restores maximized with its normal bounds", () => {
+  // getNormalBounds() is the frame before the maximize: it stays the restore size.
+  const win = fakeWin({ normal: { x: 100, y: 80, width: 1000, height: 700 }, maximized: true });
+  const saved = JSON.parse(JSON.stringify(captureWindowState(win)));
+  const restored = sanitizeWindowState(saved, { ...OPTS, restoreFullScreen: false });
+  assert.deepStrictEqual(restored, {
+    x: 100, y: 80, width: 1000, height: 700, fullScreen: false, alwaysOnTop: false, maximized: true,
+  });
+});
+
+test("a fullscreen window is not recorded as maximized", () => {
+  const win = fakeWin({ normal: { width: 1000, height: 700 }, fullScreen: true, maximized: true });
+  assert.strictEqual(captureWindowState(win).maximized, false);
+});
+
+// Under X11 a window maximized right after it is built (or by the window
+// manager) reports the maximized frame from getNormalBounds().
+const MAX_FRAME = { x: 0, y: 19, width: 1600, height: 981 };
+
+test("a second quit while maximized keeps the saved restore size", () => {
+  const saved = { x: 100, y: 80, width: 1000, height: 700, fullScreen: false, alwaysOnTop: false, maximized: true };
+  const restored = sanitizeWindowState(saved, { ...OPTS, restoreFullScreen: false });
+  assert.strictEqual(restored.maximized, true);
+  const win = fakeWin({ normal: MAX_FRAME, bounds: MAX_FRAME, maximized: true });
+  assert.deepStrictEqual(captureWindowState(win, { saved }), {
+    x: 100, y: 80, width: 1000, height: 700, fullScreen: false, alwaysOnTop: false, maximized: true,
+  });
+});
+
+test("a maximized window's own restore frame wins over the saved frame", () => {
+  const win = fakeWin({ normal: { x: 100, y: 80, width: 1000, height: 700 }, bounds: MAX_FRAME, maximized: true });
+  const s = captureWindowState(win, { saved: { x: 5, y: 5, width: 900, height: 650 } });
+  assert.deepStrictEqual([s.x, s.y, s.width, s.height], [100, 80, 1000, 700]);
+});
+
+test("a window that is not maximized never takes the saved frame", () => {
+  const frame = { x: 40, y: 30, width: 1200, height: 800 };
+  const win = fakeWin({ normal: frame, bounds: frame });
+  const s = captureWindowState(win, { saved: { x: 100, y: 80, width: 1000, height: 700 } });
+  assert.deepStrictEqual([s.x, s.y, s.width, s.height, s.maximized], [40, 30, 1200, 800, false]);
+});
+
+test("a maximized window with no usable saved frame keeps its reported bounds", () => {
+  const win = fakeWin({ normal: MAX_FRAME, bounds: MAX_FRAME, maximized: true });
+  for (const saved of [undefined, null, {}, { width: "1000", height: 700 }]) {
+    const s = captureWindowState(win, { saved });
+    assert.deepStrictEqual([s.x, s.y, s.width, s.height], [0, 19, 1600, 981]);
+  }
+});
+
+test("the main window maximizes after construction when its saved state says so", () => {
+  const source = require("node:fs")
+    .readFileSync(require("node:path").join(__dirname, "..", "window-lifecycle.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const createWindow = source.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
+  assert.ok(createWindow, "createWindow missing");
+  const body = createWindow[1];
+  const built = body.indexOf("mainWindow = new BaseWindow(opts);");
+  const maximized = body.indexOf("if (state.maximized) mainWindow.maximize();");
+  assert.ok(built >= 0, "createWindow must build the main window");
+  assert.ok(maximized > built, "createWindow must maximize the built window when state.maximized");
+});
+
+test("the main window state is captured with the state saved last", () => {
+  const source = require("node:fs")
+    .readFileSync(require("node:path").join(__dirname, "..", "window-lifecycle.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const persist = source.match(/function persistMainWindowState\(\) \{([\s\S]*?)\n  \}\n/);
+  assert.ok(persist, "persistMainWindowState missing");
+  assert.match(persist[1], /saved: store\.get\("windowState"\)/);
+});
+
+// ── trackFrameDrift ──
+
+function driftWin(frame) {
+  return Object.assign(new (require("node:events").EventEmitter)(), { getNormalBounds: () => frame });
+}
+
+test("trackFrameDrift: a difference too large to be drift is not measured as drift", () => {
+  const frame = { x: 0, y: 0, width: 1600, height: 900 };
+  const correct = trackFrameDrift(driftWin(frame), { x: 0, y: 0, width: 1800, height: 900 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), frame);
+});
+
+test("trackFrameDrift: a large change on one axis keeps a small one on another", () => {
+  const built = { x: 0, y: 0, width: 1000, height: 700 };
+  const resized = { x: 0, y: 0, width: 1400, height: 710 };
+  assert.deepStrictEqual(trackFrameDrift(driftWin(resized), built, () => 1.25)(resized), resized);
+
+  // Drift measured before it still comes off: the next launch adds it again.
+  const correct = trackFrameDrift(driftWin(resized), built, () => 1.25);
+  assert.deepStrictEqual(correct({ x: 0, y: 0, width: 1004, height: 706 }), built);
+  assert.deepStrictEqual(correct(resized), { x: 0, y: 0, width: 1396, height: 704 });
+});
+
+test("trackFrameDrift: at scale 1 a small change by another program is saved as it is", () => {
+  const built = { x: 100, y: 0, width: 1000, height: 700 };
+  const moved = { ...built, x: 110 };
+  assert.deepStrictEqual(trackFrameDrift(driftWin(built), built, () => 1)(moved), moved);
+  // Moved before the first sample.
+  assert.deepStrictEqual(trackFrameDrift(driftWin(moved), built, () => 1)(moved), moved);
+
+  const wider = { ...built, width: 1008 };
+  const win = driftWin(wider);
+  const correct = trackFrameDrift(win, built, () => 1);
+  assert.deepStrictEqual(correct(wider), wider);
+  win.emit("will-resize");
+  const dragged = { ...built, width: 1200, height: 800 };
+  assert.deepStrictEqual(correct(dragged), dragged);
+});
+
+test("trackFrameDrift: drift from one fractional scale is not used at another", () => {
+  const built = { x: 0, y: 0, width: 1000, height: 700 };
+  const there = { x: 2000, y: 0, width: 1600, height: 900 };
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, built, (frame) => (frame.x < 1920 ? 1.25 : 1.5));
+  assert.deepStrictEqual(correct(there), there);
+});
+
+test("trackFrameDrift: a move made before the first save does not hide the size drift", () => {
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, { x: 0, y: 0, width: 1000, height: 700 }, () => 1.25);
+  assert.deepStrictEqual(correct({ x: 300, y: 0, width: 1004, height: 706 }), { x: 300, y: 0, width: 1000, height: 700 });
+});
+
+test("trackFrameDrift: a window built with no position keeps its reported one", () => {
+  const frame = { x: 322, y: 110, width: 1284, height: 866 };
+  const correct = trackFrameDrift(driftWin(frame), { width: 1280, height: 860 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), { x: 322, y: 110, width: 1280, height: 860 });
+});
+
+test("trackFrameDrift: a window shrunk to the minimum stays restorable", () => {
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, { x: 0, y: 0, width: 1000, height: 700 }, () => 1.25);
+  win.emit("will-resize");
+  assert.deepStrictEqual(correct({ x: 0, y: 0, width: 550, height: 600 }), { x: 0, y: 0, width: 550, height: 600 });
 });
 
 // ── captureWindowState: transient (app-raised) fullscreen ──

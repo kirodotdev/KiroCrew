@@ -21,8 +21,7 @@
  *      request always predates the editor.
  *
  * Pierre is stubbed (heavy, lazy, paints into a shadow root that never resolves
- * under vitest) following the `EditableCodeBlock.cacheKey` precedent. The stub
- * implements the handle, so `jumpToLine` is observable — that is the panel's
+ * under vitest). The stub implements the handle, so `jumpToLine` is observable — that is the panel's
  * side of the contract and the only part it owns.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'

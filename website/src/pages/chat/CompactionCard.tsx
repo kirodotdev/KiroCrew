@@ -6,7 +6,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
-import { isSystemNoticeKind } from '../../lib/systemNotice'
+import { noticeKindOf } from '../../lib/systemNotice'
 import CompactionKeepLine from './CompactionKeepLine'
 import { decisionStripFieldOf, readCompactionKeepRecord } from './decisionRecord'
 import MarkdownDisclosureCard from './MarkdownDisclosureCard'
@@ -119,20 +119,6 @@ export function parseCompactionNotice(content: string): ParsedCompaction {
   }
 }
 
-/** The tag lives on `kind` for a row that arrived live over the websocket and
- *  on `meta.kind` for one reloaded from disk — the same split systemNotice.ts /
- *  completedTurns.ts already read. */
-function noticeKindOf(m: Pick<ChatMessage, 'kind' | 'meta'>): string | undefined {
-  return m.kind ?? (m.meta?.kind as string | undefined)
-}
-
-/** Any assistant-role system notice the gateway injects (compaction, session
- *  reload). One predicate shared with the last-real-message scans, so a kind
- *  those scans skip can never fall through to the reply bubble here. */
-export function isSystemNoticeRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>): boolean {
-  return m.role === 'assistant' && isSystemNoticeKind(noticeKindOf(m))
-}
-
 /**
  * Collapsed system card for a compaction notice.
  *
@@ -156,9 +142,14 @@ export function isSystemNoticeRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>
  *
  * Expansion is per-row disclosure state, not persisted (same as RecoveryCard).
  */
-const CompactionCard = memo(function CompactionCard({ content, disclosureKey, keepRecord }: { content: string; disclosureKey?: string;
+const CompactionCard = memo(function CompactionCard({ content, disclosureKey, keepRecord, compactionMethod }: { content: string; disclosureKey?: string;
   /** Raw `decisions_strip` field off the notice row, validated here. Absent renders nothing. */
-  keepRecord?: unknown }) {
+  keepRecord?: unknown
+  /** Raw `meta.compaction_method` off the notice row: the rotation method
+   *  (`session.compaction_method`) the turn read when it wrote the mid-turn
+   *  "will compact after this turn" row. Absent with `native`, and on every
+   *  row written before the key existed. */
+  compactionMethod?: unknown }) {
   // memo() boundary rendering i18nT() strings: subscribe so a language switch repaints.
   useLanguageGeneration()
   const parsed = parseCompactionNotice(content)
@@ -203,10 +194,13 @@ const CompactionCard = memo(function CompactionCard({ content, disclosureKey, ke
     if (after) {
       // About what comes next, not a receipt: a clock glyph tells it apart from the
       // "Auto-compacted" row that follows, on the same calm info tone (nothing to do).
-      const text = i18nT('pages.chat.compactionCard.after_turn', {
-        pct: fmtPercent(after.pct / 100),
-        limit: fmtPercent(after.limit / 100),
-      })
+      const vars = { pct: fmtPercent(after.pct / 100), limit: fmtPercent(after.limit / 100) }
+      // `native` summarizes in place. A rotation method keeps recent turns instead,
+      // and when it cannot run `native` runs: "compacted" is true either way.
+      const rotation = typeof compactionMethod === 'string' && compactionMethod !== '' && compactionMethod !== 'native'
+      const text = rotation
+        ? i18nT('pages.chat.compactionCard.after_turn_rotation', vars)
+        : i18nT('pages.chat.compactionCard.after_turn', vars)
       return withKeep(<NoticeCard content={text} icon={Clock} />)
     }
     return withKeep(<NoticeCard content={parsed.text} icon={parsed.stopCaused ? Square : undefined} />)
@@ -272,6 +266,7 @@ export function SystemNoticeRow({ message, disclosureKey }: { message: ChatMessa
         // The same field the assistant and user receipts ride, read through the same
         // helper so a live frame and a row reloaded from history are treated alike.
         keepRecord={decisionStripFieldOf(message)}
+        compactionMethod={message.meta?.compaction_method}
       />
     )
   }

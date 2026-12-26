@@ -1,12 +1,12 @@
 """Reading the credit-pill numbers out of ``kiro-cli``: the parse, the identity checks, the spawns.
 
-Everything the usage refresh in :mod:`kiro_crew.dashboard.handlers.sessions` needs that
+Everything the usage refresh in ``usage_refresh`` needs that
 holds no state of its own: parsing the ``/usage`` table and its bonus grants, normalising a
 text scrape, comparing two ``whoami`` identities, redacting the payload before it is cached,
 the sandboxed argv the ``whoami`` and ``/usage`` spawns run under (pinned to the engine that
-answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh loop, the cache it
-publishes and the usage routes stay in the facade, which resolves ``kiro-cli`` through the
-ACP layer. New parsing or identity rules for the usage reading go here.
+answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh, the cache it
+publishes and the usage routes are ``usage_refresh``'s. New parsing or identity rules for
+the usage reading go here.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import os
 import re
 
 from kiro_crew.cloud.login_target import parse_whoami_output
+from kiro_crew.config.loader import inject_kiro_cli_api_key
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.kiro_cli import chat_agent_engines_at, pin_kiro_cli
@@ -37,7 +38,8 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
-_MAX_BONUS_CREDITS = 1_000_000.0
+# One bound for every bonus-grant source: the usage API's credit cap.
+_MAX_BONUS_CREDITS = kiro_usage_api._MAX_CREDITS
 _MAX_BONUS_DAYS_LEFT = 3_650
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _BONUS_DASH_RE = re.compile(r"^([\d.]+)/([\d.]+)\s+used\s+\((\d+)\s+days?\s+left\)$")
@@ -490,6 +492,22 @@ def _account_type_only(identity: dict[str, object]) -> bool:
     )
 
 
+def _windows_reading_is_current(prev: dict[str, object], identity: dict[str, object]) -> bool:
+    """Whether a cached plan-limit reading is the signed-in account's.
+
+    Plan limits are for individual accounts, and a Builder ID or social whoami carries
+    no ``start_url``, which :func:`_same_identity` needs: here the e-mail and the
+    account type must be equal, and a ``start_url`` both carry must not differ.
+    """
+    email = _redact_strings(identity.get("email"))
+    if not email or prev.get("email") != email:
+        return False
+    if prev.get("account_type") != _redact_strings(identity.get("account_type")):
+        return False
+    issuer = _redact_strings(identity.get("start_url"))
+    return not (issuer and prev.get("start_url") and prev.get("start_url") != issuer)
+
+
 def _text_scrape_regresses_api_value(
     prev: object,
     new: dict[str, object],
@@ -516,12 +534,20 @@ def _text_scrape_regresses_api_value(
       * it is the SAME billing cycle — BOTH ``resets`` dates present, non-empty
         and equal; a missing or changed date lets the lower scrape win, AND
       * it reports strictly more usage than the overage-blind scrape can see.
+    A cached plan-limit reading (``windows``) of the current identity is kept whatever
+    the scrape says: it has no monthly numbers to compare.
     Text-only environments (no API prior) update normally, and a genuine
     billing-cycle reset is reported by the primary API path, which runs first
     every cycle, so this never pins a stale-high value once the API recovers.
     """
     if not isinstance(prev, dict) or prev.get("source") != "api":
         return False
+    # A plan-limit reading: the scrape knows only the monthly numbers, which the
+    # window view never shows. Kiro ending the windows arrives through the API.
+    if prev.get("windows"):
+        return _windows_reading_is_current(prev, identity) and not (
+            prev_user_id and user_id and prev_user_id != user_id
+        )
     if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
         return False
     # Preserve ONLY within the same, provable billing cycle: both reset dates
@@ -642,6 +668,19 @@ def _wrap_argv_usage_scrape(kiro_bin: str) -> tuple[list[str] | None, str | None
     return _wrap_argv_at_configured_tier(argv)
 
 
+def _kiro_cli_child_env(env: dict[str, str]) -> dict[str, str]:
+    """The environment the ``whoami`` and ``/usage`` children start with, from *env*.
+
+    *env* is the caller's copy of the gateway's environment. kiro-cli's own
+    ``KIRO_API_KEY`` is added to it (``config.loader.inject_kiro_cli_api_key``) before
+    the agent scrub, in the order the ``/api/models`` spawn uses: the Docker entrypoint
+    keeps the key only in the data home's ``.env``, and kiro-cli reads it from its own
+    environment. Blocking (reads ``.env``): call off the event loop.
+    """
+    inject_kiro_cli_api_key(env)
+    return scrub_agent_subprocess_env(env)
+
+
 def _wrap_argv_whoami(kiro_bin: str) -> tuple[list[str], str | None]:
     """Executor entrypoint for the ``whoami`` identity fetch's wrap (see
     :func:`_wrap_argv_at_configured_tier` for why this runs off the loop)."""
@@ -705,13 +744,14 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
             subprocess_executor(), _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
+        env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=scrub_agent_subprocess_env(),
+            env=env,
             # Windows: the gateway has no console, so a helper spawned without
             # CREATE_NO_WINDOW gets a fresh console allocated and flashes on
             # screen ~every 30s. Suppress it (no-op on POSIX, where the flag is

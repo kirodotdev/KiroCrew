@@ -42,16 +42,17 @@ export function decisionVerdict(decision: SharedDecision): 'approved' | 'rejecte
 
 type Who = { self: true } | { self: false; name: string }
 
-/** Whom a decision line names: the viewer reads as "you", the Crew owner by
+/** Whom a decision line names: the viewer, under any id that names them
+ *  (*viewerIds*), reads as "you", the Crew owner by
  *  this machine's name, anyone else by name or Unattributed. */
-function who(p: PublicPrincipal | null | undefined, viewerId: string): Who {
-  if (p && viewerId && p.id === viewerId) return { self: true }
+function who(p: PublicPrincipal | null | undefined, viewerIds: readonly string[]): Who {
+  if (p && viewerIds.includes(p.id)) return { self: true }
   return { self: false, name: displayName(p) || i18nT('sharedCrew.unattributed') }
 }
 
 /** "Alice approved" / "You approved": who settled the decision. */
-export function resolvedByLine(decision: SharedDecision, viewerId = ''): string {
-  const w = who(decision.responder, viewerId)
+export function resolvedByLine(decision: SharedDecision, viewerIds: readonly string[] = []): string {
+  const w = who(decision.responder, viewerIds)
   if (w.self) {
     if (decision.kind === 'question') return i18nT('sharedCrew.answered_by_you')
     return decisionVerdict(decision) === 'approved' ? i18nT('sharedCrew.approved_by_you') : i18nT('sharedCrew.rejected_by_you')

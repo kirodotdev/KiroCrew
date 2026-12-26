@@ -18,26 +18,47 @@ launcher prerequisites); #1 needs only the ``aws`` CLI.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
+import json
 import logging
 import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
+from kiro_crew.cloud.ssm_forward_stdout import start_stdout_drain
+
+# The Fargate task readiness read lives in ``ssm_task_exec``, served here for the
+# callers and tests that read it from this module; its stderr cap bounds
+# :func:`resolve_ssm_target`'s quote too.
+from kiro_crew.cloud.ssm_task_exec import (  # noqa: F401 - re-exported
+    _MAX_AWS_ERROR_CHARS,
+    TaskExecReadiness,
+    task_exec_readiness,
+)
 from kiro_crew.deploy.engine import (
+    AwsToolLeftOff,
     aws_spawn_env,
+    aws_tool_left_off,
     resolve_aws_bin,
     resolve_aws_tool_bin,
     resolve_aws_tool_bin_with_refusals,
+)
+from kiro_crew.instances.validation import (
+    SsmTargetUnresolvedError,
+    split_ecs_target,
+    ssm_target_matches,
 )
 from kiro_crew.sandbox import without_python_env
 
@@ -47,13 +68,6 @@ logger = logging.getLogger(__name__)
 _CMD_TOTAL_WAIT = 180
 _CMD_POLL_INTERVAL = 3
 
-#: Bound on the captured port-forward stdout (see :func:`open_port_forward`).
-#: Only a short close notice is ever read back; the cap keeps a chatty plugin
-#: from growing the buffer without bound over a long-lived tunnel.
-_MAX_FORWARD_STDOUT = 8192
-#: Read chunk for the stdout drain — small enough that a close notice written
-#: just before exit is observed promptly.
-_FORWARD_STDOUT_READ_CHUNK = 4096
 #: How long kill_port_forward waits for the forward's process group to empty
 #: after the SIGTERM it sends to members that outlived the wrapper, and after
 #: the SIGKILL that follows when they do not exit.
@@ -128,12 +142,14 @@ def run_command(
     *,
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
+    poll_secs: float = _CMD_POLL_INTERVAL,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
-    the invocation completes or ``total_wait`` elapses.
+    the invocation completes or ``total_wait`` elapses, reading the invocation every
+    *poll_secs* (at least one second).
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -142,21 +158,7 @@ def run_command(
     if not _USERNAME_RE.match(run_as):
         raise aws.AWSError(f"invalid run_as user: {run_as!r}", action="ssm:SendCommand")
     wrapped = _wrap_remote_command(command, run_as)
-    send = aws.checked_json(
-        [
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            instance_id,
-            "--document-name",
-            "AWS-RunShellScript",
-            "--parameters",
-            f"commands={_json_str_list([wrapped])}",
-        ],
-        profile,
-        region,
-        action="ssm:SendCommand",
-    )
+    send = _send_command(instance_id, wrapped, profile, region)
     command_id = ""
     if isinstance(send, dict):
         command_id = send.get("Command", {}).get("CommandId", "")
@@ -164,7 +166,7 @@ def run_command(
         raise aws.AWSError("ssm send-command returned no CommandId", action="ssm:SendCommand")
 
     deadline = total_wait
-    waited = 0
+    waited = 0.0
     while True:
         rc, out, err = aws.run_aws(
             [
@@ -181,8 +183,6 @@ def run_command(
             region,
         )
         if rc == 0:
-            import json
-
             try:
                 inv = json.loads(out or "{}")
             except json.JSONDecodeError:
@@ -203,8 +203,9 @@ def run_command(
         # "InvocationDoesNotExist" briefly after send — keep polling.
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
-        _sleep(_CMD_POLL_INTERVAL)
-        waited += _CMD_POLL_INTERVAL
+        interval = max(1.0, float(poll_secs))
+        _sleep(interval)
+        waited += interval
 
 
 def build_port_forward_argv(
@@ -272,6 +273,44 @@ def session_manager_plugin_installed() -> bool:
     return shutil.which(resolve_aws_tool_bin(_SESSION_MANAGER_PLUGIN)) is not None
 
 
+def session_manager_plugin_left_off() -> Optional[AwsToolLeftOff]:
+    """The accepted plugin that the ``aws`` and ``ssh`` children cannot find by name, or None.
+
+    :func:`session_manager_plugin_installed` answers only whether the provenance check
+    accepted a file. A child looks the plugin up by name on the PATH the deploy
+    engine gives it, which leaves out a fallback dir the directory check refuses or
+    that holds another refused tool, so an accepted plugin there is still not found.
+    This reports that case and changes nothing about what is accepted, offered or
+    started: the checks that turn Launch on and start a connect read
+    :func:`session_manager_plugin_installed` as before.
+    """
+    return aws_tool_left_off(_SESSION_MANAGER_PLUGIN)
+
+
+def left_off_step(folder: str) -> str:
+    """What the administrator changes about *folder*, a plugin folder left off the child
+    PATH, as the words after "ask the administrator ... to": no command, since changing
+    the folder's owner or mode is the administrator's call."""
+    # The strict policy refuses on root alone changing a file and on links, never on other accounts.
+    if github_runner.strict_provider_bins():
+        return (
+            f"make {folder}, every folder above it and the aws and session-manager-plugin in "
+            "it changeable only by root, with no symbolic links."
+        )
+    return f"stop other accounts from changing {folder} and the programs in it."
+
+
+def session_manager_plugin_left_off_message(left_off: AwsToolLeftOff) -> str:
+    """The sentence for *left_off*: the administrator's step, the failure, the check's reason."""
+    step = left_off_step(f"the folder {left_off.directory}")
+    return (
+        f"Ask the administrator of the computer that runs the gateway to {step} Until then, "
+        "Session Manager connects fail: the aws and ssh programs the gateway starts never "
+        f"look in that folder for session-manager-plugin at {left_off.path}, because the "
+        f"gateway leaves it off their PATH. What the folder check found: {left_off.reason}."
+    )
+
+
 @dataclass(frozen=True)
 class PluginRefusal:
     """A Session Manager plugin (or ``aws`` CLI) that is installed but failed the provenance check.
@@ -284,6 +323,14 @@ class PluginRefusal:
     (see :data:`_REFUSAL_CODES`), "" for a reason no code covers. For an
     ``other_owner`` refusal, ``owner_uid`` is the owning account's uid and
     ``owner`` its login name on this host, "" when it has none.
+
+    ``refused_components`` lists every file and folder the check refuses on the
+    way to the candidate as ``(path, reason)``, in the order the check reads them,
+    so the first is the one ``reason`` names. Empty unless ``reason`` is a
+    third-account ownership refusal from that walk (see :func:`_refused_components`).
+
+    ``other_copies`` lists the other candidates the same walk refused, as
+    ``(path, reason)`` in the order the resolver found them.
     """
 
     path: str
@@ -292,6 +339,8 @@ class PluginRefusal:
     code: str = ""
     owner: str = ""
     owner_uid: Optional[int] = None
+    refused_components: tuple[tuple[str, str], ...] = ()
+    other_copies: tuple[tuple[str, str], ...] = ()
 
 
 def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
@@ -299,14 +348,15 @@ def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
 
     None when the resolver accepted a plugin, and None when it found none at all
     (the "not installed" case, whose remedy is the install command). Otherwise the
-    first refused candidate with a known fix, else the first refused candidate:
-    reporting that as "not installed" would send the user
-    to an install command that reinstalls the same refused file.
+    first refused candidate with a known fix, else the refused link AWS's install
+    puts in ``/usr/local/bin`` (:data:`_AWS_PKG_PLUGIN_LINK`), else the first
+    refused candidate: reporting that as "not installed" would send the user to an
+    install command that reinstalls the same refused file.
 
     Reads the same walk :func:`session_manager_plugin_installed` performs and
     changes nothing about what is accepted.
     """
-    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy)
+    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy, list_components=True)
 
 
 def aws_cli_refusal() -> Optional[PluginRefusal]:
@@ -317,20 +367,25 @@ def aws_cli_refusal() -> Optional[PluginRefusal]:
     puts the same refused file back. ``remedy_command`` is always "": the ownership
     command is known to clear a refusal only inside AWS's plugin install tree.
     """
-    return _tool_refusal("aws", lambda _candidate, _reason: "")
+    return _tool_refusal("aws", lambda _candidate, _reason: "", list_components=True)
 
 
-def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[PluginRefusal]:
+def _tool_refusal(
+    name: str, remedy_for: Callable[[str, str], str], *, list_components: bool = False
+) -> Optional[PluginRefusal]:
     """The candidate for *name* to report, or None (accepted or absent): the first
-    refused one *remedy_for* has a fix for, else the first refused one."""
+    refused one *remedy_for* has a fix for, else AWS's plugin link, else the first
+    refused one. With *list_components*, it carries every component the check
+    refuses on its way and the other refused candidates."""
     resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
     if os.path.isabs(resolved) or not refusals:
         return None
-    # Prefer a candidate with a known fix: with a refused copy in an earlier
-    # install dir (a second account's Homebrew), reporting that one would hide
-    # the command that clears the copy AWS's installer put in a later dir.
+    # Prefer the link AWS's install puts in a later dir over a refused copy in an
+    # earlier one (a second account's Homebrew): an install puts that link back, and
+    # once its refusal is cleared the resolver uses it.
     remedies = [(r, remedy_for(r.path, r.reason)) for r in refusals]
-    first, remedy = next(((r, m) for r, m in remedies if m), remedies[0])
+    aws_link = next(((r, m) for r, m in remedies if _is_aws_pkg_link(r.path)), remedies[0])
+    first, remedy = next(((r, m) for r, m in remedies if m), aws_link)
     code, owner_uid = _classify_refusal(first.reason)
     # With a remedy, name the resolved file: the candidate is often a link from a
     # bin directory, and the command targets the folder the real file sits in.
@@ -341,7 +396,81 @@ def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[
         code=code,
         owner=_account_name(owner_uid) if owner_uid is not None else "",
         owner_uid=owner_uid,
+        # Walked from the resolver's own candidate, so the bin folder holding the
+        # link is read too, not only the folders of the file it points at.
+        refused_components=(
+            _refused_components(first.path, first.reason) if list_components else ()
+        ),
+        other_copies=(
+            tuple((r.path, r.reason) for r in refusals if r is not first) if list_components else ()
+        ),
     )
+
+
+def _refused_components(candidate: str, reason: str) -> tuple[tuple[str, str], ...]:
+    """Every file and folder on the way to *candidate* the provenance check refuses.
+
+    The check stops at the first component it refuses, so a user who clears that
+    one meets the next on the next try. This asks the check's own per-component
+    rule (:func:`github_runner.check_provider_path_component`, relaxed policy) about
+    every component the check's walk reads, in the check's order: the file, then
+    its folders from the root. It changes nothing about what is accepted.
+
+    Only when *reason* is that rule's third-account ownership refusal (code
+    ``other_owner``). Every other refusal lists nothing, as when the walk cannot
+    be read: the root-gateway, Windows and strict-policy refusals come before
+    that walk or from another one, and a world-writable component stays on the
+    one-reason message.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or _classify_refusal(reason)[0] != "other_owner":
+        return ()
+    walk = platform_compat.traversed_components_and_links(candidate)
+    if walk is None:
+        return ()
+    components = walk[0]
+    labelled = [(components[-1], "executable")]
+    labelled += [(parent, "executable parent") for parent in components[:-1]]
+    refused: list[tuple[str, str]] = []
+    for component, label in labelled:
+        try:
+            github_runner.check_provider_path_component(
+                component, label=label, uid=geteuid(), strict=False
+            )
+        except ValueError as exc:
+            # A link target's folder names are printed: one line, no live controls.
+            refused.append((terminal_safe.safe_terminal_line(str(component)), str(exc)))
+    return tuple(refused)
+
+
+def refused_components_to_name(refusal: PluginRefusal) -> tuple[tuple[str, str], ...]:
+    """``refusal.refused_components``, or () when the only one is the path the
+    refusal already shows with that reason. A folder's reason has no path, and a
+    link shown in place of the file it points at names neither, so those are named."""
+    components = refusal.refused_components
+    if components == ((refusal.path, refusal.reason),):
+        return ()
+    return components
+
+
+def _refused_list(refusal: PluginRefusal) -> str:
+    """One sentence naming every refused component with its path, or ""."""
+    named = "; ".join(f"{path}: {reason}" for path, reason in refused_components_to_name(refusal))
+    return f" The ownership check refuses each of these: {named}." if named else ""
+
+
+def refused_components_sentence(candidate: str, reason: str) -> str:
+    """:func:`_refused_list` for a refusal known only by *candidate* and *reason*."""
+    components = _refused_components(candidate, reason)
+    return _refused_list(PluginRefusal(candidate, reason, "", refused_components=components))
+
+
+def _other_copies(refusal: PluginRefusal) -> str:
+    """One sentence naming the other refused copies with their reasons, or ""."""
+    if not refusal.other_copies:
+        return ""
+    named = "; ".join(f"{path}: {reason}" for path, reason in refusal.other_copies)
+    return f" The check also refuses: {named}."
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording
@@ -405,43 +534,75 @@ def _account_name(uid: int) -> str:
 _AWS_PKG_PLUGIN_PREFIX = os.path.join(os.sep, "usr", "local", "sessionmanagerplugin")
 
 
-def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
-    """``sudo chown -R root:<group> <prefix>`` when a third account owns AWS's install tree.
+#: The link into that tree that Kiro Crew's own install and AWS's Linux packages
+#: create. A Homebrew cask's link into the same tree sits in the brew prefix instead.
+_AWS_PKG_PLUGIN_LINK = os.path.join(os.sep, "usr", "local", "bin", _SESSION_MANAGER_PLUGIN)
 
-    Offered only when *reason* is the provenance check's third-account ownership
-    refusal (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a
-    root-owned tree clears: a root gateway, the strict policy and a world-writable
-    component are refused for reasons ``chown`` does not touch), the candidate
-    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some
-    directory or file on the way from that prefix to the binary is owned by an
-    account that is neither root nor the gateway user: exactly the state a stock
-    AWS ``.pkg`` install leaves, and one that making the tree root-owned clears.
-    Anything else returns "" and the caller shows only the reason, rather than a
-    command that would not fix it.
+
+def _inside_aws_pkg_tree(path: str) -> bool:
+    """True when *path* resolves to a file inside :data:`_AWS_PKG_PLUGIN_PREFIX`."""
+    try:
+        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+        real = Path(os.path.realpath(path))
+    except OSError:
+        return False
+    return prefix in real.parents
+
+
+def _is_aws_pkg_link(path: str) -> bool:
+    """True when *path* is :data:`_AWS_PKG_PLUGIN_LINK` and resolves into AWS's tree."""
+    return path == _AWS_PKG_PLUGIN_LINK and _inside_aws_pkg_tree(path)
+
+
+def _aws_tree_other_owned(candidate: str, reason: str) -> bool:
+    """True when a third account owns part of AWS's install tree that *candidate* resolves into.
+
+    That is: *reason* is the provenance check's third-account ownership refusal
+    (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a root-owned
+    tree clears: a root gateway, the strict policy and a world-writable component
+    are refused for reasons ``chown`` does not touch), the candidate resolves
+    inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some directory or file on the way
+    from that prefix to the binary is owned by an account that is neither root
+    nor the gateway user: exactly the state a stock AWS ``.pkg`` install leaves.
     """
     if _classify_refusal(reason)[0] != "other_owner":
-        return ""
+        return False
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
-        return ""
+        return False
     try:
         prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
         real = Path(os.path.realpath(candidate))
     except OSError:
-        return ""
+        return False
     if prefix not in real.parents:
-        return ""
+        return False
     allowed = {0, geteuid()}
     chain = [prefix, *[p for p in reversed(real.parents) if prefix in p.parents], real]
-    for component in chain:
-        try:
-            owner = component.stat().st_uid
-        except OSError:
+    try:
+        return any(component.stat().st_uid not in allowed for component in chain)
+    except OSError:
+        return False
+
+
+def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
+    """``sudo chown -R root:<group> <prefix>`` when that alone clears the refusal.
+
+    Offered for :func:`_aws_tree_other_owned` only when every file and folder the
+    check refuses on the way (:func:`_refused_components`) is the prefix or inside
+    it, refused for its owner: a folder outside it, such as the ``/usr/local/bin``
+    that holds the link, stays refused after the command. Anything else returns ""
+    and the caller shows the step instead, rather than a command that would not fix it.
+    """
+    if not _aws_tree_other_owned(candidate, reason):
+        return ""
+    prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+    for path, why in _refused_components(candidate, reason):
+        inside = Path(path) == prefix or prefix in Path(path).parents
+        if not inside or _classify_refusal(why)[0] != "other_owner":
             return ""
-        if owner not in allowed:
-            group = "wheel" if platform.system() == "Darwin" else "root"
-            return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
-    return ""
+    group = "wheel" if platform.system() == "Darwin" else "root"
+    return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
 
 
 _CLI_CONNECT_RETRY = "rerun `kirocrew cloud connect`"
@@ -463,7 +624,10 @@ def session_manager_plugin_install_hint(retry: str = _CLI_CONNECT_RETRY) -> str:
 #: The next step for a refused ``aws`` CLI or plugin with no fix command, by
 #: refusal code. A root gateway and the strict policy are not cleared by an
 #: ownership change, and another account's file must not be made trusted: the
-#: step for it is a copy from AWS, in folders only root or this account own.
+#: step for it is a copy from AWS, in folders only root or this account own. A
+#: file any account can change may have been changed, so it must not be made to
+#: pass either: it is uninstalled before its folders are secured, and installed
+#: again after.
 REFUSAL_NEXT_STEP = {
     "other_owner": (
         "Install a copy with AWS's own installer, then rerun. That copy runs only if "
@@ -471,10 +635,22 @@ REFUSAL_NEXT_STEP = {
         "runs as. If a folder such as /usr/local/bin belongs to the other account, an "
         "administrator must make root its owner first (see the Remote Crew on EC2 guide)."
     ),
+    "world_writable": (
+        "Uninstall it, have an administrator remove other accounts' write access from "
+        "the folders above it after looking at what they hold (see the Remote Crew on "
+        "EC2 guide), then install it again with AWS's own installer and rerun. Do not "
+        "make it pass by changing its permissions: any account on this computer can "
+        "change it or a folder above it, and it may have been changed since it was "
+        "installed. A copy runs only if it and every folder above it belong to root or "
+        "to the account the gateway runs as, and neither it nor a folder above it is "
+        "writable by every account, except a folder with the sticky bit."
+    ),
     "root_gateway": "Start the gateway from a regular account instead of root, then rerun.",
     "strict_policy": (
-        "Install it where only root can change the file and its folders, at a path "
-        "with no symbolic links, then rerun."
+        "Under the strict check, a program in /usr/local/bin is used only if its path there "
+        "goes through no symbolic link, and only root can change it and every folder above "
+        "it. An administrator of the computer that runs the gateway has to set that up; then "
+        "rerun."
     ),
     "": "Fix the file's ownership or permissions so the check passes, then rerun.",
 }
@@ -485,16 +661,17 @@ def session_manager_plugin_unavailable_message(retry: str = _CLI_CONNECT_RETRY) 
 
     A plugin that is installed but refused by the provenance check is not "not
     installed", and the install hint would hide the reason. The message then
-    names the file, the check's reason and, when one is known, the command that
-    clears it. Changes nothing about what is accepted. *retry* goes to the
-    install hint.
+    names the file, the check's reason, for an ownership refusal every file and
+    folder the check refuses on the way and, when one is known, the command that
+    clears it.
+    Changes nothing about what is accepted. *retry* goes to the install hint.
     """
     refusal = session_manager_plugin_refusal()
     if refusal is None:
         return session_manager_plugin_install_hint(retry)
     message = (
         f"session-manager-plugin is installed at {refusal.path} but was refused: "
-        f"{refusal.reason}."
+        f"{refusal.reason}.{_refused_list(refusal)}{_other_copies(refusal)}"
     )
     if refusal.remedy_command:
         # Making the tree root-owned turns whatever binary is in it into an
@@ -515,15 +692,31 @@ def refusal_next_step(reason: str) -> str:
 
 
 def reinstall_cannot_clear_refusal() -> bool:
-    """True when the refused plugin sits in AWS's own install tree with a known fix.
+    """True when a plugin refused inside AWS's install tree gets no install over it.
 
-    That is the one refusal reinstalling cannot clear: the installer rewrites the
-    same file and leaves its ownership as it was. A refused copy elsewhere (a
-    second account's Homebrew) can still be shadowed by a fresh AWS install, so
-    the install offer stays for it.
+    Three refusals there: one with a known fix, which reinstalling cannot clear
+    (the installer rewrites the same file and leaves its ownership as it was);
+    one because any account can change the file or a folder above it, whose step
+    is to uninstall it first, and whether a reinstall of the same version
+    rewrites the file and its mode is not known (``dnf install`` of an installed
+    version does nothing); and any refusal of :data:`_AWS_PKG_PLUGIN_LINK`, which
+    the install puts back in the same folder. A refused copy elsewhere (a
+    second account's Homebrew, or its link into AWS's tree) can still be
+    shadowed by a fresh AWS install, so the install offer stays for it, except
+    a link into a tree a third account owns (:func:`_aws_tree_other_owned`).
     """
     refusal = session_manager_plugin_refusal()
-    return refusal is not None and bool(refusal.remedy_command)
+    return refusal is not None and _install_cannot_clear(refusal)
+
+
+def _install_cannot_clear(refusal: PluginRefusal) -> bool:
+    """The rule of :func:`reinstall_cannot_clear_refusal`, for *refusal*."""
+    if refusal.remedy_command or _is_aws_pkg_link(refusal.path):
+        return True
+    # Also when the ownership command is held back for a refused folder outside the tree.
+    if _aws_tree_other_owned(refusal.path, refusal.reason):
+        return True
+    return refusal.code == "world_writable" and _inside_aws_pkg_tree(refusal.path)
 
 
 def session_manager_plugin_install_command() -> str:
@@ -590,6 +783,9 @@ def session_manager_plugin_next_step(rerun: str) -> list[str]:
     if refusal is not None and refusal.remedy_command:
         # A reinstall rewrites the same refused file; only its fix command clears it.
         return [f"Run this command, then rerun `{rerun}`:", f"  {refusal.remedy_command}"]
+    if refusal is not None and _install_cannot_clear(refusal):
+        # The install left a copy a second install cannot clear: no install command.
+        return [f"Clear the plugin's refusal, then rerun `{rerun}`."]
     command = session_manager_plugin_install_command()
     if not command:
         return [
@@ -606,8 +802,8 @@ def install_session_manager_plugin() -> PluginInstallResult:
     if session_manager_plugin_installed():
         return PluginInstallResult(ok=True, message="session-manager-plugin already installed")
     if reinstall_cannot_clear_refusal():
-        # Refused inside AWS's own install tree: the installer rewrites that same
-        # file without fixing its ownership.
+        # Refused inside AWS's own install tree in a way an install over it does not
+        # clear, or may not: the message names the step that does.
         return PluginInstallResult(ok=False, message=session_manager_plugin_unavailable_message())
 
     import tempfile
@@ -673,29 +869,29 @@ def open_port_forward(
 ) -> subprocess.Popen:
     """Spawn a background SSM port-forward. Returns the live child process.
 
-    *target* is an EC2/SSM-managed instance id, which is what both callers here
-    pass: the dashboard tunnel and the device-code callback tunnel. The Fargate
-    lane shares :func:`build_port_forward_argv` but not this function -- the
+    *target* is an EC2/SSM-managed instance id, which is what all three callers
+    here pass: the dashboard tunnel, the device-code callback tunnel and the
+    token hand-over's short forward (``ssm_handout.take``). The Fargate lane
+    shares :func:`build_port_forward_argv` but not this function -- the
     instances layer spawns and supervises its own child, whose stdio and teardown
     are documented where that child lives rather than described from here. Only
-    one thing is claimed about the pair, and a test pins it: the human-action gate
-    below is reached from this function alone, so it covers these two tunnels and
-    no Fargate forward.
+    one thing is claimed about the three, and a test pins it: the human-action
+    gate below is reached from this function alone, so it covers these forwards
+    and no Fargate forward.
 
     The caller owns the process (terminate it to close the tunnel). Not routed
     through :func:`cloud.aws.run_aws` because the session streams for its whole
     lifetime rather than returning captured output.
 
     stderr goes to DEVNULL. stdout goes to DEVNULL too UNLESS *capture_stdout*,
-    in which case it is piped AND drained concurrently from spawn by a daemon
-    thread into a bounded buffer on the returned process (``stdout_buf``). The
-    bare PIPE alone would deadlock the tunnel — the plugin logs a line per
-    connection and a pipe nobody reads blocks the writer once the OS buffer fills
-    — so the capture is only safe BECAUSE the drain runs for the child's whole
-    life, exactly as the instances-layer forward does. The notice the plugin
-    prints when a forward is closed goes to stdout, so capturing it lets a caller
-    name the cause instead of reporting a bare exit code. Tunnel liveness is
-    still verified via :func:`wait_for_local_port`, never by parsing output.
+    in which case it is piped AND drained from spawn for the child's whole life
+    (:mod:`~kiro_crew.cloud.ssm_forward_stdout`): the plugin logs a line per
+    connection, and a pipe nobody reads blocks the writer once the OS buffer
+    fills. The drain keeps the notice the plugin prints when a forward is closed,
+    so a caller can name the cause instead of a bare exit code, and records when
+    the plugin reports that it opened *local_port* (``port_opened``): the plugin
+    binds only after its session handshake, so until then a listener on the port
+    may be another process's.
 
     The child gets :func:`~kiro_crew.deploy.engine.aws_spawn_env` rather than a
     bare inherited env: the ``aws`` head is resolved absolutely, but the CLI then
@@ -728,8 +924,10 @@ def open_port_forward(
     # ``os.getpgid`` of the reaped pid names nothing.
     with contextlib.suppress(AttributeError):  # a Popen stand-in without a __dict__
         proc.ssm_pgid = _spawned_group(proc)  # type: ignore[attr-defined]
+        proc.ssm_start_time = _spawned_start_time(proc)  # type: ignore[attr-defined]
+        proc.ssm_local_port = local_port  # type: ignore[attr-defined]
     if capture_stdout:
-        _start_stdout_drain(proc)
+        start_stdout_drain(proc, local_port)
     return proc
 
 
@@ -749,45 +947,17 @@ def _spawned_group(proc: subprocess.Popen) -> Optional[int]:
     return pid if platform_compat.pgroup_of(pid) == pid else None
 
 
-def _start_stdout_drain(proc: subprocess.Popen) -> None:
-    """Drain *proc*'s piped stdout for its whole life into a bounded buffer.
+def _spawned_start_time(proc: subprocess.Popen) -> Optional[str]:
+    """The creation identity of a just-spawned forward's wrapper, or ``None``.
 
-    Attaches a ``stdout_buf`` attribute (``list[str]`` holding at most one entry,
-    the most recent ``_MAX_FORWARD_STDOUT`` characters) that a close-reason reader
-    can inspect after the child exits, and a ``stdout_drain`` attribute holding
-    the daemon thread so a reader can join it once the child has exited (the pipe
-    reaches EOF and the drain returns) rather than guess at a wait. A daemon
-    thread reads so the OS pipe buffer never fills — the deadlock the DEVNULL
-    default avoids — and because it is a daemon it never keeps the interpreter
-    alive. Decoding is lossy-by-design (``"replace"``): a split multi-byte
-    sequence must not raise in a thread whose failure nobody observes.
+    Windows only: it is the identity :func:`_reap_windows_survivors` pins to drain
+    the wrapper's descendants once the wrapper has exited, when ``taskkill /T``
+    cannot walk them. POSIX records the group instead.
     """
-    stdout = proc.stdout
-    if stdout is None:  # pragma: no cover - PIPE was requested
-        return
-    buf: list[str] = [""]
-    # Expose the shared buffer on the process so a later reader (see
-    # cloud.connect._port_forward_error) can pull the captured notice out.
-    proc.stdout_buf = buf  # type: ignore[attr-defined]
-
-    def _drain() -> None:
-        try:
-            while True:
-                chunk = stdout.read(_FORWARD_STDOUT_READ_CHUNK)
-                if not chunk:
-                    return
-                buf[0] = (buf[0] + chunk.decode("utf-8", "replace"))[-_MAX_FORWARD_STDOUT:]
-        except Exception:  # noqa: BLE001 - a background drain must never raise
-            return
-        finally:
-            with contextlib.suppress(Exception):
-                stdout.close()
-
-    thread = threading.Thread(target=_drain, name="ssm-forward-stdout-drain", daemon=True)
-    # Expose the thread so a reader can join it once the child has exited (EOF on
-    # the pipe ends the drain), rather than guessing at how long it needs.
-    proc.stdout_drain = thread  # type: ignore[attr-defined]
-    thread.start()
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1:
+        return None
+    return platform_compat.process_start_time(pid)
 
 
 def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
@@ -817,13 +987,19 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
     (``ssm_pgid``, see :func:`open_port_forward`) is what gets signalled, and
     any member it still has after the wrapper is gone is sent SIGTERM, then
     SIGKILL, each followed by a bounded wait for the group to empty. Only that
-    one group is signalled, so another forward's plugin is never touched.
+    one group is signalled, so another forward's plugin is never touched. On
+    Windows ``taskkill /T`` cannot walk a tree whose root has exited, so every
+    teardown ends with :func:`_reap_windows_survivors`, which drains what the
+    exited wrapper still anchors through the creation time recorded at spawn
+    (``ssm_start_time``). It also runs after a tree kill that succeeded, since
+    the wrapper can exit between ``poll()`` and ``taskkill``.
     """
     if proc is None:
         return
     pgid = _recorded_group(proc)
     if proc.poll() is not None:
         _reap_group_survivors(pgid, term_sent=False)
+        _reap_windows_survivors(proc)
         return
     group_term_sent = False
 
@@ -837,9 +1013,9 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
             group_term_sent = group_term_sent or sig == platform_compat.SIGTERM
             return True
         try:
-            os.killpg(os.getpgid(proc.pid), sig)
-            return True
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
+            group = platform_compat.pgroup_of(proc.pid)
+            return group is not None and platform_compat.kill_process_group(group, sig)
+        except (OSError, AttributeError, ValueError):
             return False
 
     def _kill_tree_windows() -> bool:
@@ -888,6 +1064,7 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
 
     if os.name == "nt":
         if _kill_tree_windows():
+            _reap_windows_survivors(proc)
             return
         # Fall through: better a parent-only kill than nothing.
 
@@ -912,6 +1089,34 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
         with contextlib.suppress(Exception):
             proc.wait(timeout=5)
     _reap_group_survivors(pgid, term_sent=group_term_sent)
+    _reap_windows_survivors(proc)
+
+
+def _reap_windows_survivors(proc: subprocess.Popen) -> None:
+    """End what an exited wrapper left running, on Windows.
+
+    The drain is :func:`platform_compat.kill_process_tree_pinned` against the
+    wrapper's creation time recorded at spawn: it opens the exited wrapper's
+    process object, which *proc* still holds, ends the descendants it anchors and
+    confirms their exit. When the identity was unreadable at spawn, cannot be
+    pinned, or the drain does not complete, one WARNING names the forwarded port
+    the plugin may still hold. One without the spawn record is left alone.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1 or not hasattr(proc, "ssm_start_time"):
+        return
+    token = proc.ssm_start_time
+    drained = False
+    if isinstance(token, str) and token:
+        with contextlib.suppress(OSError):
+            drained = platform_compat.kill_process_tree_pinned(pid, token, platform_compat.SIGKILL)
+    if not drained:
+        logger.warning(
+            "session-manager-plugin under aws wrapper pid %d could not be ended or"
+            " identified; forwarded port %s may still be held",
+            pid,
+            getattr(proc, "ssm_local_port", "unknown"),
+        )
 
 
 def _recorded_group(proc: subprocess.Popen) -> Optional[int]:
@@ -969,13 +1174,66 @@ def port_is_free(port: int, host: str = "127.0.0.1") -> bool:
     the SSM child will fail to bind, but a probe against the port would still
     succeed against that foreign listener — so we must refuse before minting a
     token or spawning, rather than send the dashboard JWT to a stranger.
-    """
-    import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    The socket family follows *host* (``AF_INET6`` for an address with a
+    ``:``), so ``host="::1"`` probes the IPv6 loopback. A host with no IPv6
+    stack has nothing listening there, so it reads as free.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as exc:
+        if family == socket.AF_INET6 and exc.errno in _NO_IPV6_ERRNOS:
+            return True
+        raise
+    with sock:
         sock.settimeout(1.0)
         # connect_ex == 0 means something already accepted -> port is occupied.
         return sock.connect_ex((host, port)) != 0
+
+
+#: Errnos that mean this host has no usable IPv6 loopback, so nothing can
+#: listen on ``[::1]`` and there is nothing to guard there.
+#: Windows reports the WSA spellings of the same errors.
+_NO_IPV6_ERRNOS = frozenset(
+    code
+    for name in ("EAFNOSUPPORT", "EPROTONOSUPPORT", "EADDRNOTAVAIL")
+    for code in (getattr(errno, name, None), getattr(errno, "WSA" + name, None))
+    if code is not None
+)
+
+
+def hold_loopback_port(port: int, host: str = "::1") -> socket.socket | None:
+    """Bind *host*:*port* WITHOUT listening, so no other process can bind it.
+
+    The sign-in callback URL says ``localhost``, which a client may try on
+    ``[::1]`` before ``127.0.0.1``, while the SSM tunnel binds IPv4 only. This
+    hold keeps a stranger off ``[::1]`` at that port. It never listens, so a
+    client that tries ``[::1]`` first is refused and falls back to IPv4.
+
+    Returns the bound socket (the caller closes it), or ``None`` when the host
+    has no IPv6 loopback. Raises ``OSError`` (``EADDRINUSE``) when another
+    process already holds the address.
+    """
+    try:
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as exc:
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    try:
+        # No SO_REUSEADDR: without it on both sockets, nobody can bind beside us.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:  # Windows: stop a SO_REUSEADDR bind taking it
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((host, port))
+    except OSError as exc:
+        sock.close()
+        if exc.errno in _NO_IPV6_ERRNOS:
+            return None
+        raise
+    return sock
 
 
 def wait_for_local_port(
@@ -983,23 +1241,29 @@ def wait_for_local_port(
     host: str = "127.0.0.1",
     timeout: float = 30.0,
     proc: Optional[subprocess.Popen] = None,
+    *,
+    opened: Optional[threading.Event] = None,
 ) -> bool:
     """Poll until ``host:port`` accepts a TCP connection (tunnel is up).
 
     When ``proc`` is given, stop early if the child has exited: a listener that
     only appears after the SSM port-forward died is not our tunnel, and
     returning true for it would expose the dashboard token to that process.
-    """
-    import socket
 
+    When ``opened`` is given, the port is probed only once it is set. A forward's
+    plugin binds its port after its session handshake, so until it reports the
+    port open (:func:`~kiro_crew.cloud.ssm_forward_stdout.port_opened`), a
+    listener answering there may be another process's, even while the child runs.
+    """
     deadline_iters = int(timeout / 0.5)
     for _ in range(max(1, deadline_iters)):
         if proc is not None and proc.poll() is not None:
             return False  # the SSM child exited — any listener here is not ours
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(1.0)
-            if sock.connect_ex((host, port)) == 0:
-                return True
+        if opened is None or opened.is_set():
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(1.0)
+                if sock.connect_ex((host, port)) == 0:
+                    return True
         _sleep(0.5)
     return False
 
@@ -1051,107 +1315,85 @@ def instance_is_managed(instance_id: str, profile: str = "", region: str = "") -
     return managed_node_ping_status(instance_id, profile, region) == "Online"
 
 
-@dataclass
-class TaskExecReadiness:
-    """Whether an ECS task can accept an SSM session, and why not when it cannot."""
+def resolve_ssm_target(kind: str, name: str, profile: str = "", region: str = "") -> str:
+    """The instance id an ``asg:``/``param:`` ``ssm_target`` names now, from one read.
 
-    ready: bool
-    reason: str = ""
-
-
-#: Cap on how much AWS stderr is quoted into a readiness reason. The tail is
-#: operator-facing diagnostics rather than anything parsed, and an unbounded one
-#: pastes a page of CLI output into a single error line.
-_MAX_AWS_ERROR_CHARS = 200
-
-
-def task_exec_readiness(
-    cluster: str, task_id: str, profile: str = "", region: str = ""
-) -> TaskExecReadiness:
-    """Whether *task_id* in *cluster* is ready for an SSM port-forward.
-
-    The Fargate sibling of :func:`instance_is_managed`, and it exists for the same
-    reason: without it the tunnel simply fails to open and the message says
-    nothing about which prerequisite is missing. AWS exposes exactly the two
-    observables that distinguish the causes, so this reads both.
-
-    ``enableExecuteCommand`` false is TERMINAL for that task's life. ECS cannot
-    turn the channel on for a running task, so the remedy is teardown and relaunch,
-    and the message says exactly that instead of inviting a retry that would repeat
-    forever. The distinction lives in the MESSAGE because that is the only place
-    anything acts on it: this module's Fargate consumer surfaces a reason string,
-    and a structured ``recoverable`` flag was removed rather than kept unread,
-    because a field whose presence implies a caller branches on it asserts a
-    guarantee no code delivers.
-
-    The execute-command managed agent not ``RUNNING`` invites a retry instead,
-    because it is usually still starting -- but it is also what a
-    PrivateLink-only VPC looks like, where the subnets can reach the container
-    registry (so the task pulls its image and reaches RUNNING) and cannot reach
-    ``ssmmessages`` (so the agent never comes up). The message names that
-    possibility, because it is otherwise invisible: nothing else in a healthy
-    task's state points at it.
+    *kind* and *name* are what :func:`~kiro_crew.instances.validation.split_ssm_resolver`
+    returns. ``asg`` reads the group (``autoscaling:DescribeAutoScalingGroups``) and
+    takes its one ``InService`` instance; ``param`` reads the parameter's value
+    (``ssm:GetParameter``, never decrypted). Both are read-only, and the answer is
+    never stored. Raises :class:`SsmTargetUnresolvedError` when the read fails or
+    does not name exactly one EC2 or managed-instance id. The message never quotes a
+    parameter's value: whatever the row points at is printed back nowhere.
     """
-    rc, out, err = aws.run_aws(
-        [
-            "ecs",
-            "describe-tasks",
-            "--cluster",
-            cluster,
-            "--tasks",
-            task_id,
-            "--query",
-            "tasks[0].[enableExecuteCommand,containers[0].managedAgents[?name=="
-            "`ExecuteCommandAgent`].lastStatus|[0]]",
-            "--output",
-            "text",
-        ],
-        profile,
-        region,
-    )
-    if rc != 0:
-        # !r-quoted and capped, unlike instance_is_managed, which discards stderr
-        # entirely. AWS names the full caller ARN on an AccessDenied, and the repr
-        # turns an ESC or a newline in the tail into a literal rather than
-        # something a terminal acts on.
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"could not describe task {task_id} in cluster {cluster}: "
+    if kind == "asg":
+        rc, out, err = aws.run_aws(
+            [
+                "autoscaling",
+                "describe-auto-scaling-groups",
+                "--auto-scaling-group-names",
+                name,
+                "--query",
+                "AutoScalingGroups[0].Instances[?LifecycleState==`InService`].InstanceId",
+                "--output",
+                "json",
+            ],
+            profile,
+            region,
+        )
+        if rc != 0:
+            raise SsmTargetUnresolvedError(
+                f"could not read Auto Scaling group {name!r}: "
                 f"{err.strip()[:_MAX_AWS_ERROR_CHARS]!r}"
-            ),
+            )
+        # An unknown group is an empty group list, whose [0] the CLI prints as null.
+        if out.strip() == "null":
+            raise SsmTargetUnresolvedError(
+                f"there is no Auto Scaling group named {name!r} in this AWS account and region"
+            )
+        try:
+            ids = json.loads(out)
+        except ValueError:
+            ids = None
+        if not isinstance(ids, list):
+            raise SsmTargetUnresolvedError(
+                f"could not read the instances of Auto Scaling group {name!r}"
+            )
+        if len(ids) != 1:
+            # Several is what a rolling replacement looks like for a moment: the
+            # forward is not built until one is left, rather than built to a guess.
+            raise SsmTargetUnresolvedError(
+                f"Auto Scaling group {name!r} has {len(ids)} InService instances; "
+                f"this crew connects to the group once it has exactly one"
+            )
+        target = ids[0] if isinstance(ids[0], str) else ""
+        source = f"Auto Scaling group {name!r}"
+    else:
+        rc, out, err = aws.run_aws(
+            [
+                "ssm",
+                "get-parameter",
+                "--name",
+                name,
+                "--query",
+                "Parameter.Value",
+                "--output",
+                "text",
+            ],
+            profile,
+            region,
         )
-    fields = out.split()
-    if len(fields) < 2:
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"task {task_id} was not found in cluster {cluster}, or it has stopped. "
-                f"Check `kirocrew cloud status`."
-            ),
+        if rc != 0:
+            raise SsmTargetUnresolvedError(
+                f"could not read SSM parameter {name!r}: {err.strip()[:_MAX_AWS_ERROR_CHARS]!r}"
+            )
+        target = out.strip()
+        source = f"SSM parameter {name!r}"
+    if not ssm_target_matches(target) or split_ecs_target(target) is not None:
+        raise SsmTargetUnresolvedError(
+            f"{source} does not name an EC2 instance id (i-...) or managed-instance id (mi-...)"
         )
-    exec_enabled, agent_status = fields[0], fields[1]
-    if exec_enabled.lower() != "true":
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"task {task_id} was launched without the execute-command channel, so no "
-                f"SSM session can reach it. ECS cannot enable it on a running task: tear "
-                f"this crew down and launch it again."
-            ),
-        )
-    if agent_status != "RUNNING":
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"the execute-command agent in task {task_id} is {agent_status or 'absent'}, "
-                f"not RUNNING. It may still be starting -- retry shortly. If it stays this "
-                f"way, the task's subnets probably cannot reach the `ssmmessages` endpoint: "
-                f"a VPC with registry endpoints but no `ssmmessages` endpoint (and no NAT "
-                f"route) pulls the image and runs the task, but never brings this agent up."
-            ),
-        )
-    return TaskExecReadiness(ready=True)
+    return target
 
 
 # --- small helpers ---------------------------------------------------------
@@ -1213,7 +1455,11 @@ def _session_manager_plugin_install_plan(
         url, sha256 = _plugin_artifact(
             "linux_arm64" if arch == "arm64" else "linux_64bit", package_path.name
         )
-        installer = shutil.which("dnf") or shutil.which("yum")
+        # sudo looks a bare name up through its own secure_path but runs an absolute
+        # path as given, so the path handed to it comes from the fixed system folders,
+        # never from PATH: a dnf in ~/.local/bin would otherwise run as root.
+        trusted_bin = platform_compat.trusted_system_bin
+        installer = trusted_bin("dnf") or trusted_bin("yum")
         if installer:
             commands = [["sudo", installer, "install", "-y", str(package_path)]]
         else:
@@ -1316,8 +1562,50 @@ def _install_error(argv: list[str], err: str) -> str:
     return f"`{command}` failed: {detail}"
 
 
+#: The longest ``--parameters`` value passed on a Windows command line. Windows refuses
+#: a command line over 32,767 characters, and a pod verb's script (the host job inside
+#: it) is longer; above this the parameters go in a file the CLI reads (``file://``).
+#: Linux and macOS take an argument this long, so they pass it inline as before.
+INLINE_PARAMETERS_MAX = 8000
+#: Whether this gateway's command line is the short Windows one.
+SHORT_COMMAND_LINE = os.name == "nt"
+
+
+def _send_command(instance_id: str, wrapped: str, profile: str, region: str) -> Any:
+    """``ssm send-command`` of *wrapped*, its parameters inline or, when too long for a
+    Windows command line, from a file.
+
+    The file is this user's alone (``mkstemp`` in a folder of its own), shown to the
+    sandboxed CLI and deleted once the call returns.
+    """
+    base = [
+        "ssm",
+        "send-command",
+        "--instance-ids",
+        instance_id,
+        "--document-name",
+        "AWS-RunShellScript",
+        "--parameters",
+    ]
+    inline = f"commands={_json_str_list([wrapped])}"
+    if not SHORT_COMMAND_LINE or len(inline) <= INLINE_PARAMETERS_MAX:
+        return aws.checked_json([*base, inline], profile, region, action="ssm:SendCommand")
+    folder = tempfile.mkdtemp(prefix="kchp-ssm-")
+    try:
+        fd, path = tempfile.mkstemp(suffix=".json", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"commands": [wrapped]}, handle)
+        return aws.checked_json(
+            [*base, "file://" + path],
+            profile,
+            region,
+            action="ssm:SendCommand",
+            visible_dirs=(folder,),
+        )
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def _json_str_list(items: list[str]) -> str:
     """Render a JSON array of strings for the --parameters commands=[...] form."""
-    import json
-
     return json.dumps(items)

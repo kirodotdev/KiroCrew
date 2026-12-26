@@ -20,6 +20,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
@@ -31,14 +32,21 @@ from kiro_crew.mcp_discovery_probe_state import (
     _get_probe_timeout,
     _sanitize_probe_error,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
     negotiated_protocol_version,
 )
-from kiro_crew.mcp_discovery_server_info import McpServerInfo
+from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
 from kiro_crew.mcp_grant_kas import kas_grant_observed
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
+
+#: A probe's error for ``headers`` that are not a map of header names to values.
+_HEADERS_NOT_A_MAP_ERROR = (
+    'headers must be an object of header names to values, like {"Authorization": "Bearer ..."}'
+)
 
 
 async def _read_jsonrpc_response(resp: aiohttp.ClientResponse) -> dict:
@@ -338,15 +346,54 @@ async def _runtime_grant_present(
     return None
 
 
-async def _record_grant_presence(server: McpServerInfo) -> None:
-    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+async def _record_crew_custody(server: McpServerInfo) -> bool:
+    """Set the Crew-held sign-in fields when Crew holds *server*'s sign-in; whether it does.
+
+    Read whatever the handshake answered: a server that admits an anonymous
+    handshake and asks for OAuth only on tool calls still has its grant refused
+    by the provider, and only this record says so. A failed read leaves the
+    fields unset and returns False, so it never changes the probe's own result.
+    """
+    try:
+        return await _read_crew_custody(server)
+    except Exception:  # noqa: BLE001 -- a custody read never decides the probe status
+        server.auth_crew_held = False
+        server.auth_grant_present = None
+        server.auth_grant_refused = False
+        # By server NAME only: the url can carry a credential.
+        logger.debug("MCP probe [%s]: Crew sign-in custody not read", server.name, exc_info=True)
+        return False
+
+
+async def _read_crew_custody(server: McpServerInfo) -> bool:
     from kiro_crew.connections import crew_oauth
 
-    if await asyncio.to_thread(crew_oauth.owns, server.name):
-        # Crew serves this server to KAS chats through its proxy, so kiro-cli's
-        # cache and the KAS vault are not where its grant lives.
-        server.auth_crew_held = True
-        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, server.name)
+    # The owner key first: an owner server named for a yielding card's slug also
+    # passes ``owns``, but its grant is not under the slug.
+    key = await asyncio.to_thread(
+        crew_oauth.routed_custom_key,
+        server.name,
+        server.url,
+        server.headers,
+        server.declared_type,
+    )
+    if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
+        key = server.name
+    if not key:
+        return False
+    # Crew serves this server to KAS chats through its proxy, so kiro-cli's
+    # cache and the KAS vault are not where its grant lives.
+    server.auth_crew_held = True
+    server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+    server.auth_grant_refused = await asyncio.to_thread(
+        crew_grant_refused, key, server.auth_grant_present
+    )
+    return True
+
+
+async def _record_grant_presence(server: McpServerInfo) -> None:
+    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+    if await _record_crew_custody(server):
         return
     server.auth_grant_present = await _runtime_grant_present(
         server.url, server.name, has_headers=bool(server.headers)
@@ -358,6 +405,9 @@ async def _probe_remote(
 ) -> McpServerInfo:
     """Probe a remote Streamable HTTP MCP server via POST."""
     server.status = "probing"
+    # Cleared for the reason the stdio probe clears it: the row arrives with the
+    # cached error, and only a failing path below may write one.
+    server.error = ""
     server.probed_at = time.time()
     server.probe_mode = "handshake"
     # Each probe is the sole authority for its own authorization evidence, so it
@@ -368,6 +418,21 @@ async def _probe_remote(
     server.auth_challenge = False
     server.auth_grant_present = None
     server.auth_crew_held = False
+    server.auth_grant_refused = False
+    # ``headers`` maps header names to values. A hand-edited entry can hold a
+    # string such as ``"Authorization: Bearer ..."`` or a list there instead,
+    # and the request below reads it by name, so without this the error would be
+    # Python's own attribute message, which names nothing the person wrote. Not
+    # contacted: the server would be asked without the credential the entry
+    # meant to send. An EMPTY one (``""``, ``[]``, ``null``) declares no headers
+    # and probes like an entry without any, the rule a stdio ``env`` follows.
+    if server.headers and not isinstance(server.headers, Mapping):
+        server.sent_headers, server.resolved_header_values = None, []
+        server.status = "error"
+        server.error = _HEADERS_NOT_A_MAP_ERROR
+        logger.warning("MCP probe failed [%s]: headers is not an object", server.name)
+        _cache_probe(server)
+        return server
     refusal = remote_header_secret_ref_error(server.headers)
     if refusal:
         # Not contacted: the header would reach the server as the literal
@@ -424,7 +489,7 @@ async def _probe_remote(
         # the row because redaction must key on the values that actually left
         # the process (see McpServerInfo.redaction_headers).
         server.sent_headers, server.resolved_header_values = _expand_header_placeholders(
-            server.headers
+            server.headers or {}
         )
         hdrs = {
             **server.sent_headers,
@@ -491,6 +556,8 @@ async def _probe_remote(
                     return await _probe_remote(server, protocol_version=fallback)
                 if data.get("error"):
                     server.status = "error"
+                    # Answered, not unreachable: see the stdio probe's rule.
+                    server.probe_mode = "refused"
                     err = data["error"]
                     server.error = (
                         err.get("message", "unknown error") if isinstance(err, dict) else str(err)
@@ -519,41 +586,49 @@ async def _probe_remote(
                     server.name,
                 )
 
-            list_body = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-            async with session.post(
-                server.url, json=list_body, headers=hdrs, allow_redirects=False
-            ) as resp:
-                if resp.status != 200:
+            async def ask(request: dict[str, Any]) -> dict | None:
+                async with session.post(
+                    server.url, json=request, headers=hdrs, allow_redirects=False
+                ) as resp:
+                    if resp.status == 200:
+                        return await _read_jsonrpc_response(resp)
                     # An initialize that succeeds and a tools/list that does
                     # not is a server no session can get a tool out of — the
                     # badge certifies "tools usable", so this is a failed probe.
                     server.status = "error"
                     server.error = f"tools/list: HTTP {resp.status}"
-                    _cache_probe(server)
-                    return server
-                data = await _read_jsonrpc_response(resp)
-                if data.get("error"):
-                    err = data["error"]
-                    server.status = "error"
-                    server.error = "tools/list: " + (
-                        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                    )
-                    _cache_probe(server)
-                    return server
-                result = data.get("result")
-                tools_data = result.get("tools") if isinstance(result, dict) else None
-                if not isinstance(tools_data, list):
-                    # Same malformed-response rule as the stdio path: no tools
-                    # LIST is a failed probe, not an empty server.
-                    server.status = "error"
-                    server.error = "tools/list: malformed response (no tools list)"
-                    _cache_probe(server)
-                    return server
-                server.tools = [
-                    name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-                ]
+                    if _needs_authorization(resp.status, resp.headers, hdrs):
+                        # A server that asks for OAuth only on tool calls: a
+                        # refused Crew-held grant offers Sign in again here too.
+                        await _record_crew_custody(server)
+                    return None
+
+            data = await list_every_page(ask, probe_timeout)
+            if server.status == "error":
+                _cache_probe(server)
+                return server
+            if data.get("error"):
+                err = data["error"]
+                server.status = "error"
+                server.probe_mode = "refused"
+                server.error = "tools/list: " + (
+                    err.get("message", "unknown error") if isinstance(err, dict) else str(err)
+                )
+                _cache_probe(server)
+                return server
+            result = data.get("result")
+            tools_data = result.get("tools") if isinstance(result, dict) else None
+            if not isinstance(tools_data, list):
+                # Same malformed-response rule as the stdio path: no tools
+                # LIST is a failed probe, not an empty server.
+                server.status = "error"
+                server.error = "tools/list: malformed response (no tools list)"
+                _cache_probe(server)
+                return server
+            server.tools = listed_tool_names(tools_data)
 
         server.status = "ok"
+        await _record_crew_custody(server)
     except UnfurlRejected as exc:
         # Refused by the SSRF vet before contact. Logged by server NAME, never
         # the url: a user-typed url can carry a credential in its userinfo or

@@ -1,5 +1,6 @@
 import { safeSetItem } from '../utils/safeStorage'
 import { i18nT } from '../i18n/t'
+import { closeContext } from '../lib/audioContext'
 
 // Shared microphone helpers for voice input.
 //
@@ -57,6 +58,10 @@ function isDeviceUnavailable(name: string): boolean {
   }
 }
 
+/** The processing every capture asks for: the reply the speakers play is taken
+ *  out of what the microphone hears, and so is steady noise. */
+export const CAPTURE_PROCESSING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true } as const
+
 /**
  * Acquire the microphone stream, honoring the device choice with `exact`
  * semantics so a chosen device is either truly opened or the failure is
@@ -83,17 +88,22 @@ function isDeviceUnavailable(name: string): boolean {
  *
  * Permission errors (NotAllowedError/SecurityError) always propagate — a
  * denial must never be retried into a different constraint.
+ *
+ * Every capture asks for the echo canceller, noise suppression and automatic
+ * gain ({@link CAPTURE_PROCESSING}) by name. They are the browser's defaults,
+ * so dictation hears what it always heard; naming them keeps them on for the
+ * desktop agent's hands-free session, which listens while a reply plays.
  */
 export async function acquireMicStream(exactId?: string): Promise<MediaStream> {
   const explicit = exactId !== undefined
   const id = explicit ? exactId : getPreferredMicId()
-  if (!id) return navigator.mediaDevices.getUserMedia({ audio: true })
+  if (!id) return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id } } })
+    return await navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: id } } })
   } catch (e) {
     if (explicit) throw e
     if (isDeviceUnavailable((e as { name?: string } | null)?.name || '')) {
-      return navigator.mediaDevices.getUserMedia({ audio: true })
+      return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
     }
     throw e
   }
@@ -189,33 +199,29 @@ export function humanizeMicError(e: unknown): string {
 }
 
 /**
- * Per-frame audio features for canvas/shader consumers.
+ * Per-frame audio features for visualizer consumers.
  *
  * Distinct from the `onLevel` callback below on purpose. `onLevel` feeds React
  * state and a CSS-width bar, so it is throttled to ~15fps and quantized to 25
- * steps to bound re-renders. A shader driven off that signal visibly
- * stair-steps. This struct is instead written IN PLACE every animation frame
- * into a caller-owned ref, so a render loop can read it without causing a
- * single React re-render.
+ * steps to bound re-renders. This struct is instead written IN PLACE every
+ * animation frame into a caller-owned ref, so a render loop can read it without
+ * causing a React re-render.
  */
 export interface AudioSample {
   /** Envelope-smoothed RMS in [0, 1]. */
   level: number
-  /** Spectral centroid in [0, 1] — roughly "how bright/sibilant". */
-  centroid: number
   /** Decaying transient spike in [0, 1], for onset-driven accents. */
   onset: number
 }
 
 export function createAudioSample(): AudioSample {
-  return { level: 0, centroid: 0.5, onset: 0 }
+  return { level: 0, onset: 0 }
 }
 
 /** Envelope time constants. Fast attack, slow release: without the asymmetry
  * every consonant reads as a strobe rather than as speech. */
 const ATTACK_SECS = 0.05
 const RELEASE_SECS = 0.25
-const CENTROID_SECS = 0.12
 const ONSET_DECAY_SECS = 0.11
 
 /**
@@ -248,7 +254,6 @@ export function createLevelMeter(
     source.connect(analyser)
     // Worklet/analyser output is never routed to destination — no echo.
     const buf = new Uint8Array(analyser.frequencyBinCount)
-    const freq = sampleRef ? new Uint8Array(analyser.frequencyBinCount) : null
     const tick = (t: number) => {
       if (stopped) return
       analyser.getByteTimeDomainData(buf)
@@ -265,25 +270,14 @@ export function createLevelMeter(
         lastEmit = t
         onLevel(q)
       }
-      if (sampleRef && freq) {
+      if (sampleRef) {
         // Clamp dt so a backgrounded tab (or the very first frame, where
         // lastFrame is 0) can't jump the envelope by a huge step on resume.
         const dt = lastFrame ? Math.min(0.05, Math.max(0, (t - lastFrame) / 1000)) : 0
         lastFrame = t
         const s = sampleRef.current
-        analyser.getByteFrequencyData(freq)
-        let num = 0
-        let den = 0
-        for (let i = 0; i < freq.length; i++) {
-          num += i * freq[i]
-          den += freq[i]
-        }
-        // 0.42 maps a speech-typical centroid onto roughly the middle of the
-        // range rather than compressing everything into the bottom third.
-        const centroid = den > 0 ? Math.min(1, num / den / (freq.length * 0.42)) : 0.5
         const tau = rms > s.level ? ATTACK_SECS : RELEASE_SECS
         s.level += (rms - s.level) * (1 - Math.exp(-dt / tau))
-        s.centroid += (centroid - s.centroid) * (1 - Math.exp(-dt / CENTROID_SECS))
         s.onset = Math.max(
           s.onset * Math.exp(-dt / ONSET_DECAY_SECS),
           Math.min(1, Math.max(0, rms - prevRms) * 5.5),
@@ -299,11 +293,7 @@ export function createLevelMeter(
   return () => {
     stopped = true
     if (raf) cancelAnimationFrame(raf)
-    try {
-      ctx?.close()
-    } catch {
-      /* already closed */
-    }
+    closeContext(ctx)
     if (sampleRef) {
       sampleRef.current.level = 0
       sampleRef.current.onset = 0

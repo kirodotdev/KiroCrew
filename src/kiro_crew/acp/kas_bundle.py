@@ -13,10 +13,10 @@ the only auth owner this route has.
 
 What is on disk, under ``<data home>/engines/kas/``::
 
-    0.66.117/
+    0.66.157-node22.23.4/
       install.json                what was installed, and where its two entry points are
       bundle/node_modules/@kiro/agent/dist/server/acp-server.js
-      node/node-v22.23.3-linux-x64/bin/node
+      node/node-v22.23.4-linux-x64/bin/node
 
 The desktop app stages the same layout into its resources. A universal Mac app
 stages it once, with a Node binary holding both architectures
@@ -40,14 +40,14 @@ The manifest's own sha256 is pinned beside the version, which makes the
 manifest the trust root for everything else. Its shape::
 
     {
-      "version": "0.66.117",
+      "version": "0.66.157-node22.23.4",
       "package": "@kiro/agent",
       "platforms": {
         "linux-x64": {"file": "kas-linux-x64.tar.xz", "sha256": "...", "size": 21280012},
         ...
       },
       "node": {
-        "version": "22.23.3",
+        "version": "22.23.4",
         "builds": {
           "linux-x64": {"file": "node-v22.23.3-linux-x64.tar.xz", "sha256": "...", "size": ...},
           ...
@@ -89,12 +89,17 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from kiro_crew import asset_downloader, platform_compat
-from kiro_crew.acp.kas_pin import (
-    KAS_PIN_LINUX_GLIBC_FLOOR,
+from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-exported
+    KAS_PIN_AL2_MANIFEST_SHA256,
+    KAS_PIN_AL2_VERSION,
+    KAS_PIN_GLIBC_FLOORS,
     KAS_PIN_MANIFEST_SHA256,
+    KAS_PIN_MANIFESTS,
     KAS_PIN_VERSION,
+    host_pin_version,
     pinned_version,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
@@ -106,6 +111,7 @@ __all__ = [
     "KAS_BUNDLE_MANIFEST_NAME",
     "ArtifactRef",
     "InstalledKasBundle",
+    "KasAlreadyInstalled",
     "KasBundleError",
     "KasBundleManifest",
     "KasHostUnsupported",
@@ -187,6 +193,10 @@ class KasHostUnsupported(KasBundleError):
 
     Retrying the download cannot help, so callers must not suggest it.
     """
+
+
+class KasAlreadyInstalled(KasBundleError):
+    """This version is already in place, and this install was not to replace it."""
 
 
 @dataclass(frozen=True)
@@ -275,19 +285,17 @@ def host_node_key(system: str | None = None, machine: str | None = None) -> str:
 def _glibc_floor(node_key: str | None, version: str | None) -> tuple[int, int]:
     """Lowest glibc the release *version* runs on for Linux Node key *node_key*.
 
-    Only the pinned release has a recorded floor
-    (:data:`kiro_crew.acp.kas_pin.KAS_PIN_LINUX_GLIBC_FLOOR`, which moves with the
-    pin's version and digest). *version* None means the pin. Any other version, or
-    a key the pin does not list, gets the floor of the official nodejs.org builds
+    Only the two pins have a recorded floor
+    (:data:`kiro_crew.acp.kas_pin.KAS_PIN_GLIBC_FLOORS`, which moves with each pin's
+    version and digest). Any other version, or a key a pin does not list, gets the
+    floor of the official nodejs.org builds
     (:data:`kiro_crew.constants._OFFICIAL_NODE_GLIBC_FLOOR`), which every release
     used before AL2 builds existed.
     """
     from kiro_crew import constants
 
     default = constants._OFFICIAL_NODE_GLIBC_FLOOR
-    if version is not None and version != KAS_PIN_VERSION:
-        return default
-    return KAS_PIN_LINUX_GLIBC_FLOOR.get(node_key or "", default)
+    return KAS_PIN_GLIBC_FLOORS.get(version or "", {}).get(node_key or "", default)
 
 
 def _require_loadable_glibc(
@@ -296,7 +304,7 @@ def _require_loadable_glibc(
     """Refuse the install on a Linux host whose glibc is too old to run the bundle.
 
     The floor is per architecture and per release (:func:`_glibc_floor`; *version*
-    None means the pin). A release whose ``linux-x64`` Node and onnxruntime come
+    None means this host's pin, :func:`kiro_crew.acp.kas_pin.host_pin_version`). A release whose ``linux-x64`` Node and onnxruntime come
     from nodejs.org and npm needs glibc 2.28 (Node) and 2.27 (onnxruntime); one
     republished from Amazon Linux 2 builds needs 2.26. Stop here, before any engine
     or Node artifact is downloaded or extracted, with one message naming the found
@@ -316,11 +324,12 @@ def _require_loadable_glibc(
         node_key: str | None = f"linux-{_host_arch(machine or platform.machine())}"
     except KasHostUnsupported:
         node_key = None  # the architecture check names that refusal itself
+    version = version or host_pin_version(system, machine)
     floor = _glibc_floor(node_key, version)
     if glibc is None or glibc >= floor:
         return
     need = f"{floor[0]}.{floor[1]}"
-    release = f"KAS {version or KAS_PIN_VERSION}"
+    release = f"KAS {version}"
     if floor >= constants._OFFICIAL_NODE_GLIBC_FLOOR:
         why = (
             f"{release} records no lower floor for {node_key or 'this architecture'}, so it "
@@ -345,6 +354,31 @@ def host_platform_key(system: str | None = None, machine: str | None = None) -> 
     return f"{os_name}-{_host_arch(machine or platform.machine())}"
 
 
+def require_pinned_build(system: str | None = None, machine: str | None = None) -> None:
+    """Raise :class:`KasHostUnsupported` when the release's pin publishes no build here.
+
+    The pin's build matrix (:data:`kiro_crew.acp.kas_pin.KAS_PIN_ENGINE_PLATFORMS`,
+    :data:`kiro_crew.acp.kas_pin.KAS_PIN_NODE_BUILDS`) is read without the network,
+    so a host outside it (Windows on ARM) is refused before any download. Only the
+    release's pin is judged: a version override is laid down by hand and its own
+    manifest answers for it. No IO.
+    """
+    from kiro_crew.acp import kas_pin
+
+    if pinned_version() != host_pin_version(system, machine):
+        return
+    platform_key = host_platform_key(system, machine)
+    node_key = host_node_key(system, machine)
+    if (
+        platform_key not in kas_pin.KAS_PIN_ENGINE_PLATFORMS
+        or node_key not in kas_pin.KAS_PIN_NODE_BUILDS
+    ):
+        raise KasHostUnsupported(
+            f"KAS {pinned_version()} publishes no build for this computer ({node_key}). "
+            "Nothing was installed."
+        )
+
+
 # ── manifest ───────────────────────────────────────────────────────────────────
 
 
@@ -354,9 +388,9 @@ def _artifact(section: Any, *, what: str) -> ArtifactRef:
     file = section.get("file")
     sha256 = section.get("sha256")
     size = section.get("size")
-    if not isinstance(file, str) or not _FILE_NAME_RE.match(file):
+    if not isinstance(file, str) or not _FILE_NAME_RE.fullmatch(file):
         raise KasBundleError(f"manifest {what}: 'file' must be a bare object name, got {file!r}")
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256.lower()):
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256.lower()):
         raise KasBundleError(f"manifest {what}: 'sha256' must be 64 hex digits")
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise KasBundleError(f"manifest {what}: 'size' must be a positive byte count")
@@ -368,7 +402,7 @@ def _artifact_map(section: Any, *, what: str) -> dict[str, ArtifactRef]:
         raise KasBundleError(f"manifest {what}: expected a non-empty object")
     out: dict[str, ArtifactRef] = {}
     for key, value in section.items():
-        if not isinstance(key, str) or not _FILE_NAME_RE.match(key):
+        if not isinstance(key, str) or not _FILE_NAME_RE.fullmatch(key):
             raise KasBundleError(f"manifest {what}: bad platform key {key!r}")
         out[key] = _artifact(value, what=f"{what}[{key}]")
     return out
@@ -379,7 +413,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(data, Mapping):
         raise KasBundleError("manifest: expected a JSON object at the top level")
     version = data.get("version")
-    if not isinstance(version, str) or not _VERSION_RE.match(version):
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"manifest: bad 'version' {version!r}")
     package = data.get("package", "@kiro/agent")
     if not isinstance(package, str) or not package or ".." in package or package.startswith("/"):
@@ -396,7 +430,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(node, Mapping):
         raise KasBundleError("manifest: 'node' must be an object with 'version' and 'builds'")
     node_version = node.get("version")
-    if not isinstance(node_version, str) or not _VERSION_RE.match(node_version):
+    if not isinstance(node_version, str) or not _VERSION_RE.fullmatch(node_version):
         raise KasBundleError(f"manifest: bad node 'version' {node_version!r}")
     node_builds = _artifact_map(node.get("builds"), what="node.builds")
     return KasBundleManifest(
@@ -419,7 +453,7 @@ def manifest_url_for(base_url: str, version: str) -> str:
     """``<base>/kas/<version>/manifest.json``. Every caller names a version: the
     harness runs the release's pin, so there is no "current" pointer to follow."""
     base = base_url.rstrip("/")
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"bad version {version!r}")
     return f"{base}/kas/{version}/{KAS_BUNDLE_MANIFEST_NAME}"
 
@@ -661,6 +695,86 @@ def _locate_acp_server(bundle_dir: Path, package: str) -> Path:
     return server
 
 
+#: A character V8 cannot hold in a one-byte (Latin-1) string.
+_WIDE_CHAR_RE = re.compile(r"[^\x00-\xff]")
+
+#: sha256 of a shipped ``acp-server.js`` -> sha256 of the same file with every character
+#: above U+00FF written as ``\uXXXX``. A pair is added only after a full JavaScript parse
+#: (acorn) of both files shows every such character inside a regex literal and the two
+#: token streams equal, so the rewrite cannot change what the engine does.
+_ONE_BYTE_SOURCES: dict[str, str] = {
+    # KAS 0.66.157: 42 characters, all in 10 regex literals.
+    "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
+        "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+    ),
+    # KAS 0.66.173: 42 characters, all in 10 regex literals.
+    "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042": (
+        "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e"
+    ),
+    # KAS 0.66.177: 42 characters, all in 10 regex literals.
+    "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773": (
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e"
+    ),
+    # KAS 0.66.178: 42 characters, all in 10 regex literals.
+    "409e646fe2c7f53b930be076bf8111f323f27ae57f18c5f3ade6dc483cc54720": (
+        "23c792d1021b7b34bdb847f553a9e885598450c81410e4ac625669f5f30e1316"
+    ),
+    # KAS 0.66.179: 42 characters, all in 10 regex literals.
+    "e1cf43edeb7051697c1d645ff358a0bf03b389be9828a75070196d8812b69d73": (
+        "4e7c9301be99c7ab5208a1ea53bf28c1fd5f08234f91f6c688af2594da23bd48"
+    ),
+}
+
+#: ``node --check`` of the 18 M-character 0.66.157 source takes about 1 s.
+_NODE_CHECK_TIMEOUT_SECS = 120
+
+
+def _store_source_one_byte(server: Path, node_bin: Path) -> bool:
+    """Rewrite a known engine source so V8 can hold it one byte per character.
+
+    V8 keeps a script's source as one string, and one character above U+00FF makes
+    the whole of it two bytes per character: about 18 MB more per engine for
+    0.66.157's 18.4 M-character ``acp-server.js``. Only a file whose sha256 is in
+    :data:`_ONE_BYTE_SOURCES` is rewritten, only when the result has the paired
+    sha256 and passes ``node --check``, and only through a temp file and a rename.
+    Any other file, and any failure, leaves the file exactly as shipped and the
+    install goes on. Returns whether the file was rewritten.
+    """
+    try:
+        shipped = server.read_bytes()
+    except OSError as exc:
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    want = _ONE_BYTE_SOURCES.get(hashlib.sha256(shipped).hexdigest())
+    if want is None:
+        return False
+    text = shipped.decode("utf-8")
+    rewritten = _WIDE_CHAR_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text).encode("utf-8")
+    if hashlib.sha256(rewritten).hexdigest() != want:
+        logger.warning("KAS engine %s left as shipped: the rewrite is not the known one", server)
+        return False
+    tmp: str | None = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".one-byte-", suffix=server.suffix, dir=server.parent)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(rewritten)
+        shutil.copymode(server, tmp)
+        subprocess.run(
+            [str(node_bin), "--check", tmp],
+            capture_output=True,
+            timeout=_NODE_CHECK_TIMEOUT_SECS,
+            check=True,
+        )
+        replace_with_retry(tmp, server)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    return True
+
+
 def _locate_node(node_dir: Path) -> Path:
     want = "node.exe" if platform_compat.IS_WINDOWS else "node"
     found: list[Path] = []
@@ -823,7 +937,7 @@ def install_bundle(
 
     final = root / manifest.version
     if final.exists() and not force:
-        raise KasBundleError(
+        raise KasAlreadyInstalled(
             f"KAS {manifest.version} is already installed at {final} (use --force to replace it)"
         )
 
@@ -859,6 +973,7 @@ def install_bundle(
         acp_server = _locate_acp_server(bundle_dir, manifest.package)
         node_bin = _locate_node(node_dir)
         _probe_node(node_bin, manifest.node_version)
+        _store_source_one_byte(acp_server, node_bin)
         _write_json(
             staging / KAS_BUNDLE_INSTALL_RECORD_NAME,
             {
@@ -899,7 +1014,7 @@ def install_bundle(
         except FileExistsError as exc:
             if retired is not None and not final.exists():
                 os.rename(retired, final)
-            raise KasBundleError(
+            raise KasAlreadyInstalled(
                 f"KAS {manifest.version} was installed by another process while this "
                 f"install ran; it is at {final} (re-run with --force to replace it)"
             ) from exc
@@ -925,7 +1040,7 @@ def installed_versions(*, root: Path | None = None) -> list[str]:
         names = [p.name for p in root.iterdir() if p.is_dir()]
     except FileNotFoundError:
         return []
-    return sorted(n for n in names if _VERSION_RE.match(n) and not n.startswith("."))
+    return sorted(n for n in names if _VERSION_RE.fullmatch(n) and not n.startswith("."))
 
 
 def remove_version(version: str, *, root: Path | None = None) -> None:
@@ -974,30 +1089,41 @@ def install_pinned(
     """
     explicit_root = root is not None
     root = root or kas_engines_root()
-    present = installed_bundle(root=root, version=KAS_PIN_VERSION)
+    # This host's pin (the AL2 one on a Linux host below glibc 2.28), read
+    # now: a host whose glibc moved since its last install gets the other pin.
+    pin = host_pin_version()
+    # Read before the lookup: only a directory that was there and did not resolve is
+    # damaged. One that appears later is another process's finished install.
+    was_there = (root / pin).exists()
+    present = installed_bundle(root=root, version=pin)
     if present is None and not explicit_root:
         # A platform wheel carries the pin inside the package: nothing to fetch.
-        present = installed_bundle(version=KAS_PIN_VERSION)
+        present = installed_bundle(version=pin)
         if present is not None and not present.packaged:
             present = None
     if present is not None:
         return present
     # The local host checks install_bundle repeats; none of them reads the network.
-    _require_loadable_glibc(None, None)
+    _require_loadable_glibc(None, None, pin)
     host_platform_key()
     host_node_key()
-    manifest, url = fetch_manifest(
-        base_url, version=KAS_PIN_VERSION, sha256=KAS_PIN_MANIFEST_SHA256
-    )
-    # A directory at the pin's name that did not resolve above is a damaged
-    # install (an interrupted --force, a hand edit): replace it rather than refuse.
-    return install_bundle(
-        manifest,
-        source=url,
-        root=root,
-        force=(root / KAS_PIN_VERSION).exists(),
-        on_progress=on_progress,
-    )
+    manifest, url = fetch_manifest(base_url, version=pin, sha256=KAS_PIN_MANIFESTS[pin])
+    # A damaged install (an interrupted --force, a hand edit) is replaced, not refused.
+    try:
+        return install_bundle(
+            manifest,
+            source=url,
+            root=root,
+            force=was_there,
+            on_progress=on_progress,
+        )
+    except KasAlreadyInstalled:
+        # The gateway and a CLI chat both install a missing pin on a first run. The
+        # one that publishes second wanted this same engine, so it uses the winner's.
+        winner = installed_bundle(root=root, version=pin)
+        if winner is None:
+            raise
+        return winner
 
 
 # ── shipping a staged copy (packaging/build-desktop.sh) ─────────────────────────
@@ -1211,7 +1337,7 @@ def installed_bundle(
     spawn path can ask without a try/except.
     """
     version = version or pinned_version()
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         logger.warning("KAS engine version %r is not a version name; ignoring it", version)
         return None
     if root is not None:

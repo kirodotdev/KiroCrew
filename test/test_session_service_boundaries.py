@@ -164,9 +164,12 @@ async def test_hard_stop_orders_abort_reset_respawn_and_hook(cfg: KiroCrewConfig
     manager._send_abort_for_session = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda *_: events.append("abort-sent")
     )
-    manager.reset = AsyncMock(  # type: ignore[method-assign]
-        side_effect=lambda _key, **_kw: events.append("session-reset")
-    )
+
+    def torn_reset(_key: str, **_kw: object) -> bool:
+        events.append("session-reset")
+        return True
+
+    manager.reset = AsyncMock(side_effect=torn_reset)  # type: ignore[method-assign]
 
     async def eager_respawn(_key: str) -> None:
         raise AssertionError("the scheduler double must not execute the coroutine")
@@ -188,7 +191,7 @@ async def test_hard_stop_orders_abort_reset_respawn_and_hook(cfg: KiroCrewConfig
 
     assert outcome == "hard"
     # The hard Stop's recycle stops the runs that share the process it kills.
-    manager.reset.assert_awaited_once_with("key", stop_shared_children=True)
+    manager.reset.assert_awaited_once_with("key", expect_session=session, stop_shared_children=True)
     assert events == [
         "queue-cleared",
         "abort-sent",
@@ -196,7 +199,9 @@ async def test_hard_stop_orders_abort_reset_respawn_and_hook(cfg: KiroCrewConfig
         "respawn-scheduled",
         "hard-hook",
     ]
-    scheduled.add_done_callback.assert_called_once()
+    # Retained until it ends, and tracked for a close (``_track_respawn``).
+    callbacks = [call.args[0] for call in scheduled.add_done_callback.call_args_list]
+    assert manager._background_tasks.discard in callbacks and len(callbacks) == 2
     manager._background_tasks.clear()
 
 

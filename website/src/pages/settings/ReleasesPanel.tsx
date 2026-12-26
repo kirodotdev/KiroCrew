@@ -62,6 +62,8 @@ interface ReleasesPayload {
   current_version: string
   releases: Release[]
   stale: boolean
+  /** Which edition this build is (`kiro_crew.edition`). */
+  edition?: 'oss' | 'lts'
 }
 
 const REPO = 'https://github.com/kirodotdev/KiroCrew'
@@ -95,9 +97,31 @@ function linkedRelease(raw: string): string {
   return raw.trim().replace(/^v/i, '').split(/[-+]/)[0]
 }
 
+/**
+ * The line a patch release fixes (`0.14`) and the nearest newer release
+ * (`0.15.0`), when the patch is dated after a release of another line listed
+ * above it. A section's date is its candidate cut (docs/build/changelog.md), so
+ * 0.14.3 can ship after 0.15.0's date; without both named, the newer release
+ * reads as the older one. Null for a row in date order.
+ */
+export function laterFixLine(releases: Release[], r: Release): { line: string; newer: string } | null {
+  const m = /^(\d+\.\d+)\.(\d+)$/.exec(r.version)
+  if (!r.date || !m || m[2] === '0') return null
+  // By version, not identity: a copied row still finds its place in the list.
+  // Not in the list (-1): an empty slice, so no note.
+  const index = releases.findIndex(x => x.version === r.version)
+  const newer = releases
+    .slice(0, Math.max(index, 0))
+    .filter(x => !x.version.startsWith(`${m[1]}.`) && x.date && x.date < r.date)
+    .pop()
+  return newer ? { line: m[1], newer: newer.version } : null
+}
+
 /** Small-print date for a row, or the reason it has none. */
-function rowNote(r: Release): string {
-  return r.date || i18nT('pages.settings.releases.row_no_notes')
+function rowNote(releases: Release[], r: Release): string {
+  if (!r.date) return i18nT('pages.settings.releases.row_no_notes')
+  const fix = laterFixLine(releases, r)
+  return fix ? i18nT('pages.settings.releases.row_date_line_fix', { date: r.date, ...fix }) : r.date
 }
 
 /**
@@ -319,7 +343,7 @@ export default function ReleasesPanel() {
             aria-hidden="true"
           />
           <span className="text-sm font-semibold tabular-nums text-text">{r.version}</span>
-          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(r)}</span>
+          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(releases, r)}</span>
         </button>
         {isOpen && (
           <div id={panelId} className="px-2 pb-4 pt-1 sm:pl-8">
@@ -377,11 +401,14 @@ export default function ReleasesPanel() {
                 </span>
               )}
             </CardTitle>
-            <p className="mb-3 text-xs text-muted tabular-nums">
-              {current.in_progress
-                ? i18nT('pages.settings.releases.detail_on_prerelease', { version: data!.current_version })
-                : current.date || i18nT('pages.settings.releases.detail_no_date')}
-            </p>
+            {/* No date: draw nothing rather than a line that says so. */}
+            {(current.in_progress || current.date) && (
+              <p className="mb-3 text-xs text-muted tabular-nums">
+                {current.in_progress
+                  ? i18nT('pages.settings.releases.detail_on_prerelease', { version: data!.current_version })
+                  : current.date}
+              </p>
+            )}
             {earlier.length === 0 && missingNotice}
             {/* The archive is read from this install, never the network, so a
                 prerelease build shows it as of its branch point. Said out loud
@@ -391,7 +418,17 @@ export default function ReleasesPanel() {
                 {i18nT('pages.settings.releases.stale_note', { version: data.current_version })}
               </p>
             )}
-            <ReleaseNotes release={current} older={olderReleased(current)} alwaysLinkCommits summarize />
+            {data?.edition === 'lts'
+              // The bundled changelog is the open-source line's, so the backend
+              // sends LTS no notes: say which line this is instead, and link the
+              // LTS tag, never an open-source `v<version>` of the same number.
+              ? (
+                <div className="space-y-3 text-sm text-muted">
+                  <p data-testid="releases-lts-note">{i18nT('pages.settings.releases.lts_note')}</p>
+                  <CommitsLink href={`${REPO}/commits/lts-v${current.version}`} />
+                </div>
+              )
+              : <ReleaseNotes release={current} older={olderReleased(current)} alwaysLinkCommits summarize />}
           </Card>
         </div>
       )}

@@ -9,13 +9,13 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
-``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``, ``_scope_unit``,
-``_start_tree_scans``, ``_spawn_work_dir``.
+``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
+``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
-``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
+``_exit_watch_task``, ``_held_logs``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
 ``_rescan_descendants_later``, ``_spawn_skill_projection``, ``_spawn_start_token``,
-``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
+``_spawn_wall``, ``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from kiro_crew import platform_compat
+from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.executors import subprocess_executor
@@ -427,14 +427,24 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
     has only just answered ``initialize`` and may fork a moment later; every
     session start scans again, so one retry is enough.
 
-    A no-op where the walk cannot see a descendant
-    (``runtime_process_tree.walk_observes_descendants``): nothing would be
-    recorded, so nothing is read, and no retry is scheduled.
+    On Windows the walk is ``platform_compat.attributed_descendants`` from the
+    root's spawn identity, every parent-child edge attributed by creation
+    order, so the rows a gateway that exits uncleanly leaves name the exact
+    processes the next one's orphan sweep may end. No retry is scheduled
+    there: only the POSIX walk waits (``runtime_process_tree.wait_for_descendants``).
     """
     pid = self._pid
-    if pid is None or not runtime_process_tree.walk_observes_descendants():
+    observes = runtime_process_tree.walk_observes_descendants()
+    if pid is None or not (observes or platform_compat.IS_WINDOWS):
         return
     try:
+        walk = (
+            _get_child_pids
+            if observes
+            else functools.partial(
+                platform_compat.attributed_descendants, root_token=self._start_time or ""
+            )
+        )
         async with self._descendant_scan_lock:
             # The root's own number can be reused too, and a walk from a
             # recycled root enumerates a stranger's whole tree, so the pass
@@ -445,7 +455,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 pid,
                 self._child_pids,
                 probes=runtime_process_tree.TreeProbes(
-                    walk=_get_child_pids,
+                    walk=walk,
                     capture=_capture_child_records,
                     start_id=platform_compat.get_process_start_id,
                     write=_replace_child_pids,
@@ -455,7 +465,20 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
             )
-            if result.outcome == "empty" and retry_when_empty:
+            # A written record is published before the hold's file work, so a kill that
+            # cancels this pass there still sees every descendant the write recorded.
+            if result.outcome == "written":
+                self._child_pids = result.record
+            # Before the other branches; a refused pass, whose root is gone or not ours,
+            # holds none. A stale record entry is held only while its start id reads back.
+            if result.outcome != "refused":
+                await diagnostics_kiro_home_logs.off_loop(
+                    diagnostics_kiro_home_logs.hold,
+                    getattr(self, "_held_logs", {}),
+                    {pid: self._start_time, **{p: rec[0] for p, rec in self._child_pids.items()}},
+                    getattr(self, "_spawn_wall", None),
+                )
+            if result.outcome == "empty" and retry_when_empty and observes:
                 pending = getattr(self, "_descendant_rescan_task", None)
                 if pending is None or pending.done():
                     self._descendant_rescan_task = asyncio.ensure_future(
@@ -471,7 +494,6 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 return
             if result.outcome != "written":
                 return
-            self._child_pids = result.record
         logger.info(
             "AcpRuntime: tracking %d descendant PID(s) of root %d (%d outside the tree)",
             len(result.record),
@@ -680,7 +702,11 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
     """
     if not authorize_runtime_kill(self, reason=reason or "runtime kill", caller="AcpRuntime.kill"):
         return
-    self._process_tree_confirmed_dead = False
+    # A kill with no process left keeps the verdict the kill that reaped it wrote:
+    # resetting it here would read a tree confirmed dead earlier as unconfirmed.
+    if self._process is not None:
+        self._process_tree_confirmed_dead = False
+        self._unreaped_pids = ()
     try:
         # Marked dead before the leftover read's await, as `_kill_inner` would at
         # once: a turn that claims this runtime while its session is read is refused
@@ -707,11 +733,27 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
                     projection.release()
                 except Exception:
                     logger.debug("skill projection release failed", exc_info=True)
+        # A Codex runtime's private SQLite home is mounted by this process alone, so a
+        # kill that confirmed the tree dead reclaims it now: the sweep's own checks for
+        # that one directory, with no idle wait. Every other ending leaves it to the sweep.
+        private_state = getattr(self, "_private_state_dir", None)
+        if private_state is not None and self._process_tree_confirmed_dead:
+            try:
+                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+            except Exception:
+                logger.debug("private-state reclaim at kill failed", exc_info=True)
+            self._private_state_dir = None
     finally:
         self._discard_sandbox_cleanup()
         await self._discard_bound_workspace()
         await self._close_remote_workspace()
         await _end_remaining_session_states(self)
+        # Last, so a cancel landing here skips no cleanup; a thread already running finishes.
+        # A teardown that kept a live root leaves its logs held for the kill that ends it.
+        if self._process is None or self._process.returncode is not None:
+            await diagnostics_kiro_home_logs.off_loop(
+                diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+            )
 
 
 async def _end_remaining_session_states(runtime: AcpRuntime) -> None:
@@ -827,6 +869,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # cleanup sweep resumes this drain. One line, because a traceback
             # here reads as the crash and buries the failure that asked for
             # this kill. Still raised, so the caller retains.
+            # The receipt the sweep retires once drained: a close retry's evidence.
+            self._windows_cleanup_receipt = getattr(process, "_windows_cleanup_state", None)
             logger.warning(
                 "AcpRuntime Windows tree for PID %s did not finish one bounded drain "
                 "pass (%d member(s) pending cleanup); its handles stay pinned and the "
@@ -850,6 +894,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # the placeholder true for a tree it could not confirm.
         self._note_reaped_after_kill(process.returncode)
         self._process_tree_confirmed_dead = process.returncode is not None
+        self._unreaped_pids = ()
         self._process = None
         self._process_instance = ""
         self._scope_unit = ""
@@ -984,3 +1029,5 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     survivors,
                 )
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
+        # What a later evict re-checks: the PIDs this kill could not show gone.
+        self._unreaped_pids = tuple(survivors) + ((pid,) if not root_confirmed_dead else ())

@@ -10,16 +10,20 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.chat_attachments import attachments_dir, persist_source_attachments
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
 from kiro_crew.dashboard import transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
+from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
+from kiro_crew.dashboard.chat_fork_pins import carry_pins
 from kiro_crew.dashboard.chat_persistence import (
     DeleteWitness,
     _coerce_requested_mode,
     save_slot_off_loop,
     session_delete_witness,
 )
+from kiro_crew.dashboard.chat_regenerate import opens_turn_without_person
 from kiro_crew.dashboard.chat_title import (
     _TITLE_ORIGIN_AUTO,
     _TITLE_ORIGIN_USER,
@@ -33,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
+from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
@@ -42,6 +47,10 @@ from kiro_crew.dashboard.slot_buffers import (
     bounded_transcript_created_at,
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
+from kiro_crew.dashboard.slot_persistence.metadata_values import (
+    fork_direction,
+    fork_point_text,
+)
 from kiro_crew.dashboard.state import (
     _MAX_SLOT_MESSAGES,
     _TRANSIENT_ROLES,
@@ -50,6 +59,7 @@ from kiro_crew.dashboard.state import (
     DashboardState,
     _safe_folder_tree,
     request_slot_origin,
+    row_mid,
 )
 from kiro_crew.dashboard.token_auth_callers import folder_principal
 from kiro_crew.dashboard.transcript_snapshot import (
@@ -60,11 +70,14 @@ from kiro_crew.dashboard.transcript_snapshot import (
 )
 from kiro_crew.history import carry_provenance
 from kiro_crew.history_projection import drop_persisted_tail_prefix as _drop_persisted_tail_prefix
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import SECTION_MARKER_ROLE, default_row_cls
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +89,31 @@ _FORK_DIRECTIONS = (_FORK_DIRECTION_HEAD, _FORK_DIRECTION_TAIL)
 _MAX_MESSAGE_ID_CHARS = 256
 
 
+def message_id_refusal(at_message_id: object) -> web.Response | None:
+    """The 400 for a present ``at_message_id`` that cannot be a row's ``meta.mid``."""
+    if at_message_id is None or (
+        isinstance(at_message_id, str)
+        and at_message_id.strip()
+        and len(at_message_id) <= _MAX_MESSAGE_ID_CHARS
+    ):
+        return None
+    return web.json_response(
+        {
+            "error": (
+                "at_message_id must be a non-empty string of at most "
+                f"{_MAX_MESSAGE_ID_CHARS} characters"
+            ),
+            "code": "invalid_field_type",
+        },
+        status=400,
+    )
+
+
+# Roles a fork COPIES. Wider than the visible index space above on purpose: a
+# section marker is a boundary between turns, so dropping it moves the boundary.
+_FORKED_ROLES = ("user", "assistant", SECTION_MARKER_ROLE)
+
+
 def drop_persisted_tail_prefix(full_disk: list[dict], tail: list[dict]) -> list[dict]:
     """Re-exported from ``history_projection`` (defined in ``history_projection_contract``,
     which owns the identity rule).
@@ -84,6 +122,11 @@ def drop_persisted_tail_prefix(full_disk: list[dict], tail: list[dict]) -> list[
     where callers and tests reach for it.
     """
     return _drop_persisted_tail_prefix(full_disk, tail)
+
+
+def _fork_copies(row: dict) -> bool:
+    """Whether an ordinary fork copies *row*: a message, or a row that opened a turn."""
+    return row.get("role") in ("user", "assistant") or opens_turn_without_person(row)
 
 
 def _fork_execution_context(
@@ -145,7 +188,12 @@ def _fork_execution_context(
 
 
 def _bind_fork_execution(
-    source, child_key: str, execution, promote: bool = False, to_template: str = ""
+    source,
+    child_key: str,
+    execution,
+    promote: bool = False,
+    to_template: str = "",
+    memory_mode: str = "",
 ) -> None:
     from kiro_crew.execution_context import bind_session_execution, source_vouch_agrees
     from kiro_crew.memory_stores import UnknownMemoryStore
@@ -161,9 +209,11 @@ def _bind_fork_execution(
     # could never open a worker on its own memory.
     # A promotion binds the child as persistent, so its metadata reads back as a
     # regular session. It changes only the memory mode, never the member or store
-    # the vouch compares.
+    # the vouch compares, and so does a fork asked to be more private (``with_mode``).
     if promote:
         execution = execution.promoted_to_persistent()
+    elif memory_mode:
+        execution = execution.with_mode(memory_mode)
     bind_session_execution(child_key, execution, vouch=source_vouch_agrees(source[0], execution))
 
 
@@ -196,6 +246,33 @@ def _forget_fork_child_binding(child_key: str) -> None:
         )
 
 
+def _own_stored_pictures(
+    log: ConversationLog, key: str, source_key: str, texts: list[str]
+) -> list[str]:
+    """*texts* with each picture its source stored copied into *key*'s own folder.
+
+    A channel picture a copied user row names sits in the attachments folder of
+    the transcript the row came from: the source's own, or another file of its
+    chain. Each of those transcripts' delete purges its folder, and a fork
+    outlives its source. The birth save copies only the other rows' pictures.
+    Under *key*'s lock, which ``delete_session`` reclaims attachments under, and
+    nothing is stored while a delete of *key* is in flight. File IO, so callers
+    run it off the loop.
+    """
+    path = log._path(key)
+    sources = [log._path(k) for k in {source_key, *log.chained_keys(source_key)}]
+    source_dirs = [attachments_dir(p.parent, p.stem) for p in sources]
+    with log._locked(key):
+        if log.delete_in_flight(key):
+            return texts
+        return [
+            persist_source_attachments(
+                t, sessions_dir=path.parent, stem=path.stem, source_dirs=source_dirs
+            )
+            for t in texts
+        ]
+
+
 async def _withdraw_fork_child(
     state: DashboardState, new_slot: "_ChatSlot", *, announced: bool
 ) -> None:
@@ -210,9 +287,13 @@ async def _withdraw_fork_child(
     pushed too, or other sidebars keep the row until the next frame. Never
     raises, so the caller's response and audit always run.
     """
+    from kiro_crew.members import note_session_backend_pick
+
     child_key = effective_session_key(new_slot)
     state._slots.pop(new_slot.key, None)
     state._restricted_keys.discard(child_key)
+    # The harness pick the shape published for the child goes with it.
+    note_session_backend_pick(new_slot.key, "")
     if announced:
         state.push_slots_update()
     try:
@@ -289,6 +370,7 @@ class ForkResult:
     slot: "_ChatSlot"
     messages: int
     direction: str
+    openers_omitted: int
 
 
 async def resolve_fork_source(
@@ -394,6 +476,22 @@ def _inherit_pin(parent: "_ChatSlot") -> "Callable[[_ChatSlot], None]":
     return _stamp
 
 
+def _with_cron_creator(
+    stamp: "Callable[[_ChatSlot], None] | None", cron_creator: str
+) -> "Callable[[_ChatSlot], None] | None":
+    """Add the creator a cron's fork of a slot it opened carries, so the cron keeps
+    reaching the child the way ``slot_create`` stamps a slot a cron opens."""
+    if not cron_creator:
+        return stamp
+
+    def _stamp(child: "_ChatSlot") -> None:
+        if stamp is not None:
+            stamp(child)
+        child._created_by = cron_creator
+
+    return _stamp
+
+
 async def api_chat_slot_fork(
     request: web.Request, *, _promote_from_ephemeral: bool = False
 ) -> web.Response:
@@ -405,13 +503,13 @@ async def api_chat_slot_fork(
     An optional ``prompt`` is returned so the frontend can send it.
 
     Body: ``{ at_message_index?: number, at_message_id?: string, prompt?: string,
-    mode?: string, direction?: "head"|"tail" }``
+    mode?: string, direction?: "head"|"tail", memory_mode?: string }``
 
     ``_promote_from_ephemeral`` is an internal-only, keyword-only escape
     hatch -- never reachable from an HTTP body -- and is the ONE consent-gated
-    exception to the mode-inheritance rule below (an ordinary fork always
-    inherits the parent's ``memory_mode``; this forces the child to
-    ``persistent`` regardless of the parent's). It is set exclusively by
+    exception to the mode rule below (an ordinary fork keeps the parent's
+    ``memory_mode`` or, through ``memory_mode``, a stricter one; this forces the
+    child to ``persistent`` regardless of the parent's). It is set exclusively by
     :func:`api_chat_slot_promote` (``POST .../promote``), which is itself a
     dashboard-only, human-initiated action with no MCP or CLI surface (see
     that function's docstring and
@@ -466,9 +564,9 @@ async def api_chat_slot_fork(
     # Restricted forks copy only the live conversation and inherit the parent's
     # mode before any row is copied. Neither branch persists restricted bodies,
     # and the request cannot loosen the inherited mode.
-    # An ordinary fork never LOOSENS the mode: the child inherits the parent's,
-    # and the request body carries no way to pick one. Promotion (below) is the
-    # one consent-gated exception.
+    # An ordinary fork never LOOSENS the mode: the child keeps the parent's, or a
+    # stricter one the body names (``chat_fork_memory_mode``). Promotion (below) is
+    # the one consent-gated exception.
     if _promote_from_ephemeral and slot.memory_mode == "persistent":
         # The dashboard only offers "Keep this chat" on an ephemeral slot; a
         # persistent slot reaching here has nothing to promote.
@@ -508,21 +606,9 @@ async def api_chat_slot_fork(
         body = {}
     at_index = body.get("at_message_index")
     at_message_id = body.get("at_message_id")
-    if at_message_id is not None and (
-        not isinstance(at_message_id, str)
-        or not at_message_id.strip()
-        or len(at_message_id) > _MAX_MESSAGE_ID_CHARS
-    ):
-        return web.json_response(
-            {
-                "error": (
-                    "at_message_id must be a non-empty string of at most "
-                    f"{_MAX_MESSAGE_ID_CHARS} characters"
-                ),
-                "code": "invalid_field_type",
-            },
-            status=400,
-        )
+    bad_message_id = message_id_refusal(at_message_id)
+    if bad_message_id is not None:
+        return bad_message_id
     prompt = body.get("prompt")
     mode_override = _coerce_requested_mode(body.get("mode"))
     if mode_override is not None and mode_override != "":
@@ -542,7 +628,8 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
-    if direction == _FORK_DIRECTION_TAIL and not KiroCrewConfig.load().dashboard.tail_fork_enabled:
+    dash_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).dashboard
+    if direction == _FORK_DIRECTION_TAIL and not dash_cfg.tail_fork_enabled:
         # Server-side gate: tail-fork requested but disabled in config —
         # fall back to a normal head-fork rather than reject the request outright.
         # outcome="allowed" (not "denied"): the request still succeeds, just as a
@@ -572,35 +659,57 @@ async def api_chat_slot_fork(
             status=400,
         )
 
-    result = await fork_slot(
-        state,
-        source,
-        at_index=at_index,
-        at_message_id=at_message_id,
-        direction=direction,
-        prompt=prompt,
-        mode_override=mode_override,
-        request_app=request_app,
-        origin=request_slot_origin(request_app),
-        # Human request-layer path: a person forking a conversation. The
-        # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-        count_user_session=True,
-        # Inheriting is arming a SECOND routed session, so it answers to the
-        # same owner predicate as the arm itself: this route is gated on app
-        # ownership, which an allow-listed non-owner passes for a slot the
-        # owner armed.
-        jev_route_allowed=is_owner_dashboard_request(request),
-        folder_principal=folder_principal(state, request),
-        audit_caller=request_app or "dashboard",
-        # A person forking a pinned session gets a pinned fork, so it stays
-        # beside its parent in the pinned group. Set through ``stamp`` so the
-        # pin rides the child's birth save. Agent ``session_fork`` children
-        # never get it: pinned marks a session as human-owned.
-        stamp=_inherit_pin(source.slot),
-        audit_operation=_operation,
-        to_template=await conductor_root_fork_template(source.slot, source.execution),
-        _promote_from_ephemeral=_promote_from_ephemeral,
-    )
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    def _still_own_session(_child: object) -> None:
+        # A sandboxed caller admitted on its own session: re-checked at the act.
+        if _sandboxed.rebound_refusal(request, effective_session_key(slot), slot) is not None:
+            raise _sandboxed.SessionRebound
+
+    # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it,
+    # recording the source's own creator.
+    cron_creator = await cron_slot_creator(request)
+    source_creator = str(getattr(source.slot, "_created_by", "") or "")
+    cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
+    to_template = await conductor_root_fork_template(source.slot, source.execution)
+    try:
+        result = await fork_slot(
+            state,
+            source,
+            recheck=_still_own_session if request.get(_sandboxed.OWN_SESSION_KEY) else None,
+            at_index=at_index,
+            at_message_id=at_message_id,
+            direction=direction,
+            prompt=prompt,
+            mode_override=mode_override,
+            memory_mode=body.get("memory_mode"),
+            request_app=request_app,
+            origin=request_slot_origin(request_app, cron_creator=cron_creator),
+            # Human request-layer path: a person forking a conversation. The
+            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+            count_user_session=not cron_creator,
+            # Inheriting is arming a SECOND routed session, so it answers to the
+            # same owner predicate as the arm itself: this route is gated on app
+            # ownership, which an allow-listed non-owner passes for a slot the
+            # owner armed.
+            jev_route_allowed=is_owner_dashboard_request(request),
+            folder_principal=folder_principal(state, request),
+            audit_caller=request_app or "dashboard",
+            # A person forking a pinned session gets a pinned fork, so it stays
+            # beside its parent in the pinned group, unless
+            # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
+            # pin rides the child's birth save. Agent ``session_fork`` children
+            # never get it: pinned marks a session as human-owned.
+            stamp=_with_cron_creator(
+                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+                cron_creator,
+            ),
+            audit_operation=_operation,
+            to_template=to_template,
+            _promote_from_ephemeral=_promote_from_ephemeral,
+        )
+    except _sandboxed.SessionRebound:
+        return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
     return web.json_response(
@@ -609,12 +718,14 @@ async def api_chat_slot_fork(
             "key": result.slot.key,
             "title": result.slot.title,
             "messages": result.messages,
+            # Turn openers left out, the oldest first, so the child fits the row cap.
+            "openers_omitted": result.openers_omitted,
             "prompt": prompt,
             "folder_id": result.slot.folder_id or None,
             "pinned": result.slot.pinned,
             "direction": result.direction,
-            # The mode the child was born with (always the parent's), so the tab
-            # can render the incognito/temporary badge before the slots refresh.
+            # The mode the child was born with (the parent's or a stricter one), so
+            # the tab can render the incognito/temporary badge before the slots refresh.
             "memory_mode": result.slot.memory_mode,
         }
     )
@@ -629,6 +740,7 @@ def _shape_fork_child(
     folders: list[dict[str, Any]],
     folder_principal: str,
     promote: bool = False,
+    fork_point_row: dict,
 ) -> None:
     """Copy onto the just-minted *new_slot* what it inherits from its parent *slot*.
 
@@ -640,17 +752,42 @@ def _shape_fork_child(
     push-suspended window that began at the mint, so the child's first
     ``slots`` frame already shows the folder, tags, color and fork title set here.
     ``promote`` titles the child as a kept copy ("Keep this chat") instead
-    of a fork.
+    of a fork, and records no fork point: a kept copy is not a branch.
+    *fork_point_row* is the parent row the cut sits after; its ``meta.mid`` and
+    ``ts`` are what the parent's transcript finds the fork point by.
     """
     forked_from = effective_session_key(slot)
     if len(forked_from) <= MAX_FORK_PARENT_KEY_CHARS:
         new_slot.forked_from = forked_from
         new_slot.forked_from_created_at = bounded_transcript_created_at(slot._disk_meta_created_at)
+        # Recorded only beside a recorded parent link: a fork whose parent key is
+        # over the cap names no parent whose transcript could draw the marker.
+        # Bounded here as well as on read: the parent's rows come from a transcript
+        # agent tools can write, and a value the restore would drop must not be
+        # projected live first.
+        if not promote:
+            meta = fork_point_row.get("meta")
+            new_slot.fork_point_mid = fork_point_text(
+                meta.get("mid") if isinstance(meta, dict) else None
+            )
+            new_slot.fork_point_ts = fork_point_text(fork_point_row.get("ts"))
+            new_slot.fork_direction = fork_direction(direction)
     # Keep the namespace that made the parent's alias-or-template decision. The
     # execution carrier alone cannot preserve it: a template-stamped alias and
     # an alias mistakenly stored as a template id share one carrier shape on
     # disk. Saving the stamp on the child lets a later read tell them apart.
     new_slot.agent_kind = str(getattr(slot, "agent_kind", "") or "")
+    # The harness the parent was created on goes with the agent, model and effort
+    # that were judged against it: stored and published as ``session_create`` does,
+    # so the child's first allocation and its birth save carry it.
+    if slot.backend:
+        from kiro_crew.members import note_session_backend_pick
+
+        new_slot.backend = slot.backend
+        note_session_backend_pick(new_slot.key, slot.backend)
+    # A worker's conductor-chosen trigger list goes with the worker template the
+    # child keeps: set once at birth like the pick, so the birth save writes it too.
+    new_slot.trigger_skills = slot.trigger_skills
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an
@@ -732,9 +869,10 @@ async def fork_slot(
     audit_caller: str,
     audit_operation: str = FORK_AUDIT_OPERATION,
     stamp: "Callable[[_ChatSlot], None] | None" = None,
-    recheck: "Callable[[], None] | None" = None,
+    recheck: "Callable[[_ChatSlot | None], None] | None" = None,
     reveal_folder: bool = True,
     to_template: str = "",
+    memory_mode: object = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -767,7 +905,9 @@ async def fork_slot(
     and again immediately before the transcript is copied into it, adjacent to
     the two points where this function re-compares the source's own frozen
     identity (when no memory bind runs, nothing suspends after the mint, so the
-    first call covers the copy too). It may raise; a raise before the mint
+    first call covers the copy too). The first call is handed ``None``, the second
+    the minted child, so a check that counts slots can leave the child out. It
+    may raise; a raise before the mint
     leaves nothing behind, and a raise after the bind withdraws the empty child. This is how
     ``session_control.fork_session`` keeps its containment answers -- caller
     eligibility, the source's addressability, the folder's existence -- true at
@@ -783,6 +923,9 @@ async def fork_slot(
     ``session_create``, so an agent fork that merely inherits a folder the user
     hid leaves that choice alone.
 
+    ``memory_mode`` is the caller's requested mode, unchecked: ``None`` keeps the
+    parent's, and ``chat_fork_memory_mode`` refuses a looser one before any read.
+
     Returns a :class:`ForkResult` on success. A refusal is returned as the
     finished ``web.Response`` -- this module's refusal shape, kept so its coded
     error sites stay where the error-code ratchet pins them -- and a failure
@@ -792,6 +935,9 @@ async def fork_slot(
     slot = source.slot
     inherited_execution = source.execution
     source_memory_identity = source.identity
+    child_memory_mode = fork_child_memory_mode(source, memory_mode, audit_caller, audit_operation)
+    if isinstance(child_memory_mode, web.Response):
+        return child_memory_mode
     # Read disk FIRST (full history). Stable message IDs are resolved against this
     # complete corpus; the legacy index fallback also has to use the same chained
     # view the fully-loaded frontend renders. Without the chained read, an archived
@@ -1168,9 +1314,14 @@ async def fork_slot(
         # behind. Only genuinely transient streaming rows (never persisted) are
         # excluded. Promotion forces an empty body above, so there is no fork
         # point to select among these rows.
-        visible = [m for m in all_messages if m.get("role") not in _TRANSIENT_ROLES]
+        visible = copied = [m for m in all_messages if m.get("role") not in _TRANSIENT_ROLES]
     else:
-        visible = [m for m in all_messages if m.get("role") in ("user", "assistant")]
+        # A fork point is counted and cut among the user and assistant rows only.
+        # A section marker is copied too, but never enters that index space.
+        copied = [
+            m for m in all_messages if _fork_copies(m) or m.get("role") == SECTION_MARKER_ROLE
+        ]
+        visible = [m for m in copied if m.get("role") in ("user", "assistant")]
     if not visible:
         return web.json_response(
             {"error": "no messages to fork", "code": "no_messages_to_fork"},
@@ -1221,6 +1372,15 @@ async def fork_slot(
                 status=400,
             )
 
+    # Explicit cuts keep the selected row. A whole-transcript cut takes the
+    # last row the chat draws, while the copy keeps every row, including
+    # replies the chat draws as nothing.
+    fork_point_row = visible[at_index] if at_index is not None else visible[-1]
+    if at_index is None:
+        for row in reversed(visible):
+            if not hidden_invisible_assistant_row(row):
+                fork_point_row = row
+                break
     head_messages: list[dict] = []
     if direction == _FORK_DIRECTION_TAIL:
         if at_index is None:
@@ -1243,10 +1403,26 @@ async def fork_slot(
             )
     elif at_index is not None:
         visible = visible[: at_index + 1]
+    if at_index is not None:
+        # A turn opener before the cut row goes with the head, one after it with the tail.
+        cut = next(i for i, m in enumerate(copied) if m is fork_point_row) + 1
+        # A section marker closes the section its turn ended, so it stays with that turn.
+        while cut < len(copied) and copied[cut].get("role") == SECTION_MARKER_ROLE:
+            cut += 1
+        copied = copied[cut:] if direction == _FORK_DIRECTION_TAIL else copied[:cut]
 
+    openers_omitted = 0
+    openers = [m for m in copied if m.get("role") not in _FORKED_ROLES]
+    if not _promote_from_ephemeral and len(copied) - len(openers) <= _MAX_SLOT_MESSAGES < len(
+        copied
+    ):
+        # A fork main allows is not refused for its turn openers: the oldest give way.
+        gone = {id(m) for m in openers[: len(copied) - _MAX_SLOT_MESSAGES]}
+        copied = [m for m in copied if id(m) not in gone]
+        openers_omitted = len(gone)
     # The destination's append trims from the FRONT at capacity, and nothing has
     # reached disk during the copy, so those evicted rows are unrecoverable.
-    if len(visible) > _MAX_SLOT_MESSAGES:
+    if len(copied) > _MAX_SLOT_MESSAGES:
         return web.json_response(
             {
                 # No count and no ceiling: a row number is not an affordance in a
@@ -1287,7 +1463,6 @@ async def fork_slot(
 
     try:
         inherited_store = inherited_execution.store.legacy_name
-        inherited_memory_mode = inherited_execution.memory_mode
         if not _source_identity_unchanged():
             raise UnknownMemoryStore("The fork source changed while its memory was verified")
     except (OSError, ValueError) as exc:
@@ -1295,7 +1470,7 @@ async def fork_slot(
     if recheck is not None:
         # Adjacent to the mint: nothing suspends between here and
         # `get_or_create_slot`, so what this asserts is true of the child's birth.
-        recheck()
+        recheck(None)
 
     # Mint, bind and shape the child inside ONE ``suspend_slots_push`` block.
     # ``get_or_create_slot`` pushes the slot list as it registers the child, and
@@ -1317,14 +1492,14 @@ async def fork_slot(
             # registers the child's ``dashboard:`` key as restricted, and every memory
             # gate (lessons, consolidation, artifact registration) reads that
             # registry. A later assignment would leave a window where the child of
-            # an incognito parent is a persistent slot. The value is the one
-            # validated above, so the constructor cannot raise on it.
+            # an incognito parent is a persistent slot. The value is the parent's,
+            # or the stricter one validated above, so the constructor cannot raise.
             #
             # Promotion is the ONE deliberate exception to inheriting the parent's
             # mode: "Keep this chat" exists precisely to LOOSEN it, so the child is
             # forced to "persistent" here rather than carrying the ephemeral
             # parent's mode forward onto what is supposed to be the kept copy.
-            memory_mode="persistent" if _promote_from_ephemeral else inherited_memory_mode,
+            memory_mode="persistent" if _promote_from_ephemeral else child_memory_mode,
             app=request_app,
             origin=origin,
             count_user_session=count_user_session,
@@ -1337,8 +1512,13 @@ async def fork_slot(
                 bind = _bind_fork_execution
                 if _promote_from_ephemeral:
                     bind = partial(_bind_fork_execution, promote=True)
-                elif to_template:
-                    bind = partial(_bind_fork_execution, to_template=to_template)
+                elif to_template or child_memory_mode != inherited_execution.memory_mode:
+                    # A conductor root's fork may also be asked to be more private.
+                    bind = partial(
+                        _bind_fork_execution,
+                        to_template=to_template,
+                        memory_mode=child_memory_mode,
+                    )
                 await drained_to_thread(
                     bind,
                     (*source_memory_identity[:4], source_memory_identity[6]),
@@ -1351,7 +1531,7 @@ async def fork_slot(
                     # refused with ITS code rather than as an identity drift. A raise
                     # here takes the withdrawal path below (no rows copied yet), and
                     # nothing suspends between here and the copy.
-                    recheck()
+                    recheck(new_slot)
                 if not _source_identity_unchanged():
                     raise UnknownMemoryStore(
                         "The fork source changed before its history was copied"
@@ -1373,6 +1553,7 @@ async def fork_slot(
                 folders=_safe_folder_tree(state._folders),
                 folder_principal=folder_principal,
                 promote=_promote_from_ephemeral,
+                fork_point_row=fork_point_row,
             )
             if to_template:  # The parent's namespace and app binding go with its agent.
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""
@@ -1391,17 +1572,22 @@ async def fork_slot(
             raise
 
     try:
-        for m in visible:
+        for m in copied:
             role = m.get("role", "assistant")
             content = m.get("content", "")
+            # Only a marker is coerced: a corrupted marker row must not reach the
+            # redactor's regex and 500 the copy. Other roles keep base behaviour.
+            if role == SECTION_MARKER_ROLE and not isinstance(content, str):
+                content = ""
             if role != "user":
                 content, _ = redact_exfiltration_urls(content)
                 content, _ = redact_credentials(content)
             # A promotion copies system rows, whose stored ``cls`` must survive
-            # or they render as assistant text; an ordinary fork copies only
-            # user/assistant rows and derives ``cls`` from the role.
-            stored_cls = m.get("cls") if _promote_from_ephemeral else None
-            cls = stored_cls or ("msg msg-u" if role == "user" else "msg msg-a")
+            # or they render as assistant text; a fork's turn opener keeps its own (a
+            # cron card's label), and a user or assistant row's comes from its role.
+            keep_cls = _promote_from_ephemeral or role not in ("user", "assistant")
+            stored_cls = m.get("cls") if keep_cls else None
+            cls = stored_cls or default_row_cls(role)
             meta = m.get("meta")
             if isinstance(meta, dict) and "noteSession" in meta:
                 # The child's save keeps a note row only when its stamp names the
@@ -1412,6 +1598,15 @@ async def fork_slot(
             # a property of the message, not of the file, so a copied inbound
             # channel turn keeps the origin it actually had.
             carry_provenance(new_slot.messages[-1], m)
+        # An ordinary fork ends its own copy. Keeping a chat preserves its
+        # existing boundary only if it identifies exactly one of the kept rows.
+        marker = fork_point_text(
+            slot.fork_copy_end_mid if _promote_from_ephemeral else row_mid(new_slot.messages[-1])
+        )
+        if marker and sum(row_mid(r) == marker for r in new_slot.messages) == 1:
+            new_slot.fork_copy_end_mid = marker
+        elif not _promote_from_ephemeral:
+            new_slot.fork_copy_end_mid = ""
         new_slot.drain()
         # The fork keeps its fork name until a person sends it a message
         # (chat_title_fork). Spend the refresh milestones the copied turns
@@ -1422,6 +1617,26 @@ async def fork_slot(
             new_slot._title_refresh_mark = sum(
                 1 for m in new_slot.messages if _counts_as_user_turn(new_slot, m)
             )
+        # Give the fork its own copy of each picture its source stored for a
+        # copied user row. After the copy loop, so nothing suspends between the
+        # recheck and the copy; the birth save copies the other rows' pictures.
+        pictured = [
+            row
+            for row in new_slot.messages
+            if row.get("role") == "user" and "![" in str(row.get("content", ""))
+        ]
+        if pictured and state.conversation_log is not None:
+            texts = [row["content"] for row in pictured]
+            owned = await drained_to_thread(
+                _own_stored_pictures,
+                state.conversation_log,
+                slot_history_key(new_slot),
+                slot_history_key(slot),
+                texts,
+            )
+            for row, before, after in zip(pictured, texts, owned):
+                if row.get("content") == before:  # only a row the copy started from
+                    row["content"] = after
         # Every row is a copy of a parent row, so the parent's stored display
         # verdicts already judge them. Without this the birth save rescans the
         # whole copied window whenever the process cache has gone cold (a
@@ -1429,6 +1644,9 @@ async def fork_slot(
         # 2.9 s fork for a 25 MB parent.
         await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
         new_slot._resumed_count = len(new_slot.messages)
+        await asyncio.to_thread(
+            carry_pins, state.conversation_log, slot_history_key(slot), slot_history_key(new_slot)
+        )
     except Exception:
         # The child's row was announced when the mint block exited. A partial
         # save can leave message rows, and the withdrawal keeps such a record.
@@ -1531,6 +1749,7 @@ async def fork_slot(
             f"at_index={at_index if at_index is not None else 'last'},"
             f"direction={direction},"
             f"head_count={len(head_messages)},"
+            f"openers_omitted={openers_omitted},"
             f"prompt_len={len(prompt)},mode={new_slot.mode},"
             f"memory_mode={new_slot.memory_mode}"
             + (f",promoted_from={slot.memory_mode}" if _promote_from_ephemeral else "")
@@ -1557,7 +1776,9 @@ async def fork_slot(
             )
     _sync_dashboard_slots(state)
     state.push_slots_update()
-    return ForkResult(slot=new_slot, messages=len(visible), direction=direction)
+    return ForkResult(
+        slot=new_slot, messages=len(visible), direction=direction, openers_omitted=openers_omitted
+    )
 
 
 async def api_chat_slot_promote(request: web.Request) -> web.Response:

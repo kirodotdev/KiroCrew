@@ -22,14 +22,15 @@ import math
 import os
 import sys as _sys
 import time as _time
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
 from kiro_crew import _facade_mirror, history_listing_memo
 from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - facade re-exports
-from kiro_crew.config.sections_defaults import DEFAULT_SEARCH_SCAN_WINDOW
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
 from kiro_crew.history_cache import _GroupRecencyMemo
 from kiro_crew.history_derivation import is_incognito_transcript
 from kiro_crew.history_index import (
@@ -50,12 +51,16 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _apply_metadata,
     _cached_head,
     _catalog_title,
+    _epoch_seconds,
+    _has_user_content,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,
     _unreadable_session_files_warned,
     _warn_unreadable_session_file,
+    installed_snippet,
     listing_row,
+    same_chat,
 )
 from kiro_crew.history_search_memo import (  # noqa: F401 - facade re-exports
     _DIGEST_HEX_CHARS,
@@ -107,6 +112,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     CJK_SEGMENT_MAX_RUN_CHARS,
     CJK_SEGMENT_MAX_RUNS,
     SEARCH_MAX_TOKENS,
+    BoundedSpelling,
     CjkSegmenter,
     QueryOperators,
     SearchNeedle,
@@ -134,6 +140,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     _valid_words,
     count_needle,
     exclusion_needles,
+    find_spelling,
     is_han_run,
     logger,
     needles_match_text,
@@ -144,6 +151,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     reset_search_ref_resolver_for_tests,
     snippet_needle_tiers,
     snippet_needles,
+    spelling_is_bounded,
     split_query_operators,
     split_title_scope,
     tiered_first_hit,
@@ -158,15 +166,43 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
     saturated_frequency,
 )
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.search_coverage import (  # noqa: F401 - re-exported for callers
+    SearchRows,
+    search_coverage,
+    search_coverage_note,
+    search_window_hint,
+    semantic_coverage_note,
+    semantic_incomplete,
+)
+from kiro_crew.search_fold import (  # noqa: F401 - facade re-exports
+    fold_clusters,
+    fold_text,
+    letter_start,
+)
+from kiro_crew.search_folder_scope import FolderScope
+from kiro_crew.search_scan_window import (  # noqa: F401 - facade re-exports
+    _facade_search_scan_window,
+    configured_search_scan_window,
+)
+from kiro_crew.search_shown_text import (
+    WITHHELD,
+    on_shown_title,
+    rules_added,
+    shown_text,
+    shown_title_folded,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
     from kiro_crew.history_vectors import SessionVectorStore
+    from kiro_crew.history_vectors_search import Routed, VectorLeg
 
 
 SEARCH_MIN_CHARS = 2  # shortest query string that triggers backend search
 _TITLE_BOOST = 10  # field-boost multiplier for title matches in search_sessions
 _PHRASE_BOOST = 4  # extra weight per exact whole-query hit in a multi-word search
+
+
 #: An override for the scan window, for a test or an embedder. ``None`` reads
 #: ``session.search_scan_window`` at each search; see :func:`configured_search_scan_window`.
 _SEARCH_SCAN_WINDOW: int | None = None
@@ -191,71 +227,8 @@ _RECENCY_MAX_BOOST = 1.5
 _RECENCY_HALF_WEIGHT_DAYS = 30.0
 
 
-def _facade_search_scan_window() -> int:
-    """The scan limit in force for this search, read without an import cycle.
-
-    The import happens only when a search runs. A test or an embedder that sets
-    ``kiro_crew.history._SEARCH_SCAN_WINDOW`` after construction overrides the
-    config; left at ``None``, the window is ``session.search_scan_window``.
-    """
-    from kiro_crew import history as history_facade
-
-    override = history_facade._SEARCH_SCAN_WINDOW
-    if override is not None:
-        return override
-    return configured_search_scan_window()
-
-
-def configured_search_scan_window() -> int:
-    """``session.search_scan_window`` as of now, or its default when unreadable.
-
-    Read at each search, not at import, so a config change applies to the next
-    search with no restart. The gateway's config watcher holds the current
-    config, which costs an attribute read; a process without one (the MCP server)
-    loads the file. A window is a bound on reads, not an authorization, so a
-    config that cannot be read falls back to the default rather than failing
-    the search.
-    """
-    from kiro_crew.config import live
-
-    cfg = live.snapshot()
-    if cfg is None:
-        try:
-            from kiro_crew.config.loader import KiroCrewConfig
-
-            cfg = KiroCrewConfig.load()
-        except Exception:
-            return DEFAULT_SEARCH_SCAN_WINDOW
-    value = getattr(getattr(cfg, "session", None), "search_scan_window", None)
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return DEFAULT_SEARCH_SCAN_WINDOW
-
-
-class SearchRows(list[dict]):
-    """A session search's rows, and how much of the store the search read.
-
-    *eligible* counts every session the query could have reached, and *searched*
-    is the scan window's size capped at *eligible*: an upper bound on the eligible
-    sessions scored, since private sessions also take window slots.
-    ``searched < eligible`` means the window cut the search short, so a session
-    it left out may also match. Both are ``0`` when the count is not
-    known (a search restricted by *keys* alone judges only the window's sessions;
-    one that is also ``title:``-scoped counts the caller's own title matches).
-    Neither count includes incognito or temporary sessions, nor depends on how
-    many of them the window holds.
-    """
-
-    def __init__(self, rows: Iterable[dict] = (), *, searched: int = 0, eligible: int = 0):
-        super().__init__(rows)
-        self.searched = searched
-        self.eligible = eligible
-
-    def copy_rows(self) -> "SearchRows":
-        """A copy with its own row dicts, keeping the counts."""
-        return SearchRows(
-            (dict(row) for row in self), searched=self.searched, eligible=self.eligible
-        )
+#: ``search_sessions(snippets=...)`` for a caller that builds the excerpts of the rows it keeps.
+EXCERPT_LATER = "later"
 
 
 def search_candidate_cap(query: str = "") -> int:
@@ -304,25 +277,6 @@ def _visible_count(metas: Iterable[dict]) -> int:
     return sum(1 for meta in metas if not is_incognito_transcript(meta.get("memory_mode")))
 
 
-def search_coverage(rows: object) -> tuple[int, int] | None:
-    """``(searched, eligible)`` when the scan window cut *rows*' search short, else ``None``."""
-    if isinstance(rows, SearchRows) and 0 <= rows.searched < rows.eligible:
-        return rows.searched, rows.eligible
-    return None
-
-
-def search_coverage_note(rows: object) -> str:
-    """One plain-English line saying the window cut *rows*' search short, or ``""``."""
-    coverage = search_coverage(rows)
-    if coverage is None:
-        return ""
-    searched, eligible = coverage
-    return (
-        f"Searched the {searched:,} most recent of {eligible:,} sessions; "
-        "older sessions were not searched."
-    )
-
-
 def _copy_rows(rows: list[dict]) -> list[dict]:
     """A private copy of a search result, keeping its coverage counts."""
     if isinstance(rows, SearchRows):
@@ -358,6 +312,7 @@ class SessionCatalogProjection:
         self._log = log
         self._index: "SessionSearchIndex | None" = None
         self._vectors: "SessionVectorStore | None" = None
+        self._vector_leg: "VectorLeg | None" = None
         #: ``digest + needle key -> (count, cost)`` over the folded text of a
         #: session the index vouches for, and ``digest + repr(snippet tiers) ->
         #: (snippet, cost)`` for the same sessions; each ``None`` when switched
@@ -365,6 +320,9 @@ class SessionCatalogProjection:
         self._count_memo: "_GroupRecencyMemo[_MemoValue] | None"
         self._snippet_memo: "_GroupRecencyMemo[_MemoValue] | None"
         self._count_memo, self._snippet_memo = _memos_for(str(log._dir))
+        #: Whether the last index pass found the folder unlistable, so a failure
+        #: that lasts many passes is logged once rather than on every pass.
+        self._listing_failed = False
 
     @property
     def search_index(self) -> "SessionSearchIndex":
@@ -396,6 +354,15 @@ class SessionCatalogProjection:
 
             self._vectors = vector_store_for(self._log._dir)
         return self._vectors
+
+    @property
+    def vector_leg(self) -> "VectorLeg":
+        """The meaning leg over :attr:`vector_store`; it loads nothing until a meaning query."""
+        if self._vector_leg is None:
+            from kiro_crew.history_vectors_search import VectorLeg
+
+            self._vector_leg = VectorLeg(self.vector_store)
+        return self._vector_leg
 
     @staticmethod
     def _canonical_key(key: str) -> str:
@@ -513,13 +480,38 @@ class SessionCatalogProjection:
         return self._list_sessions_status(keys=keys)[0]
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
-        """Return sessions plus whether the directory listing was complete."""
-        return self._list_sessions_status()
+        """Return sessions plus whether the listing was complete: not if the directory could not
+        be read, or a transcript's stat or read raised an I/O error other than a missing file."""
+        sessions, complete, _error = self._list_sessions_status()
+        return sessions, complete
+
+    def _index_pass_window(self) -> tuple[list[dict], bool]:
+        """The search window an index pass reconciles against, and whether the folder listed.
+
+        A folder that could not be listed proves no session left, so a pass that
+        gets ``False`` must drop nothing as departed. The failure is logged once
+        until a listing succeeds again.
+        """
+        sessions, _complete, error = self._list_sessions_status()
+        if error is not None:
+            if not self._listing_failed:
+                logger.warning(
+                    "Session folder could not be listed (%s); index passes drop no "
+                    "session until a listing succeeds",
+                    error,
+                )
+            self._listing_failed = True
+            return [], False
+        self._listing_failed = False
+        return _searchable(sessions)[: _facade_search_scan_window()], True
 
     def _list_sessions_status(
         self, *, keys: Iterable[str] | None = None
-    ) -> tuple[list[dict], bool]:
-        """Return metadata for session files, newest first.
+    ) -> tuple[list[dict], bool, OSError | None]:
+        """Return metadata for session files, newest first, and the folder's read error.
+
+        The third value is the ``OSError`` that kept the folder from being read
+        (the listing is then empty and incomplete), else ``None``.
 
         Deduplicates stacked ``dashboard_`` prefix files, keeping the
         most recently modified version. Uses the metadata cache
@@ -531,15 +523,15 @@ class SessionCatalogProjection:
         try:
             dir_stat = self._log._dir.stat()
         except FileNotFoundError:
-            return sessions, True
-        except OSError:
-            return sessions, False
+            return sessions, True, None
+        except OSError as exc:
+            return sessions, False, exc
         memo_dir = os.fspath(self._log._dir)
         memo_key = (dir_stat.st_mtime_ns, self._log._dir_write_epoch())
         if keys is None:
             memoized = history_listing_memo.lookup(memo_dir, memo_key)
             if memoized is not None:
-                return memoized, True
+                return memoized, True, None
         built_at = history_listing_memo.clock()
         reusable = True
         complete = True
@@ -562,8 +554,8 @@ class SessionCatalogProjection:
                         for e in it
                         if os.path.normcase(e.name).endswith(".jsonl")
                     ]
-            except OSError:
-                return [], False
+            except OSError as exc:
+                return [], False, exc
         else:
             entries = []
             for key in keys:
@@ -571,7 +563,8 @@ class SessionCatalogProjection:
                 entries.append((os.fspath(p), p.stem, None))
         for path, key, entry in entries:
             read = self._listing_row(path, key, entry)
-            if read.status == "unreadable":
+            # A transcript whose stat or read failed may hold what its row lacks.
+            if read.status == "unreadable" or read.volatile:
                 complete = False
             # A listing that holds a row whose read raised is not reused.
             reusable = reusable and read.reusable
@@ -588,7 +581,7 @@ class SessionCatalogProjection:
         # Only a complete listing that no in-process write raced is reusable.
         if keys is None and complete and reusable and self._log._dir_write_epoch() == memo_key[1]:
             history_listing_memo.store(memo_dir, memo_key, built_at, sessions)
-        return sessions, complete
+        return sessions, complete, None
 
     def agent_usage(self) -> dict[str, tuple[int, float]]:
         """Return ``{agent_name: (session_count, last_used_mtime)}`` per agent.
@@ -613,13 +606,29 @@ class SessionCatalogProjection:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
+        window: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
-        Ranking, gating and *keys* are documented on :meth:`_search_sessions`.
+        Ranking, gating, *keys*, *window* and *visible_only* are documented on
+        :meth:`_search_sessions`.
         ``snippets=False`` skips the per-row excerpt read for a caller that
-        builds its own excerpts for the rows it keeps.
+        builds its own excerpts for the rows it keeps; a row the meaning leg found
+        still carries its chunk, which the caller has no offsets to rebuild.
+        :data:`EXCERPT_LATER` skips it too, and marks each row that has one.
+        ``by_meaning=False`` keeps
+        the keyword ranking for a caller that lists where the query's own words
+        occur, so the meaning leg (:mod:`kiro_crew.history_vectors_search`) never
+        reorders or crowds its rows. *meaning_accept* is a caller's own filter on the
+        window rows it will keep: the meaning leg fills its ``SEMANTIC_MAX_ROWS`` from those
+        alone, so a hit the caller would keep is never cut for ones it drops. It does
+        not filter keyword rows. *folders* narrows the search to one folder subtree;
+        see :meth:`_search_sessions`.
 
         Unrestricted callers asking the same *query* and *limit* while one such
         search is running wait for it and get its rows, rather than each paying
@@ -627,9 +636,24 @@ class SessionCatalogProjection:
         has landed in this process since the running search began, so a search
         that starts after a write never returns rows computed before it.
         """
-        if keys is not None or not query or limit <= 0:
-            return self._search_sessions(query, limit, keys=keys, snippets=snippets)
-        slot = (str(self._log._dir), query, limit, snippets)
+        restricted = keys is not None or meaning_accept is not None or folders is not None
+        # An excerpt under added rules is made for its own request: they can change.
+        restricted = restricted or rules_added()
+        if restricted or not query or limit <= 0:
+            # A filtered call never shares a flight: its slot key would have to
+            # carry the filter, and a callable filter cannot be compared.
+            return self._search_sessions(
+                query,
+                limit,
+                keys=keys,
+                snippets=snippets,
+                by_meaning=by_meaning,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window=window,
+                visible_only=visible_only,
+            )
+        slot = (str(self._log._dir), query, limit, snippets, by_meaning, window, visible_only)
         epoch = self._log._dir_write_epoch()
         with _flights_lock:
             running = _flights.get(slot)
@@ -641,9 +665,29 @@ class SessionCatalogProjection:
             running.done.wait()
             if running.result is not None:
                 return _copy_rows(running.result)
-            return self._search_sessions(query, limit, snippets=snippets)
+            return self._search_sessions(
+                query,
+                limit,
+                keys=keys,
+                snippets=snippets,
+                by_meaning=by_meaning,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window=window,
+                visible_only=visible_only,
+            )
         try:
-            rows = self._search_sessions(query, limit, snippets=snippets)
+            rows = self._search_sessions(
+                query,
+                limit,
+                keys=keys,
+                snippets=snippets,
+                by_meaning=by_meaning,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window=window,
+                visible_only=visible_only,
+            )
             # A private copy, so a caller editing the rows it was handed cannot
             # change what a waiting caller receives.
             flight.result = _copy_rows(rows)
@@ -674,7 +718,12 @@ class SessionCatalogProjection:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
+        window: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
@@ -705,8 +754,8 @@ class SessionCatalogProjection:
 
         Each needle is matched case-insensitively as a SUBSTRING (so ``"cont"``
         hits ``"contention"``, which keeps search-as-you-type responsive) using
-        full Unicode case folding via :meth:`str.casefold` (so e.g. German ``ß``
-        folds to ``ss``).  Matching only on parsed ``content`` avoids false
+        :func:`fold_text` (NFKC, then full Unicode case folding via :meth:`str.casefold`,
+        so e.g. German ``ß`` folds to ``ss`` and ``e`` plus U+0301 matches ``é``).  Matching only on parsed ``content`` avoids false
         positives from JSON structural elements (e.g. the word ``"user"``
         matching every ``"role": "user"`` line).
 
@@ -778,17 +827,56 @@ class SessionCatalogProjection:
         scan window like any other title-scoped query, and the ones whose title or
         content holds an excluded term are dropped, newest first. A bare
         ``title:`` names no title yet and matches nothing.
+
+        *folders*, when given, keeps only the sessions filed in one of its folders
+        (:class:`~kiro_crew.search_folder_scope.FolderScope`), and it is applied
+        BEFORE the scan window is taken: the window then counts that folder's
+        sessions alone, so an old session in the folder is still scored however
+        many newer sessions other folders hold. A session with no folder never
+        matches a scoped search.
+
+        *window* N scores the N-th scan window past the newest one, W being the
+        scan window, after the *folders* and ``title:`` narrowing above: sessions
+        ``N * W`` to ``(N + 1) * W`` of that list, so every window reads at most W
+        transcripts and together they score each session once.
+
+        *visible_only* is for a caller that drops incognito and temporary rows
+        from what it returns. It removes those sessions before any window is cut,
+        so window N is visible sessions ``N * W`` to ``(N + 1) * W``, window 0
+        included, and *start*, *searched* and *eligible* count visible sessions
+        only: no visible session falls between two windows, and neither the rows
+        nor the counts depend on how many private sessions the store holds.
+        Without it (the owner's dashboard, which shows private rows) every window
+        is positional over all sessions, private ones included, and the counts
+        count every session, so window N's range follows on from window N - 1's
+        with no session left between them. An app's ``title:`` counts (newest
+        window only) still leave private sessions out.
+
+        A *keys* search has no older window: judging ownership past window 0
+        is the very read the window exists to bound. An older window reads
+        without the content index (which covers the newest window), so it is
+        slower than the newest window. It ranks by keyword only (the meaning
+        index covers the newest window too) and prunes no shared memo, since
+        those prunes keep what the newest window holds. A ``title:`` query with
+        nothing after its term already read every title, so its older windows
+        are empty.
         """
         if not query or limit <= 0 or not self._log._dir.exists():
             return []
+        if window and keys is not None:
+            # Before any *keys* membership test: an app's ownership check reads a
+            # transcript per key, so an older window would judge every session.
+            return SearchRows()
         title_filter: Callable[[str], bool] | None = None
         scope = split_title_scope(query)
         if scope is not None:
             if not scope.term:
                 return []
-            title_filter = scope.title_filter()
+            title_filter = on_shown_title(scope.title_filter())
             if not scope.rest:
-                return self._search_titles(title_filter, limit, keys)
+                if window:
+                    return SearchRows()
+                return self._search_titles(title_filter, limit, keys, folders, visible_only)
             # The rest is the query from here on: it is what the content gate
             # and the snippet look for, and the term only narrows the window.
             query = scope.rest
@@ -827,10 +915,20 @@ class SessionCatalogProjection:
                 gate,
                 title_filter,
                 snippets=snippets,
+                by_meaning=by_meaning and not window,
+                meaning_accept=meaning_accept,
+                folders=folders,
+                window_index=window,
+                visible_only=visible_only,
             )
 
     def _search_titles(
-        self, title_filter: Callable[[str], bool], limit: int, keys: Container[str] | None
+        self,
+        title_filter: Callable[[str], bool],
+        limit: int,
+        keys: Container[str] | None,
+        folders: FolderScope | None = None,
+        visible_only: bool = False,
     ) -> list[dict]:
         """A ``title:`` query with nothing after its term: match on titles alone.
 
@@ -840,18 +938,26 @@ class SessionCatalogProjection:
         window, so a known chat older than the newest ``_SEARCH_SCAN_WINDOW``
         sessions is still found by its name. Rows keep ``list_sessions`` order,
         newest first, and carry no snippet. *keys* restricts the rows exactly as
-        in :meth:`_search_parsed`, re-judged under the lock for each output row.
+        in :meth:`_search_parsed`, re-judged under the lock for each output row,
+        and *folders* narrows them to one folder subtree.
         """
+        # An app caller's *keys* keep the direct scan, as app-scoped listings do.
+        # Stateless cron runs are left out, as every other search leaves them.
+        sessions = _searchable(
+            (self._log.list_sessions if keys is not None else self._log.list_sessions_indexed)()
+        )
+        if folders is not None:
+            sessions = folders.narrow(sessions, self._log._canonical_key)
+        if visible_only:
+            sessions = [m for m in sessions if not is_incognito_transcript(m.get("memory_mode"))]
         picked = [
             (meta, False)
-            # An app caller's *keys* keep the direct scan, as app-scoped listings do.
-            # Stateless cron runs are left out, as every other search leaves them.
-            for meta in _searchable(
-                (self._log.list_sessions if keys is not None else self._log.list_sessions_indexed)()
-            )
+            for meta in sessions
             # The title first: it is a string test, while an app caller's *keys*
             # judges ownership per key.
-            if title_filter(meta.get("title") or "") and (keys is None or meta["key"] in keys)
+            if title_filter(meta.get("title") or "")
+            and (keys is None or meta["key"] in keys)
+            and _has_user_content(self._log, meta, indexed=keys is None)
         ]
         return self._result_rows(picked[:limit], keys, "")
 
@@ -866,12 +972,17 @@ class SessionCatalogProjection:
         gate: "_MemoGate",
         title_filter: Callable[[str], bool] | None = None,
         *,
-        snippets: bool = True,
+        snippets: bool | str = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
+        window_index: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
         """The scoring and snippet half of :meth:`_search_sessions`.
 
         *title_filter*, when given (a ``title:`` query's term), makes the window
-        the newest scan-window count of sessions whose title it accepts, chosen
+        the *window_index*-th scan-window count of sessions whose title it accepts, chosen
         from every session after the memo prune. Judging a title reads no
         transcript, so an older session that ``title:x`` finds is still searched
         for ``title:x more``, and the cap still bounds the transcripts scored.
@@ -891,39 +1002,61 @@ class SessionCatalogProjection:
         lister = self._log.list_sessions if keys is not None else self._log.list_sessions_indexed
         sessions = _searchable(lister())
         scan_window = _facade_search_scan_window()
-        window = sessions[:scan_window]
-        self._log._prune_search_memos({m["key"] for m in window})
-        # How much of the store the query could reach, for the results' note.
+        start = window_index * scan_window
+        # The unscoped newest window's keys: the window the chunk pass indexes, so
+        # meaning coverage is judged over it, and the one the memo prunes keep.
+        indexable = {m["key"] for m in sessions[:scan_window]}
+        if not window_index:
+            self._log._prune_search_memos(indexable)
+        if folders is not None:
+            # After the prune, which must see the unscoped window, and before the
+            # window is cut, so the window counts this folder's sessions alone.
+            sessions = folders.narrow(sessions, self._log._canonical_key)
+        if visible_only:
+            # After the prune, which must see the unscoped positional window, and
+            # before any window is cut: every window is then a slice of the visible
+            # sessions alone, so no visible session falls between two windows and
+            # nothing a caller sees depends on how many private sessions there are.
+            sessions = [m for m in sessions if not is_incognito_transcript(m.get("memory_mode"))]
+        # How much of the store the query could reach, for the results' note: a
+        # count over the very list the windows slice, so window N's range follows
+        # on from window N - 1's with no session left between them. A caller that
+        # drops incognito and temporary rows passes *visible_only*, so the list
+        # holds visible sessions alone and the counts reveal no private session;
+        # without it the caller is the owner, who sees private rows anyway.
         # Unknown (0) for *keys* alone: judging ownership past the window is the
-        # very read the window exists to bound. The counts leave out incognito
-        # and temporary sessions: a caller that filters those rows out compares
-        # the total with a listing that leaves them out, so counting them would
-        # tell it how many private sessions this machine holds.
-        eligible = _visible_count(sessions) if keys is None else 0
+        # very read the window exists to bound.
+        eligible = len(sessions) if keys is None else 0
         if title_filter is not None:
-            window = [m for m in sessions if title_filter(m.get("title") or "")]
-        if keys is not None:
+            sessions = [m for m in sessions if title_filter(m.get("title") or "")]
+            if keys is not None:
+                sessions = [m for m in sessions if m["key"] in keys]
+                # Counts of an app's title matches name a topic, so they leave
+                # out incognito and temporary sessions, which it may not see.
+                eligible = _visible_count(sessions)
+            else:
+                eligible = len(sessions)
+        window = sessions[start : start + scan_window]
+        if keys is not None and title_filter is None:
             # After the prune, which must see the whole window: the memos are
-            # shared with every unrestricted search.
+            # shared with every unrestricted search. Only the newest window gets
+            # here: a *keys* search of an older one returned before any read.
             window = [m for m in window if m["key"] in keys]
-        if title_filter is not None:
-            # Counts of title matches name a topic, so they leave out incognito and
-            # temporary sessions: a caller that filters those rows out must not
-            # learn from the note how many private sessions carry a title.
-            eligible = _visible_count(window)
-            window = window[:scan_window]
-        # The window's size, not its visible sessions: how many private sessions
-        # sit inside it must not show in the note, or the window's size minus
-        # *searched* would count them. Private sessions still take window slots,
-        # so *searched* is an upper bound on the visible sessions scored: the note
-        # can overstate them, and a visible session pushed past the window by
-        # private ones can go unreported. An accurate count would reveal them.
-        searched = min(eligible, scan_window)
-        allowed, rowids, postings = self._index_shortlist(window, needles)
-        if keys is None and title_filter is None:
-            # Only an unrestricted search sees every live session's row; one
-            # restricted by *keys* or by a title would prune entries other
-            # callers still reach.
+        searched = min(eligible, start + scan_window)
+        # A never-used session still counts as searched, but is neither a hit nor a weight.
+        window = [
+            meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
+        ]
+        # The content index covers the newest window, so it vouches for no session of
+        # an older one: asking it would cost a stat per session for nothing.
+        allowed, rowids, postings = (
+            (None, {}, None) if window_index else self._index_shortlist(window, needles)
+        )
+        self._release_vouched_texts(rowids)
+        if keys is None and title_filter is None and folders is None and not window_index:
+            # Only an unrestricted search of the newest window sees every live
+            # session's row; one restricted by *keys*, a title or a folder, or one
+            # of an older window, would prune entries other callers still reach.
             self._prune_content_memos(rowids)
         needle_keys = gate.needle_keys
         phrase_key = gate.phrase_key
@@ -936,7 +1069,7 @@ class SessionCatalogProjection:
         for rank, meta in enumerate(window):
             key = meta["key"]
             visible = not is_incognito_transcript(meta.get("memory_mode"))
-            title_folded = (meta.get("title") or "").casefold()
+            title_folded = shown_title_folded(meta.get("title"))
             vouched = weights.has_postings and key in rowids
             if allowed is not None and key not in allowed:
                 # The index vouches for this session's current text and proved it
@@ -1061,20 +1194,71 @@ class SessionCatalogProjection:
         picked = [
             (meta, needs_snippet and snippets) for _v, _s, _r, meta, needs_snippet in scored[:limit]
         ]
+        if by_meaning and title_filter is None:
+            from kiro_crew.history_vectors_search import meaning_route
+
+            meaning = meaning_route(
+                self,
+                query,
+                needles,
+                window,
+                scored,
+                limit,
+                meaning_accept,
+                rowids,
+                indexable=indexable,
+            )
+            if meaning is not None:
+                routed, semantic = meaning
+                needs = {meta["key"]: needs_snippet for *_rest, meta, needs_snippet in scored}
+                return SearchRows(
+                    self._result_rows(
+                        [
+                            (r.meta, r.hit is None and needs.get(r.meta["key"], False) and snippets)
+                            for r in routed
+                        ],
+                        keys,
+                        query,
+                        routed={r.meta["key"]: r for r in routed},
+                    ),
+                    searched=searched,
+                    eligible=eligible,
+                    semantic=semantic if keys is None else None,
+                    start=start,
+                    size=scan_window,
+                )
         return SearchRows(
-            self._result_rows(picked, keys, query), searched=searched, eligible=eligible
+            self._result_rows(picked, keys, query),
+            searched=searched,
+            eligible=eligible,
+            start=start,
+            size=scan_window,
         )
 
     def _result_rows(
-        self, picked: list[tuple[dict, bool]], keys: Container[str] | None, query: str
+        self,
+        picked: Sequence[tuple[dict, bool | str]],
+        keys: Container[str] | None,
+        query: str,
+        *,
+        routed: "dict[str, Routed] | None" = None,
     ) -> list[dict]:
         """The output rows for ranked *picked* ``(meta, needs_snippet)`` pairs.
 
         A row flagged for a snippet gets the excerpt of *query* from its transcript.
         With *keys*, each row is re-judged under its transcript lock first.
+
+        With *routed* (the meaning leg answered), every row carries ``match``, and a
+        row the vector leg found carries its chunk as the snippet, read under the
+        transcript lock through the derivation guard: a session whose privacy now
+        refuses the read is dropped, as the chunk pass drops it.
         """
+        if routed is not None:
+            from kiro_crew.history_vectors_search import meaning_snippet
         out: list[dict] = []
         for meta, needs_snippet in picked:
+            entry = routed.get(meta["key"]) if routed is not None else None
+            ranked = meta
             if keys is not None:
                 # Scoring-time folds may race ownership and affect ranking/inclusion
                 # only; the lock-held re-judge keeps foreign rows/snippets out of output.
@@ -1087,61 +1271,49 @@ class SessionCatalogProjection:
                         if not current:
                             continue
                         meta = current[0]
-                        snippet = (
-                            self._log._content_snippet(meta["key"], query) if needs_snippet else ""
-                        )
+                        if entry is not None and entry.hit is not None:
+                            snippet = meaning_snippet(self._log, meta["key"], entry.hit)
+                            if snippet is None:
+                                continue
+                        else:
+                            snippet = (
+                                self._log._content_snippet(meta["key"], query)
+                                if needs_snippet
+                                else ""
+                            )
                 except _history_lock_timeout():
                     continue
+            elif entry is not None and entry.hit is not None:
+                snippet = meaning_snippet(self._log, meta["key"], entry.hit)
+                if snippet is None:
+                    continue
             else:
-                snippet = self._log._content_snippet(meta["key"], query) if needs_snippet else ""
-            out.append({**meta, "snippet": snippet} if snippet else meta)
+                read = needs_snippet and needs_snippet != EXCERPT_LATER
+                snippet = self._log._content_snippet(meta["key"], query) if read else ""
+            if needs_snippet == EXCERPT_LATER:
+                snippet = WITHHELD
+            elif snippet and rules_added() and not same_chat(self._log, ranked):
+                snippet = WITHHELD
+            if entry is None:
+                out.append({**meta, "snippet": snippet} if snippet else meta)
+                continue
+            row = {**meta, "match": entry.match}
+            if snippet:
+                row["snippet"] = snippet
+            out.append(row)
         return out
 
     def index_session(self, key: str) -> bool:
         """Index *key*'s current text, returning ``True`` when a row was written.
 
-        Runs under the session's own ``_locked(key)`` for the whole stat → read →
-        write, which is what orders it against deletion. Without the lock a delete
-        landing between the read and the write re-inserts the text of a session
-        that was just deleted: the transcript is gone, the row is gone, and then
-        this writes the copy back — reachable, and it survives until some later
-        backfill pass happens to evict it.
-
-        The lock is not new cost. ``_build_folded`` — the scan path this replaces —
-        already took it once per session PER QUERY, so moving the read behind the
-        same lock in a background pass strictly reduces how long it is held.
-
-        The stat is taken inside the lock and before the read, so the row records
-        the revision its text actually came from.
+        See :func:`kiro_crew.history_index_hold.index_session`: the read and the
+        row's derivation take no lock, the write takes it.
         """
-        index = self.search_index
-        if not index.available:
-            return False
-        try:
-            with self._log._locked(key):
-                try:
-                    st = self._log._path(key).stat()
-                except OSError:
-                    # The file is gone; make sure no row keeps claiming it.
-                    index.drop([key])
-                    return False
-                try:
-                    texts = list(self._log._iter_message_texts(key))
-                except OSError:
-                    return False
-                index.sync(
-                    key,
-                    mtime_ns=st.st_mtime_ns,
-                    size=st.st_size,
-                    dev=st.st_dev,
-                    ino=st.st_ino,
-                    texts=texts,
-                )
-        except _history_lock_timeout():
-            # A writer holds this session; the next pass picks it up. Reporting
-            # False keeps the backfill's "remaining" count honest.
-            return False
-        return True
+        # Imported here: only the index worker indexes, and the MCP servers that
+        # load this module for search never need it.
+        from kiro_crew.history_index_hold import index_session
+
+        return index_session(self, key)
 
     def backfill_index(self, *, budget_secs: float = 5.0) -> dict[str, int]:
         """Index window sessions no row vouches for, within *budget_secs*.
@@ -1163,12 +1335,13 @@ class SessionCatalogProjection:
         Rows for sessions that have left the search window are dropped in the
         same pass. They are unreachable by search (the window is the only thing
         scored) so keeping them would grow the index without bound while
-        answering nothing.
+        answering nothing. A folder that could not be listed proves no session
+        gone, so that pass drops nothing.
         """
         index = self.search_index
         if not index.available:
             return {"indexed": 0, "dropped": 0, "remaining": 0, "deferred": 0}
-        window = _searchable(self._log.list_sessions())[: _facade_search_scan_window()]
+        window, listed = self._index_pass_window()
         window_keys = {meta["key"] for meta in window}
         stats: dict[str, os.stat_result] = {}
         for meta in window:
@@ -1189,7 +1362,7 @@ class SessionCatalogProjection:
                 deferred += 1
                 continue
             pending.append(key)
-        departed = index.indexed_keys() - window_keys
+        departed = index.indexed_keys() - window_keys if listed else set()
         index.drop(departed)
         deadline = _time.monotonic() + budget_secs
         indexed = 0
@@ -1271,13 +1444,11 @@ class SessionCatalogProjection:
             return (None, rowids, None)
         unvouched = {meta["key"] for meta in window} - set(rowids)
         allowed: set[str] | None = None
+        # The fold does not depend on the needle, so it is done once for the whole query.
+        folded_titles = [(meta["key"], shown_title_folded(meta.get("title"))) for meta in window]
         for pos, content_keys in per_needle.items():
             needle = needles[pos]
-            in_title = {
-                meta["key"]
-                for meta in window
-                if count_needle(needle, (meta.get("title") or "").casefold())
-            }
+            in_title = {key for key, folded in folded_titles if count_needle(needle, folded)}
             satisfied = content_keys | in_title | unvouched
             allowed = satisfied if allowed is None else (allowed & satisfied)
         return (allowed, rowids, per_needle)
@@ -1418,15 +1589,32 @@ class SessionCatalogProjection:
                     live = _LiveDigests({row.digest for row in rowids.values()})
                 memo.retain(live)
 
+    def _release_vouched_texts(self, rowids: "dict[str, IndexRow]") -> None:
+        """Free the fold and snippet entries of sessions the index now vouches for.
+
+        A session folds into these caches only while no index row matches its
+        file: before the indexer reached it, or while it is being written. Once
+        a row matches, scoring, snippets and the meaning route's literal check
+        read the index instead (``_folded_for``), so the entry
+        is never read again, yet it stays in the window and the prune keeps it.
+        Left there it holds its budget for the life of the process, and because
+        the caches refuse admission when full, the next session written to is
+        the one that cannot be cached.
+        """
+        if rowids:
+            self._log._folded_cache.drop(rowids)
+            self._log._snippet_cache.drop(rowids)
+
     def _prune_search_memos(self, live_keys: set[str]) -> None:
         """Free budget held by sessions that have left the scan window.
 
         Only runs for a memo that is currently refusing admissions, so an
         uncontended cache never pays the scan. Entries outside *live_keys* are
-        unreachable by any future search (it walks only the
+        unreachable by any future unrestricted search (it walks only the
         ``_SEARCH_SCAN_WINDOW`` most recent sessions), so dropping them cannot
-        cost a hit — which is what makes this safe where an LRU eviction would
-        not be.
+        cost it a hit — which is what makes this safe where an LRU eviction would
+        not be. A ``title:`` or folder-scoped search reaches past that window; the
+        entries it adds there go on the next prune, by design.
 
         Called before the walk, so a refusal raised *during* a walk is released
         on the NEXT query rather than that one: the prune needs the scan window,
@@ -1499,14 +1687,21 @@ class SessionCatalogProjection:
         )
         return (sum(len(t) for t in texts), fold_texts(texts))
 
-    def _iter_message_texts(self, key: str) -> Iterator[str]:
-        """Yield each message's non-empty string ``content`` from *key*'s file.
+    def _iter_message_texts(
+        self, key: str, *, roles: AbstractSet[str] | None = None, raw: bool = False
+    ) -> Iterator[str]:
+        """Yield each message's non-empty string ``content`` in *key*'s files, redacted unless *raw*.
 
         One definition of "what counts as searchable text in a session file",
         shared by the fold and the snippet so their skip rules cannot drift apart
-        as the on-disk format evolves. Yields in file order; skips blank lines,
-        unparseable lines, non-object lines, the metadata header and a host-sandbox
-        refusal row.
+        as the on-disk format evolves. Yields the ``rotate`` archive segments'
+        texts (:func:`~kiro_crew.history_archive_text.iter_rotated_texts`), then
+        the live file's, in file order; skips blank lines,
+        unparseable lines, non-object lines, the metadata header, a host-sandbox
+        refusal row and a live row whose ``row_identity`` the archive yielded, so
+        a row an interrupted rotation left in both is counted once. With *roles*,
+        a row whose ``role`` is not in it is skipped too: the meaning leg reads
+        only what ``search_chat_history`` may show.
 
         A generator rather than a list so a caller can stop early — closing it
         closes the file — which is what lets :meth:`_content_snippet` read only as
@@ -1518,6 +1713,12 @@ class SessionCatalogProjection:
         # excerpt would hand any reader without the row's type to redact by.
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
 
+        # The size-rotated head first: it is older than every row the live file
+        # still holds, and the chat's own paging corpus serves it too.
+        archived: set[str | bytes] = set()
+        for identity, text in iter_rotated_texts(self._log._dir, key, roles=roles):
+            archived.add(identity)
+            yield text if raw else shown_text(text)
         path = self._log._path(key)
         with open(path, "rb") as handle:
             for line in bounded_records(handle, path, label="history_search"):
@@ -1532,9 +1733,17 @@ class SessionCatalogProjection:
                     continue
                 if is_refusal_row(data):
                     continue
+                if roles is not None and str(data.get("role", "")).lower() not in roles:
+                    continue
                 content = data.get("content")
                 if isinstance(content, str) and content:
-                    yield content
+                    if archived and row_identity(data, line) in archived:
+                        # A rotation that stopped before its live rewrite left
+                        # this row in the archive too, which already yielded it.
+                        continue
+                    # Search folds, indexes, ranks and excerpts the redacted
+                    # text the results show, never the text before it.
+                    yield content if raw else shown_text(content)
 
     #: Characters of context kept before / after a snippet's match.
     _SNIPPET_LEAD = 40
@@ -1624,11 +1833,12 @@ class SessionCatalogProjection:
         :data:`~kiro_crew.history_index.FOLD_SEPARATOR` join stops a match from
         bridging messages in the first place.
 
-        Display-only and best effort: ``casefold`` is used for the search so it
+        Display-only and best effort: :func:`fold_text` is used for the search so it
         agrees with the hit detection in :meth:`search_sessions` (``.lower()``
         misses matches ``casefold`` finds, e.g. ``ß`` / ``İ``, which would yield
         an empty snippet despite a nonzero hit count), but folding can change a
-        string's length, so the window may be off by a character or two.
+        string's length (the window start is mapped back to its source character, its
+        end may be off by a character or two).
 
         For a multi-word query the exact phrase is tried first and each needle
         is tried as a fallback (via :func:`snippet_needle_tiers`, highest-signal
@@ -1655,6 +1865,8 @@ class SessionCatalogProjection:
             return ""
         memo = self._snippet_memo
         index = self._index
+        if rules_added():
+            return installed_snippet(self._log, key, tiers)
         if memo is None or index is None or not index.available:
             return self._build_snippet(key, tiers)
         try:
@@ -1698,12 +1910,15 @@ class SessionCatalogProjection:
         if found is None:
             return ""
         text, pos, needle = found
-        start = max(0, pos - self._log._SNIPPET_LEAD)
-        end = min(len(text), pos + len(needle) + self._log._SNIPPET_TRAIL)
+        start = letter_start(text, max(0, pos - self._log._SNIPPET_LEAD))
+        end = letter_start(text, min(len(text), pos + len(needle) + self._log._SNIPPET_TRAIL))
         frag = " ".join(text[start:end].split())
         prefix = "…" if start > 0 else ""
         suffix = "…" if end < len(text) else ""
-        return (prefix + frag + suffix)[: self._log._SNIPPET_MAX]
+        shown = prefix + frag + suffix
+        cap = self._log._SNIPPET_MAX
+        # The cap cuts text, so one character stays free for the "…" that says the text goes on.
+        return shown if len(shown) <= cap else shown[: letter_start(shown, cap - 1)] + "…"
 
 
 # --------------------------------------------------------------------------- #

@@ -471,11 +471,12 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
 
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
-        # Clean up on failure
+    except (Exception, SystemExit) as exc:
+        # Clean up on failure. A body that exits fails this app's load; it does
+        # not end the gateway.
         _rollback_app_modules(app_name, preexisting)
         raise ImportError(
-            f"Failed to execute module {file_path}: {exc}"
+            f"Failed to execute module {file_path}: {type(exc).__name__}: {exc}"
         ) from exc
 
     # Mirror normal import semantics: bind the module on its parent package so a
@@ -592,13 +593,16 @@ def unload_app_modules(app_name: str) -> int:
                 delattr(parent, leaf_name)
     to_remove = [*synthetic, *real_name]
     clear_shutdown_callable(app_name)
-    # A seam provider the app registered from its installed code now imports
-    # modules that are gone; a builtin's provider for the same seam takes it back.
-    seams.release_app(app_name)
     # Bump the load generation so a NEXT enable's cache entry is distinguishable
     # from this one -- any callable still cached under the old generation (e.g.
     # captured by a concurrent path) is treated as stale by resolve_loaded_callable.
+    # Before the seam release below, so a context of this load that registers a seam
+    # after it is refused (``seams.register_from_context``) instead of outliving it.
     _app_load_generation[app_name] = _current_generation(app_name) + 1
+    # A seam provider the app registered from its installed code now imports
+    # modules that are gone; a builtin's provider for the same seam takes it back,
+    # and one its context registered is removed.
+    seams.release_app(app_name)
     if to_remove:
         logger.debug("Unloaded %d module(s) for app %s", len(to_remove), app_name)
     return len(to_remove)

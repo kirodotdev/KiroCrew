@@ -53,6 +53,12 @@ const mintReplyId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().to
  *  the user's messages never group (components/chat/crewmateBubbles). */
 const USER_BUBBLE = 'bg-card border border-border px-3.5 py-1.5 rounded-2xl max-w-[85%]'
 
+/** The crewmate's column beside its avatar: author line, then bubble. The
+ *  bubble grows to the column it sits in, and this panel has no Content Width
+ *  clamp, so the column carries the thread's reading measure: 72ch at the
+ *  bubble's 13px. */
+const MATE_COLUMN = 'min-w-0 flex-1 flex flex-col items-start max-w-[72ch] text-[13px]'
+
 /** One small bubble. The crewmate's (`side="left"`) takes the main chat's
  *  corner rule for its place in the run; the user's is always a single. */
 function Bubble({ pos = 'single', side, children, testId }: { pos?: CrewmateRunPosition; side: 'left' | 'right'; children: React.ReactNode; testId?: string }) {
@@ -90,7 +96,7 @@ function ReplyRow({ slot, reply, pos, crewmateName, crewmateLabel, youLabel }: {
   return (
     <li className={`flex gap-2 ${opens ? 'mt-3' : 'mt-1'}`} data-testid="thread-reply" data-reply-from="assistant" data-thread-run={pos}>
       <div className="shrink-0" style={{ width: AVATAR_PX }}>{opens && <CrewAvatar seed={crewmateName} size={AVATAR_PX} />}</div>
-      <div className="min-w-0 flex-1 flex flex-col items-start">
+      <div className={MATE_COLUMN}>
         {opens && <AuthorLine name={crewmateLabel || crewmateName} ts={reply.ts} align="left" />}
         <Bubble pos={pos} side="left">
           <MessageErrorBoundary rawContent={reply.content}><MarkdownRenderer content={reply.content} softBreaks blockedLinks={reply.link_blocks} redactions={reply.redactions} redactionSlot={slot} /></MessageErrorBoundary>
@@ -271,7 +277,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
       aria-label={t('pages.chat.thread.title')}
       ref={rootRef}
     >
-      <div className="shrink-0 flex items-center gap-2 px-3 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border">
+      <div className="shrink-0 flex items-center gap-2 pl-rail-offset-3 pr-rail-offset-3 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border">
         <h2 className="text-[13px] font-semibold m-0 leading-none">{t('pages.chat.thread.title')}</h2>
         <span className="text-[12px] text-muted truncate">{crewmateLabel || crewmateName}</span>
         <button
@@ -317,7 +323,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           ) : (
             <div className="flex gap-2" data-testid="thread-parent">
               <div className="shrink-0" style={{ width: AVATAR_PX }}><CrewAvatar seed={crewmateName} size={AVATAR_PX} /></div>
-              <div className="min-w-0 flex-1 flex flex-col items-start">
+              <div className={MATE_COLUMN}>
                 <AuthorLine name={crewmateLabel || crewmateName} ts={parent.ts} align="left" />
                 <Bubble side="left" testId="thread-parent-bubble">
                   <MessageErrorBoundary rawContent={parent.content}><MarkdownRenderer content={parent.content} softBreaks blockedLinks={parent.link_blocks} redactions={parent.redactions} redactionSlot={slot} /></MessageErrorBoundary>
@@ -345,7 +351,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
             // gives way to the stored row the terminal frame refetches.
             <li className="flex gap-2 mt-3" data-testid="thread-reply-live" aria-live="polite">
               <div className="shrink-0" style={{ width: AVATAR_PX }}><CrewAvatar seed={crewmateName} size={AVATAR_PX} working="subtle" /></div>
-              <div className="min-w-0 flex-1 flex flex-col items-start">
+              <div className={MATE_COLUMN}>
                 <AuthorLine name={crewmateLabel || crewmateName} ts="" align="left" />
                 <Bubble side="left">
                   <MessageErrorBoundary rawContent={live.text}><MarkdownRenderer content={live.text} streaming softBreaks /></MessageErrorBoundary>
@@ -376,6 +382,13 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           <ErrorNotice variant="inline" message={shownError} testId="thread-send-error" />
         </div>
       )}
+      {/* A thread's turn can't make changes because this panel has no approval
+          prompt. Said before the first reply, so the limit does not read as a
+          setting left off. Worded to hold on every backend posture, including
+          one with no lookup tools. */}
+      <p className="px-3 pt-2 text-[11px] text-muted" data-testid="thread-read-only-note">
+        {t('pages.chat.thread.read_only_note', { name: crewmateLabel || crewmateName })}
+      </p>
       <div className="shrink-0 px-3 pb-3 pt-2">
         <div
           className={

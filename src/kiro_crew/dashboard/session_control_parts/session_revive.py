@@ -35,6 +35,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _deny_factory,
     _live_target_refusal,
     _not_creator_reason,
+    _not_open_reason,
     _resolve_slot,
     refuse_caller_identity,
     refuse_caller_surface,
@@ -43,10 +44,10 @@ from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
     _normalize_slot_key,
     _safe_folder_tree,
+    bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
     note_new_worker,
-    own_worker_member,
     read_worker_execution,
     worker_cap_refusal,
 )
@@ -296,8 +297,13 @@ def reconfirm_restored_creators(state: Any) -> int:
 
     Only a slot the restore fenced carries a claim (``_unconfirmed_creator``). A slot
     whose ``_created_by`` was set some other way since is left alone and loses the
-    claim. Returns how many fences were lifted.
+    claim. A lifted fence also gives the slot the thread-born mark the restore would
+    have given it had the tree held the record then (``members.note_worker_lineage``,
+    from the creator the record names). Returns how many fences were lifted.
     """
+    # Circular at runtime: ``members`` imports this module.
+    from kiro_crew.members import note_worker_lineage
+
     lifted = 0
     for slot in list(getattr(state, "_slots", {}).values()):
         claimed = str(getattr(slot, "_unconfirmed_creator", "") or "")
@@ -310,6 +316,7 @@ def reconfirm_restored_creators(state: Any) -> int:
             continue
         slot._created_by = claimed
         slot._unconfirmed_creator = ""
+        note_worker_lineage(slot.key, claimed)
         lifted += 1
         logger.info(
             "session %s: creator %s confirmed by the session tree after restore", slot.key, claimed
@@ -518,7 +525,7 @@ async def revive_session(
         def _store_free() -> "_ChatSlot":
             live = state.get_slot(live_key)
             if live is None:
-                raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+                raise deny(_not_open_reason(target), "target_not_found", status=404)
             if live.key == caller_key:
                 raise deny("a session cannot control itself", "self_target")
             live_caller = _check_caller_slot_fields(state, caller_key, deny)
@@ -649,10 +656,10 @@ async def revive_session(
             return ResumeRefusal(
                 "sessions mirrored to a channel are not addressable", "mirrored_target", 403
             )
-        # A revived Bot worker takes a seat under its Bot's `max_workers`: its saved
-        # record is read here, and the seat is checked in `_final_check`.
+        # A revived session that runs as a Bot takes a seat under its `max_workers`:
+        # its saved record is read here, and the seat is checked in `_final_check`.
         revived_execution[0] = await asyncio.to_thread(read_worker_execution, history_key)
-        if own_worker_member(revived_execution[0]):
+        if bot_member(revived_execution[0]):
             await count_restored_workers(state)
         claimed_creator = str(meta.get("created_by") or "")
         if not getattr(built, "_created_by", "") and claimed_creator:
@@ -678,6 +685,13 @@ async def revive_session(
                 built._created_by = claimed_creator
             else:
                 built._created_by = UNVERIFIED_CREATOR
+        # The thread-born mark from the same verified creator a restart reads it
+        # from (``metadata_codec._read_created_by``), so a worker the Bot's thread
+        # opened is thread-born again after a revive whether or not the gateway
+        # restarted since it was archived; an unverified claim marks nothing.
+        from kiro_crew.members import note_worker_lineage
+
+        note_worker_lineage(built.key, str(getattr(built, "_created_by", "") or ""))
         # Charge the reviver for this slot under the per-caller cap (see
         # ``creator_slot_count``) without touching its ownership. Set before the
         # ceilings are read so the count includes this slot once published.
@@ -711,7 +725,8 @@ async def revive_session(
             return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
-        if (worker_reason := worker_cap_refusal(state, revived_execution[0])) is not None:
+        worker_reason = worker_cap_refusal(state, revived_execution[0])
+        if worker_reason is not None:
             return ResumeRefusal(worker_reason, "bot_worker_cap_reached", 409)
         note_new_worker(built.key, revived_execution[0])
         from kiro_crew.dashboard.approval_inheritance import (

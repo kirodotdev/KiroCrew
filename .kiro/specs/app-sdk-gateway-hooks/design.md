@@ -1,6 +1,6 @@
 # Design Document: App SDK Gateway Hooks
 
-Status: implemented in `src/kiro_crew/apps/hooks_integration.py` and the related `apps` modules.
+Status: implemented in `src/kiro_crew/apps/hooks_integration.py` and the related `apps` modules. No Mimir app ships on main, so Requirement 7.2 (migrating the Mimir app off hardcoded registration) describes work with no app to apply it to.
 
 ## Overview
 
@@ -417,8 +417,10 @@ class CronSDK:
     - CronService uses atomic_write (write-to-tmp + os.replace) for persistence
     - Within a single event loop, Python's GIL serializes in-memory mutations
     - Cross-process safety is handled by CronService's existing fcntl.flock
-    - If a cron job is executing when remove_all() is called (e.g. on disable),
-      the running job completes its current iteration but won't be scheduled again
+    - If a cron job is executing when remove_all_async() or remove_job_async()
+      removes it (e.g. on disable), that run is ended and delivers nothing; the
+      synchronous remove_all() and remove_job() leave the run to finish, and it
+      is not scheduled again
     - For v1 this is sufficient; an asyncio.Lock can be added later if needed
     """
 

@@ -12,16 +12,22 @@ import { cardsApi, cardsQueryKey, mergeCard, type Card } from '../api/cards'
 
 const LIVE: ReadonlySet<string> = new Set(['pending', 'applying'])
 
+/** How often a slot's cards are read again while one can change with no frame to
+ *  this tab: a live card can expire server-side while the tab sleeps, and a read
+ *  answered while a step ran can land after that step's end frame. */
+export function cardsRereadMs(cards: readonly Card[]): number | false {
+  return cards.some(c => LIVE.has(c.status) || c.step_running === true) ? 60_000 : false
+}
+
 export function useChangeCards(slot: string | null) {
   const queryClient = useQueryClient()
   const key = cardsQueryKey(slot)
-  const { data: cards = [], error, isFetched } = useQuery({
+  const { data: cards = [], error, isSuccess } = useQuery({
     queryKey: key,
     queryFn: () => cardsApi.pending(slot as string),
     enabled: !!slot,
     refetchOnWindowFocus: true,
-    // A card that expires server-side sends no frame to a tab that was asleep.
-    refetchInterval: q => (q.state.data ?? []).some(c => LIVE.has(c.status)) ? 60_000 : false,
+    refetchInterval: q => cardsRereadMs(q.state.data ?? []),
     retry: false,
     staleTime: 5_000,
   })
@@ -38,7 +44,10 @@ export function useChangeCards(slot: string | null) {
     queryClient.setQueryData<Card[]>(cardsQueryKey(slot), prev => (prev ?? []).filter(c => c.id !== id))
   }, [queryClient, slot])
 
-  return { cards, error, isFetched, store, refresh, remove }
+  // `isSuccess` says `cards` is the slot's loaded list: while a failed first
+  // read is re-read the query is pending again with no error, and the `[]`
+  // default is not an answer.
+  return { cards, error, isSuccess, store, refresh, remove }
 }
 
 export { CHANGE_CARDS_QUERY_PREFIX } from '../api/cards'

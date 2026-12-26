@@ -24,7 +24,7 @@ import ipaddress
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from kiro_crew.relay_client.client import (
     STATE_CONNECTED,
@@ -41,7 +41,7 @@ from kiro_crew.relay_client.lease import (
     TOKEN_TYPES,
     LeaseHostTokenSource,
     credential_reference_problem,
-    lease_url_problem,
+    lease_service_url_problem,
 )
 from kiro_crew.relay_client.protocol import (
     CREW_HOST_RE,
@@ -99,6 +99,9 @@ class RelaySettings:
     #: leaves it stopped with a WARNING, not an error
     #: (``remote_control.hosting.personal_by_default``).
     personal_default: bool = False
+    #: Service sources the Crew offers the relay (``relay_client.services``):
+    #: ``slack`` while ``slack.transport`` is ``relay``, none otherwise.
+    services: Tuple[str, ...] = ()
 
     @classmethod
     def from_config(cls, cfg: Any) -> "RelaySettings":
@@ -114,6 +117,7 @@ class RelaySettings:
             lease_credential=_setting_text(tunnel, "relay_lease_credential"),
             lease_token_type=_setting_text(tunnel, "relay_lease_token_type"),
             lease_region=_setting_text(tunnel, "relay_lease_region"),
+            services=_offered_services(cfg),
         )
 
     def validate(self) -> None:
@@ -122,7 +126,8 @@ class RelaySettings:
         The host token rides in the dial's ``Authorization`` header, so the dial is
         ``wss://`` (TLS) unless it names this machine's loopback, which only a local
         test relay does. The lease credential rides the same way to the lease
-        service, under the same rule.
+        service, under the same rule, and only to a built-in Kiro lease service host
+        or loopback (:func:`~kiro_crew.relay_client.lease.lease_service_url_problem`).
 
         With a lease service the relay's names come from each lease answer
         (``hostUrl`` and ``crewUrl``), so ``host_url`` and ``crew_domain`` may stay
@@ -150,7 +155,7 @@ class RelaySettings:
                 f"the relay Crew domain is not a host name: {self.crew_domain!r}"
             )
         if self.lease_url:
-            problem = lease_url_problem(self.lease_url)
+            problem = lease_service_url_problem(self.lease_url)
             if problem is not None:
                 raise RelaySettingsError(f"tunnel.relay_lease_url: {problem}")
         if self.lease_url or self.uses_built_in_lease:
@@ -302,6 +307,13 @@ def _setting_text(tunnel: Any, name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _offered_services(cfg: Any) -> Tuple[str, ...]:
+    """The service sources the settings ask the relay for: Slack in relay mode only."""
+    transport = getattr(getattr(cfg, "slack", None), "transport", "")
+    # ``==`` on a string: a stand-in config object answers any attribute with an object.
+    return ("slack",) if isinstance(transport, str) and transport == "relay" else ()
+
+
 def _same_path(a: str, b: str) -> bool:
     """Whether *a* and *b* name one path, as written (``~`` expanded, ``..`` folded)."""
     return os.path.normpath(os.path.expanduser(a)) == os.path.normpath(os.path.expanduser(b))
@@ -365,23 +377,23 @@ def gateway_listener() -> tuple[str, int]:
     )
 
 
-#: The dashboard app's relay ingress, published by the gateway when it starts the
-#: tunnel. Process state: one gateway serves one dashboard app.
-_gateway_ingress: Optional["GatewayRelayIngress"] = None
-
-
 def publish_gateway_ingress(ingress: Optional["GatewayRelayIngress"]) -> None:
     """Record the dashboard app's relay ingress for the relay client to stamp through.
 
     Called once by the gateway, before the tunnel starts. ``None`` (the headless
     API server, which builds no ingress) leaves the relay client unable to start.
+    The one holder is ``dashboard.kiro_relay.ingress``, which the sharing gate
+    (``caller.relay_team_may_reach``) also reads, so both always see one object.
     """
-    global _gateway_ingress
-    _gateway_ingress = ingress
+    from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
+
+    relay_ingress._published_ingress = ingress
 
 
 def gateway_ingress() -> Optional["GatewayRelayIngress"]:
-    return _gateway_ingress
+    from kiro_crew.dashboard.kiro_relay.ingress import published_relay_ingress
+
+    return published_relay_ingress()
 
 
 IngressFactory = Callable[[], CrewIngress]
@@ -463,6 +475,7 @@ class RelayTunnelProvider:
             token_source=self._tokens,
             ingress=ingress,
             client_version=self._client_version or _crew_version(),
+            services=self._settings.services,
         )
         client.register_callbacks(on_connect=self._on_connect, on_disconnect=self._on_disconnect)
         self._client = client
@@ -496,9 +509,26 @@ class RelayTunnelProvider:
     def public_url(self) -> str:
         return self._client.public_url if self._client is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """The endpoint ID this Crew hosts under, or "" before its first lease answer.
+
+        Kept while the host connection is down, unlike :meth:`public_url`. A token
+        source with no lease names none.
+        """
+        return getattr(self._tokens, "endpoint_id", "") or ""
+
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:
-            return self._client.snapshot()
+            snapshot = self._client.snapshot()
+            # Only while the issuer's key set cannot be fetched: relayed tokens are
+            # then refused ``key_set_unreachable``, and this names the URL to reach.
+            # Kept out of ``state`` and ``error``, which say whether the host
+            # connection is up, and that does not change.
+            ingress = self._ingress
+            check = ingress.access_check() if isinstance(ingress, LoopbackIngress) else None
+            if check is not None:
+                snapshot["access_check"] = check
+            return snapshot
         if self._error:
             return {
                 "state": self._error_state,

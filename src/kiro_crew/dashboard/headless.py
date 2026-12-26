@@ -13,7 +13,10 @@ of a dashboard sign-in page, with their status and authentication checks unchang
 
 Known limit: the embed pages (``/embed/chat/*``, ``/embed/sessions``,
 ``/embed/settings``) are routes inside the dashboard page, not routes the gateway
-registers. A headless gateway answers them 404 ``headless``.
+registers. A headless gateway answers them 404 ``headless``. It also refuses the
+approval embed's pages (``/embed``, ``/embed/sign-in``, ``/embed/confirm``): their
+sign-in window uses the dashboard cookie session, and a headless gateway serves no
+dashboard pages. The owner answers approvals through the Owner approval routes.
 """
 
 from __future__ import annotations
@@ -39,9 +42,18 @@ def bind_address(headless: bool, configured: str) -> str:
     return _LOOPBACK if headless else configured
 
 
-def print_client_access(port: int) -> None:
-    """Print the API address and credential command, never a sign-in link or credential."""
+def print_client_access(port: int, entry_port: int | None = None) -> None:
+    """Print API access and, at startup, entry status; never a sign-in link or credential."""
     print(f"👻 Headless: API on http://{_LOOPBACK}:{port}/v1")
+    # Restart callers do not know the live entry port; startup passes the bound one.
+    if entry_port is not None:
+        print(f"   Entry port: {_LOOPBACK}:{entry_port}" if entry_port else "   Entry port: off")
+    if entry_port:
+        # Imported here: a restart caller passes no entry port and prints without
+        # loading the gate and the auth modules it imports.
+        from kiro_crew.dashboard.entry_gate import HOST_HINT
+
+        print(f"   On the entry port {HOST_HINT}")
     # The port is named: without it the command resolves the configured port, which
     # is another one when this gateway was started with ``--port``.
     print(f"   Credential for a Crew API client: kirocrew token --bearer --port {port}")
@@ -58,6 +70,14 @@ DASHBOARD_RESOURCES = frozenset(
         "/sprites/{tail}",
         "/static",
         "/feature-videos/{release}/{name}",
+        # A guide link opened as an address answers with the dashboard shell.
+        "/go/{kind}/{target}",
+        # The approval embed's pages: their sign-in window uses the dashboard cookie
+        # session, and headless serves no dashboard pages. The owner answers
+        # approvals through the Owner approval routes instead.
+        "/embed",
+        "/embed/sign-in",
+        "/embed/confirm",
     }
 )
 

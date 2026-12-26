@@ -82,8 +82,8 @@ ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 #: Process exit status when the listener is lost and cannot be rebound. Non-zero
 #: on purpose: a supervisor with restart-on-failure semantics relaunches the
 #: process only when it did NOT exit 0. 69 is ``EX_UNAVAILABLE`` from
-#: ``sysexits.h`` ("service unavailable"), distinct from the stale-asset
-#: watchdog's ``EX_TEMPFAIL`` (75) so a post-mortem can tell the two apart.
+#: ``sysexits.h`` ("service unavailable"), distinct from the persistence
+#: watchdog's 72 and the bind refresh's 77 so a post-mortem can tell them apart.
 LISTENER_LOST_EXIT_CODE = 69
 
 
@@ -375,6 +375,23 @@ class ListenerGuard:
         if self._probe_task is not None:
             self._probe_task.cancel()
             self._probe_task = None
+        self._detach_handler()
+
+    def retire(self) -> None:
+        """Stop guarding while the loop keeps running; safe to call twice.
+
+        Unlike :meth:`stop`, the probe task is not cancelled. A rebind that has
+        already begun, in the probe task or in the task the exception handler
+        started, runs to its end: its listener becomes :attr:`site` and
+        ``on_listener_restored`` fires, so the caller can close that listener.
+        Cancelling it instead could cut it off after the listener opened, with
+        nothing holding that listener. No rebind begins afterwards, and the probe
+        task ends by itself at its next check.
+
+        For a caller that closes the listener for good and goes on serving.
+        :meth:`stop` stays the call at shutdown.
+        """
+        self._stopped = True
         self._detach_handler()
 
     def _detach_handler(self) -> None:

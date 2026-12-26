@@ -18,10 +18,11 @@
  * dock's clearance padding via `scrollerStyle`.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Loader } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { layoutFormChangePending } from '../../lib/layoutFormTransition'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
+import { TranscriptLiveRegion } from './TranscriptLiveRegion'
 
 /** Inherited custom property carrying the scroller's usable width in px, so a
  *  descendant that may outgrow the reading column (a top-level assistant table,
@@ -252,8 +253,11 @@ export function useTranscriptWidth() {
     // swap commit can measure and its reseed holds the reader. WebKit can lay
     // out a new width before any observer callback reports and publishes it,
     // and a held panel slide publishes at its end with no callback after it.
+    // Nor while a form switch waits for its update: the old form at the new
+    // viewport is a width the pane leaves when the update lands, so the
+    // whole switch stays one transition for the virtualizer's hold.
     const settle = () => {
-      if (publishedBucket(scroller) === bucketWidth(scroller.clientWidth)) measure()
+      if (!layoutFormChangePending() && publishedBucket(scroller) === bucketWidth(scroller.clientWidth)) measure()
       else timer = setTimeout(settle, WIDTH_SETTLE_MS)
     }
     const observer = new ResizeObserver(() => {
@@ -281,7 +285,7 @@ export function useTranscriptWidth() {
     if (!scroller || measured !== scroller || scroller.clientWidth <= 0) return false
     return bucketWidth(scroller.clientWidth) === widthBucket && publishedBucket(scroller) === widthBucket
   }, [scroller, widthBucket, measured])
-  return { widthBucket, canMeasure, bindScroller }
+  return { widthBucket, canMeasure, bindScroller, scroller }
 }
 
 export interface TranscriptVirtWiring {
@@ -301,10 +305,9 @@ export default function TranscriptScrollShell({
   scrollerRef,
   onScroll,
   virt,
-  loadingOlder,
-  spinnerNearTop,
   scrollerStyle,
   headerSpacer = true,
+  announcement,
   aboveRows,
   belowRows,
   onScrollerElement,
@@ -314,12 +317,6 @@ export default function TranscriptScrollShell({
   scrollerRef: React.MutableRefObject<HTMLDivElement | null>
   onScroll: () => void
   virt: TranscriptVirtWiring
-  loadingOlder: boolean
-  /** Whether the reader is still near the top, where the header-pinned loading
-   *  overlay belongs. Omitted (undefined) means "always show it" — the overlay
-   *  has zero layout footprint, so a host that does not track this cannot be
-   *  hurt by it. */
-  spinnerNearTop?: boolean
   /** Host-owned geometry merged onto the scroller (e.g. the fade-band clearance padding). */
   scrollerStyle?: React.CSSProperties
   /** Reserve the main chat's overlay-header band (h-16) above the rows. On by
@@ -327,6 +324,14 @@ export default function TranscriptScrollShell({
    *  its own title bar (a split pane, the side panel, an embed) turns it off;
    *  its padding travels through `scrollerStyle` instead. */
   headerSpacer?: boolean
+  /** Text for the transcript's one live region, spoken politely when it
+   *  changes. The scroller itself cannot carry `aria-live` (see the element
+   *  below), so a host announcing a settled message passes its text here.
+   *  Empty or omitted stays silent, which is what a host does while a turn is
+   *  still streaming. The host also owns RELEASING it: the text is a second
+   *  copy of the message in the DOM, so leaving it set puts the newest reply
+   *  ahead of the whole transcript in browse order. */
+  announcement?: string
   /** Page content above the rows (the earlier-messages paging bar). */
   aboveRows?: React.ReactNode
   /** Page content below the rows (footer, survey, tail spacer). */
@@ -389,35 +394,31 @@ export default function TranscriptScrollShell({
         overscrollBehavior: 'contain',
       } as React.CSSProperties}
       aria-label={i18nT('pages.chatPage.chat_messages')}
-      aria-live="polite"
+      // DELIBERATELY NOT a live region. A live region announces the subtree
+      // that changed under it, and the rows under this element are
+      // virtualized: VirtualTranscript drops every unmounted row (`if
+      // (!vi.mounted) return null`), so ordinary scrolling inserts and removes
+      // real DOM here. To a screen reader those insertions are
+      // indistinguishable from a new message, so `aria-live` on this element
+      // re-announced rows the reader had already heard every time the window
+      // moved, and re-announced a streaming row on each flush. `aria-relevant`
+      // cannot separate the two cases, because both are additions. New
+      // messages are announced by the one stable live region below, which
+      // windowing never remounts; the label survives for the focus handoff
+      // that lands on this element.
       onScroll={onScroll}
     >
+      {/* The transcript's ONLY live region. Kept outside `children` so the
+          virtualizer can never unmount and remount it — a remount would
+          re-announce text already spoken. `aria-atomic` so a host swapping one
+          settled message for the next reads as one utterance rather than a
+          diff of the two. */}
+      <TranscriptLiveRegion announcement={announcement ?? ''} />
       {/* Header spacer */}
       {headerSpacer && <div className="h-16" />}
       {aboveRows}
       {/* Top sentinel: drives upward window expansion via virtualizer's IO. */}
       <div ref={virt.topSentinelRef} aria-hidden style={{ height: 1 }} />
-      {/* top-16 matches the h-16 header spacer above, so the spinner clears the
-          overlay header instead of sitting under it.
-          overflow-anchor:none so appearing/vanishing here cannot become the
-          browser's scroll anchor and jump the list mid-fetch. */}
-      {loadingOlder && spinnerNearTop !== false && (
-        /* ABSOLUTE overlay, not sticky: a sticky element still owns flow
-           space, so mounting/unmounting it on every loadingOlder flip
-           inserted/removed its own ~32px above the content — measured on the
-           momentum rig as ±32px content twitches for a reader parked at the
-           top, once per landing. An absolute box has zero layout footprint;
-           the transcript never moves. The badge keeps its own background so
-           the glyph stays legible over transcript text it now overlaps.
-           `spinnerNearTop` lets the page hide it once the reader has scrolled
-           away from the top, where an overlay pinned to the header would
-           otherwise float over unrelated content. */
-        <div className="absolute top-16 inset-x-0 z-[1] flex justify-center py-2 pointer-events-none" data-testid="older-messages-loading" role="status" aria-label={i18nT('pages.chatPage.loading_earlier_messages')} style={{ overflowAnchor: 'none' }}>
-          <span className="rounded-full px-2 py-1" style={{ background: 'var(--bg)' }}>
-            <Loader size={16} className="animate-spin text-muted" />
-          </span>
-        </div>
-      )}
       {/* Top spacer — reserves the height of all items above the mounted
           window so the scrollbar stays accurate while only the window
           renders real DOM (keeps fast scroll cheap — O(window) nodes).

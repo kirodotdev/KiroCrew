@@ -50,6 +50,14 @@ _TRANSPORT_LINE = "Failed to start transient scope unit: Transport endpoint is n
 _POSIX_LAUNCHER_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher only")
 
 
+@pytest.fixture(autouse=True)
+def _manager_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exit at admission reads the user manager; keep that read off the host."""
+    from kiro_crew.acp import user_manager_exit
+
+    _floor_monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+
+
 class _Stop(Exception):
     """Raised by a stubbed ``initialize`` wait to end the handshake there."""
 
@@ -110,9 +118,7 @@ def _scoped_client(tmp_path: Path) -> tuple[AcpClient, MagicMock]:
     return client, proc
 
 
-# --------------------------------------------------------------------------- #
 # The stage's budget and errors.
-# --------------------------------------------------------------------------- #
 
 
 def test_admission_leaves_the_client_initialize_its_reserve() -> None:
@@ -277,9 +283,7 @@ async def test_a_restricted_session_keeps_the_code_but_not_the_stderr(
     assert "Transport endpoint" not in text
 
 
-# --------------------------------------------------------------------------- #
 # The two initialize sites wait first and send what admission left.
-# --------------------------------------------------------------------------- #
 
 
 def _record_sends(client: AcpClient, reader: Any) -> list[tuple[str, int]]:
@@ -346,9 +350,7 @@ async def test_the_entitlement_probe_sends_initialize_after_admission_with_its_b
     assert budgets == [pytest.approx(_INIT_TIMEOUT - scope_admission.POLL_INTERVAL_S)]
 
 
-# --------------------------------------------------------------------------- #
 # ensure_ready: a timeout ends the start, a death keeps its one retry.
-# --------------------------------------------------------------------------- #
 
 
 def _counted_start(client: AcpClient, make_reader: Any) -> dict[str, Any]:
@@ -403,17 +405,103 @@ async def test_ensure_ready_retries_a_death_during_admission_once_as_before(
     seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
     _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
 
-    with pytest.raises(AcpProcessDied, match="stage=scope_admission"):
+    # The death ends the start as one non-transient error the chat shows, not an
+    # ``AcpProcessDied`` it retries behind "Connection lost"; the stage stays on
+    # its cause.
+    with pytest.raises(AcpError, match=r"^the agent exited during initialize \(code=1\)") as raised:
         await finished(client.ensure_ready(), "the start")
 
+    assert not isinstance(raised.value, AcpProcessDied)
+    assert raised.value.transient is False
+    assert isinstance(raised.value.__cause__, AcpProcessDied)
+    assert "stage=scope_admission" in str(raised.value.__cause__)
     assert seen["spawns"] == 2
     for proc in seen["procs"]:
         proc.stdin.write.assert_not_called()
 
 
-# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+@pytest.mark.parametrize("word, settles", [("stopping", 1), ("", 1), ("running", 0)])
+async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str, settles: int
+) -> None:
+    from kiro_crew.acp import user_manager_exit
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: word)
+    settle = AsyncMock(return_value=user_manager_exit.SETTLED)
+    monkeypatch.setattr(user_manager_exit, "settle", settle)
+
+    with pytest.raises(AcpError):
+        await finished(client.ensure_ready(), "the start")
+
+    assert seen["spawns"] == 2
+    assert settle.await_count == settles
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hard_on, next_manager",
+    [(True, ""), (True, "running"), (False, ""), (False, "running")],
+    ids=["hard-gone", "hard-logged-back-in", "off-gone", "off-logged-back-in"],
+)
+async def test_a_client_retry_after_a_refused_scope_obeys_hard_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_on: bool, next_manager: str
+) -> None:
+    from kiro_crew import sandbox_cgroup
+    from kiro_crew.acp import user_manager_exit
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    # The first start dies while the manager is gone; after that, the next one runs.
+    words = iter(["", next_manager])
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: next(words, next_manager))
+    monkeypatch.setattr(sandbox_cgroup, "expire_cgroup_scope_probe", lambda: None)
+    from kiro_crew.shared_crew import containment
+
+    monkeypatch.setattr(containment, "hard_limits_on", lambda: hard_on)
+    from kiro_crew import sandbox
+
+    # A manager that is back can make a scope: only a no-retry rule refuses then.
+    monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: (next_manager == "running", ""))
+
+    if hard_on:
+        with pytest.raises(ContainmentUnavailable):
+            await finished(client.ensure_ready(), "the start")
+        assert seen["spawns"] == 1, "no agent starts without its limits"
+    else:
+        with pytest.raises(AcpError):
+            await finished(client.ensure_ready(), "the start")
+        assert seen["spawns"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_second_refused_scope_names_the_linger_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.acp import user_manager_exit
+    from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "stopping")
+    monkeypatch.setattr(
+        user_manager_exit, "settle", AsyncMock(return_value=user_manager_exit.SETTLED)
+    )
+
+    with pytest.raises(AcpError) as raised:
+        await finished(client.ensure_ready(), "the start")
+
+    assert seen["spawns"] == 2
+    assert _CGROUP_LINGER_REMEDY in str(raised.value)
+
+
 # The scope's name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_client_prefix_names_a_unit_the_runtime_readers_skip() -> None:

@@ -1,0 +1,107 @@
+/* The desktop agent panel's window is transparent
+   (runtime/desktop-agent/panel-window.js): its document paints nothing, so only
+   the panel's own rounded surface shows. The rule that clears it lives in
+   index.html, with the script that marks the document before its first paint;
+   this file holds what the page itself draws. */
+
+/* The pill and the island are one surface with the field inside it, so the
+   field's focus cue sits on the surface's own edge (the same ring color as
+   `.focus-ring`, its halo inside the edge, which the window ends at) instead
+   of a second box drawn around the field within it. Only the field's: any
+   other control inside keeps its own ring, shown for the keyboard alone, so a
+   press on a card's answer or on Stop draws no ring around the whole panel.
+   The orb's keyboard focus has its own cue on the edge (below). */
+html[data-desktop-agent-island] [data-desktop-agent-surface]:not([data-face="mark"]):not([data-face="orb"]):has([data-desktop-agent-field]:focus-visible) > [data-desktop-agent-edge] {
+  border-color: var(--ring);
+  box-shadow: inset 0 0 0 3px var(--accent-subtle);
+}
+
+html[data-desktop-agent-island] [data-desktop-agent-field].focus-ring:focus-visible {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* The orb's own button draws no ring of its own: a circle round it would sit
+   on the state ring and read as a second state. Its keyboard focus is the
+   surface's edge in accent, 2 pt wide, as the pointer over the orb at rest
+   turns the edge accent. The edge is drawn inside the surface, so the window
+   never cuts it; Kiro's accent on the surface is 4.6:1 in light and 3.6:1 in
+   dark. */
+html[data-desktop-agent-island] [data-desktop-agent-orb]:focus-visible,
+html[data-desktop-agent-island] [data-desktop-agent-orbless]:focus-visible {
+  outline: none;
+}
+html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-agent-orb]:focus-visible) > [data-desktop-agent-edge],
+html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-agent-orbless]:focus-visible) > [data-desktop-agent-edge] {
+  border-width: 2px;
+  border-color: var(--accent);
+}
+
+/* At rest, the pointer over the orb: the edge turns accent. */
+html[data-desktop-agent-island] [data-desktop-agent-surface][data-face="orb"]:hover > [data-desktop-agent-edge] {
+  border-color: var(--accent);
+}
+
+/* The ring around the ghost: a 2 pt circle of radius 14.5 pt, 91.11 pt
+   around. It is lucide's Circle, a 24-unit box drawn at 36 pt, so every
+   length here is in its units of 1.5 pt: 2 pt is 1.3333, 14.5 pt is 9.6667
+   and 91.11 pt is 60.74. Its dashes start at the top, with square ends
+   unless a state rounds them. Each state has its own shape here; its
+   motion, and each animated ring's still form (`data-still`), are Framer
+   Motion's (`ringPlays` in DesktopAgentGhost.tsx). */
+html[data-desktop-agent-island] [data-desktop-agent-ring] {
+  transform: rotate(-90deg);
+}
+html[data-desktop-agent-island] [data-desktop-agent-ring] circle {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.3333px;
+  stroke-linecap: butt;
+  r: 9.6667px;
+}
+html[data-desktop-agent-island] [data-ring="hearing"] circle {
+  stroke-width: calc(var(--da-ring-w, 2px) / 1.5);
+  r: calc((15.5px - var(--da-ring-w, 2px) / 2) / 1.5);
+  transition: stroke-width 80ms linear, r 80ms linear;
+}
+html[data-desktop-agent-island] [data-ring="speaking"] circle {
+  fill: var(--accent-subtle);
+}
+html[data-desktop-agent-island] [data-ring="sending"] circle {
+  stroke-dasharray: 15.187 45.553;
+  stroke-linecap: round;
+}
+html[data-desktop-agent-island] [data-ring="working"] circle {
+  stroke-dasharray: 45.553 15.187;
+  stroke-linecap: round;
+}
+html[data-desktop-agent-island] [data-ring="paused"] circle {
+  stroke: var(--warn);
+  stroke-dasharray: 2.5307 2.5307;
+}
+html[data-desktop-agent-island] [data-ring="stopping"] circle {
+  stroke: var(--muted);
+  stroke-dasharray: 2.5307 2.5307;
+}
+html[data-desktop-agent-island] [data-ring="stopped"] circle {
+  stroke: var(--muted);
+}
+html[data-desktop-agent-island] [data-ring="done"] circle {
+  stroke: var(--ok);
+  stroke-dasharray: 60.74;
+}
+html[data-desktop-agent-island] [data-ring="notdone"] circle,
+html[data-desktop-agent-island] [data-ring="error"] circle {
+  stroke: var(--danger);
+}
+html[data-desktop-agent-island] [data-ring="attention"] circle {
+  stroke-width: 2px;
+  r: 9.3333px;
+}
+
+/* The hearing ring's still form: 2 pt, steady. */
+html[data-desktop-agent-island] [data-ring="hearing"][data-still="true"] circle {
+  stroke-width: 1.3333px;
+  r: 9.6667px;
+  transition: none;
+}

@@ -64,3 +64,31 @@ describe('TagListEditor onPendingChange', () => {
     expect(screen.getByRole('button', { name: /add/i })).toBeEnabled()
   })
 })
+
+// A rejected ID is a hint about what was typed: nothing failed, so it is the
+// box's own text, not an alert.
+describe('TagListEditor rejected ID', () => {
+  it('describes the box with the hint and marks it invalid, with no alert', () => {
+    const onChange = vi.fn()
+    const { container } = render(<TagListEditor label="Allowed users" values={[]} placeholder="U0123456789" onChange={onChange} validate={() => false} />)
+    const box = screen.getByRole('textbox', { name: 'Allowed users' })
+    // The live region exists, empty, before the hint lands in it, or nothing is spoken.
+    const region = container.querySelector('[aria-live="polite"]')
+    expect(region).toBeEmptyDOMElement()
+    fireEvent.change(box, { target: { value: 'bad' } })
+    fireEvent.click(screen.getByRole('button', { name: /add/i }))
+    expect(box).toHaveAttribute('aria-invalid', 'true')
+    expect(box).toHaveAccessibleDescription('"bad" is not a valid ID')
+    expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')).toBe(region)
+    expect(region).toHaveAttribute('aria-live', 'polite')
+    expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')).toHaveClass('[overflow-wrap:anywhere]')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(box, { target: { value: 'bad2' } })
+    expect(box).not.toHaveAttribute('aria-invalid')
+    expect(box).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
+    expect(region).toBeEmptyDOMElement()
+  })
+})

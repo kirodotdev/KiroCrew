@@ -104,6 +104,25 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(screen.getByTestId('composer-model-chip')).toHaveTextContent(/^claude-opus-4\.7$/)
   })
 
+  it('names the level that runs when the model does not offer the picked one', () => {
+    renderInput({ reasoningEffort: 'high', effortNotOffered: 'max' })
+    const chip = screen.getByTestId('composer-model-chip')
+    expect(chip).toHaveTextContent(/^claude-opus-4\.7·High·Max not offered$/)
+    expect(chip).toHaveAccessibleName(
+      'Model: claude-opus-4.7 · Reasoning effort: High (Max is not offered by this model)',
+    )
+    expect(chip).toHaveAttribute('title', 'Model: claude-opus-4.7 · Reasoning effort: High (Max is not offered by this model)')
+  })
+
+  it('says the model decides the level when that level has no name', () => {
+    renderInput({ reasoningEffort: '', effortNotOffered: 'max' })
+    const chip = screen.getByTestId('composer-model-chip')
+    expect(chip).toHaveTextContent(/^claude-opus-4\.7·Model decides·Max not offered$/)
+    expect(chip).toHaveAccessibleName(
+      'Model: claude-opus-4.7 · Reasoning effort: The model decides the level (Max is not offered by this model)',
+    )
+  })
+
   it('names only the model when the capability is off', () => {
     renderInput({ hasEffort: undefined })
     expect(screen.getByTestId('composer-model-chip')).toHaveAccessibleName('Model: claude-opus-4.7')
@@ -152,6 +171,10 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('glm-5')).toBe(false)
   })
 
+  it('modelSupportsEffort offers Ergo, which no registry row lists', () => {
+    expect(modelSupportsEffort('amazon-ergo')).toBe(true)
+  })
+
   it('modelSupportsEffort offers Haiku 5.5 and later, never older Haiku (#26173)', () => {
     // kiro-cli accepts /effort on claude-haiku-5.5 and refuses it on 4.5.
     expect(modelSupportsEffort('claude-haiku-5.5')).toBe(true)
@@ -163,6 +186,13 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('claude-3-5-haiku-20241022')).toBe(false)
     expect(modelSupportsEffort('claude-haiku-5')).toBe(false)
     expect(modelSupportsEffort('claude-haiku')).toBe(false)
+  })
+
+  it('modelSupportsEffort answers the bare haiku alias from the registry row that owns it', () => {
+    // Claude Code passes `haiku` through to its current Haiku; the row listing
+    // the alias says which release that is, as it does for `opus` and `sonnet`.
+    expect(modelSupportsEffort('haiku')).toBe(true)
+    expect(modelSupportsEffort('some-haiku-thing')).toBe(false)
   })
 })
 
@@ -467,6 +497,27 @@ describe('ReasoningEffortDropdown', () => {
     await vi.waitFor(() => expect(slider.getAttribute('aria-valuemax')).toBe('4'))
     expect(slider).toHaveAttribute('aria-valuenow', '0')
     expect(slider).toHaveAttribute('aria-valuetext', 'Low')
+  })
+
+  // With no configured default the model picks its own level, which no notch
+  // names, so the locked slider must not read as its middle notch ("High").
+  it('names no level on the locked slider while the model decides', () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+    const view = renderDropdown({ currentEffort: '', levelsOverride: levels })
+    const slider = screen.getByRole('slider', { name: 'Reasoning effort' })
+    const knob = () => slider.querySelector('.bg-white')?.parentElement
+    expect(screen.getByText('Default')).toBeInTheDocument()
+    expect(slider).toHaveAttribute('aria-valuetext', 'Model decides')
+    expect(knob()).toHaveClass('opacity-0')
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider store={view.store}>
+          <ReasoningEffortDropdown slot="s1" currentEffort="" defaultEffort="medium" onClose={vi.fn()} levelsOverride={levels} />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(slider).toHaveAttribute('aria-valuetext', 'Medium')
+    expect(knob()).not.toHaveClass('opacity-0')
   })
 
   it('toggling default off pins the configured default, not the middle notch', async () => {

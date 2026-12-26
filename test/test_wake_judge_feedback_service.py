@@ -75,6 +75,21 @@ class TestTheStoredPullRequestBaselineIsBoundOnLoad:
         loaded = self._bound({"digest": "a" * 16, "remarks": ["c1"], "prose": "x" * 9_000})
         assert set(loaded) == {"digest", "remarks"}, "a row that grew a field is not carried"
 
+    def test_the_settled_record_keeps_only_the_facts_github_computes_as_bounded_strings(self):
+        from kiro_crew import autonudge as _an
+
+        loaded = self._bound(
+            {
+                "digest": "a" * 16,
+                "remarks": [],
+                "settled": {"mergeability": 7, "merge_state": "B" * 9_000, "prose": "x"},
+            }
+        )
+        assert loaded["settled"] == {"merge_state": "B" * _an._JUDGE_MAX_TARGET_CHARS}
+        for raw in ("MERGEABLE", ["MERGEABLE"], {"mergeability": "  "}):
+            loaded = self._bound({"digest": "a" * 16, "remarks": [], "settled": raw})
+            assert "settled" not in loaded, f"{raw!r} keeps nothing to carry, which fires"
+
     def test_a_wrong_shape_loads_as_no_baseline(self):
         for raw in ("not a dict", 7, None, []):
             assert self._bound(raw) == {}, raw
@@ -490,7 +505,9 @@ class TestTurnCompleteLabelling:
         # original job and everything here is an observation beside it.
         service, loop = self._service(tmp_path, [_delivered(1.0, "d1")])
         armed: list = []
-        service._arm_from_deadline = lambda target: armed.append(target.id)  # type: ignore[assignment]
+        service._arm_from_deadline = (  # type: ignore[assignment]
+            lambda target, after_turn=False: armed.append(target.id)
+        )
         try:
             service.notify_turn_complete("chat-1", tool_calls=1, reply_text="")
         finally:
@@ -500,7 +517,9 @@ class TestTurnCompleteLabelling:
     def test_a_ruined_history_does_not_stop_the_rearm(self, tmp_path):
         service, loop = self._service(tmp_path, [object()])  # type: ignore[list-item]
         armed: list = []
-        service._arm_from_deadline = lambda target: armed.append(target.id)  # type: ignore[assignment]
+        service._arm_from_deadline = (  # type: ignore[assignment]
+            lambda target, after_turn=False: armed.append(target.id)
+        )
         try:
             service.notify_turn_complete("chat-1", tool_calls=0, reply_text="")
         finally:
@@ -511,7 +530,9 @@ class TestTurnCompleteLabelling:
         service, loop = self._service(tmp_path, [_delivered(1.0, "d1")])
         armed: list = []
         published: list = []
-        service._arm_from_deadline = lambda target: armed.append(target.id)  # type: ignore[assignment]
+        service._arm_from_deadline = (  # type: ignore[assignment]
+            lambda target, after_turn=False: armed.append(target.id)
+        )
 
         async def _reject(_loop) -> bool:
             return False

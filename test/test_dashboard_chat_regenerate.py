@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state
 from redaction_structured_cases import github_classic
 
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_utils import app_inject_row
 from kiro_crew.dashboard.session_deliver import cron, origin_row
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
@@ -50,6 +51,88 @@ class TestRegenerateAndVariants:
         assert [m["role"] for m in slot.messages] == ["user", "assistant"]
         assert len(captured) == 1
         assert captured[0]["content"] == "hello v1"
+
+    @pytest.mark.asyncio
+    async def test_app_regenerate_keeps_its_actor_and_chimes(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_regenerate import api_chat_slot_regenerate
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._app = "some-app"
+        slot.append("user", "hi")
+        slot.append("assistant", "hello")
+        slot.drain()
+        request = make_mocked_request(
+            "POST",
+            "/api/chat/slots/s1/regenerate",
+            match_info={"slot": "s1"},
+            app=_make_app(state),
+        )
+        request["app"] = "some-app"
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            resp = await api_chat_slot_regenerate(request)
+            assert resp.status == 200, resp.text
+            await slot.task
+
+        # The app relays a person's Regenerate: the app actor stays, with no quiet mark.
+        assert run_chat.await_args.kwargs["_turn_actor"] == "app"
+        assert "_sound_automation" not in run_chat.await_args.kwargs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("marks", "persons", "switched_off"),
+        [
+            (
+                {
+                    "textInjected": True,
+                    "cardOrigin": True,
+                    COMMANDS_OFF_META_KEY: True,
+                    EXPANSIONS_OFF_META_KEY: True,
+                },
+                False,
+                True,
+            ),
+            ({"textInjected": True, "personRequest": True}, True, False),
+            ({"textInjected": True}, False, False),
+        ],
+        ids=["an-apps-row", "the-owners-api-row", "an-injected-row-without-the-switches"],
+    )
+    async def test_a_reopened_session_refuses_an_apps_row_but_keeps_other_injected_rows(
+        self, tmp_path, monkeypatch, marks, persons, switched_off
+    ):
+        """A marked app row is refused outside a grant's session. On ordinary
+        sessions, the owner's API row and other injected rows still regenerate."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        name = "resp-g-1" if switched_off else "ordinary"
+        slot = state.get_or_create_slot(name)
+        assert slot._app == ""
+        slot.append("user", "/clear @notes $deploy", meta=dict(marks))
+        slot.append("assistant", "hello")
+        slot.drain()
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(f"/api/chat/slots/{name}/regenerate")
+                if switched_off:
+                    assert resp.status == 409
+                    assert (await resp.json())["code"] == "app_message_replay_refused"
+                    run_chat.assert_not_awaited()
+                    assert slot.task is None
+                    return
+                assert resp.status == 200
+            await slot.task
+
+        kwargs = run_chat.await_args.kwargs
+        assert (kwargs["_text_injected"], kwargs["_directive_user_origin"]) == (True, persons)
+        assert kwargs.get("_commands_off", False) is switched_off
+        assert kwargs.get("_expansions_off", False) is switched_off
+        # The app's rerun takes no auto-approval either, as its first run took none.
+        assert kwargs.get("_card_origin", False) is switched_off
 
     @pytest.mark.asyncio
     async def test_regenerate_rejects_when_running(self, tmp_path, monkeypatch):
@@ -113,8 +196,37 @@ class TestRegenerateAndVariants:
         # is not run again and only the answer is up for replacement.
         assert run_chat.call_args.args[2] == prompt
         assert run_chat.call_args.kwargs["_synthetic_payload"] is True
+        # Sent as injected context, so a picture the prompt names stays a path.
+        assert run_chat.call_args.kwargs.get("_text_injected") is True
         assert run_chat.call_args.kwargs["_directive_user_origin"] is False
         assert armed == ["The nightly build is green."]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kept_prompt", [True, False], ids=["kept-prompt", "persons-words"])
+    async def test_regenerate_reruns_a_kept_gateway_prompt_as_injected_context(
+        self, tmp_path, monkeypatch, kept_prompt
+    ):
+        """A heartbeat prompt a restart handed back drains as a user row that keeps the
+        injected mark, so a regenerate of its answer still sends a picture it names as
+        a path. The person's own row re-runs as their words."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        # The row meta key the drain writes, spelled out.
+        meta = {"textInjected": True} if kept_prompt else None
+        slot.append("user", "Heartbeat\n\nTwo CRs have new comments.", meta=meta)
+        slot.append("assistant", "Both are answered.")
+        slot.drain()
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post("/api/chat/slots/s1/regenerate")
+                body = await resp.json()
+                await asyncio.sleep(0)
+
+        assert resp.status == 200, body
+        assert run_chat.call_args.kwargs.get("_text_injected", False) is kept_prompt
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["cron", "mcp_app", "automation_notice"])
@@ -418,7 +530,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _empty_turn(*a, **kw):
             # The turn's end, as ``_end_turn_tail`` runs it, with no reply.
@@ -448,7 +560,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _turn(*a, **kw):
             # A reply the turn recorded, then the turn's own append-only save.
@@ -483,7 +595,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _notice_only_turn(*a, **kw):
             chat_runner.note_regenerate_notice(slot, "Compacting...")
@@ -528,7 +640,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         key = _history_key_for(slot.key)
         persisted = state.conversation_log.read_messages(key)
         ai = [m for m in persisted if m.get("role") == "assistant"][0]
@@ -731,7 +843,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history, restore_recent_sessions
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Clear in-memory state and restore via production path
         state._slots.clear()
         restore_recent_sessions(state, window_minutes=9999)
@@ -852,7 +964,6 @@ class TestRegenerateWithAStoredPlaceholder:
         slot = state.get_or_create_slot("s1")
         slot.append("user", "hi")
         slot.append("assistant", "real reply A")
-        slot.append("nudge", "Patrol check: anything new?", "msg msg-nudge", meta={"nudge": {}})
         slot.append("assistant", PLACEHOLDER)
         slot.drain()
         captured: list[dict] = []

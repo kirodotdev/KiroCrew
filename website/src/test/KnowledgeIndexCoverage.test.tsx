@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
+import { render, renderHook, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { confirmAction } from './confirmAction'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -37,13 +38,16 @@ vi.mock('../pages/knowledge/DetailView', () => ({
 }))
 
 vi.mock('../pages/knowledge/KnowledgeGraph', () => ({
-  default: ({ highlightEntity, onSelectEntity }: {
-    highlightEntity: string | null
-    onSelectEntity: (name: string) => void
+  default: ({ selectedEntity, onSelectEntity, onOpenItem }: {
+    selectedEntity: string | null
+    onSelectEntity: (name: string | null) => void
+    onOpenItem: (id: string) => void
   }) => (
     <div>
-      <span>highlight:{highlightEntity ?? 'none'}</span>
+      <span>selected:{selectedEntity ?? 'none'}</span>
       <button onClick={() => onSelectEntity('Ledger')}>stub-graph-pick</button>
+      <button onClick={() => onSelectEntity(null)}>stub-graph-close</button>
+      <button onClick={() => onOpenItem('i9')}>stub-graph-open-doc</button>
     </div>
   ),
 }))
@@ -377,6 +381,33 @@ describe('KnowledgePage — keyboard shortcuts', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
   })
+
+  it('through the Escape stack (#25202): a layer over the page closes first, the next Escape clears the selection, and neither press goes further', async () => {
+    // A listener that acts only on an unclaimed press, as the notification
+    // banner does, registered before the page as the banner is.
+    const unclaimed = vi.fn()
+    const onUnclaimed = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) unclaimed() }
+    window.addEventListener('keydown', onUnclaimed)
+    try {
+      render(<KnowledgePage />, { wrapper: Wrapper })
+      await searchFor('ledger')
+      await userEvent.click(await screen.findByLabelText('Select Quarterly ledger notes'))
+      expect(await screen.findByText('1 selected')).toBeInTheDocument()
+      act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+      const closeFlyout = vi.fn()
+      const flyout = renderHook(({ open }) => useEscapeLayer(open, closeFlyout, ESCAPE_PRIORITY.flyout), { initialProps: { open: true } })
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(closeFlyout).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      flyout.rerender({ open: false })
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
+      expect(unclaimed).not.toHaveBeenCalled()
+      flyout.unmount()
+    } finally {
+      window.removeEventListener('keydown', onUnclaimed)
+    }
+  })
 })
 
 // The view tabs were plain buttons whose selection was shown by the underline
@@ -409,7 +440,7 @@ describe('KnowledgePage — view tabs', () => {
     expect(document.activeElement).toBe(graphTab)
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', graphTab.id)
     // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
-    expect(await screen.findByText('highlight:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
+    expect(await screen.findByText('selected:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
     fireEvent.keyDown(graphTab, { key: 'End' })
     expect(screen.getByRole('tab', { name: /Settings/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(screen.getByRole('tab', { name: /Settings/ }), { key: 'Home' })
@@ -489,6 +520,16 @@ describe('KnowledgePage — bulk actions', () => {
     expect(await screen.findByText('Copied!')).toBeInTheDocument()
   })
 
+  it('gives the selection bar buttons a resting fill and a strong edge on its tint', async () => {
+    await selectFlatItem()
+    for (const name of ['Archive', 'Delete', /Copy Content/]) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(button).not.toHaveClass('bg-transparent')
+      expect(button).not.toHaveClass('border-border')
+    }
+  })
+
   it('clears the selection from the bar', async () => {
     await selectFlatItem()
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
@@ -533,44 +574,24 @@ describe('KnowledgePage — sources tab and ingest', () => {
 })
 
 describe('KnowledgePage — graph tab', () => {
-  it('mounts the graph lazily and shows no entity section until one is picked', async () => {
+  // The graph lists an open entity's documents itself (KnowledgeGraphCoverage.test.tsx);
+  // the page holds which entity is open and opens a document the graph names.
+  it('mounts the graph lazily with no entity open, and keeps the one it opens', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    expect(await screen.findByText('highlight:none')).toBeInTheDocument()
-    expect(screen.queryByText('Items mentioning:')).not.toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'stub-graph-pick' }))
+    expect(await screen.findByText('selected:Ledger')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'stub-graph-close' }))
+    expect(await screen.findByText('selected:none')).toBeInTheDocument()
   })
 
-  it('lists the items that mention the entity selected in the graph', async () => {
+  it('opening a document from the graph returns to the list tab with that document open', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    expect(await screen.findByText('Items mentioning:')).toBeInTheDocument()
-    expect(await screen.findByText('Ledger design')).toBeInTheDocument()
-    expect(mockKnowledgeApi.mock.calls.some(c => String(c[0]) === '/entities/by-name/Ledger/items')).toBe(true)
-  })
-
-  it('says so when the selected entity has no items', async () => {
-    entityItemsFixture = []
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    expect(await screen.findByText('No items found')).toBeInTheDocument()
-  })
-
-  it('clearing the entity selection removes the section', async () => {
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    await screen.findByText('Items mentioning:')
-    await userEvent.click(screen.getByRole('button', { name: 'Clear entity selection' }))
-    await waitFor(() => expect(screen.queryByText('Items mentioning:')).not.toBeInTheDocument())
-  })
-
-  it('opening an entity item returns to the list tab with that item open', async () => {
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    await userEvent.click(await screen.findByText('Ledger design'))
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-open-doc' }, LAZY_GRAPH_IMPORT()))
     expect(await screen.findByText('detail:i9')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'stub-back' }))
     await waitFor(() => expect(screen.queryByText('detail:i9')).not.toBeInTheDocument())
@@ -583,8 +604,8 @@ describe('KnowledgePage — graph tab', () => {
     // The suggestion row carries the entity type and name, nothing else.
     const hit = await screen.findByRole('button', { name: 'concept Ledger' })
     await userEvent.click(hit)
-    expect(await screen.findByText('highlight:Ledger')).toBeInTheDocument()
-    expect(await screen.findByText('Items mentioning:')).toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:Ledger', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
   })
 
   it('an autocomplete row shows no count, even for a stray mention_count of 0', async () => {

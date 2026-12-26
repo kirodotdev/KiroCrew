@@ -33,7 +33,7 @@ mkdirSync(OUT, { recursive: true })
 
 /** Rows that must render, in document order. */
 const SURVIVING_ROWS = [
-  'Auto-add documents',
+  'Auto-add documents to Global',
   'Auto-add saved artifacts',
   'Embedding rate limit',
   'Extraction model',

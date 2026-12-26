@@ -10,8 +10,8 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.capabilities import SessionCapabilities
 from kiro_crew.dashboard.chat_utils import APP_AGENT_REFUSED_KIND
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.slot_ownership import (
     BOT_IDENTITY_DENIED,
     _record_isolation_denial,
@@ -23,15 +23,12 @@ if TYPE_CHECKING:
         DashboardState,
         KiroCrewConfig,
         ResolvedBindings,
-        Routing,
         _ChatSlot,
         _MemoryUnavailable,
         effective_session_key,
         logger,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
-        routing_for,
-        select_provider_backend,
         subprocess_executor,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -41,6 +38,11 @@ APP_BOT_TURN_REFUSAL = (
     "This session belongs to an app, and an app's session cannot run as a Bot. "
     "Start a new session on one of the app's own agents; a template that shares a "
     'Bot\'s name is picked with agent_kind "template".'
+)
+#: The row a grant's turn ends on when it cannot run as a currently allowed Bot.
+LOCAL_GRANT_TURN_REFUSAL = (
+    "This session belongs to a local grant and can only run as a Bot that grant "
+    "currently allows. The selected agent is not an allowed Bot."
 )
 
 
@@ -59,35 +61,48 @@ def app_session_selects_bot(slot: "_ChatSlot", bindings: "ResolvedBindings | Non
     return bool(getattr(slot, "_app", "")) and selects_bot_identity(bindings)
 
 
-def _refuse_app_bot_turn(slot: "_ChatSlot", bindings: "ResolvedBindings | None") -> bool:
-    """End the turn on app-owned *slot* when it would run as a Bot; True when refused.
+def _refuse_app_bot_turn(
+    slot: "_ChatSlot", bindings: "ResolvedBindings | None", *, granted: bool = False
+) -> bool:
+    """End an app-owned turn whose resolved selection is not allowed; True when refused.
 
     The caller returns before it attaches a memory store or writes an execution
-    record, so a refused turn binds nothing of the Bot's to the app's session.
+    record. A local grant's session requires *granted*, which says the grant may
+    run this Bot now (``crew_api_app_turn.runs_listed_bot``). Other apps' sessions
+    must not select a Bot's identity.
     """
-    if not app_session_selects_bot(slot, bindings):
+    local_grant = bool(grant_of(slot))
+    if granted or (not local_grant and not app_session_selects_bot(slot, bindings)):
         return False
-    # Says why, since the person may have made the pick themselves: the owner's
-    # own switch on an app's tab is accepted by the route and ends here.
-    logger.warning(
-        "refusing the turn on slot %s: the session belongs to app %r and its agent %r "
-        "selects a Bot's own memory store or chat (%s); an app's session never runs as "
-        "a Bot, whoever picked the agent",
-        slot.key,
-        slot._app,
-        slot.agent,
-        (
-            "the session's execution record names it"
-            if getattr(bindings, "execution_context", None) is not None
-            else "the name is stamped on the slot, with no execution record yet"
-        ),
-    )
+    if local_grant:
+        logger.warning(
+            "refusing the turn on slot %s: its agent %r does not select a Bot its local "
+            "grant may run",
+            slot.key,
+            slot.agent,
+        )
+        refusal = LOCAL_GRANT_TURN_REFUSAL
+    else:
+        # The owner's own switch on an installed app's tab ends here too.
+        logger.warning(
+            "refusing the turn on slot %s: the session belongs to app %r and its agent %r "
+            "selects a Bot's own memory store or chat (%s); an app's session never runs as "
+            "a Bot, whoever picked the agent",
+            slot.key,
+            slot._app,
+            slot.agent,
+            (
+                "the session's execution record names it"
+                if getattr(bindings, "execution_context", None) is not None
+                else "the name is stamped on the slot, with no execution record yet"
+            ),
+        )
+        refusal = APP_BOT_TURN_REFUSAL
     _record_isolation_denial(
         slot._app, "chat_runner.turn_admission", f"slot={slot.key}", BOT_IDENTITY_DENIED
     )
-    # shortcut: English only; give it a gateway-notice token when an app can be
-    # granted a Bot and this row starts naming the missing grant.
-    slot.append("error", APP_BOT_TURN_REFUSAL, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+    # shortcut: English only; add gateway-notice tokens when these rows are localized.
+    slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
     return True
 
 
@@ -110,7 +125,9 @@ async def _retire_app_agent_session(
 
     Called when an app-owned turn is refused: whatever is registered under
     *session_key* was resolved without the ownership check and must not serve a
-    later turn.
+    later turn. A start no turn prompted also loses its resume pointer
+    (``forget_unused_start``), so that later turn starts fresh instead of
+    resuming an empty session.
     """
     eager = getattr(slot, "_eager_spawn_task", None)
     if eager is not None and not eager.done():
@@ -118,7 +135,7 @@ async def _retire_app_agent_session(
         await asyncio.gather(eager, return_exceptions=True)
     sessions = getattr(state, "sessions", None)
     if sessions is not None and sessions.has_session(session_key):
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
 
 
 async def _recover_app_agent_binding(
@@ -188,51 +205,31 @@ async def _recover_app_agent_binding(
 def _provider_backend(provider: Any) -> str | None:
     """The backend id *provider*'s own capabilities name, or None when it names none.
 
-    A provider that carries no real :class:`SessionCapabilities` -- a wrapper, a
-    test double, a future adapter -- names no backend, and every caller treats
-    that as refused rather than as the default id.
+    ``apps.agent_launch.launch_provider_backend``, the one reading.
     """
-    caps = getattr(provider, "capabilities", None)
-    if not isinstance(caps, SessionCapabilities):
-        return None
-    return caps.backend
+    from kiro_crew.apps.agent_launch import launch_provider_backend
+
+    return launch_provider_backend(provider)
 
 
 def _app_agent_host_allowed(provider: Any) -> bool:
     """Whether *provider*'s backend launches its agent from the agent spec.
 
-    An app's own agent runs only where the spec is what the harness mounts
-    (``Routing.AGENT_SPEC``); any other backend would run the app-authored
-    prompt without the app's spec. A provider naming no backend is refused.
+    ``apps.agent_launch.app_agent_host_allowed``, the one rule.
     """
-    backend = _provider_backend(provider)
-    return backend is not None and routing_for(backend) is Routing.AGENT_SPEC
+    from kiro_crew.apps.agent_launch import app_agent_host_allowed
 
-
-def _launched_copy_names(provider: Any) -> set[str]:
-    """Every launch-copy name the layers of *provider* say kiro-cli was asked for.
-
-    The allocation stamps it on the provider (``app_launch_agent``) and the Kiro
-    runtime keeps it (``_launch_agent``); the agent's own name stays on ``_agent``.
-    """
-    from kiro_crew.wrapper_chain import wrapper_chain
-
-    names: set[str] = set()
-    for node in wrapper_chain(provider):
-        for attr in ("app_launch_agent", "_launch_agent"):
-            name = getattr(node, attr, None)
-            if isinstance(name, str) and name:
-                names.add(name)
-    return names
+    return app_agent_host_allowed(provider)
 
 
 def _runs_app_agent_launch(provider: Any, launch_name: str) -> bool:
     """Whether kiro-cli behind *provider* was asked for *launch_name* and nothing else.
 
-    Fail closed: a provider that names no launch copy cannot show it runs the
-    copy, so it does not.
+    ``apps.agent_launch.runs_app_agent_launch``, the one check.
     """
-    return bool(launch_name) and _launched_copy_names(provider) == {launch_name}
+    from kiro_crew.apps.agent_launch import runs_app_agent_launch
+
+    return runs_app_agent_launch(provider, launch_name)
 
 
 async def _app_agent_turn_backend(
@@ -240,29 +237,12 @@ async def _app_agent_turn_backend(
 ) -> str | None:
     """The backend the turn about to be claimed for *session_key* would run on.
 
-    A live provider registered under the key is the one the claim reuses, so its
-    own identity answers (None when it names none). Otherwise the claim allocates
-    through the same member-aware selector this reads. The claimed provider is
-    checked again after the claim; this read only spares a refused turn its cold
-    start and decides whether the turn launches the app's copy.
+    ``apps.agent_launch.app_agent_turn_backend``, the one read, which an app's agent
+    turn asks too.
     """
-    sessions = state.sessions
-    provider = sessions.get_provider(session_key)
-    if provider is not None and await sessions.is_provider_alive(session_key) is True:
-        return _provider_backend(provider)
-    if cfg is None:
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    from kiro_crew.crewmate_harness import crewmate_backend_pin
-    from kiro_crew.members import session_backend_pick
+    from kiro_crew.apps.agent_launch import app_agent_turn_backend
 
-    pick = session_backend_pick(session_key)
-    return select_provider_backend(
-        session_key,
-        cfg.agent.member_acp_backend,
-        cfg.agent.acp_backend,
-        backend_override=pick,
-        crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
-    )
+    return await app_agent_turn_backend(state.sessions, session_key, cfg)
 
 
 async def _on_app_agent_not_loaded(turn: _ChatTurn, exc) -> None:

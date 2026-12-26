@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
 from app_backend_helpers import _make_app_with_backend
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 from test_update_provider import _UNALLOCATABLE_PID
 
 from conftest import requires_symlinks
@@ -89,23 +90,36 @@ def _sandbox_can_spawn() -> bool:
     The probe owns the ``sel()`` singleton and builds it ``sync=True``. An async writer
     thread would hold the log open on Windows and re-create the deleted home later,
     leaking a temp directory per xdist worker.
+
+    It also clears the sandbox markers a Kiro Crew agent session exports, as the
+    isolation floor does for every test. With them set ``wrap_argv()`` passes the
+    child through as already sandboxed, so the probe says yes on a host where the
+    lifecycle tests then fail.
     """
     try:
         from kiro_crew import sandbox as _sb
 
         with tempfile.TemporaryDirectory() as empty_home:
-            saved = os.environ.get("KIROCREW_HOME")
+            saved = {
+                name: os.environ.get(name)
+                for name in ("KIROCREW_HOME", "KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL")
+            }
             os.environ["KIROCREW_HOME"] = empty_home
+            os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
+            os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
             owned = None
             cleanup = None
             try:
                 owned = _own_probe_sel(empty_home)
-                argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
+                # At collection, before the per-test guard keeps the tmux directory off the host.
+                with no_host_tmux_socket_dir():
+                    argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
             finally:
-                if saved is None:
-                    os.environ.pop("KIROCREW_HOME", None)
-                else:
-                    os.environ["KIROCREW_HOME"] = saved
+                for name, value in saved.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value
                 _retire_probe_sel(owned)
             try:
                 # cwd=empty_home: a child inherits pytest's CWD (the checkout)
@@ -132,6 +146,34 @@ _needs_sandbox_spawn = pytest.mark.skipif(
     reason="OS sandbox cannot spawn a surviving child here (e.g. GitHub hosted "
     "runners deny unshare(NEWNS)); start_app_backend() correctly fail-closes to None",
 )
+
+
+def test_the_spawn_probe_does_not_see_an_agent_sessions_sandbox_markers(monkeypatch):
+    from kiro_crew import sandbox as _sb
+
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    monkeypatch.setenv("KIROCREW_SANDBOX_LEVEL", "standard")
+    seen = []
+
+    def record(argv, mode="auto", **_kw):
+        seen.append(
+            (os.environ.get("KIROCREW_SANDBOX_ACTIVE"), os.environ.get("KIROCREW_SANDBOX_LEVEL"))
+        )
+        return ["wrapped", *argv], None
+
+    spawned = []
+
+    def spawn(argv, **_kw):
+        spawned.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(_sb, "wrap_argv", record)
+    monkeypatch.setattr(subprocess, "run", spawn)
+    assert _sandbox_can_spawn()
+    assert seen == [(None, None)]
+    assert spawned == [["wrapped", sys.executable, "-c", "pass"]]
+    assert os.environ["KIROCREW_SANDBOX_ACTIVE"] == "1"
+    assert os.environ["KIROCREW_SANDBOX_LEVEL"] == "standard"
 
 
 class TestPortAllocation:
@@ -1055,7 +1097,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / APP_MANIFEST_FILENAME).write_text(
@@ -1063,10 +1105,10 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Files",
+                    "displayName": "Workflows",
                     "description": "shipped builtin backend",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1123,7 +1165,7 @@ class TestBackendLifecycle:
                     "displayName": "Evil",
                     "description": "forged builtin provenance",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1159,7 +1201,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / "server.py").write_text("raise AssertionError('must not execute')\n")
@@ -1168,7 +1210,7 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Forged Files",
+                    "displayName": "Forged Workflows",
                     "description": "real builtin name with mutable code",
                     "backend": {"entryPoint": "server.py", "port": "auto"},
                 }
@@ -1334,8 +1376,13 @@ class TestShellEntryDetection:
         f = self._write(tmp_path, "server.py", "#!/usr/bin/env bash\n")
         assert _is_shell_entry(f) is False
 
-    def test_extensionless_non_executable_is_not_shell(self, tmp_path):
+    def test_extensionless_non_executable_bash_shebang_is_shell(self, tmp_path):
         f = self._write(tmp_path, "launcher", "#!/bin/bash\n", executable=False)
+        assert _is_shell_entry(f) is True
+
+    @pytest.mark.parametrize("content", ["#!/usr/bin/env python3\n", "print('hi')\n"])
+    def test_extensionless_non_executable_python_is_not_shell(self, tmp_path, content):
+        f = self._write(tmp_path, "launcher", content, executable=False)
         assert _is_shell_entry(f) is False
 
     def test_extensionless_no_shebang_is_not_shell(self, tmp_path):
@@ -1431,6 +1478,20 @@ class TestShellDispatch:
         )
         assert cmd[:2] == ["/usr/bin/env", "bash"]
         assert cmd[2].endswith("run.sh")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="shell launchers are POSIX-only")
+    def test_non_executable_extensionless_launcher_honors_shebang(
+            self, tmp_path, app_env, monkeypatch):
+        # Auto-detect must reach the same fallback for a bare `bin/<name>`
+        # launcher, never the Python branch.
+        cmd = self._dispatch_cmd(
+            tmp_path, monkeypatch, "bare-launcher", "bin/serve",
+            "#!/usr/bin/env bash\nset -euo pipefail\necho hi\n",
+            executable=False,
+        )
+        assert cmd[:2] == ["/usr/bin/env", "bash"]
+        assert len(cmd) == 3
+        assert cmd[2].endswith("bin/serve")
 
     def test_shell_backend_refused_on_non_posix(self, tmp_path, app_env,
                                                 monkeypatch):

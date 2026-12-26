@@ -141,36 +141,23 @@ class TestValidation:
             in m.validate()
         )
 
-    def test_missing_name(self):
-        m = AppManifest.from_dict(_valid_manifest(name=""))
+    @pytest.mark.parametrize(
+        ("fields", "needle"),
+        [
+            pytest.param({"name": ""}, "name", id="missing_name"),
+            pytest.param({"version": ""}, "version", id="missing_version"),
+            pytest.param({"displayName": ""}, "displayName", id="missing_display_name"),
+            pytest.param({"description": ""}, "description", id="missing_description"),
+            pytest.param({"name": "Not_Kebab"}, "kebab-case", id="invalid_name_format"),
+            # The system.* notification namespace stays un-shadowable.
+            pytest.param({"name": "system"}, "reserved", id="reserved_name_rejected"),
+            pytest.param({"version": "not-semver"}, "semver", id="invalid_version_format"),
+        ],
+    )
+    def test_a_bad_field_is_reported(self, fields, needle):
+        m = AppManifest.from_dict(_valid_manifest(**fields))
         errors = m.validate()
-        assert any("name" in e for e in errors)
-
-    def test_missing_version(self):
-        m = AppManifest.from_dict(_valid_manifest(version=""))
-        errors = m.validate()
-        assert any("version" in e for e in errors)
-
-    def test_missing_display_name(self):
-        m = AppManifest.from_dict(_valid_manifest(displayName=""))
-        errors = m.validate()
-        assert any("displayName" in e for e in errors)
-
-    def test_missing_description(self):
-        m = AppManifest.from_dict(_valid_manifest(description=""))
-        errors = m.validate()
-        assert any("description" in e for e in errors)
-
-    def test_invalid_name_format(self):
-        m = AppManifest.from_dict(_valid_manifest(name="Not_Kebab"))
-        errors = m.validate()
-        assert any("kebab-case" in e for e in errors)
-
-    def test_reserved_name_rejected(self):
-        """The system.* notification namespace stays un-shadowable."""
-        m = AppManifest.from_dict(_valid_manifest(name="system"))
-        errors = m.validate()
-        assert any("reserved" in e for e in errors)
+        assert any(needle in e for e in errors)
 
     @pytest.mark.parametrize("name", ["registry", "registries", "blob", "install", "register"])
     def test_literal_route_segment_name_rejected(self, name):
@@ -233,42 +220,27 @@ class TestValidation:
         errors = m.validate()
         assert any("kebab-case" in e for e in errors), (name, errors)
 
-    def test_invalid_version_format(self):
-        m = AppManifest.from_dict(_valid_manifest(version="not-semver"))
-        errors = m.validate()
-        assert any("semver" in e for e in errors)
-
-    def test_path_traversal_agents(self):
-        m = AppManifest.from_dict(_valid_manifest(agents=["../evil.json"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_skills(self):
-        m = AppManifest.from_dict(_valid_manifest(skills=["../../etc"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_ui_entry(self):
-        m = AppManifest.from_dict(
-            _valid_manifest(
-                ui={"pages": [{"route": "/x", "label": "X", "entryPoint": "../bad.js"}]}
-            )
-        )
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_path_traversal_backend_entrypoint(self):
-        m = AppManifest.from_dict(_valid_manifest(backend={"entryPoint": "../../etc/evil.py"}))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_absolute_path_agents(self):
-        m = AppManifest.from_dict(_valid_manifest(agents=["/etc/passwd"]))
-        errors = m.validate()
-        assert any("path traversal" in e for e in errors)
-
-    def test_absolute_backend_entrypoint(self):
-        m = AppManifest.from_dict(_valid_manifest(backend={"entryPoint": "/tmp/evil.py"}))
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param({"agents": ["../evil.json"]}, id="path_traversal_agents"),
+            pytest.param({"skills": ["../../etc"]}, id="path_traversal_skills"),
+            pytest.param(
+                {"ui": {"pages": [{"route": "/x", "label": "X", "entryPoint": "../bad.js"}]}},
+                id="path_traversal_ui_entry",
+            ),
+            pytest.param(
+                {"backend": {"entryPoint": "../../etc/evil.py"}},
+                id="path_traversal_backend_entrypoint",
+            ),
+            pytest.param({"agents": ["/etc/passwd"]}, id="absolute_path_agents"),
+            pytest.param(
+                {"backend": {"entryPoint": "/tmp/evil.py"}}, id="absolute_backend_entrypoint"
+            ),
+        ],
+    )
+    def test_an_escaping_path_is_reported(self, fields):
+        m = AppManifest.from_dict(_valid_manifest(**fields))
         errors = m.validate()
         assert any("path traversal" in e for e in errors)
 
@@ -404,15 +376,17 @@ class TestValidation:
         assert m.validate() == []
         assert m.crons[0].enabled is True
 
-    def test_ui_page_missing_route(self):
-        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [{"label": "X"}]}))
+    @pytest.mark.parametrize(
+        ("page", "needle"),
+        [
+            pytest.param({"label": "X"}, "route", id="route"),
+            pytest.param({"route": "/x"}, "label", id="label"),
+        ],
+    )
+    def test_ui_page_missing(self, page, needle):
+        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [page]}))
         errors = m.validate()
-        assert any("route" in e for e in errors)
-
-    def test_ui_page_missing_label(self):
-        m = AppManifest.from_dict(_valid_manifest(ui={"pages": [{"route": "/x"}]}))
-        errors = m.validate()
-        assert any("label" in e for e in errors)
+        assert any(needle in e for e in errors)
 
     def test_ui_page_icon_inactive_url_roundtrips(self):
         # The optional INACTIVE-state icon variant (a muted/dark image the sidebar
@@ -1115,15 +1089,6 @@ class TestRequiresDesktopApp:
         manifest = AppManifest.from_dict(_valid_manifest(platform={"requiresDesktopApp": True}))
         assert manifest.platform.requiresDesktopApp is True
         assert AppManifest.from_dict(manifest.to_dict()).platform.requiresDesktopApp is True
-
-    def test_mochi_builtin_declares_it(self):
-        """Mochi is the first consumer: its panel needs the Electron shell."""
-
-        import kiro_crew.apps.builtins as builtins_pkg
-
-        app_json = Path(builtins_pkg.__file__).parent / "mochi" / "app.json"
-        manifest = AppManifest.from_dict(json.loads(app_json.read_text()))
-        assert manifest.platform.requiresDesktopApp is True
 
     def test_windows_is_expressible(self):
         """Kiro Crew runs natively on Windows, so a manifest must be able to say so.

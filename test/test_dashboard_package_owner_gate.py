@@ -124,11 +124,9 @@ class TestAMalformedBinding:
             assert "work_report" not in said, f"{bad!r} was answered as an ownership refusal"
 
 
-# --------------------------------------------------------------------------- #
 # Two ways the gate could be skipped. Both are authorization bypasses, so each
 # gets a test that fails when the gate is skippable, not a comment saying it
 # is handled.
-# --------------------------------------------------------------------------- #
 
 
 class _Req:
@@ -293,7 +291,7 @@ class TestAnAppTokenCannotWriteAPackage:
     class _AppReq:
         """An app-token request: an app claim, and no internal secret."""
 
-        def __init__(self, app: str = "code-review-sage") -> None:
+        def __init__(self, app: str = "issue-radar") -> None:
             self.headers: dict[str, str] = {}
             self._store = {"app": app}
 

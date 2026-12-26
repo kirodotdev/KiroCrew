@@ -59,6 +59,8 @@ can see rather than one that answers a flag and then no-ops.
 
 from __future__ import annotations
 
+import os
+import shlex
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Tuple, runtime_checkable
@@ -78,7 +80,11 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
 )
-from kiro_crew.kiro_cli_bundle import KIRO_CLI_LOGIN_COMMAND, spawn_login_command
+from kiro_crew.kiro_cli_bundle import (
+    KIRO_CLI_LOGIN_COMMAND,
+    powershell_single_quoted,
+    spawn_login_command,
+)
 
 # ── Where a harness's entitlement comes from ──
 # Named sources rather than a free string: the doctor row, the panel and the
@@ -204,7 +210,7 @@ class AgentAuthDeclaration:
     #: need.
     adapter_own_leaves: Tuple[str, ...]
 
-    #: What an operator DOES to sign this harness in. Rendered VERBATIM, through
+    #: What an operator DOES to sign this harness in. Rendered as sent, through
     #: :func:`sign_in_remedy`, which names the kiro-cli command runnable here.
     #:
     #: States the ACTION and never the STATE, because most of the places it
@@ -222,11 +228,13 @@ class AgentAuthDeclaration:
     #: dash. :attr:`signed_out_message` is under no such rule -- it goes to a
     #: terminal row and to the chat error card, which render both.
     #:
-    #: Server-owned and untranslated on purpose. A translated per-harness string
+    #: Server-owned and untranslated by default. A translated per-harness string
     #: is a per-harness edit to thirteen locale files by construction, and an
     #: untranslated remedy that is correct beats a translated one nobody adds.
-    #: Carries no product name for the same reason: the string must survive being
-    #: handed to a renderer that does no interpolation.
+    #: Carries no ``{{productName}}`` placeholder for the same reason: the string
+    #: must survive being handed to a renderer that does no interpolation. The
+    #: dashboard translates one only where its catalog holds that exact English
+    #: (``website/src/components/agentHarness/serverCopy.ts``).
     sign_in_remedy: str
 
     #: The message for a harness the host has EVIDENCE is signed out. Read through
@@ -421,11 +429,9 @@ _KIRO_SIGNED_OUT = (
     f"kiro-cli is not logged in. Run `{KIRO_CLI_LOGIN_COMMAND}` in your terminal, then "
     "send your message again."
 )
-# Choosing KAS means Kiro Crew's own sign-in: the Kiro sign-in card is the remedy
-# on every KAS route. A spawn takes Crew's sign-in through kiro-cli's relay or on
-# Crew's own engine, whichever runs here (``acp/kas_route.py``), so the remedy never
-# sends the user to kiro-cli. :func:`sign_in_remedy` and :func:`signed_out_message`
-# name the route of the running engine in front of it once a spawn has chosen one.
+# Choosing KAS means Kiro Crew's own engine and sign-in (``acp/kas_route.py``): the
+# Kiro sign-in card is the remedy, never kiro-cli. :func:`sign_in_remedy` and
+# :func:`signed_out_message` name the engine in front of it once a spawn has run.
 # Plain prose (no backticks, no "--") in the remedy: the panel renders it as text.
 # The path names the Kiro account tab, which holds the card on every harness.
 _KAS_CARD = "Settings → Kiro account"
@@ -461,18 +467,11 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_KAS,
-        # Not an independent harness: it is spawned as ``kiro-cli acp
-        # --agent-engine v3 --auth-method cli`` unless Crew's own vault holds an
-        # identity, in which case the relay draws its access token from Crew
-        # (``ACP_BACKENDS_HOST_AUTH_CALLBACK``) instead of kiro-cli's store. It
-        # stores nothing of its own either way and IS retired by a host logout:
-        # excluding it would let a KAS session keep serving turns on the previous
-        # account's credentials. In the Crew-owned spawn a recycle on kiro-cli
-        # logout is harmless -- the replacement re-probes the vault and comes back
-        # Crew-owned -- so the answer stays conservative rather than becoming
-        # spawn-dependent. Its messages name the Kiro sign-in alone: where kiro-cli
-        # cannot run a session, the spawn moves onto Crew's own engine
-        # (``acp/kas_route.py``), so Crew's sign-in is the remedy on every route.
+        # Crew's own engine (``acp/kas_route.py``) draws its access token from
+        # Crew (``ACP_BACKENDS_HOST_AUTH_CALLBACK``). It stores nothing of its own
+        # and IS retired by a host logout: a recycle is harmless, since the
+        # replacement re-reads the vault, so the answer stays conservative. Its
+        # messages name the Kiro sign-in alone.
         credential_leaves=(),
         home_override_env_vars=(),
         adapter_own_leaves=(),
@@ -688,10 +687,11 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.50.1 and 1.52.0, driven live with no provider configured, answer
-        # ``session/new`` with -32603 and ``Failed to resolve provider:
-        # Configuration value not found: GOOSE_PROVIDER``. No session opens, so no
-        # retry can help until ``goose configure`` has run.
+        # goose 1.63.0, driven live with no provider configured, answers
+        # ``session/new`` with -32603 and ``Failed to resolve provider and model:
+        # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
+        # ``Failed to resolve provider:``). No session opens, so no retry can help
+        # until ``goose configure`` has run.
         signed_out_signature="Failed to resolve provider",
     ),
     AgentAuthDeclaration(
@@ -810,16 +810,17 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # on the operator's own machine needs no key at all.
         sign_in_remedy=(
             "DeepSeek Harness reaches a hosted model with a provider key Kiro Crew "
-            "holds for it. Save the key under Settings → Secrets, then map it in "
-            "agent.deepseek_env under the environment-variable name the provider "
-            "expects, such as DEEPSEEK_API_KEY. A model served locally on this "
-            "machine needs no key: point a provider route at it instead."
+            "holds for it. Save the key under Settings → Agent Harness → DeepSeek "
+            "Harness → Provider key, which keeps it in Settings → Secrets. A model "
+            "served locally on this machine needs no key: point a provider route at "
+            "it instead. Another provider route's key is mapped in agent.deepseek_env "
+            "under the name that route reads."
         ),
         signed_out_message=(
-            "DeepSeek Harness has no provider key. Save one under Settings > Secrets "
-            "and map it in `agent.deepseek_env` (for example "
-            "`DEEPSEEK_API_KEY: secret://my-dsh-key`), or point a provider route at a "
-            "model served locally on this machine, then start a new chat."
+            "DeepSeek Harness has no provider key. Save one under Settings > Agent "
+            "Harness > DeepSeek Harness > Provider key, which keeps it in Settings > "
+            "Secrets, or point a provider route at a model served locally on this "
+            "machine, then start a new chat."
         ),
         # Excluded deliberately, and for this harness the reason is stronger than a
         # separate store: there is no host credential on the wire at all, so a
@@ -950,7 +951,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
             "host, set auth.type to oauth-personal in "
             "$GEMINI_HOME/antigravity-acp/settings.json and start a new chat; the "
             f"runtime opens Google sign-in in the browser. {HOST_TERMINAL_NOTE} Kiro "
-            "Crew verifies Google Antigravity ACP 1.4.4 only and refuses other versions."
+            "Crew verifies Google Antigravity ACP 1.4.4 and 1.5.2 only and refuses other "
+            "versions."
         ),
         signed_out_message=(
             "Google Antigravity ACP is not signed in. In a terminal on the gateway host, "
@@ -1118,17 +1120,35 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
     else:
         # Only a KAS message names a KAS route.
         route = None
-    if route is not None and route.reason == "kiro_cli_launcher":  # REASON_KIRO_CLI_LAUNCHER
-        # A relay pinned to kiro-cli's launcher: only kiro-cli's own sign-in
-        # starts it, so that is the remedy. *quoted* is the message form; the
-        # panel renders the remedy as plain text.
-        command = f"`{KIRO_CLI_LOGIN_COMMAND}`" if quoted else KIRO_CLI_LOGIN_COMMAND
-        if route.crew_auth:
-            # Crew's vault answers the engine too: either sign-in can be the
-            # one that failed, so both remedies are named.
-            return f"{route.describe()}. Run {command} in your terminal, or: {text}"
-        return f"{route.describe()}. Run {command} in your terminal, then send your message again."
-    return text if route is None else f"{route.describe()}. {text}"
+    if route is None:
+        return text
+    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    # After the sentence, so the sentence still reads back as its route
+    # (:func:`kas_sentence_route`).
+    return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
+
+
+def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = None) -> str:
+    """What to do when a stored Kiro Crew sign-in keeps ``KIRO_API_KEY`` from signing in.
+
+    For a caller that knows it does (``KasRoute.key_waits``,
+    ``auth.bridge.api_key_waits_on_sign_out``): the stored sign-in wins over the
+    key, expired or not, so signing in again is one way out and removing the
+    sign-in is the other. *quoted* wraps the commands in backticks, the message
+    form; the panel renders a remedy as plain text. ``""`` inside a pod, whose
+    own data home and restart the bare commands would miss: they would sign out
+    and restart the host's Kiro Crew. Reads the environment only.
+    """
+    if (os.environ if environ is None else environ).get("KIROCREW_POD") == "1":
+        return ""
+    logout, restart = "kirocrew kas logout", "kirocrew restart"
+    if quoted:
+        logout, restart = f"`{logout}`", f"`{restart}`"
+    return (
+        "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
+        "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
+        f"run {logout}, then {restart}."
+    )
 
 
 def sign_in_remedy(
@@ -1159,6 +1179,11 @@ def bedrock_auth_remedy(backend: str) -> str:
     host's AWS profiles never reach it: the remedy is the Strands Model provider card,
     which keeps the Bedrock key in the vault.
 
+    OpenCode's own mask plan exposes nothing under ``~/.aws`` but leaves its ``auth.json``
+    readable, so its remedy is a Bedrock API key saved there. The text does not promise
+    that ``~/.aws`` is unreadable: on Windows a live Codex session's plan keeps
+    ``~/.aws/config`` readable to every masked session.
+
     kiro-cli and KAS sign in with Kiro's own login, never the host's AWS profile,
     so no AWS step can fix their refusal. The frame does not say whether the
     account lacks the chosen model or the Kiro sign-in expired (an expired login
@@ -1176,9 +1201,35 @@ def bedrock_auth_remedy(backend: str) -> str:
             "Bedrock authentication failed. Strands runs sandboxed and cannot read ~/.aws "
             "profiles: pick Bedrock under Settings > Agent Harness > Strands > Model "
             "provider and save its AWS_BEARER_TOKEN_BEDROCK (a Bedrock API key) and "
-            "AWS_REGION there, then start a new chat."
+            "AWS_REGION there, then start a new chat. A Bedrock Mantle model also needs "
+            "the key's IAM identity to allow bedrock-mantle:CallWithBearerToken."
+        )
+    if backend == ACP_BACKEND_OPENCODE:
+        return (
+            "Bedrock authentication failed. OpenCode's own credential mask plan exposes no files "
+            "under ~/.aws, on purpose, so do not rely on an AWS profile kept there (static "
+            "keys, SSO or credential_process). Use a Bedrock API key instead: run `opencode "
+            "auth login` in a terminal on the gateway host, choose Amazon Bedrock and save "
+            f"the key, then start a new chat. {HOST_TERMINAL_NOTE} The key's IAM identity "
+            "must allow bedrock:CallWithBearerToken and the model, and a short-term key "
+            "lasts at most 12 hours."
         )
     return ""
+
+
+#: The AWS SDK's words when its whole default credential chain found nothing, as
+#: OpenCode 1.19.6 relays them for its ``amazon-bedrock`` provider.
+_AWS_CHAIN_EMPTY = "could not load credentials from any providers"
+
+
+def reports_hidden_aws_profile(backend: str, text: str) -> bool:
+    """Whether *text* is OpenCode failing to find an AWS credential under the mask.
+
+    OpenCode never runs without the credential mask (``tool_gate`` refuses the start),
+    so an empty chain there means ``~/.aws`` was hidden or held nothing: either way
+    :func:`bedrock_auth_remedy` is the way out.
+    """
+    return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
 def signed_out_message(
@@ -1213,8 +1264,49 @@ def for_terminal(text: str) -> str:
     that exact sentence to translate it, so the sentence stays as it is and a
     terminal surface swaps in :data:`KAS_TERMINAL_SIGN_IN`. Any other text is
     returned unchanged.
+
+    Inside a pod the bare command would sign in the host's data home, not the
+    pod's, so the command carries the pod's ``KIROCREW_HOME``
+    (:func:`_kas_terminal_sign_in`).
     """
-    return text.replace(f"Sign in from {_KAS_CARD}", KAS_TERMINAL_SIGN_IN)
+    text = text.replace(f"Sign in from {_KAS_CARD}", KAS_TERMINAL_SIGN_IN)
+    return text.replace(KAS_TERMINAL_SIGN_IN, _kas_terminal_sign_in(os.environ))
+
+
+def _kas_terminal_sign_in(environ: Mapping[str, str]) -> str:
+    """:data:`KAS_TERMINAL_SIGN_IN`, or its pod form when *environ* is a pod's.
+
+    A pod process carries ``KIROCREW_POD=1`` and its own ``KIROCREW_HOME``
+    (``pod.runtime.build_pod_env``). Its Crew sign-in lives in that home, so a
+    reader in a host shell must run the command with it set. The dashboard named
+    is the pod's own, whose Kiro account card signs the pod in.
+    """
+    command = pod_kas_login_command(environ)
+    if not command:
+        return KAS_TERMINAL_SIGN_IN
+    return f"This is a pod: sign it in with `{command}` (or in this pod's dashboard: {_KAS_CARD})"
+
+
+def pod_kas_login_command(environ: Mapping[str, str]) -> str:
+    """The ``kas login`` command that signs in the pod *environ* belongs to, or ``""``.
+
+    A wrapping printer keeps it on one line (``doctor_checks.render``): split, the
+    home assignment and the login run apart and the login signs in the host.
+    """
+    home = (environ.get("KIROCREW_HOME") or "").strip()
+    if environ.get("KIROCREW_POD") != "1" or not home:
+        return ""
+    if os.name == "nt":
+        # PowerShell needs an environment assignment, with every single-quote
+        # character doubled: the ASCII apostrophe and U+2018 to U+201B, any of which
+        # ends a single-quoted string. Restore the prior home even if login fails, so
+        # later commands target the host.
+        quoted = powershell_single_quoted(home)
+        return (
+            f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME={quoted}; "
+            "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"
+        )
+    return f"KIROCREW_HOME={shlex.quote(home)} kirocrew kas login"
 
 
 def _leads_with(text: str, sentence: str) -> bool:
@@ -1248,26 +1340,11 @@ def kas_sentence_route(text: str) -> Any:
     kas_route = sys.modules.get("kiro_crew.acp.kas_route")
     if kas_route is None:
         return NOT_A_KAS_SENTENCE
-    # Every route a spawn records (``KasHarness.resolve_spawn``). A reason added
-    # later and not listed reads as no KAS sentence, which keeps the English.
-    candidates = [
-        kas_route.RELAY,
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER, crew_auth=True),
-    ] + [
-        kas_route.KasRoute(bundle=True, reason=reason)
-        for reason in (
-            "",
-            kas_route.REASON_CONFIGURED,
-            kas_route.REASON_NO_KIRO_CLI,
-            kas_route.REASON_KIRO_CLI_SIGNED_OUT,
-            kas_route.REASON_SHARING_PREVIEW,
-            kas_route.REASON_BUILD_DEFAULT,
-        )
-    ]
-    for route in candidates:
-        if _leads_with(text, signed_out_message(ACP_BACKEND_KAS, route=route)):
-            return route
+    # The one route a spawn records (``KasHarness.resolve_spawn``). Any other
+    # lead reads as no KAS sentence, which keeps the English.
+    route = kas_route.OWN_ENGINE
+    if _leads_with(text, signed_out_message(ACP_BACKEND_KAS, route=route)):
+        return route
     return NOT_A_KAS_SENTENCE
 
 
@@ -1276,8 +1353,7 @@ def kas_signed_out_route(text: str) -> Optional[str]:
 
     ``""`` for the bare sentence (no spawn had chosen a route), the route's name
     (``"relay"`` or ``"bundle"``) for the sentence led by a route, and ``None`` for
-    anything else: the launcher form that names ``kiro-cli login``, or any other
-    wording. ``None`` keeps the English, so a translation never says something the
+    anything else. ``None`` keeps the English, so a translation never says something the
     sentence did not. The route is the sentence's own (:func:`kas_sentence_route`).
     The translated copy drops any tail after the sentence; the row's own text
     keeps it.
@@ -1285,7 +1361,7 @@ def kas_signed_out_route(text: str) -> Optional[str]:
     route = kas_sentence_route(text)
     if route is None:
         return ""
-    if route is NOT_A_KAS_SENTENCE or route.reason == "kiro_cli_launcher":
+    if route is NOT_A_KAS_SENTENCE:
         return None
     return route.name
 

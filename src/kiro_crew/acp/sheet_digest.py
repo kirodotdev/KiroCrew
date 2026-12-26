@@ -110,11 +110,13 @@ def _kind(value: str) -> str:
     if body.isascii() and body.isdigit():
         return "integer"
     if any(ch.isdigit() for ch in value):
-        try:
-            float(value)
-            return "number"
-        except ValueError:
-            pass
+        # float() reads "12_34" as a number; a code with an underscore is not one.
+        if "_" not in value:
+            try:
+                float(value)
+                return "number"
+            except ValueError:
+                pass
         try:
             _dt.datetime.fromisoformat(value)
             return "date"
@@ -153,11 +155,14 @@ def digest_text(name: str, text: str, delimiter: str, *, partial: bool) -> str |
     """
 
     def read(source: str) -> list[list[str]]:
-        return list(csv.reader(io.StringIO(source, newline=""), delimiter=delimiter))
+        # Blank lines before the header are not rows: the header is the first
+        # non-blank record, the one _csv_delimiter reads.
+        reader = csv.reader(io.StringIO(source, newline=""), delimiter=delimiter)
+        return list(itertools.dropwhile(lambda row: not row, reader))
 
     try:
         counted = read(text)
-        if not counted or not counted[0]:
+        if not counted:
             return None
         rows = read(_redacted(text))
         read_note = f"first {MAX_READ_BYTES // 1024} KiB read"
@@ -167,6 +172,34 @@ def digest_text(name: str, text: str, delimiter: str, *, partial: bool) -> str |
         return _shape(name, rows[0], iter(rows[1:]), partial=partial, read=read_note)
     except csv.Error:
         return None
+
+
+def _csv_delimiter(text: str, *, partial: bool) -> str:
+    """``;`` when the ``.csv`` *text* is plainly semicolon-separated, else ``,``.
+
+    The first record, read with the comma rules ``digest_text`` uses, decides first: two or
+    more fields keep ``,``. Only a one-field record lets ``;`` apply, and then the typing
+    sample (the first :data:`MAX_TYPED_ROWS` data records, blank lines apart) must read as
+    the same two or more cells in every record with ``;``, so a quoted ``;`` never counts.
+    When *partial* and the read stopped inside a quoted field, the last record of *text* is cut
+    short, so it is left out of that check when the sample reached it.
+    """
+    try:
+        first = next((r for r in csv.reader(io.StringIO(text, newline="")) if r), [])
+        if len(first) > 1:
+            return ","
+        sample = io.StringIO(text, newline="")
+        reader = csv.reader(sample, delimiter=";")
+        rows = [row for row in itertools.islice(reader, MAX_TYPED_ROWS + 1) if row]
+        if partial and sample.tell() == len(text):
+            # A quote put after the text closes the quoted field the read stopped inside, if
+            # any; after a complete record it opens a record of one empty field.
+            *_, last = csv.reader(io.StringIO(text + '"', newline=""), delimiter=";")
+            rows = rows if last == [""] else rows[:-1]
+    except csv.Error:
+        return ","
+    width = len(rows[0]) if rows else 0
+    return ";" if width > 1 and all(len(row) == width for row in rows) else ","
 
 
 def _counts_only(name: str, count: int, width: int, *, partial: bool, read: str) -> str:
@@ -237,6 +270,8 @@ def digest_file(path: Path) -> str | None:
         # digest_text redacts what it shows, in the attachment path's order, so a secret in a
         # cell never reaches the prompt.
         text = data.decode("utf-8-sig", errors="replace")
+        if path.suffix.lower() == ".csv":
+            delimiter = _csv_delimiter(text, partial=partial)
         return digest_text(path.name, text, delimiter, partial=partial)
     except Exception:
         logger.debug("sheet digest: could not digest %s", path.name, exc_info=True)
@@ -330,12 +365,20 @@ def _sheet_block(name: str, texts: list[str], *, partial: bool) -> str:
 
 def sheet_digests(scan: str, spans: list[tuple[int, int]]) -> str:
     """The digest blocks for the sheets named in *scan*, each after a blank line,
-    or ``""`` when the setting is off or no sheet qualifies. Never raises."""
+    or ``""`` when the setting is off or no sheet qualifies. Never raises.
+
+    A block is file content placed after the request, so it gets the boundary-marker
+    scrub every other untrusted payload gets: a cell or title holding a marker shows
+    ``[marker-removed]``."""
     try:
         paths = uploaded_sheet_paths(scan, spans)
         if not paths or not digest_enabled():
             return ""
-        blocks = [block for block in (digest_file(path) for path in paths) if block]
+        # Imported here to keep this ACP module free of a module-level context import.
+        from kiro_crew.context_assembly.markers import _neutralize_context_payload
+
+        digests = (digest_file(path) for path in paths)
+        blocks = [_neutralize_context_payload(block) for block in digests if block]
         return "".join(f"\n\n{block}" for block in blocks)
     except Exception:
         logger.debug("sheet digest: skipped", exc_info=True)
