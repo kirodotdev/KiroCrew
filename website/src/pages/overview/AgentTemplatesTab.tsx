@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -496,6 +497,7 @@ export default function AgentTemplatesTab() {
     },
     onError: (e: unknown, f) => setNotice({ kind: 'err', text: writeErrorText(e, f.name.trim()) }),
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const remove = useMutation({
     mutationFn: (name: string) => api.agentTemplateDelete(name),
     onSuccess: (_r, name) => {
@@ -994,7 +996,7 @@ export default function AgentTemplatesTab() {
                             <Copy className="lucide-inline shrink-0 text-muted" aria-hidden />
                             <span>{editable ? i18nT('pages.overview.agentTemplatesTab.duplicate') : i18nT('pages.overview.agentTemplatesTab.duplicate_to_edit')}</span>
                           </DropdownMenuItem>
-                          {editable && (
+                          {editable && !deleteHeld && (
                             <DropdownMenuItem disabled={remove.isPending} className="text-danger focus:text-danger" onSelect={() => {
                               // The confirm says "nothing points at it any more"; when the row
                               // already shows holders that claim is false and the server would

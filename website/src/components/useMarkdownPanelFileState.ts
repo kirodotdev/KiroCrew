@@ -7,6 +7,7 @@ import { filePopoutSlot } from '../utils/filePopout'
 import { i18nT } from '../i18n/t'
 import { pathBasename } from '../utils/pathBasename'
 import { apiTransport } from '../api/apiTransport'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 
 /**
  * The open file's place in the two libraries, for `MarkdownPanel`: whether it
@@ -69,6 +70,8 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
   // add mutation's reset in a ref so the remove's onSuccess (declared first)
   // can clear that stale success.
   const resetAddRef = useRef<() => void>(() => {})
+  // The gateway keeps this delete for the Crew's owner; anyone else sees the plain badge.
+  const removeHeld = useOwnerOnlyAction('library.delete', queryClient)
   const { mutate: remove, isPending: removing } = useMutation({
     mutationFn: async () => {
       // Encode the id as a single path segment: a source id originates from an
@@ -120,7 +123,7 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
   // Keep the ref pointed at the live add-reset so the remove's onSuccess
   // (declared above the add mutation) can clear a stale add-success.
   resetAddRef.current = reset
-  return { formats, alreadyAdded, sourceId, sourceType, add, adding, added, addResult, reset, remove, removing, queryError }
+  return { formats, alreadyAdded, sourceId: removeHeld ? null : sourceId, sourceType, add, adding, added, addResult, reset, remove, removing, queryError }
 }
 
 /**

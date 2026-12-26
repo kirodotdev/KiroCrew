@@ -7,7 +7,7 @@
  * token-making calls answered here. The New connection and Rotate dialogs open from
  * the panel's own buttons, so a capture script clicks through them.
  *
- * Query string: ?scene=list|empty|off|chat|trust|advanced|app&theme=light|dark&lang=<locale>
+ * Query string: ?scene=list|empty|off|watches|watches-off|chat|trust|advanced|app&theme=light|dark&lang=<locale>
  */
 import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -21,12 +21,14 @@ import { store } from '../src/store'
 import { sseSlots } from '../src/store/dashboardSlice'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../src/api/membersQuery'
 import { WebhooksPanel } from '../src/pages/settings/WebhooksPanel'
+import { WatchesSection } from '../src/pages/settings/WatchesSection'
 import WebhooksPage from '../src/pages/WebhooksPage'
 import { WebhookConnectionsBox, WebhookConnectionsStaged } from '../src/pages/AppDetailGrantBoxes'
 import { defaultMessageRenderers, resolveRenderer } from '../src/app-sdk/messageRenderers'
 import TrustAppModal from '../src/components/appstore/TrustAppModal'
 import { trustGrants } from '../src/components/appstore/trustGrants'
 import QueueStack from '../src/components/QueueStack'
+import type { WatchEntry, WatchesView } from '../src/api/client/watches'
 import type { ChatMessage, ChatSlot } from '../src/types'
 import '../src/index.css'
 
@@ -72,7 +74,7 @@ const RUNS = [
 ]
 
 const tokens = scene === 'empty' ? [] : TOKENS
-const switchOn = scene !== 'off'
+const switchOn = scene !== 'off' && scene !== 'watches-off'
 const view = {
   enabled: switchOn && tokens.length > 0, switch_on: switchOn, has_tokens: tokens.length > 0,
   url: SEND_URL, slots: { in_use: 0, max: 6 },
@@ -83,10 +85,73 @@ const view = {
   contexts: [], tokens, runs: scene === 'empty' ? [] : RUNS,
 }
 
+const field = (name: string, over = {}) => ({ name, label: name, required: false, help: '', choices: [], ...over })
+const EVENTS = field('events', { choices: ['pull_requests', 'comments', 'failed_checks'] })
+const quiet = { baseline: true, failures: 0, error_code: '', error: '', last_checked_at: NOW - 60, last_woke_at: null }
+const watch = (over: Partial<WatchEntry>, state: Partial<WatchEntry['state']> = {}): WatchEntry => ({
+  id: 'wat_a', label: '', source: 'github', params: {}, target: { kind: 'chat', id: 'chat-2', label: 'Release work' },
+  instruction: '', interval_seconds: 300, enabled: true, paused_reason: '', created_at: NOW - 3 * DAY, ...over,
+  state: { ...quiet, ...state },
+})
+const WATCHES = [
+  watch({ label: 'Review comments', instruction: 'Read each new comment and answer it' }, { last_woke_at: NOW - 1500 }),
+  watch({
+    id: 'wat_b', label: 'Urgent tickets', source: 'mcp_tool', target: { kind: 'new', id: 'reviewer' }, interval_seconds: 900,
+    instruction: 'Look into the ticket and suggest a fix',
+  }, { last_checked_at: NOW - 400, last_woke_at: NOW - 2 * 3600 }),
+  watch({
+    id: 'wat_c', label: 'Merge requests', source: 'gitlab', target: { kind: 'bot', id: 'ada', label: 'crew-1a2b', display_name: 'Ada' },
+  }, { failures: 1, error_code: 'rate_limited', error: 'GitLab asked to wait before the next request' }),
+  watch({
+    id: 'wat_d', label: 'Nightly report', source: 'command', interval_seconds: 3600, enabled: false, paused_reason: 'invalid',
+  }, { failures: 6, error_code: 'invalid', error: 'the command ended with exit code 2', last_checked_at: NOW - 5 * 3600 }),
+]
+const watchesView: WatchesView = {
+  watches: scene.startsWith('watches') ? WATCHES : [],
+  sources: [
+    {
+      kind: 'github', label: 'GitHub', min_interval_seconds: 60,
+      fields: [field('repo', { required: true }), field('pull_request'), EVENTS, field('self')],
+    },
+    {
+      kind: 'gitlab', label: 'GitLab', min_interval_seconds: 60,
+      fields: [field('project', { required: true }), field('pull_request'), EVENTS, field('self')],
+    },
+    {
+      kind: 'mcp_tool', label: 'MCP server', min_interval_seconds: 300,
+      fields: [
+        field('server', { required: true }), field('tool', { required: true }), field('arguments'), field('items'),
+        field('id', { required: true }), field('version'), field('title'), field('url'), field('status'), field('self'),
+      ],
+    },
+    { kind: 'command', label: 'Command', min_interval_seconds: 60, fields: [field('command', { required: true }), field('folder')] },
+    { kind: 'file', label: 'File', min_interval_seconds: 15, fields: [field('path', { required: true })] },
+  ],
+  presets: [{
+    id: 'jira', label: 'Jira issues', server_project: 'sooperset/mcp-atlassian',
+    params: { tool: 'jira_search', arguments: '{"jql": "assignee = currentUser()"}', items: 'issues', id: 'key', version: 'updated', title: 'summary', url: 'url' },
+  }],
+  servers: ['jira'], switch_enabled: switchOn, max_watches: 50, default_interval_seconds: 300, max_interval_seconds: DAY,
+}
+const FOUND = {
+  ok: true, count: 3, new: 0, baseline: false,
+  items: [
+    { id: 'pr:42', title: 'Pull request 42: Fix the login page', status: 'open', url: 'https://github.com/example/app/pull/42' },
+    { id: 'pr:41', title: 'Pull request 41: Update the readme', status: 'merged', url: 'https://github.com/example/app/pull/41' },
+    { id: 'comment:981', title: 'New review comment by sam on pull request 42', status: '', url: 'https://github.com/example/app/pull/42' },
+  ],
+}
+
 const realFetch = window.fetch.bind(window)
 window.fetch = async (input, init) => {
   const url = String(input instanceof Request ? input.url : input)
   if (!url.includes('/api/')) return realFetch(input, init)
+  if (url.includes('/api/watches/test')) {
+    // A saved watch is tested by its id; it has a last check to compare with, and only
+    // what is new since then is listed.
+    const found = String(init?.body).includes('wat_') ? { ...FOUND, new: 1, baseline: true, items: FOUND.items.slice(-1) } : FOUND
+    return new Response(JSON.stringify(found), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
   const made = url.includes('/api/webhooks/tokens') && { id: 'wht_new', token: EXAMPLE_TOKEN, url: SEND_URL }
   const read = /\/api\/webhooks(\?|$)/.test(url) && view
   return new Response(JSON.stringify(made || read || {}), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -104,6 +169,7 @@ const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTim
 qc.setQueryDefaults(['webhooks'], { queryFn: () => view })
 qc.setQueryData(['webhooks', 'settings'], view)
 qc.setQueryData(['webhooks'], view)
+qc.setQueryData(['webhooks', 'watches'], watchesView)
 qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [{ slug: 'ada', name: 'ada', display_name: 'Ada' }])
 qc.setQueryData(['agents-installed'], [{ name: 'reviewer' }, { name: 'writer' }])
 
@@ -156,6 +222,7 @@ function AppScene() {
 
 const SCENES = new Map<string, ReactNode>([
   ['chat', <ChatScene />], ['trust', <TrustScene />], ['app', <AppScene />], ['advanced', <WebhooksPage />],
+  ['watches', <WatchesSection />],
 ])
 
 await initI18n()

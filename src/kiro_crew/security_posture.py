@@ -1630,6 +1630,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # or an app gives a webhook connection. The store emits nothing; the owner's
         # Settings page and the Crew API read the masked text from it.
         "webhooks.py",
+        # A watch's error text, redacted before it is kept in the watch's state and put
+        # in the bell. `mcp_source` builds the error; `service` stores it. The Watches
+        # routes serve it and are the registered sink. `engine` redacts what a message
+        # will show before it cuts it; the delivery redacts the whole message again.
+        "event_watch/engine.py",
+        "event_watch/mcp_source.py",
+        "event_watch/service.py",
     }
 )
 

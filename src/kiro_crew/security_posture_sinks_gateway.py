@@ -1015,8 +1015,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "/v1/crew/inbound-webhooks, to the machine owner. The only text from a chat it "
         "serves is the title of the one a webhook sends to, which passes the chat list's "
         "own title redaction: the exfiltration-URL scanner, then the credential scanner. The "
-        "label and the instruction are the owner's own text and are served as written; the "
+        "label and the instruction are served as stored: the owner's as written, and those of an "
+        "agent or an app with credentials masked before they were stored; the "
         "secret is served once, by the create and the rotate that made it.",
+    ),
+    (
+        "Watch test results",
+        "dashboard/handlers/event_watches.py",
+        "POST /api/watches/test, to the machine owner: the ID, title, status and link of the "
+        "items a check found, and the error of a check that failed. Each text passes the "
+        "exfiltration-URL scanner and the credential scanner, and is then cut to its length "
+        "cap. A saved watch's own error is redacted before it is stored.",
     ),
     (
         "Crew API chat change",
@@ -1424,6 +1433,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "a credential a tool printed: every string passes the credential and "
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
+    ),
+    (
+        "The desktop agent's text on the screen",
+        "computer_use/desktop_agent/drawing.py",
+        "The text a desktop agent chat writes on the Mac's screen with `screen_draw`. A "
+        "model writes it, so it can carry a credential it read: the whole text passes the "
+        "credential and exfiltration-URL redactors (`redact_via_context`) before it is cut "
+        "to three lines and drawn. A redaction that fails draws nothing.",
     ),
     (
         "Chat context in the notification inbox",

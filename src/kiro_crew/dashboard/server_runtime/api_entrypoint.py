@@ -388,6 +388,10 @@ async def start_api_server(
         tailnet_direct_listener.prepare_access_set(_cfg)
         lifecycle.install(app)
         start_shared_crew_maintenance = lifecycle.install_lifecycle(app)
+    # What only the Crew's owner may do, as on the dashboard (shared_crew.teammate_rules).
+    from kiro_crew.shared_crew import teammate_gate
+
+    teammate_gate.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often

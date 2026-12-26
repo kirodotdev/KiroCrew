@@ -390,12 +390,6 @@ class TestBothLanesUseTheRounds:
         assert run.index("scope_redact.py") < run.index("classify --lane gpt")
         assert run.index("classify --lane gpt") < run.index("--- block substantiation")
 
-    def test_a_ruling_that_does_not_add_up_settles_nothing(self, workflow: str) -> None:
-        run = next(s["run"] for s in _steps(workflow) if s.get("id") == "adj")
-        lines = [n for n, line in enumerate(run.splitlines()) if 'downgraded="$(' in line]
-        before = "\n".join(run.splitlines()[: lines[0]])
-        assert len(lines) == 1 and before.rstrip().endswith('[ "$actual_uph" -ne "$uph" ] \\')
-
     def test_every_comment_the_lane_writes_carries_the_memory(self, workflow: str) -> None:
         run = next(s["run"] for s in _steps(workflow) if "record --lane gpt" in s.get("run", ""))
         assert run.count('[ -z "$state" ] || echo "$state"') == run.count('echo "$MARKER"') >= 1

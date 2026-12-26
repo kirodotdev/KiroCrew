@@ -25,6 +25,7 @@
  * every call is refused with 503 before any auth work, while tokens and run
  * history are kept, so the Setup pane has THREE states, not two.
  */
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
@@ -480,6 +481,7 @@ export default function WebhooksPage() {
   const live = switchOn && hasTokens
   const signatureWindow = view.limits.signature_window_seconds ?? 300
 
+  const switchHeld = useOwnerOnlyAction('webhooks.switch')
   const setSwitch = useMutation({
     mutationFn: (enabled: boolean) => Promise.resolve(api.setWebhooksEnabled?.(enabled)),
     onSuccess: () => {
@@ -680,7 +682,7 @@ export default function WebhooksPage() {
         {switchOn ? (hasTokens ? i18nT('pages.webhooksPage.on') : i18nT('pages.webhooksPage.no_credential_yet')) : i18nT('pages.webhooksPage.off')}
       </Badge>
       <span className="ml-auto flex items-center gap-1.5 flex-wrap justify-end">
-        {switchOn
+        {switchHeld ? <span className="text-[12px] text-muted">{i18nT('sharedCrew.owner_only')}</span> : switchOn
           ? (switchArmed
             ? (
               <>

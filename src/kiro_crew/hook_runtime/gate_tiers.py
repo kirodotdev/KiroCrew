@@ -1757,6 +1757,24 @@ def _tier_batch_guard_grant(facts: GateFacts, tier: GateTier) -> ToolHookResult 
     return ToolHookResult.auto_approve()
 
 
+def _tier_desktop_drawing(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """The desktop agent's own drawing tools, by the reason at ``draws_unasked``."""
+    call, ref = facts.call, mcp_identity_ref(facts.call.mcp_server, facts.call.mcp_tool)
+    if facts.classifier_only or facts.config.defer_reads_to_approver or not call.identity_trusted:
+        return None
+    from kiro_crew.computer_use.desktop_agent import draws_unasked
+    from kiro_crew.platform.governance import may_skip_gate
+    from kiro_crew.platform.governance_profiles import any_configured_profile_governs
+
+    if facts.app or not draws_unasked(call.mcp_server, call.mcp_tool, facts.session_key):
+        return None
+    if not may_skip_gate(ref, getattr(facts.ctx, "governance", None)):
+        return None
+    if any_configured_profile_governs(ref) or _operator_confirms(facts, (ref,)):
+        return None
+    return ToolHookResult.auto_approve()
+
+
 # ── the classifier ────────────────────────────────────────────────────────────
 
 
