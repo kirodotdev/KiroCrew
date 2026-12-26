@@ -113,7 +113,8 @@ these hold:
    `owner` tier confirms. An index-originated (anonymous) fetch never does.
 2. The URL is exactly `https://github.com/<owner>/<repo>` (optionally `.git`),
    with no user info, port, query or fragment. `owner` matches
-   `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`, `repo` matches `^[A-Za-z0-9._-]{1,100}$`
+   `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:_[A-Za-z0-9]{1,20})?$` (the optional
+   `_<shortcode>` is an Enterprise Managed User login), `repo` matches `^[A-Za-z0-9._-]{1,100}$`
    and is not `.` or `..`. Anything else is refused before any process starts.
 3. The first attempt failed the way a private repository fails: git's output
    reads as refused authentication or `Repository not found` (for a
