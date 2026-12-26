@@ -19,6 +19,7 @@ Two properties are pinned here:
 """
 
 import asyncio
+from dataclasses import fields as dataclass_fields
 import logging
 import time
 from unittest.mock import AsyncMock, MagicMock
@@ -138,9 +139,7 @@ def test_non_positive_probe_window_loads_as_the_default(key: str, stored: float)
 
 
 def test_positive_probe_window_and_zero_silence_timer_pass_through() -> None:
-    cfg = _build_watchdog_config(
-        {"stale_window_secs": 42.0, "builtin_tool_silence_secs": 0}
-    )
+    cfg = _build_watchdog_config({"stale_window_secs": 42.0, "builtin_tool_silence_secs": 0})
 
     assert cfg.stale_window_secs == 42.0
     # 0 documents "off" for the silence timers; that reading is unchanged.
@@ -330,3 +329,20 @@ def test_platform_limited_evidence_is_its_own_metric_class() -> None:
         )
         == "platform_limited"
     )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "stale_window_secs",
+        "tool_stall_suspect_secs",
+        "tool_stall_hard_cap_secs",
+        "model_silent_probe_secs",
+    ],
+)
+def test_probe_window_fields_reject_zero_on_save(key: str) -> None:
+    """The schema-derived save rule must reject 0 for the probe windows, so a
+    stored value can never disagree with the loader fallback to the default."""
+    meta = {f.name: f.metadata for f in dataclass_fields(WatchdogConfig)}[key]
+
+    assert meta["exclusive_min"] == 0
