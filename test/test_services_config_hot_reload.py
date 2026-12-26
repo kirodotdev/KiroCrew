@@ -532,7 +532,7 @@ class TestHookManagerWatchConfig:
     ) -> None:
         from kiro_crew.config import loader
 
-        def _unreadable(_path):
+        def _unreadable(_path, **_how):
             raise OSError("permission denied")
 
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))

@@ -337,6 +337,10 @@ _SEARCH_INDEXES = (
     # relations table once per deleted chunk.
     "CREATE INDEX IF NOT EXISTS idx_entity_relations_source_item "
     "ON entity_relations(source_item_id)",
+    # The sources list asks which documents were cut (knowledge/partial_index.py)
+    # on every poll. Few or none are, so this keeps it off the items table.
+    "CREATE INDEX IF NOT EXISTS idx_items_partial ON items(source_id) "
+    "WHERE document_lines IS NOT NULL",
 )
 
 
@@ -550,6 +554,11 @@ def _migrate(self: KnowledgeStore):
     # chunk whose call returned a reply, so a NULL claims what the row always did.
     if "extraction_failed_at" not in cols:
         self.db.execute("ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
+    # Line figures of a document the chunker cut (knowledge/partial_index.py). NULL
+    # on every chunk of a whole document, and on legacy rows, which never said.
+    for col in ("indexed_lines", "document_lines"):
+        if col not in cols:
+            self.db.execute(f"ALTER TABLE items ADD COLUMN {col} INTEGER")
     # Index created here (not in the CREATE TABLE DDL) so it runs only after the
     # column is guaranteed to exist: on a pre-existing DB the DDL block's
     # CREATE TABLE IF NOT EXISTS is a no-op and the column is added by the ALTER

@@ -6,6 +6,7 @@ vi.mock('../api/client', () => ({
     chatMode: vi.fn().mockResolvedValue({}),
     dashboardConfig: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(null),
+    viewerTeammateAdmitted: vi.fn().mockResolvedValue(false),
   },
 }))
 
@@ -19,6 +20,11 @@ import { isTrustRootTarget } from '../guide/findTargetPolicy'
 import { queryClient } from '../api/queryClient'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { slotApprovalMode } from '../utils/slotApprovalMode'
+
+// A teammate's access check: each test that fails it sets its own answer.
+beforeEach(() => {
+  vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(false)
+})
 
 function renderPicker(mode = 'normal', compact = false) {
   const store = createTestStore()
@@ -268,14 +274,15 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     queryClient.clear()
   })
 
-  function renderScoped({ mode = 'normal', status = {}, approveForMe, remote }: {
+  function renderScoped({ mode = 'normal', status = {}, approveForMe, remote, slots = [] }: {
     mode?: string
     status?: Record<string, unknown>
     approveForMe?: boolean
     remote?: boolean
+    slots?: Record<string, unknown>[]
   } = {}) {
     const store = createTestStore({
-      dashboard: { status, slots: [] } as never,
+      dashboard: { status, slots } as never,
     })
     render(
       <Provider store={store}>
@@ -381,6 +388,70 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     expect(api.chatMode).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Open Settings'))
     expect(screen.getByTestId('where')).toHaveTextContent('/settings/security/approval')
+  })
+
+  it("offers a teammate in a session the YOLO row, never the default link", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(true)
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'teammate-admitted'])).toBe(true))
+    open('Normal')
+    expect(modeRows().some(r => rowName(r) === 'YOLO')).toBe(true)
+    // The new-chat default and All chats stay the machine owner's.
+    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+  })
+
+  it("says so when a teammate's access check fails, and reads it again on the next open", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerTeammateAdmitted).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'teammate-admitted'])?.status).toBe('error'))
+    const reads = vi.mocked(api.viewerTeammateAdmitted).mock.calls.length
+    open('Normal')
+    expect(screen.getAllByText("Couldn't check whether you can change approval modes here.").length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+    await waitFor(() => expect(vi.mocked(api.viewerTeammateAdmitted).mock.calls.length).toBeGreaterThan(reads))
+  })
+
+  it("says so, and reads it again, when the owner check fails in a teammate's session", async () => {
+    vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-ok'])?.status).toBe('error'))
+    const reads = vi.mocked(api.viewerOwnerOk).mock.calls.length
+    open('Normal')
+    await waitFor(() => expect(screen.getAllByText("Couldn't check whether you can change approval modes here.").length).toBeGreaterThan(0))
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerOk).mock.calls.length).toBeGreaterThan(reads))
+  })
+
+  it("offers Retry and the agent hand-off in the menu when a teammate's access check fails", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerTeammateAdmitted).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'teammate-admitted'])?.status).toBe('error'))
+    open('Normal')
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'teammate-admitted'])?.fetchStatus).toBe('idle'))
+    // The shared error surface, as the menu's other notices: the hand-off names the notice.
+    const handoff = screen.getByRole('menuitem', { name: /ask the agent/i })
+    const notice = screen.getAllByText("Couldn't check whether you can change approval modes here.")[0]
+    expect(handoff).toHaveAttribute('aria-describedby', notice.closest('[id]')?.id)
+    const reads = vi.mocked(api.viewerTeammateAdmitted).mock.calls.length
+    vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))
+    await waitFor(() => expect(vi.mocked(api.viewerTeammateAdmitted).mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(modeRows().some(r => rowName(r) === 'YOLO')).toBe(true))
+  })
+
+  it.each([
+    ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
+    ['a chat the slot list does not name yet', []],
+  ])('offers a teammate no YOLO row and no default link in %s', async (_name, slots) => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(true)
+    renderScoped({ status: { yolo_scope: 'chat' }, slots })
+    await ownerAnswered()
+    open('Normal')
+    expect(modeRows().some(r => r.textContent?.includes('YOLO'))).toBe(false)
+    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
   })
 })
 

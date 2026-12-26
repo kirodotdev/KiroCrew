@@ -1102,6 +1102,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # app tokens and internal callers too.
     ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
     ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/bots-missing"): "stricter owner check",
     ("GET", "/api/security/safety-switches"): "stricter owner check",
     ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
     ("GET", "/api/sel/events"): "stricter owner check",

@@ -658,8 +658,16 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_forget_pending_start": ("method", "(self, agent_id: 'str') -> 'None'"),
     "_take_spawn_attempt": ("method", "(self, agent_id: 'str') -> 'Any'"),
     "_take_spawn_follows": ("method", "(self, agent_id: 'str', queued: 'bool') -> 'bool'"),
+    "keep_queued_senders": ("method", "(self, agent_id: 'str') -> 'None'"),
+    "_take_spawn_senders": (
+        "method",
+        "(self, agent_id: 'str', queued: 'bool', conversation_key: 'str' = '', parent_session_key: 'str' = '') -> 'tuple[str, ...]'",
+    ),
     "carry_spawn_attempt": ("method", "(self, agent_id: 'str', token: 'Any') -> 'None'"),
-    "carry_spawn_follows": ("method", "(self, agent_id: 'str', state: 'Any') -> 'None'"),
+    "carry_spawn_follows": (
+        "method",
+        "(self, agent_id: 'str', state: 'Any', *, follows: 'bool' = True) -> 'None'",
+    ),
     "_forget_pressure_clock": ("method", "(self, agent_id: 'str') -> 'None'"),
     "_gate_exit_reset": ("method", "(self, info: 'SubagentInfo') -> 'Callable[..., None]'"),
     "_gate_wait_mark": ("method", "(self, info: 'SubagentInfo') -> 'Callable[..., None]'"),
@@ -1036,7 +1044,11 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "(self, task: 'str', **kwargs: 'Any') -> 'SubagentInfo | None'",
     ),
     "start_reaper": ("method", "(self) -> 'None'"),
-    "steer_run": ("async method", "(self, agent_id: 'str', message: 'str') -> 'tuple[bool, str]'"),
+    "steer_run": (
+        "async method",
+        "(self, agent_id: 'str', message: 'str', before_delivery: 'Callable[[], None] | None'"
+        " = None) -> 'tuple[bool, str]'",
+    ),
     "suppress_retired_delivery": (
         "method",
         "(self, info: 'SubagentInfo', members: 'Iterable[str]' = ()) -> 'bool'",

@@ -13,7 +13,8 @@ review may still block on:
 * after ``ROUND_LIMIT`` rounds every item outside a dangerous class moves there, except an
   open one whose file the author left alone;
 * a push that changes nothing in the pull request's own patch (a rebase) carries the
-  verdict over without a model call.
+  verdict over without a model call;
+* an edit of the title or the description starts nothing over.
 
 Two lanes, ``VERDICT_LANES``, give one verdict on the whole change and no list. There a
 pass stays until the pull request is a different change: its goal text changed, or the
@@ -35,6 +36,7 @@ Commands:
   prompt    the section this round adds to the review prompt
   carry     the review text of a round with nothing to read
   classify  apply the rules above to a finished review, in place
+  weigh     tell the adjudicator that it weighs a blocking rule from this review on
   record    the state line for the comment
   footer    the round and the non-blocking list, for the comment
   lens, candidates, models
@@ -85,6 +87,9 @@ MAX_ITEMS = 40
 FLAG_RE = re.compile(r"FLAG F\d+ (\S+) -- (.+)")
 # The last round in which an ordinary item can block.
 ROUND_LIMIT = 5
+# From this review on, a rule's ``blocking: true`` alone does not uphold a finding: the
+# adjudicator weighs it. What is left by then is often a narrower case of a fixed one.
+WEIGH_RULES_FROM = 3
 # A later push with more changed lines than this gets the first review's wide discovery:
 # what one pass misses in new code would count as reviewed from then on.
 WIDE_DELTA_LINES = 300
@@ -485,14 +490,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
         delta = _read_patch(args.delta)
         if args.lane in VERDICT_LANES:
             mode, why = judge_again(state, delta, intent)
-        elif not state["open"] and intent != state.get("intent", ""):
-            why = f"the goal in the description changed since the review of {state['head']}"
         elif not delta and not state["open"]:
             mode, why = "carry", f"the patch is the one reviewed at {state['head']}"
         else:
-            # A new goal waits until the list is empty: a first review would drop the list.
+            # An edited description does not count: the code this lane read is the same code,
+            # and a second full reading of it only draws a new sample of findings.
             mode, why = "delta", f"the lane reviewed {state['head']} in full"
-            plan["intent"] = state.get("intent", "")
     patch, ranges = _read_patch(args.patch), changed_lines(delta)
     plan.update(
         mode=mode,
@@ -566,6 +569,14 @@ def cmd_classify(args: argparse.Namespace) -> int:
 
 def cmd_prompt(args: argparse.Namespace) -> int:
     plan = json.loads(_read(os.path.join(args.out, "plan.json")))
+    memory = os.path.abspath(os.path.join(args.out, "memory.md"))
+    if os.path.isfile(memory):
+        # By name: the prompt is one command-line argument, which Linux caps at 128 KiB.
+        print(
+            f"\nPROJECT MEMORY: before anything else, read `{memory}` in full. It lists what "
+            "this repository already decided and is building near this change, and it says how "
+            "to use that. Follow it.\n"
+        )
     first = os.path.join(args.out, f"{args.lane}-first-review.md")
     if plan["mode"] == "first" and os.path.isfile(first):
         print(_read(first))
@@ -574,6 +585,15 @@ def cmd_prompt(args: argparse.Namespace) -> int:
         ask = _read(os.path.join(args.out, f"{args.lane}-re-review.md"))
         print(ask.replace("__DELTA_FILE__", args.delta).replace("__HEAD_SHA__", plan["head"]))
         print(f"OPEN_BEGIN::{nonce}\n{_read(os.path.join(args.out, 'open.md'))}OPEN_END::{nonce}")
+    return 0
+
+
+def cmd_weigh(args: argparse.Namespace) -> int:
+    """The line the adjudication contract reads, or nothing while the flag settles a finding."""
+    plan = json.loads(_read(os.path.join(args.out, "plan.json")))
+    review = review_number(plan["state"], plan["head"]) if plan["state"] else 1
+    if review >= WEIGH_RULES_FROM:
+        print(f"\nRULE FLAGS: WEIGH (review {review} of this pull request)")
     return 0
 
 
@@ -770,7 +790,6 @@ def cmd_record(args: argparse.Namespace) -> int:
         "reviews": int(state.get("reviews", 1)) if carried else review_number(state, args.head),
         "head": args.head,
         "fork": plan["fork"],
-        "intent": plan["intent"],
         "open": opened,
         "ruled": _merge(state["ruled"], ruled),
         "later": _merge(state["later"], moved),
@@ -840,6 +859,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     plan.add_argument("--delta", default="", help="what the author changed since that review")
     plan.add_argument("--intent", default="")
     add("prompt", cmd_prompt, "out", "delta")
+    add("weigh", cmd_weigh, "out")
     add("carry", cmd_carry, "out", "head")
     lens = add("lens", cmd_lens, "out")
     lens.add_argument("--lens", type=int, choices=range(1, 5), required=True)

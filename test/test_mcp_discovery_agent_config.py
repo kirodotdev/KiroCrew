@@ -572,6 +572,10 @@ class TestManagedToolsInProcessNamesOnly:
         import kiro_crew.mcp_tools.permissions as permission_tools
 
         monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
+        # And the schedule tools, for the same reason.
+        import kiro_crew.mcp_tools.automation as automation_tools
+
+        monkeypatch.setattr(automation_tools, "_store_is_set", lambda: True)
         # And the result tool: the full build never lists it (a session's policy adds
         # it), and the names-only build names it.
         import kiro_crew.mcp_tools.catalog.result as result_catalog

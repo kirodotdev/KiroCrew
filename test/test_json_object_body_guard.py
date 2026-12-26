@@ -594,6 +594,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # the reviewed version's signature
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # when the loss was found, and the version the owner was shown
+    "handlers/bots_missing.py::_asked": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an id, a verdict and one more id, each at most 600 characters
@@ -610,6 +612,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
+    "handlers/automation.py::api_automation": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused
     "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # a label, a target, an instruction of at most 2,000 characters and one switch

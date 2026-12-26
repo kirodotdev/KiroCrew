@@ -1,0 +1,33 @@
+# Smoke: turn an installed app off and on again from its detail page, and see the
+# rail follow. The subject is the Workflows builtin, the one app that ships in the wheel:
+# the rich seed has it enabled, it asks for no session-approval consent, so "Enable" is
+# one click with no trust dialog, and its page opens without any set-up. The app is
+# hidden from the store while it is off, so the scenario stays on its detail page
+# between the two clicks. It starts from Library, which lists installed apps from the
+# gateway alone: Discover lists only catalog rows, and those need the network.
+# The step between "Disable" and "Enable" is the one that gives the last step its
+# meaning, because the app is enabled when the scenario starts.
+name: apps-disable-enable-workflows
+tier: smoke
+feature: apps
+user_story: >-
+  As a user, I want to turn an installed app off and on again from its detail
+  page, so that its entry leaves my sidebar and comes back when I want it.
+docs_url: docs/feature-map/README.md
+summary: Turn Workflows off and on again from its detail page and open it from the rail
+preconditions:
+  seed: rich
+  members: [nova-sky]
+  start_url: /apps/library
+steps:
+  - You are on the App Store's Library page (its title reads "Library", with "Manage your installed apps" beneath). Find the tile named "Workflows". Open the "More actions" menu of that tile (the three-dots button at the tile) and click "Details".
+  - The app's detail page opens with "Workflows" as its heading. Click the button labelled "Disable" and wait three seconds; the button turns into "Enable".
+  - Look at the left rail. It must have no "Workflows" item (a workflow icon) now. If the item is still there, stop here and report the check as failed.
+  - Click the button labelled "Enable" and wait three seconds; the button turns into "Disable".
+  - Look at the left rail again. An item named "Workflows" (a workflow icon; if the rail shows only icons, hover over it to read its name) has appeared. Click it and wait five seconds for the page to load.
+expectations:
+  - No dialog and no red error message appeared after "Disable" or "Enable".
+  - The main area shows the Workflows page, not the App Store; "Author, run, and watch dynamic workflows" is visible on it.
+  - The "Workflows" item is in the left rail and is highlighted as the active item.
+max_steps: 12
+max_seconds: 300

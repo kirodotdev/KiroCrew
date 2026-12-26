@@ -20,13 +20,19 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_runner_coverage_helpers import _complete, _quiet_sel, _runner_state
+from real_data_home import refuse_real_home
 from webhooks_api_helpers import wired_fixture  # noqa: F401 - the fixture ``desk`` builds on
 
 from kiro_crew import webhooks
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import handlers
-from kiro_crew.dashboard.chat import api_chat, api_chat_slot_regenerate
+from kiro_crew.dashboard.chat import (
+    api_chat,
+    api_chat_slot_queue_cancel,
+    api_chat_slot_queue_edit,
+    api_chat_slot_regenerate,
+)
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_continue, api_chat_slot_detail
 from kiro_crew.dashboard.handlers import (
     cron,
@@ -134,6 +140,8 @@ class Desk:
         router.add_get("/api/chat/slots/{slot}", api_chat_slot_detail)
         router.add_post("/api/chat/slots/{slot}/continue", api_chat_slot_continue)
         router.add_post("/api/chat/slots/{slot}/regenerate", api_chat_slot_regenerate)
+        router.add_delete("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_cancel)
+        router.add_patch("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_edit)
         router.add_post("/api/lessons", handlers.api_lessons_create)
         router.add_delete("/api/lessons", handlers.api_lessons_delete)
         router.add_patch("/api/lessons", handlers.api_lessons_update)
@@ -210,7 +218,9 @@ def add_bot(name: str, **fields: Any) -> None:
     """Put a Bot called *name* in the test home's config."""
     from kiro_crew.config import loader
 
+    refuse_real_home()
     path = loader.config_dir() / "config.json"
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     raw.setdefault("agents", {})[name] = {"kiro_agent": "kirocrew", **fields}

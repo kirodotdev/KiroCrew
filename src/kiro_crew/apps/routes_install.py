@@ -22,7 +22,10 @@ from aiohttp import web
 
 from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.bridges import register_app_crons_with_service
+from kiro_crew.apps.bridges import (
+    register_app_crons_with_service,
+    retire_app_crons_for_reload,
+)
 from kiro_crew.apps.manager import (
     app_lifecycle_lock,
     get_app,
@@ -625,12 +628,24 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
     ``hooks_integration.on_app_enable``: the same bridge call, the same
     ``app_crons_register`` SEL rows.
 
+    Before registering it removes the jobs the new manifest does not declare
+    (``retire_app_crons_for_reload`` with ``dropped_only``); a still-declared job
+    keeps its id, history and pause state. A removal that fails is logged and
+    answered as one warning line, and registration still runs.
+
     Returns one redacted line per cron entry the pass refused, which an update
     answers as ``warnings`` so Sync and ``kirocrew app update`` show them.
     """
     if cron_service is None:
         return []
     refused: list[str] = []
+    try:
+        # Registration walks only the new manifest's entries, so a job the new
+        # version dropped would stay registered and keep firing.
+        await retire_app_crons_for_reload(name, cron_service, dropped_only=True)
+    except Exception as exc:
+        logger.warning("Could not remove the crons %s's new version dropped: %s", name, exc)
+        refused.append(f"the cron jobs this version dropped were not removed: {exc}")
     try:
         registered = await register_app_crons_with_service(name, cron_service, refused)
         sel().log_api_access(

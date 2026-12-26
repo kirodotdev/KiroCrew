@@ -20,9 +20,18 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.backend_runtime import _FACADE
-from kiro_crew.apps.backend_runtime.pidfile import _proc_start_time, _read_pidfile
+from kiro_crew.apps.backend_runtime.pidfile import (
+    _proc_start_time,
+    _read_pidfile,
+    _read_pidfile_for_update,
+)
 from kiro_crew.apps.backend_runtime.probe import _health_probe
-from kiro_crew.apps.backend_runtime.tracking import _lock, _processes, _spawn_publication_owner
+from kiro_crew.apps.backend_runtime.tracking import (
+    _in_motion,
+    _lock,
+    _processes,
+    _spawn_publication_owner,
+)
 from kiro_crew.apps.manager import get_app_manifest
 from kiro_crew.platform_compat_ancestry import process_ancestry
 
@@ -536,6 +545,43 @@ def spawned_backend_owns_pid(pid: int) -> bool:
     verdict and not the identity.
     """
     return spawned_backend_owner(pid) is not None
+
+
+def known_backend_owner(pid: int) -> str | None:
+    """The name of the app whose backend *pid* is or descends from, or None.
+
+    Wider than :func:`spawned_child_app`, for a caller that must refuse every app: it also
+    names one this gateway adopted, and one an earlier gateway started that is still in the
+    pidfile. A recorded pid counts unless its start time shows it is another process now.
+    Raises ``OSError`` when it cannot tell: as :func:`spawned_child_app` does, when the
+    pidfile or a row of it cannot be read, or while a backend is being stopped.
+    """
+    with _lock:
+        if _in_motion:
+            raise OSError("an app backend is being stopped")
+        roots = [
+            (name, root, ap.adopted_start_times.get(root))
+            for name, ap in _processes.items()
+            for root in ap.adopted_pids
+        ]
+    rows = _read_pidfile_for_update()
+    if rows is None:
+        raise OSError("the app-backend pidfile cannot be read")
+    if not all(isinstance(row, dict) and isinstance(row.get("pid"), int) for row in rows.values()):
+        raise OSError("a row of the app-backend pidfile names no process")
+    if app := spawned_child_app(pid):
+        return app
+    roots += [(name, row["pid"], row.get("start_time")) for name, row in rows.items()]
+    over = set(process_ancestry(pid))
+    if platform_compat.IS_POSIX:
+        # A backend leads the session of what it starts, also once it has exited.
+        over.add(os.getsid(pid))
+    for name, root, recorded in roots:
+        if root in over:
+            live = _proc_start_time(root)
+            if live is None or recorded in (None, live):
+                return str(name)
+    return None
 
 
 def recorded_backend_port(app_name: str) -> int | None:

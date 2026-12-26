@@ -44,6 +44,7 @@ from kiro_crew.messaging.tables import (
 )
 from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security.exfil import redact_exfiltration_urls
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.slack.break_point import last_break
@@ -196,11 +197,13 @@ class ForwardedMessage:
     omitted_files: int = 0
 
 
-def _bounded_str(value: object) -> str:
-    return str(value or "")[:_MAX_FILE_FIELD_CHARS]
+def _bounded_str(value: object, limit: int = _MAX_FILE_FIELD_CHARS) -> str:
+    return cut_text(str(value or ""), limit)
 
 
-def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
+def forwarded_files_from_slack(
+    raw_files: object, *, name_max: int = _MAX_FILE_FIELD_CHARS
+) -> tuple[ForwardedFile, ...]:
     """Normalize a Slack ``files`` array into :class:`ForwardedFile` records.
 
     Accepts the file objects Slack attaches to messages (and the compact
@@ -208,8 +211,8 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
     uses the same keys). Tolerant of malformed entries: non-dict items and
     entries with no usable metadata are skipped. Keeps at most
     ``_MAX_FORWARDED_FILES`` entries and cuts each string field to
-    ``_MAX_FILE_FIELD_CHARS``; :func:`count_forwarded_files` gives the
-    uncapped count.
+    ``_MAX_FILE_FIELD_CHARS`` (the name to *name_max*);
+    :func:`count_forwarded_files` gives the uncapped count.
     """
     result: list[ForwardedFile] = []
     for entry in _usable_file_entries(raw_files):
@@ -221,7 +224,7 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
             size = 0
         result.append(
             ForwardedFile(
-                name=_bounded_str(entry.get("name") or entry.get("title")),
+                name=_bounded_str(entry.get("name") or entry.get("title"), name_max),
                 mimetype=_bounded_str(entry.get("mimetype")),
                 filetype=_bounded_str(entry.get("filetype")),
                 size=size,

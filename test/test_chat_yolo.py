@@ -1220,7 +1220,7 @@ class TestAllChatsYieldsToANewerPick:
         async def _noop(_mode):
             return True
 
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
         monkeypatch.setattr(mode_scope, "_write_default", _noop)
         monkeypatch.setattr(mode_scope, "apply_all_chats", _apply_all)
@@ -1323,7 +1323,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end(operation, outcome, resources, *, critical=False):
+        def _audit_then_end(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(SESSION)  # Normal picked while the arm audits
@@ -1339,7 +1339,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end_other(operation, outcome, resources, *, critical=False):
+        def _audit_then_end_other(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(OTHER)

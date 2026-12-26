@@ -38,7 +38,7 @@ from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir
-from kiro_crew.cloud import instance_types, launch_api_key, sizes
+from kiro_crew.cloud import iam, instance_types, launch_api_key, sizes
 from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scrub_home
 
 # The job's state model lives in ``launch_job_model``; every name is served here too,
@@ -340,8 +340,12 @@ class LaunchJobStore:
         expires_at: float = 0.0,
         label: str = "",
         signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
+        attach: Optional[Mapping[str, object]] = None,
     ) -> LaunchJob:
         """Build + persist a fresh PENDING job.
+
+        With *attach*, the record of a machine that is attached and not launched: DONE, in
+        no region, and complete in its first write.
 
         The size key is validated up front ONLY for the built-in EC2 provisioner:
         ``sizes.py`` is the EC2 instance-type ladder, and another provisioner's
@@ -364,9 +368,11 @@ class LaunchJobStore:
         job = LaunchJob(
             id=_new_job_id(),
             profile=profile,
-            region=region or _default_region(),
+            region=region if attach else region or _default_region(),
             size_key=size_key,
             provider_id=provider_id,
+            status=DONE if attach else PENDING,
+            attach=dict(attach or {}),
             steps=default_steps(step_labels),
             login_target=login_target or KiroLoginTarget(),
             subnet_id=subnet_id,
@@ -1634,6 +1640,9 @@ def _run_launch(
         whole = _whole_text(exc)
         if not summary and job.error != scrub_home(whole):
             _keep_detail(job, whole)
+        # The first refusal that a grant lifts: the one ``error`` names may be a Deny statement.
+        grantable = map(iam.grantable_action, getattr(exc, "denials", ()))
+        job.missing_action = next(filter(None, grantable), "")
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error

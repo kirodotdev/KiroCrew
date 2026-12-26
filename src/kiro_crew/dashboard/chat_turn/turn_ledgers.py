@@ -37,6 +37,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_source_channels,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
+from kiro_crew.shared_crew.turn_sender import of_retry
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -58,6 +59,8 @@ if TYPE_CHECKING:
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+    )
+    from kiro_crew.dashboard.chat_turn.queue_report import (
         stamp_reported_agent,
         turn_reported_agent,
     )
@@ -204,6 +207,10 @@ def _queue_recovery(
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
     )
+    # The teammate mark the same way, with who sent it: the retry of a teammate's turn
+    # in a session keeps the owner's turn rights it held while they are admitted, and
+    # rests on everyone the turn ran (``turn_sender.of_retry``).
+    _recovery_teammate_origin = of_retry(turn.slot, _directive_user_origin)
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     _recovery_turn_id = turn._recovery_turn_id
@@ -362,11 +369,19 @@ def _queue_recovery(
         directive_user_origin=_directive_user_origin,
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
+        directive_teammate_origin=_recovery_teammate_origin,
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it
     # settles the previous reply, not this turn.
     carry_regenerate_target(slot, _recovery_qid)
+    # Whoever the turn rested on, whatever its retry's own marks say: what it starts
+    # rests on them too (``turn_sender.RESTS_ON_KEY``).
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY, of_turn
+
+    for _item in slot._queue:
+        if _item.get("id") == _recovery_qid and of_turn(slot):
+            _item[RESTS_ON_KEY] = of_turn(slot)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents
